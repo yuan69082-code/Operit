@@ -1,15 +1,15 @@
 pluginManagement {
     repositories {
         google()
+        maven { url = uri(providers.environmentVariable("OPERIT_MAVEN_CENTRAL_URL").orElse("https://repo.maven.apache.org/maven2").get()) }
         gradlePluginPortal()
-        mavenCentral()
     }
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
-        mavenCentral()
+        maven { url = uri(providers.environmentVariable("OPERIT_MAVEN_CENTRAL_URL").orElse("https://repo.maven.apache.org/maven2").get()) }
         maven { url = uri("https://jitpack.io") }
         maven { url = uri("https://dl.bintray.com/rikkaw/Shizuku") }
         maven { url = uri("https://api.xposed.info/") }

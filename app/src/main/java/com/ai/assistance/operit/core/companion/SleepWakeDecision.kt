@@ -35,7 +35,9 @@ internal class SleepWakeDecision(private val context: Context) {
         }
         if (action == "extend_sleep") require(minutes != null && minutes in 1..10080) { "延长时间须为1至10080分钟" }
         return apply(role, chat, version, if (action == "extend_sleep") minutes else null,
-            if (action == "extend_sleep") "主体选择延长休息" else "主体同意醒来")
+            if (action == "extend_sleep") "主体选择延长休息" else "主体同意醒来").also {
+                check(it.has("content")) { "休息安排已经变化，旧选择未执行；请读取当前rest记录" }
+            }
     }
     private fun apply(role: String, chat: String, version: Int, minutes: Int?, reason: String): JSONObject {
         val now = System.currentTimeMillis()

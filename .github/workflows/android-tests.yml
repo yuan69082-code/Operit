@@ -48,6 +48,9 @@ permissions:
   contents: read
 
 env:
+  # Google-hosted Central mirror avoids Maven Central shared-runner HTTP 429 limits.
+  # https://docs.cloud.google.com/docs/buildpacks/java#google_cloud_hosted_maven_central_mirror
+  OPERIT_MAVEN_CENTRAL_URL: 'https://maven-central.storage-download.googleapis.com/maven2/'
   PYTHONDONTWRITEBYTECODE: '1'
   JAVA_VERSION: '21'
   ANDROID_BUILD_TOOLS_VERSION: '35.0.0'

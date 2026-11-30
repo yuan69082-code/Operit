@@ -1,7 +1,7 @@
 buildscript {
     val objectboxVersion by extra("5.3.0")
     repositories {
-        mavenCentral()
+        maven { url = uri(providers.environmentVariable("OPERIT_MAVEN_CENTRAL_URL").orElse("https://repo.maven.apache.org/maven2").get()) }
     }
     dependencies {
         classpath("io.objectbox:objectbox-gradle-plugin:$objectboxVersion")

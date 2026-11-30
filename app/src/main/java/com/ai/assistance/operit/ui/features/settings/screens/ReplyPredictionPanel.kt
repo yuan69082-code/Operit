@@ -31,7 +31,7 @@ internal fun ReplyPredictionPanel(store: CompanionStore, role: String) {
             state = withContext(Dispatchers.IO) { prediction.status(role) }
         }
     }
-    fun save(enabled: Boolean) {
+    fun save(enabled: Boolean, saveWindows: Boolean = true) {
         busy = true
         scope.launch {
             try {
@@ -39,7 +39,7 @@ internal fun ReplyPredictionPanel(store: CompanionStore, role: String) {
                 state = withContext(Dispatchers.IO) {
                     check(!enabled || InternalStateStore(store.context).enabled(role)) { "请先开启这位助手的连续性内部状态" }
                     check(!enabled || !com.ai.assistance.operit.core.engine.EngineWindow.associated(store.context, role)) { "外部引擎绑定的窗口由引擎调度，不能重复开启本地预测" }
-                    prediction.configure(role, enabled, if (enabled) windows else state.optString("windows"))
+                    prediction.configure(role, enabled, if (saveWindows) windows else state.optString("windows"))
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { error = failure.message.orEmpty() }
@@ -50,7 +50,7 @@ internal fun ReplyPredictionPanel(store: CompanionStore, role: String) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("预测回复与到点查看", Modifier.weight(1f))
-                Switch(checked = state.optBoolean("enabled"), enabled = !busy, onCheckedChange = { save(it) })
+                Switch(checked = state.optBoolean("enabled"), enabled = !busy, onCheckedChange = { save(it, saveWindows = it) })
             }
             Text("默认关闭。开启后每轮预测1–30分钟；醒来可保持安静，并安排下一次。睡眠与自由时间优先。后台查看会调用模型。")
             OutlinedTextField(value = windows, onValueChange = { windows = it }, label = { Text("允许时段（手机本地时间）") },
