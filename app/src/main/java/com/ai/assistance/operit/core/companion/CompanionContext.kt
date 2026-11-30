@@ -53,6 +53,7 @@ object CompanionContext {
         val instructions = StringBuilder("\n[软件状态解读规则，仅作为内部上下文，不复述或朗读字段名]\n")
         val state = StringBuilder(STATE_START)
         var wakeClockRole: String? = null
+        var predictionControl: JSONObject? = null
         val hostMaterials = mutableListOf<JSONObject>()
         if (roleMaterial.isNotBlank()) hostMaterials.add(JSONObject().put("source", "user_configured_worldbook").put("text", roleMaterial))
         val retrievedMaterials = mutableListOf<JSONObject>()
@@ -94,7 +95,8 @@ object CompanionContext {
                 if (internalEnabled && prediction.status(roleId).optBoolean("enabled")) {
                     instructions.append(ReplyPrediction.instructions).append("\n")
                     val setting = if (recordSnapshot) prediction.begin(roleId, chatId) else prediction.status(roleId)
-                    state.append("prediction=").append(setting).append("\n")
+                    predictionControl = JSONObject().put("ticket", setting.optString("ticket"))
+                        .put("windows", setting.optString("windows")).put("max_minutes", 30)
                 }
                 if (recordSnapshot) {
                     // Only newly delivered, short event receipts enter one real model request.
@@ -225,6 +227,8 @@ object CompanionContext {
         if (wakeId != null) wakeClockRole?.let { actor ->
             state.insert(STATE_START.length, SubjectInteractionClock(context).wakeSummary(actor, wakeId, recordSnapshot))
         }
+        // Mandatory scheduling identity must not be dropped by historical-material ranking.
+        predictionControl?.let { state.insert(STATE_START.length, "prediction=$it\n") }
         state.append("\n</operit_state>\n")
         RuntimeContextSections(instructions.toString(), state.toString(), internalStateFrame)
     }
