@@ -13,6 +13,12 @@ import org.json.JSONObject
 
 object BugNotebookTools {
     const val name = "companion_bug"
+    internal fun requireCaller(role: String, chat: String,
+        runtime: com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.ToolRuntimeContext?) {
+        require(runtime != null && runtime.callerCardId.orEmpty() == role && runtime.callerChatId == chat) {
+            "Bug本身份必须由当前执行窗口绑定"
+        }
+    }
     fun prompt() = ToolPrompt(name = name,
         description = "本地Bug本。遇到实际报错或功能失常应主动report，写title和detail，可补expected、steps、event。分清事实与推测，不写密钥，不编造修复结论。只登记技术问题，不安排重试。list分页读取自己在当前窗口的记录，get用id查详情；不能读其他窗口/助手或修改解决状态。报告失败不要递归报告自己。",
         parametersStructured = listOf(
@@ -31,6 +37,7 @@ object BugNotebookTools {
             try {
                 val chat = value("__operit_package_chat_id").also { require(it.isNotBlank()) { "缺少当前窗口身份" } }
                 val role = value("__operit_package_caller_card_id")
+                requireCaller(role, chat, com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.currentToolRuntimeContext())
                 val book = BugNotebook(context)
                 val result = when (value("action")) {
                     "report" -> book.report("model", value("title"), value("detail"), role, chat,

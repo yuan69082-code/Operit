@@ -48,7 +48,8 @@ object ToolExecutionManager {
     data class ToolRuntimeContext(
         val callerCardId: String? = null,
         val toolExposureMode: ToolExposureMode = ToolExposureMode.FULL,
-        val hostInvocationId: String? = null
+        val hostInvocationId: String? = null,
+        val callerChatId: String? = null
     )
 
     private data class ResolvedToolTarget(
@@ -656,6 +657,7 @@ object ToolExecutionManager {
         val toolRuntimeContext =
             ToolRuntimeContext(
                 callerCardId = callerCardId,
+                callerChatId = callerChatId,
                 toolExposureMode = toolExposureMode
             )
 

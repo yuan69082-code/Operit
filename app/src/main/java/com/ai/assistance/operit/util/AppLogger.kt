@@ -237,9 +237,11 @@ object AppLogger {
         if (failure is kotlinx.coroutines.CancellationException && failure !is kotlinx.coroutines.TimeoutCancellationException) return
         val context = boundContext ?: return
         val role = com.ai.assistance.operit.data.preferences.AssistantScope.callerId().orEmpty()
+        val runtime = com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.currentToolRuntimeContext()
         // Reuse the log writer; no second poller, no disk work on the UI thread, no log recursion.
         fileLogExecutor.execute {
-            BugNotebook.capture(context, tag, message, failure, role = role,
+            BugNotebook.capture(context, tag, message, failure, role = role, chat = runtime?.callerChatId.orEmpty(),
+                event = runtime?.hostInvocationId.orEmpty(),
                 disposition = "系统已记录；处理结果请核对原事件回执")
         }
     }

@@ -10,7 +10,6 @@ import java.io.Writer
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
-import org.json.JSONArray
 import org.json.JSONObject
 
 /** Diagnostic records are independent of chat history and psychological state. */
@@ -111,12 +110,14 @@ class BugNotebook(context: Context) {
 
     companion object {
         private val lock = Any()
-        private val credential = Regex("(?i)([\\\"']?(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|password|cookie|secret)[\\\"']?\\s*[:=]\\s*)(?:[\\\"][^\\\"]*[\\\"]|'[^']*'|[^\\s,;}&]+)")
+        private val credential = Regex("(?i)([\\\"']?(?:authorization|(?:x[-_]goog[-_]|x[-_])?api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|cookie|(?:client[_-])?secret)[\\\"']?\\s*[:=]\\s*)(?:[\\\"][^\\\"]*[\\\"]|'[^']*'|[^\\s,;}&]+)")
+        private val header = Regex("(?im)^\\s*(?:cookie|set-cookie|authorization)\\s*:[^\\r\\n]*")
         private val bearer = Regex("(?i)Bearer\\s+[^\\s,;\\\"']+")
         private val key = Regex("(?:sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,})")
         internal fun redact(text: String, limit: Int = 8000): String {
-            val clean = key.replace(credential.replace(bearer.replace(text, "Bearer [REDACTED]")) { "${it.groupValues[1]}[REDACTED]" }, "[REDACTED]")
-            return if (clean.length <= limit) clean else clean.take(limit) + "\n[内容过长，已截断]"
+            val bounded = header.replace(text.take(64000)) { "${it.value.substringBefore(':')}: [REDACTED]" }
+            val clean = key.replace(credential.replace(bearer.replace(bounded, "Bearer [REDACTED]")) { "${it.groupValues[1]}[REDACTED]" }, "[REDACTED]")
+            return if (clean.length <= limit && text.length <= 64000) clean else clean.take(limit) + "\n[内容过长，已截断]"
         }
 
         /** Error recording must never throw another application error, or recurse into AppLogger. */

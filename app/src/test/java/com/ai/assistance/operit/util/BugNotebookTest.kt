@@ -49,10 +49,10 @@ class BugNotebookTest {
     }
     @Test fun credentialsAreRemovedBeforeStorageAndExport() {
         val secret = "Authorization: Bearer very-secret-bearer\napi_key=private-query-key&x=1\n" +
-            "{\"password\":\"private-password\",\"refresh_token\":\"private-refresh\"}\nCookie: session-private"
+            "{\"password\":\"private-password\",\"refresh_token\":\"private-refresh\"}\nCookie: session-private; next=also-private\n?token=query-secret&x=1"
         BugNotebook(context).report("test", secret, secret, stack = secret)
         val text = StringWriter().also { BugNotebook(context).export(it) }.toString()
-        for (value in listOf("very-secret-bearer", "private-query-key", "private-password", "private-refresh", "session-private")) {
+        for (value in listOf("very-secret-bearer", "private-query-key", "private-password", "private-refresh", "session-private", "also-private", "query-secret")) {
             assertFalse("Leaked $value", text.contains(value))
         }
         assertTrue(text.contains("REDACTED"))
