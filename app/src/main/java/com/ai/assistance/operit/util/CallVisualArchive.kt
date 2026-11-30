@@ -59,10 +59,9 @@ class CallVisualArchive(context: Context) {
                 try { output.write(bytes); atomic.finishWrite(output) }
                 catch (failure: Exception) { atomic.failWrite(output); throw failure }
             }
-            database { db -> db.insertWithOnConflict("visuals", null, ContentValues().apply {
-                put("id", id); put("role", role); put("chat", chat); put("at", now); put("expires", now + RETENTION_MS)
-                put("mime", mime); put("origin", origin.take(2000))
-            }, SQLiteDatabase.CONFLICT_IGNORE) }
+            database { db -> db.execSQL(
+                "INSERT OR IGNORE INTO visuals(id,role,chat,at,expires,mime,origin) VALUES(?,?,?,?,?,?,?)",
+                arrayOf(id, role, chat, now, now + RETENTION_MS, mime, origin.take(2000))) }
         }
         return id
     }

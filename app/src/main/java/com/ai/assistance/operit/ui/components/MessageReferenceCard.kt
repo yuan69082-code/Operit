@@ -31,7 +31,12 @@ fun MessageReferenceCard(markup: String, modifier: Modifier = Modifier) {
             error = ""
             try { page = withContext(Dispatchers.IO) { MessageReferences(context).readForDisplay(id, offset) } }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { error = "原文读取失败：${failure.message}" }
+            catch (failure: Exception) {
+                error = "原文读取失败：${failure.message}"
+                withContext(Dispatchers.IO) {
+                    com.ai.assistance.operit.util.BugNotebook.capture(context, "message_reference_ui", "引用原文打开失败", failure)
+                }
+            }
         }
     }
     OutlinedCard(modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -45,8 +50,14 @@ fun MessageReferenceCard(markup: String, modifier: Modifier = Modifier) {
             if (id != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起原文" else "查看原文") }
                 if (expanded) {
-                    TextButton(enabled = offset > 0, onClick = { offset = previousOffsets.removeAt(previousOffsets.lastIndex) }) { Text("上一段") }
-                    TextButton(enabled = page?.isNull("next_offset") == false, onClick = { previousOffsets.add(offset); offset = page!!.getInt("next_offset"); page = null }) { Text("下一段") }
+                    TextButton(enabled = previousOffsets.isNotEmpty(), onClick = {
+                        if (previousOffsets.isNotEmpty()) { offset = previousOffsets.removeAt(previousOffsets.lastIndex); page = null }
+                    }) { Text("上一段") }
+                    TextButton(enabled = page?.isNull("next_offset") == false, onClick = {
+                        page?.takeUnless { it.isNull("next_offset") }?.getInt("next_offset")?.let { next ->
+                            previousOffsets.add(offset); offset = next; page = null
+                        }
+                    }) { Text("下一段") }
                 }
             }
         }
