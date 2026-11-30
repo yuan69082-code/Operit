@@ -167,14 +167,8 @@ object AIMessageManager {
         // 1. 构建回复标签（如果有回复消息）
         val replyTagStartTime = messageTimingNow()
         val replyTag = replyToMessage?.let { message ->
-            val cleanContent = message.content
-                .replace(Regex("<[^>]*>"), "") // 移除XML标签
-                .trim()
-                .let { if (it.length > 100) it.take(100) + "..." else it }
-
-            val roleName = message.roleName ?: if (message.sender == "ai") "AI" else context.getString(R.string.ai_message_user)
-            val instruction = context.getString(R.string.ai_message_replying_to_previous)
-            "<reply_to sender=\"${roleName}\" timestamp=\"${message.timestamp}\">${instruction}\"${cleanContent}\"</reply_to>"
+            com.ai.assistance.operit.util.MessageReferences(context).create(
+                roleCardId.orEmpty(), requireNotNull(chatId) { "引用缺少当前窗口" }, message)
         } ?: ""
         logMessageTiming(
             stage = "buildUserMessageContent.replyTag",
@@ -411,11 +405,22 @@ object AIMessageManager {
         }
 
         return withContext(Dispatchers.IO) {
+            // Expand only the active quote; history keeps its small immutable source locator.
+            val archive = com.ai.assistance.operit.util.CallVisualArchive(context)
+            val messageContent = if (chatId != null) {
+                val expanded = com.ai.assistance.operit.util.MessageReferences(context).expandCurrent(messageContent, roleCardId.orEmpty(), chatId)
+                archive.project(expanded, roleCardId.orEmpty(), chatId) + archive.recentIndex(roleCardId.orEmpty(), chatId)
+            } else messageContent
+            val projectedMemory = if (chatId != null) memory.map { turn ->
+                turn.copy(content = archive.project(turn.content, roleCardId.orEmpty(), chatId)
+                    .replace(com.ai.assistance.operit.util.CallVisualArchive.memoryBlock, ""))
+            } else memory
+
             val limitHistoryStartTime = messageTimingNow()
             val maxImageHistoryUserTurns = apiPreferences.maxImageHistoryUserTurnsFlow.first()
             val maxMediaHistoryUserTurns = apiPreferences.maxMediaHistoryUserTurnsFlow.first()
 
-            val memoryAfterImageLimit = limitImageLinksInChatHistory(memory, maxImageHistoryUserTurns)
+            val memoryAfterImageLimit = limitImageLinksInChatHistory(projectedMemory, maxImageHistoryUserTurns)
             val memoryForRequest = limitMediaLinksInChatHistory(memoryAfterImageLimit, maxMediaHistoryUserTurns)
             val beforeImageLinkCount = memory.count { MediaLinkParser.hasImageLinks(it.content) }
             val afterImageLinkCount = memoryForRequest.count { MediaLinkParser.hasImageLinks(it.content) }
@@ -917,7 +922,7 @@ object AIMessageManager {
         }
 
         fun pruneUserMessageForReview(text: String): String {
-            val removedLargeTags = text
+            val removedLargeTags = com.ai.assistance.operit.util.MessageReferences.review(text)
                 .replace(
                     Regex("<workspace_attachment>[\\s\\S]*?</workspace_attachment>", RegexOption.DOT_MATCHES_ALL),
                     context.getString(R.string.ai_message_workspace_omitted)
@@ -926,10 +931,7 @@ object AIMessageManager {
                     Regex("<attachment[\\s\\S]*?</attachment>", RegexOption.DOT_MATCHES_ALL),
                     context.getString(R.string.ai_message_attachment_omitted)
                 )
-                .replace(
-                    Regex("<reply_to[\\s\\S]*?</reply_to>", RegexOption.DOT_MATCHES_ALL),
-                    context.getString(R.string.ai_message_reply_omitted)
-                )
+
 
             return ChatMarkupRegex.toolResultTagWithAttrs.replace(removedLargeTags) { mr ->
                 val attrs = mr.groupValues.getOrNull(2) ?: ""

@@ -15,6 +15,7 @@ import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.data.model.*
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.util.ImagePoolManager
+import com.ai.assistance.operit.util.CallVisualArchive
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -26,12 +27,14 @@ object PhonePhotoTools {
     val names = setOf("phone_photos")
     private val pending = ConcurrentHashMap<String, CompletableDeferred<String>>()
     fun prompts() = listOf(ToolPrompt(name = "phone_photos",
-        description = "手机图片：action=capture|list|view|send|authorize。capture 打开可见相机并自动拍一张，camera=front/back；list 分页列出已授权相册元信息，可用 album 筛相册。列表不代表看过照片，须 view 真正查看。view 传 source 与 direct_image=true 给支持看图的当前模型，或 intent 使用已配置的识图模型。send 为相册照片、拍摄照片或本地图片生成可显示图片，必须将返回的 Markdown 原样放进给用户的回复，不能只说已发送。不向其他应用或联系人发送。authorize 可重新选择相册权限范围。",
+        description = "手机图片：action=capture|list|view|send|authorize|archive_list|archive_view|archive_send|archive_remember。capture 打开可见相机拍一张并返回可发送Markdown；capture_screenshot 返回的截图路径也可交给 send。send 把图片持久保存，必须将返回的Markdown原样放进回复才算发给用户，可与文字混排。list 分页列出已授权相册元信息，可用 album 筛相册；须 view 才算真正看过。view 传 source 与 direct_image=true 给支持看图的模型，或 intent 使用已配置识图模型。archive_list 用 query/offset 检索当前助手当前窗口的通话画面（含12小时后归档的原图）；archive_view 用 id 看原图（仅用于这次查阅，不重新加入日常历史），archive_send 用 id 发归档图片，archive_remember 用 id/note/keywords 写真实观察的记忆点。所有归档都是历史画面，不是实时摄像头；失败/未看清不能编造。authorize 重新选择相册权限。不向其他应用或联系人发送。",
         parametersStructured = listOf(
-            param("action", "capture/list/view/send/authorize", true), param("camera", "front 或 back，默认 back"),
+            param("action", "capture/list/view/send/authorize/archive_list/archive_view/archive_send/archive_remember", true), param("camera", "front 或 back，默认 back"),
             param("source", "list/capture 返回的 content URI 或可读取本地图片绝对路径"),
             param("offset", "分页起点，默认0"), param("limit", "每页1至20，默认12"), param("album", "相册名，可选"),
-            param("direct_image", "true 表示当前模型支持看图，返回真实图片输入"), param("intent", "交给独立识图模型的问题"))))
+            param("direct_image", "true 表示当前模型支持看图，返回真实图片输入"), param("intent", "交给独立识图模型的问题"),
+            param("id", "通话画面归档编号"), param("query", "归档搜索关键词，省略列出最近画面"),
+            param("note", "实际观察的记忆点，1至2000字，标明不确定处"), param("keywords", "检索关键词，最多500字"))))
     private fun param(name: String, description: String, required: Boolean = false) =
         ToolParameterSchema(name = name, type = "string", description = description, required = required)
 
@@ -71,13 +74,47 @@ object PhonePhotoTools {
                             val camera = arg("camera") ?: "back"
                             require(camera in setOf("front", "back")) { "camera 须为 front 或 back" }
                             val path = openCameraOrPermission(context, camera)
-                            JSONObject().put("source", path).put("captured", true).put("next", "用 view 查看或 send 发给用户").toString()
+                            val file = materialize(context, path)
+                            JSONObject().put("source", file.absolutePath).put("captured", true)
+                                .put("reply_markdown", "![刚拍的照片](${Uri.fromFile(file)})")
+                                .put("next", "将reply_markdown原样放进回复才算发出。需要看图细节先用view，不猜测画面。").toString()
                         }
                         "list" -> {
                             if (!hasAlbumAccess(context)) openCameraOrPermission(context, null, true)
                             val offset = integer(arg("offset"), 0, 0..100_000)
                             val limit = integer(arg("limit"), 12, 1..20)
                             list(context, offset, limit, arg("album")).toString()
+                        }
+                        "archive_list", "archive_view", "archive_send", "archive_remember" -> {
+                            val runtime = com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.currentToolRuntimeContext()
+                                ?: error("缺少调用身份")
+                            val role = runtime.callerCardId?.takeIf { it.isNotBlank() } ?: error("缺少调用助手")
+                            val chat = runtime.callerChatId?.takeIf { it.isNotBlank() } ?: error("缺少调用窗口")
+                            val archive = CallVisualArchive(context)
+                            if (action == "archive_list") {
+                                archive.search(role, chat, arg("query").orEmpty(), integer(arg("offset"), 0, 0..100_000)).toString()
+                            } else {
+                                val id = arg("id") ?: error("缺少归档编号")
+                                val row = archive.get(id, role, chat)
+                                val file = CallVisualArchive.file(id)
+                                when (action) {
+                                    "archive_remember" -> {
+                                        archive.remember(id, role, chat, arg("note") ?: error("缺少记忆点"), arg("keywords").orEmpty())
+                                        "记忆点已保存；原图仍可查回。"
+                                    }
+                                    "archive_send" -> {
+                                        require(row.getString("mime").startsWith("image/")) { "这是一段视频，请用archive_view查看，不能冒充照片发送" }
+                                        val shared = materialize(context, file.absolutePath)
+                                        "请将下面Markdown原样放进回复：\n![通话照片](${Uri.fromFile(shared)})"
+                                    }
+                                    else -> {
+                                        // This tool round sees the original. The next routine request applies expiry again.
+                                        check(file.isFile) { "归档原图不存在" }
+                                        val type = if (row.getString("mime").startsWith("video/")) "video" else "image"
+                                        "历史通话画面，拍摄时间${row.getLong("at")}。\n<link type=\"$type\" id=\"$id\"></link>"
+                                    }
+                                }
+                            }
                         }
                         "view", "send" -> {
                             val source = arg("source")?.takeIf { it.isNotBlank() } ?: error("缺少 source")
@@ -132,7 +169,7 @@ object PhonePhotoTools {
         }
     }
 
-    private fun materialize(context: Context, source: String): File {
+    internal fun materialize(context: Context, source: String): File {
         val uri = Uri.parse(source)
         require(uri.scheme == "content" || uri.scheme == "file" || uri.scheme == null) { "source 须为本地图片路径或 content URI" }
         val dir = File(context.filesDir, "shared_photos").apply { mkdirs() }

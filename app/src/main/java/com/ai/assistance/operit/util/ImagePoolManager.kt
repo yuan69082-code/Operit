@@ -194,6 +194,7 @@ object ImagePoolManager {
 
     @Synchronized
     fun getImage(id: String): ImageData? {
+        if (CallVisualArchive.validId(id)) return CallVisualArchive.image(id)
         imagePool[id]?.let {
             val normalized = normalizeImageDataMimeTypeIfNeeded(id, it)
             if (normalized !== it) {

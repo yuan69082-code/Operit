@@ -4,6 +4,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VoiceCallPublicTextTest {
+    @Test fun photoMemoryNeverBecomesSpeechEvenAcrossSplitTags() {
+        assertEquals("我看见了", VoiceCallPublicText.clean("我看见了<photo_memory>{\"note\":\"内部归档\"}</photo_memory>"))
+        assertEquals("你好", VoiceCallPublicText.clean("你好<photo_memory>未完成的归档"))
+        val cleaner = VoiceCallPublicText.StreamCleaner()
+        assertEquals("我看见了", cleaner.clean("我看见了<photo_"))
+        assertEquals("", cleaner.clean("memory>{\"note\":\"不朗读。"))
+        assertEquals("", cleaner.clean("更多归档。</photo_"))
+        assertEquals("继续聊天", cleaner.clean("memory>继续聊天"))
+    }
     @Test fun softwareStateDoesNotReachSpeech() {
         assertEquals("你好", VoiceCallPublicText.clean("<operit_state>mode=voice_call\nprivate context</operit_state>你好<voice_call_quiet/>"))
     }

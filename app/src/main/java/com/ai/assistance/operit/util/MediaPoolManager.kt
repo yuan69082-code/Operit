@@ -301,6 +301,7 @@ object MediaPoolManager {
 
     @Synchronized
     fun getMedia(id: String): MediaData? {
+        if (CallVisualArchive.validId(id)) return CallVisualArchive.video(id)
         val cached = mediaPool[id]
         if (cached != null) return cached
 

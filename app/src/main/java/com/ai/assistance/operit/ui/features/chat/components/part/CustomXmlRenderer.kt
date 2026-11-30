@@ -71,7 +71,7 @@ class CustomXmlRenderer(
 ) : XmlContentRenderer {
     // 定义渲染器能够处理的内置标签集合
     private val builtInTags =
-            setOf("think", "thinking", "search", "tool", "status", "tool_result", "html", "mood", "font", "details", "detail", "meta")
+            setOf("think", "thinking", "search", "tool", "status", "tool_result", "html", "mood", "font", "details", "detail", "meta", "reply_to", "photo_memory")
 
     private data class ToolRequestRenderState(
         val rawToolName: String,
@@ -183,7 +183,7 @@ class CustomXmlRenderer(
 
         // 工具结果里给模型看图的 <link type="image"> 是附在 tool_result 外面的，
         // 聊天里不显示，否则会冒出一个个“XML内容”框
-        if (resolvedTagName == "link") {
+        if (resolvedTagName == "link" || resolvedTagName == "photo_memory") {
             return
         }
 
@@ -225,6 +225,7 @@ class CustomXmlRenderer(
             "html" -> renderHtmlContent(trimmedContent, Modifier, textColor)
             "mood" -> renderMoodTag(trimmedContent, Modifier, textColor)
             "font" -> FontTagRenderer.Render(trimmedContent, Modifier, textColor)
+            "reply_to" -> com.ai.assistance.operit.ui.components.MessageReferenceCard(trimmedContent)
             "details", "detail" -> DetailsTagRenderer.Render(trimmedContent, Modifier, textColor, enableDialogs = enableDialogs)
             else -> fallback.RenderXmlContent(trimmedContent, Modifier, textColor, xmlStream, renderInstanceKey)
         }

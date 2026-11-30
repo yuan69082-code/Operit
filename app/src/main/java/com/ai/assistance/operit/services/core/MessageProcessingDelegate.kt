@@ -1003,6 +1003,7 @@ class MessageProcessingDelegate(
 
                 // 1. 使用 AIMessageManager 构建最终消息
                 val buildUserMessageStartTime = messageTimingNow()
+                var retainedCallVisualId: String? = null
                 val finalMessageContent = if (prebuiltMessageContent != null) {
                     prebuiltMessageContent
                 } else if (turnOptions.voiceCall && (turnOptions.voiceCallAudioPath != null || turnOptions.voiceCallVisualPath != null)) {
@@ -1019,10 +1020,10 @@ class MessageProcessingDelegate(
                             turnOptions.voiceCallVisualPath?.let { path ->
                                 val video = turnOptions.voiceCallVisualIsVideo
                                 check(if (video) enableDirectVideoProcessing else enableDirectImageProcessing) { "当前模型未启用对应的视觉输入能力" }
-                                // Image links resolve through ImagePoolManager, not the audio/video pool.
-                                val id = if (video) com.ai.assistance.operit.util.MediaPoolManager.addMedia(path, "video/mp4")
-                                    else com.ai.assistance.operit.util.ImagePoolManager.addImage(path)
-                                check(id != "error") { "Could not retain call camera media" }
+                                // Retain a copy before the camera controller deletes its temporary capture.
+                                val id = com.ai.assistance.operit.util.CallVisualArchive(context).retain(
+                                    roleCardId, chatId, java.io.File(path), video, messageText)
+                                retainedCallVisualId = id
                                 turnOptions.onVoiceCallVisualStored?.invoke(id)
                                 check(if (video) com.ai.assistance.operit.api.chat.llmprovider.MediaLinkParser.extractMediaLinks(
                                     com.ai.assistance.operit.api.chat.llmprovider.MediaLinkBuilder.video(context, id)).isNotEmpty()
@@ -1369,7 +1370,7 @@ class MessageProcessingDelegate(
                         else ""
                         val visualOnlyDescription = if (turnOptions.voiceCallVisualOnly) "本轮是摄像头更新，不是用户开口。只在有值得回应的内容时开口，否则只输出 <voice_call_quiet/>。" else ""
                         "[运行状态：mode=voice_call，正在与用户进行语音通话。此状态仅供内部使用，禁止复述、解释或输出状态标记和文件路径。$inputDescription $continuousDescription $visualDescription $visualOnlyDescription 直接说对用户说的话，正文会被朗读。通话与当前文字聊天共享身份、工具和记录。若你决定结束本次通话，可先说明原因，也可以不说话；在回复末尾单独输出 <voice_call_end/>，客户端在正文朗读结束后挂断，并以你的身份记录通话结束；这个控制标记不会被朗读。]\n$requestMessageContent"
-                    } else requestMessageContent) + recalledContext,
+                    } else requestMessageContent) + recalledContext + retainedCallVisualId?.let(com.ai.assistance.operit.util.CallVisualArchive::instruction).orEmpty(),
                     // 仅在群组编排中去掉当前用户消息，避免重复拼接。
                     // userMessageAdded 只覆盖本次发送自行落库的情况；编排路径的消息由
                     // orchestrateGroupConversation 预先落库（suppressUserMessageInHistory=true，
@@ -1724,6 +1725,16 @@ class MessageProcessingDelegate(
                                 com.ai.assistance.operit.api.chat.AIForegroundService.notifyReplyCompleted(
                                     context, activeChatId, characterName, aiMessage.content, avatarUri,
                                     notifyReplyOverride = turnOptions.notifyReply)
+                            }
+                            retainedCallVisualId?.let { id ->
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        com.ai.assistance.operit.util.CallVisualArchive(context).completeTurn(id, roleCardId, chatId, aiMessage.content)
+                                    }
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
+                                } catch (failure: Exception) {
+                                    com.ai.assistance.operit.util.BugNotebook.capture(context, "call_visual", "本轮画面记忆记录失败，原图保留", failure, role = roleCardId, chat = chatId)
+                                }
                             }
                             turnOptions.onVoiceCallComplete?.invoke(aiMessage.content)
                             }

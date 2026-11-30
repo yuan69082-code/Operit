@@ -201,7 +201,10 @@ fun BubbleUserMessageComposable(
             .padding(horizontal = 0.dp, vertical = if (isHiddenPlaceholder) 0.dp else 4.dp)
     ) {
         // Display reply info above attachments if present
-        replyInfo?.let { reply ->
+        val sourceQuote = com.ai.assistance.operit.util.ChatMarkupRegex.replyToTag.find(message.content)?.value
+        if (sourceQuote != null && com.ai.assistance.operit.util.MessageReferences.refId(sourceQuote) != null) {
+            com.ai.assistance.operit.ui.components.MessageReferenceCard(sourceQuote)
+        } else replyInfo?.let { reply ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -814,7 +817,7 @@ private fun parseMessageContent(context: android.content.Context, content: Strin
     // Extract reply information
     val replyMatch = ChatMarkupRegex.replyToTag.find(cleanedContent)
     val replyInfo = replyMatch?.let { match ->
-        val fullContent = match.groupValues[3]
+        val fullContent = com.ai.assistance.operit.util.MessageReferences.unescape(match.groupValues[3])
         // 指示语，用于从回复内容中提取纯净的预览文本
         val instruction = context.getString(R.string.chat_reply_instruction)
         val displayContent = fullContent
@@ -823,7 +826,7 @@ private fun parseMessageContent(context: android.content.Context, content: Strin
             .removeSurrounding("\"")
 
         ReplyInfo(
-            sender = match.groupValues[1],
+            sender = com.ai.assistance.operit.util.MessageReferences.unescape(match.groupValues[1]),
             timestamp = match.groupValues[2].toLongOrNull() ?: 0L,
             content = displayContent
         )

@@ -1621,7 +1621,6 @@ class ChatViewModel(private val context: Context) : ViewModel() {
             // Own every text delivery here and join cancellation before the caller closes its queue.
             val callTextJob = kotlinx.coroutines.Job(kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job])
             val callTextScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.currentCoroutineContext() + callTextJob)
-            val transientVisualId = java.util.concurrent.atomic.AtomicReference<String?>(null)
             messageProcessingDelegate.setInputProcessingStateForChat(chatId, InputProcessingState.Idle)
             // Subscribe before sending so even a very fast response cannot skip the busy event.
             val started = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
@@ -1641,8 +1640,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                         voiceCallVisualPath = visualPath,
                         voiceCallVisualIsVideo = visualIsVideo,
                         voiceCallVisualOnly = visualOnly,
-                        onVoiceCallVisualStored = { if (visualOnly) transientVisualId.set(it) },
-                        persistTurn = !visualOnly && !decision && !observation,
+                        persistTurn = !decision && !observation,
                         hideUserMessage = visualOnly || decision || observation,
                         voiceCallDecision = decision,
                         voiceCallAudioAnalyzed = audioAnalyzed,
@@ -1687,12 +1685,6 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     callTextJob.cancelAndJoin()
                 }
                 started.cancel()
-                transientVisualId.get()?.let { id ->
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
-                        if (visualIsVideo) com.ai.assistance.operit.util.MediaPoolManager.removeMedia(id)
-                        else com.ai.assistance.operit.util.ImagePoolManager.removeImage(id)
-                    }
-                }
             }
         }
 
