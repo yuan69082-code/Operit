@@ -32,6 +32,10 @@ object MediaLinkParser {
         setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
     )
 
+    /** Request projections must recognize exactly the same links as provider decoding. */
+    fun transformLinkTags(message: String, transform: (type: String, id: String, original: String) -> String): String =
+        LINK_PATTERN.replace(message) { match -> transform(match.groupValues[1].lowercase(), match.groupValues[2], match.value) }
+
     private fun isMediaType(type: String): Boolean =
         type.equals("audio", ignoreCase = true) ||
             type.equals("video", ignoreCase = true) ||

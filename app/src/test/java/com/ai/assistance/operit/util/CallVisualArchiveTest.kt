@@ -57,6 +57,11 @@ class CallVisualArchiveTest {
         assertFalse(projected.contains("<link"))
         assertTrue(projected.contains("蓝色杯子"))
         assertTrue(projected.contains(id))
+        for (alternate in listOf("<link id='$id' type='image'/>", "<link id=\"$id\" type=\"image\">image</link>", "<link type=\\\"image\\\" id=\\\"$id\\\"></link>")) {
+            assertFalse(archive.project(alternate, "role", "chat", deadline).contains("<link"))
+        }
+        val ordinary = "<link id='ordinary-image' type='image'>still valid</link>"
+        assertEquals(ordinary, archive.project(ordinary, "role", "chat", deadline))
         assertEquals("", archive.recentIndex("role", "chat", deadline))
         assertTrue(CallVisualArchive.file(id).exists())
         assertNotNull(ImagePoolManager.getImage(id))

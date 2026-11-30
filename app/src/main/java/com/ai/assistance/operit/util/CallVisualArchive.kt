@@ -114,11 +114,12 @@ class CallVisualArchive(context: Context) {
         remember(id, role, chat, data.getString("note"), data.optString("keywords"))
     }
 
-    fun project(text: String, role: String, chat: String, now: Long = System.currentTimeMillis()): String = archiveLink.replace(text) { match ->
-        val id = match.groupValues[2]
+    fun project(text: String, role: String, chat: String, now: Long = System.currentTimeMillis()): String =
+        com.ai.assistance.operit.api.chat.llmprovider.MediaLinkParser.transformLinkTags(text) { _, id, original ->
+        if (!validId(id)) return@transformLinkTags original
         try {
             val row = get(id, role, chat)
-            if (now < row.getLong("expires")) match.value
+            if (now < row.getLong("expires")) original
             else "[通话画面已归档 id=$id；拍摄时间=${row.getLong("at")}；记忆=${row.getString("note").ifBlank { "尚未生成，不能猜测" }}；需要原图用 phone_photos action=archive_view id=$id]"
         } catch (failure: Exception) {
             BugNotebook.capture(context, "call_visual", "通话图片读取失败", failure, role = role, chat = chat)
@@ -145,7 +146,6 @@ class CallVisualArchive(context: Context) {
         const val PREFIX = "callvisual_"
         private val lock = Any()
         @Volatile private var root: File? = null
-        private val archiveLink = Regex("""<link\s+type="(image|video)"\s+id="(callvisual_[iv]_[a-f0-9]{64})"[^>]*>[\s\S]*?</link>""")
         val memoryBlock = Regex("""<photo_memory>\s*([\s\S]*?)\s*</photo_memory>""")
         fun initialize(filesDir: File) { root = File(filesDir, "call_visual_archive") }
         fun validId(id: String) = id.matches(Regex("callvisual_[iv]_[a-f0-9]{64}"))
