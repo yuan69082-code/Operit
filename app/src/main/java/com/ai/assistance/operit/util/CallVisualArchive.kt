@@ -150,6 +150,7 @@ class CallVisualArchive(context: Context) {
         fun validId(id: String) = id.matches(Regex("callvisual_[iv]_[a-f0-9]{64}"))
         fun file(id: String): File { require(validId(id)); return File(requireNotNull(root) { "画面归档未初始化" }, id + if (id.startsWith("${PREFIX}v_")) ".mp4" else ".img") }
         fun image(id: String): ImagePoolManager.ImageData? {
+            if (!id.startsWith("${PREFIX}i_")) return null
             val file = file(id)
             if (!file.isFile) return null
             val bytes = file.readBytes()
@@ -158,7 +159,7 @@ class CallVisualArchive(context: Context) {
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             return ImagePoolManager.ImageData(Base64.encodeToString(bytes, Base64.NO_WRAP), bounds.outMimeType, bounds.outWidth, bounds.outHeight)
         }
-        fun video(id: String): MediaPoolManager.MediaData? = file(id).takeIf { it.isFile }?.let {
+        fun video(id: String): MediaPoolManager.MediaData? = if (!id.startsWith("${PREFIX}v_")) null else file(id).takeIf { it.isFile }?.let {
             MediaPoolManager.MediaData(Base64.encodeToString(it.readBytes(), Base64.NO_WRAP), "video/mp4")
         }
         fun instruction(id: String) = "\n[画面归档规则：本轮实际画面编号$id，会在日常上下文保留12小时，之后只保留可检索原图和记忆点。请在回复末尾另起一行填写<photo_memory>{\"id\":\"$id\",\"note\":\"你实际看见的关键内容、当时语境和不确定之处，简短中文\",\"keywords\":\"便于日后检索的关键词\"}</photo_memory>。不猜测看不清的内容；这是内部存档，不朗读给用户。]"
