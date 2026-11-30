@@ -167,8 +167,9 @@ object AIMessageManager {
         // 1. 构建回复标签（如果有回复消息）
         val replyTagStartTime = messageTimingNow()
         val replyTag = replyToMessage?.let { message ->
-            com.ai.assistance.operit.util.MessageReferences(context).create(
-                roleCardId.orEmpty(), requireNotNull(chatId) { "引用缺少当前窗口" }, message)
+            val references = com.ai.assistance.operit.util.MessageReferences(context)
+            val sourceChat = requireNotNull(chatId) { "引用缺少当前窗口" }
+            references.create(references.scopeForChat(roleCardId.orEmpty(), sourceChat), sourceChat, message)
         } ?: ""
         logMessageTiming(
             stage = "buildUserMessageContent.replyTag",
@@ -408,7 +409,10 @@ object AIMessageManager {
             // Expand only the active quote; history keeps its small immutable source locator.
             val archive = com.ai.assistance.operit.util.CallVisualArchive(context)
             val messageContent = if (chatId != null) {
-                val expanded = com.ai.assistance.operit.util.MessageReferences(context).expandCurrent(messageContent, roleCardId.orEmpty(), chatId)
+                val references = com.ai.assistance.operit.util.MessageReferences(context)
+                val expanded = if (ChatMarkupRegex.replyToTag.containsMatchIn(messageContent))
+                    references.expandCurrent(messageContent, references.scopeForChat(roleCardId.orEmpty(), chatId), chatId)
+                    else messageContent
                 archive.project(expanded, roleCardId.orEmpty(), chatId) + archive.recentIndex(roleCardId.orEmpty(), chatId)
             } else messageContent
             val projectedMemory = if (chatId != null) memory.map { turn ->

@@ -107,6 +107,7 @@ class CallVisualArchiveTest {
         val video = File(context.cacheDir, "camera.mp4").apply { writeBytes(byteArrayOf(0, 1, 2, 3)) }
         val id = archive.retain("role", "chat", video, true, "短片", 10)
         video.delete()
+        assertEquals("mp4", CallVisualArchive.file(id).extension)
         assertEquals("video/mp4", MediaPoolManager.getMedia(id)!!.mimeType)
         assertNull(ImagePoolManager.getImage(id))
         assertFalse(archive.project(MediaLinkBuilder.video(context, id), "role", "chat", 10 + CallVisualArchive.RETENTION_MS).contains("<link"))
@@ -126,6 +127,6 @@ class CallVisualArchiveTest {
         repeat(14) { source.setLastModified(10000L + it * 1000L); retain(1000L + it) }
         assertEquals(12, archive.search("role", "chat", "").getJSONArray("photos").length())
         assertEquals(2, archive.search("role", "chat", "", 12).getJSONArray("photos").length())
-        assertEquals(4, Regex("callvisual_[a-f0-9]{64}").findAll(archive.recentIndex("role", "chat", 2000)).count())
+        assertEquals(4, Regex("callvisual_[iv]_[a-f0-9]{64}").findAll(archive.recentIndex("role", "chat", 2000)).count())
     }
 }

@@ -11,9 +11,17 @@ import java.security.MessageDigest
 class MessageReferences(context: Context) {
     private val root = File(context.filesDir, "message_references")
 
+    suspend fun scopeForChat(role: String, chat: String): String {
+        val metadata = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(contextForErrors).getChatMetadata(chat)
+        val groupId = metadata?.characterGroupId?.takeIf { it.isNotBlank() } ?: return role
+        val group = com.ai.assistance.operit.data.preferences.CharacterGroupCardManager.getInstance(contextForErrors).getCharacterGroupCard(groupId)
+        require(group?.members?.any { it.characterCardId == role } == true) { "当前助手不在引用所属群内" }
+        return groupScope(chat)
+    }
+
     fun create(role: String, chat: String, message: ChatMessage): String = synchronized(lock) {
         require(chat.isNotBlank()) { "引用缺少来源窗口" }
-        val text = publicText(message.content)
+        val text = if (message.sender == "user") message.content.trim() else publicText(message.content)
         require(text.isNotBlank()) { "这条消息没有可引用的正文" }
         val author = message.roleName.ifBlank { if (message.sender in setOf("ai", "assistant")) "AI" else "用户" }
         val id = MessageDigest.getInstance("SHA-256").digest(
@@ -74,6 +82,7 @@ class MessageReferences(context: Context) {
 
     companion object {
         const val PAGE_CHARS = 6000
+        internal fun groupScope(chat: String) = "group:$chat"
         private val lock = Any()
         private val ref = Regex("\\bref=\"([a-f0-9]{64})\"")
         fun refId(tag: String): String? = ref.find(tag)?.groupValues?.get(1)

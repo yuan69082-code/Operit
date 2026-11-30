@@ -42,6 +42,27 @@ class MessageReferencesTest {
         assertEquals("原话", refs.read(MessageReferences.refId(first)!!, "r", "c").getString("text"))
         assertNotEquals(edited, refs.create("r", "c", message.copy(selectedVariantIndex = 1)))
     }
+    @Test fun groupQuoteIsSharedOnlyAmongCurrentMembersAndOriginalSurvivesCompression() = kotlinx.coroutines.runBlocking {
+        val cards = com.ai.assistance.operit.data.preferences.CharacterCardManager.getInstance(context)
+        val first = cards.createCharacterCard(com.ai.assistance.operit.data.model.CharacterCard("", "引用成员一"))
+        val second = cards.createCharacterCard(com.ai.assistance.operit.data.model.CharacterCard("", "引用成员二"))
+        val groups = com.ai.assistance.operit.data.preferences.CharacterGroupCardManager.getInstance(context)
+        val groupId = groups.createCharacterGroupCard(com.ai.assistance.operit.data.model.CharacterGroupCard("", "引用测试群",
+            members = listOf(com.ai.assistance.operit.data.model.GroupMemberConfig(first), com.ai.assistance.operit.data.model.GroupMemberConfig(second, 1))))
+        val original = ChatMessage("user", "四点吃饭，关键细节".repeat(70), 10)
+        val window = com.ai.assistance.operit.data.model.ChatHistory(title = "压缩后的群聊",
+            messages = listOf(original, ChatMessage("summary", "已压缩的概述", 20)), characterGroupId = groupId)
+        val history = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context)
+        history.saveChatHistory(window)
+        val quote = refs.create(refs.scopeForChat(first, window.id), window.id, original)
+        val loaded = history.loadChatMessagesWindow(window.id, 10, 10).single()
+        assertEquals(original.content, loaded.content)
+        assertEquals(original.content, refs.read(MessageReferences.refId(quote)!!, refs.scopeForChat(second, window.id), window.id).getString("text"))
+        groups.updateCharacterGroupCard(groups.getCharacterGroupCard(groupId)!!.copy(members = listOf(com.ai.assistance.operit.data.model.GroupMemberConfig(first))))
+        try { refs.scopeForChat(second, window.id); fail("removed member could read quote") }
+        catch (_: IllegalArgumentException) { }
+        assertEquals(original.content, refs.readForDisplay(MessageReferences.refId(quote)!!).getString("text"))
+    }
     @Test fun quoteScopeAndIdsCannotBeForgedToReadOtherWindows() {
         val markup = refs.create("r", "c", ChatMessage("user", "private", 10))
         val id = MessageReferences.refId(markup)!!
@@ -55,7 +76,7 @@ class MessageReferencesTest {
         val markup = refs.create("r", "c", ChatMessage("user", text, 10, "A\"<B>&"))
         val match = ChatMarkupRegex.replyToTag.find(markup)!!
         assertEquals("A\"<B>&", MessageReferences.unescape(match.groupValues[1]))
-        assertEquals("</reply_to> & \"内容\"", MessageReferences.unescape(match.groupValues[3]))
+        assertEquals(text, MessageReferences.unescape(match.groupValues[3]))
         assertEquals(1, ChatMarkupRegex.replyToTag.findAll(markup).count())
         assertNotNull(ChatMarkupRegex.replyToTag.find("<reply_to sender=\"用户\" timestamp=\"10\">旧引用</reply_to>"))
     }

@@ -398,6 +398,7 @@ class MessageProcessingDelegate(
             enableDirectAudioProcessing = enableDirectAudioProcessing,
             enableDirectVideoProcessing = enableDirectVideoProcessing,
             chatId = chatId,
+            roleCardId = memberId,
             onHookTimeout = { pluginIdentifier ->
                 reportNonFatalError(
                     context.getString(

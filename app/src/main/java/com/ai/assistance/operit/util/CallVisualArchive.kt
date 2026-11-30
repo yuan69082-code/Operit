@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -48,7 +49,7 @@ class CallVisualArchive(context: Context) {
         // The same captured frame can accompany several spoken turns. Store it only once.
         val hash = MessageDigest.getInstance("SHA-256")
         hash.update("$role\u0000$chat\u0000${source.absolutePath}\u0000${source.lastModified()}\u0000".toByteArray())
-        val id = PREFIX + hash.digest(bytes).joinToString("") { "%02x".format(it) }
+        val id = PREFIX + (if (video) "v_" else "i_") + hash.digest(bytes).joinToString("") { "%02x".format(it) }
         synchronized(lock) {
             val file = file(id)
             if (!file.exists()) {
@@ -144,11 +145,11 @@ class CallVisualArchive(context: Context) {
         const val PREFIX = "callvisual_"
         private val lock = Any()
         @Volatile private var root: File? = null
-        private val archiveLink = Regex("""<link\s+type="(image|video)"\s+id="(callvisual_[a-f0-9]{64})"[^>]*>[\s\S]*?</link>""")
+        private val archiveLink = Regex("""<link\s+type="(image|video)"\s+id="(callvisual_[iv]_[a-f0-9]{64})"[^>]*>[\s\S]*?</link>""")
         val memoryBlock = Regex("""<photo_memory>\s*([\s\S]*?)\s*</photo_memory>""")
         fun initialize(filesDir: File) { root = File(filesDir, "call_visual_archive") }
-        fun validId(id: String) = id.matches(Regex("callvisual_[a-f0-9]{64}"))
-        fun file(id: String): File { require(validId(id)); return File(requireNotNull(root) { "画面归档未初始化" }, id) }
+        fun validId(id: String) = id.matches(Regex("callvisual_[iv]_[a-f0-9]{64}"))
+        fun file(id: String): File { require(validId(id)); return File(requireNotNull(root) { "画面归档未初始化" }, id + if (id.startsWith("${PREFIX}v_")) ".mp4" else ".img") }
         fun image(id: String): ImagePoolManager.ImageData? {
             val file = file(id)
             if (!file.isFile) return null
@@ -187,6 +188,7 @@ class CallVisualMemoryWorker(context: Context, parameters: WorkerParameters) : C
                         if (row.getString("mime").startsWith("video/")) service.analyzeVideoWithIntent(CallVisualArchive.file(id).absolutePath, intent)
                         else service.analyzeImageWithIntent(CallVisualArchive.file(id).absolutePath, intent)
                     } }
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     val body = ChatUtils.removeThinkingContent(answer).trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
                     val note = JSONObject(body)
                     archive.remember(id, row.getString("role"), row.getString("chat"), note.getString("note"), note.optString("keywords"))
