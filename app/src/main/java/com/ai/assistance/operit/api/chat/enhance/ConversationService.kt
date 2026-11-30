@@ -89,6 +89,7 @@ class ConversationService(
         AvatarRepository.getInstance(context, AvatarModelFactoryImpl())
     }
     private val conversationMutex = Mutex()
+    private val translationMutex = Mutex()
 
     /**
      * 生成对话总结
@@ -1228,7 +1229,7 @@ class ConversationService(
         multiServiceManager: MultiServiceManager,
         recordTokenUsage: Boolean = true,
         surroundingContext: String? = null,
-    ): String {
+    ): String = translationMutex.withLock {
         val currentLanguage = LocaleUtils.getCurrentLanguage(context)
         
         // 根据当前语言确定目标语言
@@ -1259,12 +1260,10 @@ class ConversationService(
         
         val contentBuilder = StringBuilder()
         
+        val lease = multiServiceManager.acquireServiceForFunction(FunctionType.TRANSLATION)
         try {
-            // 获取翻译功能的AIService实例
-            val translationService = multiServiceManager.getServiceForFunction(FunctionType.TRANSLATION)
-            
-            // 获取模型参数
-            val modelParameters = multiServiceManager.getModelParametersForFunction(FunctionType.TRANSLATION)
+            val translationService = lease.service
+            val modelParameters = lease.modelParameters
             
             val stream = translationService.sendMessage(
                 context = context,
@@ -1277,9 +1276,10 @@ class ConversationService(
                 contentBuilder.append(content)
             }
             
-            return contentBuilder.toString().trim()
-        } catch (e: Exception) {
-            throw e
+            val result = contentBuilder.toString().trim()
+            if (surroundingContext == null) result else com.ai.assistance.operit.util.ChatUtils.removeThinkingContent(result).trim()
+        } finally {
+            withContext(kotlinx.coroutines.NonCancellable) { lease.close() }
         }
     }
 

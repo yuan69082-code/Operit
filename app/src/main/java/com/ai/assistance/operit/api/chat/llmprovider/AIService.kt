@@ -14,6 +14,7 @@ interface AIService {
     val inputTokenCount: Long
 
     /** 缓存命中的输入token计数 */
+    /** Server cache-read tokens; -1 means the provider did not report this count. */
     val cachedInputTokenCount: Long
 
     /** 输出token计数 */

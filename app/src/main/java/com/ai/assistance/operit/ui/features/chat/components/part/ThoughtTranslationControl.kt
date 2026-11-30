@@ -13,7 +13,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
-import java.util.Locale
 
 /** Only translates already-visible model output. Never writes a chat message or memory. */
 @Composable
@@ -26,7 +25,7 @@ internal fun ThoughtTranslationControl(original: String, message: String): Strin
     }
     val key = remember(original, surrounding) {
         "thought-translation:" + MessageDigest.getInstance("SHA-256")
-            .digest((Locale.getDefault().toLanguageTag() + "\n" + original + "\n" + surrounding).toByteArray())
+            .digest((com.ai.assistance.operit.util.LocaleUtils.getCurrentLanguage(context) + "\n" + original + "\n" + surrounding).toByteArray())
             .joinToString("") { "%02x".format(it) }
     }
     var translated by remember(key) { mutableStateOf("") }

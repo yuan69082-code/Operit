@@ -2329,7 +2329,9 @@ class EnhancedAIService private constructor(private val context: Context) {
                 )
             }
         }
-        val report = context.pendingStateReport
+        val timingReport = context.pendingStateReport
+        // Timing is host scheduling metadata, never adopted as a psychological change.
+        val report = timingReport?.let { JSONObject(it.toString()).apply { remove("reply_prediction") } }
         if (commitStateReport && report != null && !context.stateReportCommitted && context.isConversationActive.get()) {
             val frame = context.internalStateFrame
             if (frame == null) {
@@ -2340,6 +2342,16 @@ class EnhancedAIService private constructor(private val context: Context) {
             } else {
                 commitStateReportInCurrentTurn(context, frame, report, onNonFatalError)
             }
+        }
+        if (!isSubTask && context.isConversationActive.get()) context.internalStateFrame?.let { frame ->
+            try {
+                val notice = withContext(Dispatchers.IO) {
+                    com.ai.assistance.operit.core.companion.ReplyPrediction(this@EnhancedAIService.context)
+                        .complete(frame.roleId, frame.chatId, if (commitStateReport) timingReport else null)
+                }
+                if (notice != null) onNonFatalError(notice)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { onNonFatalError("预测未保存：${failure.message.orEmpty()}") }
         }
         // Mark conversation as complete
         context.isConversationActive.set(false)

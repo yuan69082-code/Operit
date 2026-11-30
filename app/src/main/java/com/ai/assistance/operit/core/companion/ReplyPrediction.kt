@@ -65,12 +65,24 @@ internal class ReplyPrediction(private val context: Context) {
                 val ticket = UUID.randomUUID().toString()
                 it.put("at", 0L).put("ticket", ticket).put("status", "awaiting_prediction")
                 work = SubjectLife.Work(role, chat, "prediction:$ticket",
-                    "预测的回复等待时间已到，尚未收到用户新消息。可以只查看并保持安静，不必联系用户。请按本轮prediction.ticket用companion_schedule action=predict填写下一次1至30分钟的预测。上次依据：${it.optString("purpose")}")
+                    "预测的回复等待时间已到，尚未收到用户新消息。可以只查看并保持安静，不必联系用户。请在本轮最终operit_state_report的reply_prediction里填写下一次1至30分钟的预测。上次依据：${it.optString("purpose")}")
             }
         }
         return work
     }
     fun valid(role: String, id: String): Boolean = status(role).let { it.optBoolean("enabled") && id == "prediction:${it.optString("ticket")}" }
+    fun complete(role: String, chat: String, report: JSONObject?): String? {
+        val setting = status(role)
+        if (!setting.optBoolean("enabled") || setting.optString("chat") != chat) return null
+        if (report?.has("reply_prediction") == true) {
+            val choice = report.getJSONObject("reply_prediction")
+            val minutes = choice.getDouble("minutes")
+            require(minutes.isFinite() && minutes == minutes.toInt().toDouble()) { "reply_prediction.minutes须为整数" }
+            predict(role, chat, choice.getString("request_id"), minutes.toInt(), choice.getString("purpose"))
+        }
+        finish(role)
+        return if (status(role).optString("status") == "missing_prediction") "本轮模型没有填写下一次预测，未安排自动查看。" else null
+    }
     fun finish(role: String) {
         if (status(role).optString("status") != "awaiting_prediction") return
         store.update(key(role)) {
@@ -79,7 +91,7 @@ internal class ReplyPrediction(private val context: Context) {
         }
     }
     companion object {
-        const val instructions = "预测回复唤醒已由用户开启：每轮回复和每次自主唤醒结束前，用companion_schedule action=predict、request_id=本轮prediction.ticket、minutes=1至30、purpose=预测依据，填写用户多久可能回复或下次检查间隔。必须取得保存成功回执。到点只是获准查看，不要求发消息；保持安静也要预约下一次。用户新消息撤销旧预测；白名单外、睡眠中和自由时间内不执行预测唤醒，等待允许时段，不抢占原活动。此预测与action=set的主动联系计划不同。"
+        const val instructions = "预测回复唤醒已由用户开启：每轮回复和每次自主唤醒结束前，在原有最终<operit_state_report> JSON里附加reply_prediction:{request_id:本轮prediction.ticket,minutes:1至30的整数,purpose:简短预测依据}，与原报告一次提交，宿主会保存预约，不需要额外调用模型。它表示预计用户多久回复或多久后再查看，不是必须主动发消息。安静查看也必须填写下一次；若已用companion_schedule action=predict保存则不用重复填写。用户新消息撤销旧预测；白名单外、睡眠中和自由时间内不执行预测唤醒，等待允许时段，不抢占原活动。此预测与action=set的主动联系计划不同。"
     }
 }
 

@@ -32,6 +32,7 @@ object CompanionRuntime {
     private val toolBudget = CompanionToolBudget()
     private val events = Channel<String>(Channel.CONFLATED)
     private val running = java.util.concurrent.atomic.AtomicBoolean()
+    @Volatile private var predictionDecisionRole: String? = null
     @Volatile private var phoneDecision = false
     @Volatile private var softwareDecision = false
     @Volatile private var explorationDecision: ExplorationStore.Work? = null
@@ -39,7 +40,7 @@ object CompanionRuntime {
 
     fun predictionSettingsChanged(role: String) {
         val current = owned.get()
-        if (current?.role == role && current.triggerId.startsWith("prediction:")) noteUserInteraction()
+        if (predictionDecisionRole == role || (current?.role == role && current.triggerId.startsWith("prediction:"))) noteUserInteraction()
         events.trySend("prediction_settings")
     }
 
@@ -229,6 +230,7 @@ object CompanionRuntime {
                         }
                         if (work != null) {
                             val epoch = generation.get()
+                            predictionDecisionRole = work.role.takeIf { work.id.startsWith("prediction:") }
                             decision = launch {
                                 var outcome = "failed"
                                 try {
@@ -245,8 +247,12 @@ object CompanionRuntime {
                                                 ParticipatoryDreams(app).run(work)
                                             }
                                         }
-                                        else evaluate(app, work.chat, work.text, epoch, taskEvent = true,
-                                            triggerId = work.id, lifeAdmission = true, resumeActivity = work.activity)
+                                        else {
+                                            if (work.id.startsWith("wake:")) CharacterCardManager.getInstance(app)
+                                                .setToolSelected(work.role, "builtin", "companion_schedule", true)
+                                            evaluate(app, work.chat, work.text, epoch, taskEvent = true,
+                                                triggerId = work.id, lifeAdmission = true, resumeActivity = work.activity)
+                                        }
                                     }
                                     outcome = "completed"
                                     SubjectLife.clearFailure(app, work.role)
@@ -266,6 +272,7 @@ object CompanionRuntime {
                                         catch (failure: Exception) { SubjectLife.recordFailure(app, work.role, "活动结束事实未保存", failure) }
                                     }
                                     SubjectLife.stopped(work.role)
+                                    predictionDecisionRole = null
                                     resumedExploration = null
                                     releaseTurn(epoch)
                                 }
