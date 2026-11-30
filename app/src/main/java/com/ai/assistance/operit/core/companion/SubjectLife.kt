@@ -141,8 +141,10 @@ internal class SubjectLife(private val context: Context) {
         if (c?.optString("state") == "resting") {
             val session = c.optString("session_id", "legacy-${r.getInt("version")}")
             if (SubjectRestPolicy.due(c, now)) {
-                return claim(role, chat, "wake:$session:${r.getInt("version")}",
-                    "你先前安排的休息时段已到期。当前仍是休息状态，请决定醒来或延长（新结束安排）。这不是新的现实经历。用companion_life events分页取回暂存事件，决定哪些已处理并ack；旧内部预约尚未改期，按需要重新安排。当前休息索引：rest/current，version=${r.getInt("version")}。以本轮subject_rest材料为准；未取得时先用companion_internal_state get section=rest id=current读取。决定醒来须在报告中提交rest.state=awake，发出消息本身不改变休息状态。")
+                val phase = SleepWakeDecision(context).question(role, chat, r, now) ?: return null
+                return claim(role, chat, "wake:$session:${r.getInt("version")}:$phase",
+                    if (phase == "duration") "你要延长多久？请用companion_schedule action=extend_sleep、minutes填写延长分钟数；系统会保存新的结束时间。两分钟不回复则按用户设置醒来。"
+                    else "你先前安排的休息时间到了，要不要醒来？同意请用companion_schedule action=wake，系统直接更新醒来状态，无需另交rest报告。想延长请用action=request_extension，工具会问你延长多久，再用action=extend_sleep和minutes回答。未选择延长或两分钟未回复则系统自动醒来。这里是到点询问，不是新现实经历。暂存事件可用companion_life events读取。")
                     ?: nextInterrupt(role, chat, r, now)
             }
             nextInterrupt(role, chat, r, now)?.let { return it }
@@ -158,6 +160,7 @@ internal class SubjectLife(private val context: Context) {
                 "你已醒来。本轮若浮现梦的内容，可自然感受它，并自行决定是否影响眼下的选择或更新内在理解。醒来的梦不是新的现实经历。")?.let { return it }
         }
         PrivateTime(context).next(role, chat, now) { id, text -> claim(role, chat, id, text) }?.let { return it }
+        ReplyPrediction(context).next(role, chat, now)?.let { return it }
         val resume = store.activityPage(role, "life_activity", "ready", 0).firstOrNull()
         if (resume != null) return claim(role, chat, "resume:${resume.getString("id")}:${resume.getInt("version")}",
             "续接同一活动。已执行的工具与回执必须先核对，未知结果不能盲目重放。原方向与新的决定保存在life_activity原记录；未进入本轮预算时须按ID读取，不假定已读。\n" +
@@ -220,6 +223,8 @@ internal class SubjectLife(private val context: Context) {
     }
     fun finish(work: Work, outcome: String) {
         if (work.input != null) return
+        SleepWakeDecision(context).finish(work, outcome)
+        if (work.id.startsWith("prediction:")) { ReplyPrediction(context).finish(work.role); return }
         store.activityWrite(work.role, "life_run", work.id, "technical") { requireNotNull(it).put("status", outcome).put("finished_at", System.currentTimeMillis()) }
     }
     fun dreamChoice(role: String, id: String, choice: String, note: String): JSONObject {

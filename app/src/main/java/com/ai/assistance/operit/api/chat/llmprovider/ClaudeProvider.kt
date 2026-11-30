@@ -188,9 +188,9 @@ open class ClaudeProvider(
         val cachedInputTokens = when {
             usage.has("cache_read_input_tokens") -> usage.optLong("cache_read_input_tokens", 0L)
             usage.optJSONObject("input_tokens_details") != null ->
-                usage.optJSONObject("input_tokens_details")?.optLong("cached_tokens", 0L) ?: 0L
-            else -> usage.optLong("cached_tokens", 0L)
-        }.coerceAtLeast(0L)
+                usage.optJSONObject("input_tokens_details")?.optLong("cached_tokens", -1L) ?: -1L
+            else -> usage.optLong("cached_tokens", -1L)
+        }.coerceAtLeast(-1L)
 
         val cacheCreationInputTokens = when {
             usage.has("cache_creation_input_tokens") -> usage.optLong("cache_creation_input_tokens", 0L)
@@ -202,11 +202,11 @@ open class ClaudeProvider(
         val actualInputTokens = if (usage.has("input_tokens")) {
             usage.optLong("input_tokens", 0L).coerceAtLeast(0L) + cacheCreationInputTokens
         } else {
-            (usage.optLong("prompt_tokens", 0L).coerceAtLeast(0L) - cachedInputTokens)
+            (usage.optLong("prompt_tokens", 0L).coerceAtLeast(0L) - cachedInputTokens.coerceAtLeast(0L))
                 .coerceAtLeast(0L) + cacheCreationInputTokens
         }
 
-        val totalInputTokens = actualInputTokens + cachedInputTokens
+        val totalInputTokens = actualInputTokens + cachedInputTokens.coerceAtLeast(0L)
         val outputTokens =
             usage.optLong("output_tokens", usage.optLong("completion_tokens", 0L)).coerceAtLeast(0L)
 
@@ -229,15 +229,15 @@ open class ClaudeProvider(
             usage.optLong("prompt_tokens", usage.optLong("input_tokens", 0L)).coerceAtLeast(0L)
         val cachedInputTokens =
             usage.optJSONObject("prompt_tokens_details")
-                ?.optLong("cached_tokens", 0L)
+                ?.optLong("cached_tokens", -1L)
                 ?: usage.optJSONObject("input_tokens_details")
-                    ?.optLong("cached_tokens", 0L)
-                ?: usage.optLong("cached_tokens", 0L)
+                    ?.optLong("cached_tokens", -1L)
+                ?: usage.optLong("cached_tokens", -1L)
         val outputTokens =
             usage.optLong("completion_tokens", usage.optLong("output_tokens", 0L)).coerceAtLeast(0L)
         return AnthropicUsageCounts(
-            actualInputTokens = (totalInputTokens - cachedInputTokens).coerceAtLeast(0L),
-            cachedInputTokens = cachedInputTokens.coerceAtLeast(0L),
+            actualInputTokens = (totalInputTokens - cachedInputTokens.coerceAtLeast(0L)).coerceAtLeast(0L),
+            cachedInputTokens = cachedInputTokens.coerceAtLeast(-1L),
             totalInputTokens = totalInputTokens,
             outputTokens = outputTokens,
             cacheCreationInputTokens = 0L,
@@ -256,10 +256,10 @@ open class ClaudeProvider(
     ): Boolean {
         val parsed = parseAnthropicUsage(usage, openAiCompatible) ?: return false
 
-        tokenCacheManager.updateActualTokens(
-            actualInput = parsed.actualInputTokens,
-            cachedInput = parsed.cachedInputTokens
-        )
+        if (completeSnapshot || usage?.has("input_tokens") == true || usage?.has("prompt_tokens") == true ||
+            usage?.has("cache_read_input_tokens") == true) {
+            tokenCacheManager.updateActualTokens(parsed.actualInputTokens, parsed.cachedInputTokens)
+        }
 
         if (overwriteOutputTokens) {
             tokenCacheManager.setOutputTokens(parsed.outputTokens)
@@ -271,8 +271,8 @@ open class ClaudeProvider(
         )
 
         onTokensUpdated(
-            parsed.totalInputTokens,
-            parsed.cachedInputTokens,
+            tokenCacheManager.totalInputTokenCount,
+            tokenCacheManager.cachedInputTokenCount,
             tokenCacheManager.outputTokenCount
         )
         val normalizedUsage =
@@ -635,7 +635,8 @@ open class ClaudeProvider(
     private fun applyStableCacheBreakpoints(
         tools: JSONArray?,
         systemBlocks: JSONArray?,
-        messagesArray: JSONArray
+        messagesArray: JSONArray,
+        stableMessageCount: Int = 0
     ): Int {
         var breakpoints = 0
 
@@ -653,6 +654,13 @@ open class ClaudeProvider(
             }
         }
 
+        // A dynamic current-turn attachment is replaced on the next request. Cache the
+        // stable history immediately before it too, even when it exceeds the lookback window.
+        if (stableMessageCount > 0 && stableMessageCount < messagesArray.length()) {
+            val blocks = messagesArray.optJSONObject(stableMessageCount - 1)?.optJSONArray("content")
+            val block = blocks?.optJSONObject(blocks.length() - 1)
+            if (block != null && attachCacheControlIfAbsent(block)) breakpoints++
+        }
         val lastMessageBlock = findLastContentBlock(messagesArray)
         if (lastMessageBlock != null && attachCacheControlIfAbsent(lastMessageBlock)) {
             breakpoints++
@@ -1003,6 +1011,20 @@ open class ClaudeProvider(
     /**
      * 构建Claude的消息体和计算Token的核心逻辑
      */
+    private fun stableMessageCount(turns: List<PromptTurn>, preserveThink: Boolean): Int {
+        val boundary = turns.indexOfFirst {
+            com.ai.assistance.operit.core.chat.CurrentRequestContext.isHostOnly(it) ||
+                com.ai.assistance.operit.core.chat.CurrentRequestContext.originalUserText(it) != null
+        }
+        if (boundary <= 0) return 0
+        val prefix = buildSerializedHistory(turns.take(boundary), preserveThink).messagesArray
+        val full = buildSerializedHistory(turns, preserveThink).messagesArray
+        // Serializers may merge adjacent user turns. Never mark a merged dynamic block as stable.
+        return (0 until minOf(prefix.length(), full.length())).takeWhile {
+            prefix.getJSONObject(it).toString() == full.getJSONObject(it).toString()
+        }.size
+    }
+
     private fun buildMessagesAndCountTokens(
             chatHistory: List<PromptTurn>,
             preserveThinkInHistory: Boolean,
@@ -1013,7 +1035,8 @@ open class ClaudeProvider(
             applyStableCacheBreakpoints(
                 tools = tools,
                 systemBlocks = serializedHistory.systemBlocks,
-                messagesArray = serializedHistory.messagesArray
+                messagesArray = serializedHistory.messagesArray,
+                stableMessageCount = stableMessageCount(chatHistory, preserveThinkInHistory)
             )
         val toolsJson = tools?.takeIf { it.length() > 0 }?.toString()
         val comparableHistory =
@@ -1047,7 +1070,8 @@ open class ClaudeProvider(
         applyStableCacheBreakpoints(
             tools = tools,
             systemBlocks = serializedHistory.systemBlocks,
-            messagesArray = serializedHistory.messagesArray
+            messagesArray = serializedHistory.messagesArray,
+            stableMessageCount = stableMessageCount(chatHistory, false)
         )
         val toolsJson = tools?.toString()
         val comparableHistory =

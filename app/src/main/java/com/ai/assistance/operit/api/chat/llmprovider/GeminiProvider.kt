@@ -1978,7 +1978,7 @@ open class GeminiProvider(
             val usageMetadata = json.optJSONObject("usageMetadata")
             if (usageMetadata != null) {
                 val promptTokenCount = usageMetadata.optLong("promptTokenCount", 0L)
-                val cachedContentTokenCount = usageMetadata.optLong("cachedContentTokenCount", 0L)
+                val cachedContentTokenCount = usageMetadata.optLong("cachedContentTokenCount", -1L)
                 val candidatesTokenCount = usageMetadata.optLong("candidatesTokenCount", 0L)
 
                 val hasServerUsage =
@@ -1988,7 +1988,7 @@ open class GeminiProvider(
                 if (hasServerUsage) {
                     serverUsageApplied = true
                     // 更新实际的token计数
-                    val actualInputTokens = (promptTokenCount - cachedContentTokenCount).coerceAtLeast(0)
+                    val actualInputTokens = (promptTokenCount - cachedContentTokenCount.coerceAtLeast(0L)).coerceAtLeast(0)
                     tokenCacheManager.updateActualTokens(actualInputTokens, cachedContentTokenCount)
                     tokenCacheManager.setOutputTokens(candidatesTokenCount)
 

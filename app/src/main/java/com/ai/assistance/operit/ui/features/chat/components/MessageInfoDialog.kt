@@ -203,7 +203,7 @@ private fun MessageInfoTokenRow(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = stringResource(R.string.message_info_token_summary),
+            text = stringResource(R.string.message_info_token_summary) + " · 本轮各次请求累计",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -220,7 +220,7 @@ private fun MessageInfoTokenRow(
                     append("  ")
                     append(stringResource(R.string.message_info_token_cached_short))
                     append(" ")
-                    append(cachedInputTokens)
+                    append(if (cachedInputTokens < 0) "未知（接口未返回）" else cachedInputTokens.toString())
                     append("  ")
                     append(stringResource(R.string.message_info_token_hit_rate_short))
                     append(" ")

@@ -150,6 +150,7 @@ fun BubbleAiMessageComposable(
     // 创建并保存StreamMarkdownRenderer的状态，使用message.timestamp作为key确保同一条消息共享状态
     val rendererState = remember(message.timestamp) { StreamMarkdownRendererState() }
 
+    val translationMessage = androidx.compose.runtime.rememberUpdatedState(message.content)
     val xmlRenderer = remember(
         effectiveShowThinkingProcess,
         showStatusTags,
@@ -158,6 +159,7 @@ fun BubbleAiMessageComposable(
         enableDialogs
     ) {
         CustomXmlRenderer(
+            translationContext = { translationMessage.value },
             showThinkingProcess = effectiveShowThinkingProcess,
             showStatusTags = showStatusTags,
             initialThinkingExpanded = initialThinkingExpanded,

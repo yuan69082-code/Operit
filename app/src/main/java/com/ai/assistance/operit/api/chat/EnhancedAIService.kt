@@ -1254,7 +1254,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                                     onTokensUpdated = { input, cachedInput, output ->
                                         currentRequestInputTokenCount = input.coerceAtLeast(0)
                                         currentRequestOutputTokenCount = output.coerceAtLeast(0)
-                                        currentRequestCachedInputTokenCount = cachedInput.coerceAtLeast(0)
+                                        currentRequestCachedInputTokenCount = cachedInput.coerceAtLeast(-1)
                                         _perRequestTokenCounts.value = Pair(input, output)
                                     },
                                      onNonFatalError = onNonFatalError,
@@ -1391,7 +1391,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                     accumulatedInputTokenCount += inputTokens
                     accumulatedOutputTokenCount += outputTokens
                     accumulatedCachedInputTokenCount =
-                        accumulatedCachedInputTokenCount + cachedInputTokens
+                        sumKnownCache(accumulatedCachedInputTokenCount, cachedInputTokens)
                     currentRequestInputTokenCount = 0L
                     currentRequestOutputTokenCount = 0L
                     currentRequestCachedInputTokenCount = 0L
@@ -2670,7 +2670,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                                 onTokensUpdated = { input, cachedInput, output ->
                                     currentRequestInputTokenCount = input.coerceAtLeast(0)
                                     currentRequestOutputTokenCount = output.coerceAtLeast(0)
-                                    currentRequestCachedInputTokenCount = cachedInput.coerceAtLeast(0)
+                                    currentRequestCachedInputTokenCount = cachedInput.coerceAtLeast(-1)
                                     _perRequestTokenCounts.value = Pair(input, output)
                                 },
                                  onNonFatalError = onNonFatalError,
@@ -2793,7 +2793,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                 accumulatedInputTokenCount += inputTokens
                 accumulatedOutputTokenCount += outputTokens
                 accumulatedCachedInputTokenCount =
-                    accumulatedCachedInputTokenCount + cachedInputTokens
+                    sumKnownCache(accumulatedCachedInputTokenCount, cachedInputTokens)
                 currentRequestInputTokenCount = 0L
                 currentRequestOutputTokenCount = 0L
                 currentRequestCachedInputTokenCount = 0L
@@ -2870,6 +2870,8 @@ class EnhancedAIService private constructor(private val context: Context) {
      * Get the current cached input token count accumulated across the current turn
      * @return The number of cached input tokens used in the current turn
      */
+    private fun sumKnownCache(a: Long, b: Long) = if (a < 0 || b < 0) -1L else a + b
+
     fun getCurrentCachedInputTokenCount(): Long {
         return accumulatedCachedInputTokenCount
     }
@@ -2879,7 +2881,7 @@ class EnhancedAIService private constructor(private val context: Context) {
             inputTokens = accumulatedInputTokenCount + currentRequestInputTokenCount,
             outputTokens = accumulatedOutputTokenCount + currentRequestOutputTokenCount,
             cachedInputTokens =
-                accumulatedCachedInputTokenCount + currentRequestCachedInputTokenCount
+                sumKnownCache(accumulatedCachedInputTokenCount, currentRequestCachedInputTokenCount)
         )
     }
 
@@ -2890,7 +2892,7 @@ class EnhancedAIService private constructor(private val context: Context) {
     ) {
         accumulatedInputTokenCount = inputTokens.coerceAtLeast(0L)
         accumulatedOutputTokenCount = outputTokens.coerceAtLeast(0L)
-        accumulatedCachedInputTokenCount = cachedInputTokens.coerceAtLeast(0L)
+        accumulatedCachedInputTokenCount = cachedInputTokens.coerceAtLeast(-1L)
         currentRequestInputTokenCount = 0L
         currentRequestOutputTokenCount = 0L
         currentRequestCachedInputTokenCount = 0L
@@ -3514,8 +3516,8 @@ class EnhancedAIService private constructor(private val context: Context) {
      * @param text 要翻译的文本
      * @return 翻译后的文本
      */
-    suspend fun translateText(text: String, recordTokenUsage: Boolean = true): String {
-        return conversationService.translateText(text, multiServiceManager, recordTokenUsage)
+    suspend fun translateText(text: String, recordTokenUsage: Boolean = true, surroundingContext: String? = null): String {
+        return conversationService.translateText(text, multiServiceManager, recordTokenUsage, surroundingContext)
     }
 
     /**

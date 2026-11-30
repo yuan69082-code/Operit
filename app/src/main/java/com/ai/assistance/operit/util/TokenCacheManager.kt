@@ -15,6 +15,8 @@ class TokenCacheManager {
     
     // 缓存的输入token数量（对应于previousChatHistory的公共前缀）
     private var _cachedInputTokenCount = 0L
+    // -1 means no server cache count; local prefix estimation is never a cache hit.
+    private var serverCachedInputTokenCount = -1L
     
     // 当前请求的新增token数量
     private var _currentInputTokenCount = 0L
@@ -26,7 +28,7 @@ class TokenCacheManager {
      * 获取缓存的输入token数量
      */
     val cachedInputTokenCount: Long
-        get() = _cachedInputTokenCount
+        get() = serverCachedInputTokenCount
     
     /**
      * 获取当前请求的输入token数量（不包括缓存）
@@ -53,6 +55,7 @@ class TokenCacheManager {
         previousChatHistory = emptyList()
         previousHistoryTokenCount = 0L
         _cachedInputTokenCount = 0L
+        serverCachedInputTokenCount = -1L
         _currentInputTokenCount = 0L
         _outputTokenCount = 0L
     }
@@ -79,6 +82,7 @@ class TokenCacheManager {
      * @param cachedInput 缓存命中的token数量
      */
     fun updateActualTokens(actualInput: Long, cachedInput: Long) {
+        serverCachedInputTokenCount = cachedInput.coerceAtLeast(-1L)
         _currentInputTokenCount = actualInput.coerceAtLeast(0L)
         _cachedInputTokenCount = cachedInput.coerceAtLeast(0L)
     }
@@ -146,6 +150,7 @@ class TokenCacheManager {
         }
 
         if (updateState) {
+            serverCachedInputTokenCount = -1L
             _cachedInputTokenCount = cachedTokens
             _currentInputTokenCount = newTokens
 

@@ -235,11 +235,10 @@ object OpenAIResponsesPayloadAdapter {
             .coerceAtLeast(0L)
         val outputTokens = usage.optLong("completion_tokens", usage.optLong("output_tokens", -1))
             .coerceAtLeast(0L)
-        val cachedInputTokens =
+        val cachedInputTokens = if (hasCached)
             (cachedDetails?.optLong("cached_tokens", -1)?.takeIf { it >= 0 }
-                ?: usage.optLong("cached_tokens", -1))
-                .coerceAtLeast(0L)
-        val actualInputTokens = (totalInputTokens - cachedInputTokens).coerceAtLeast(0L)
+                ?: usage.optLong("cached_tokens", -1)).coerceAtLeast(-1L) else -1L
+        val actualInputTokens = (totalInputTokens - cachedInputTokens.coerceAtLeast(0L)).coerceAtLeast(0L)
 
         return UsageCounts(totalInputTokens, actualInputTokens, cachedInputTokens, outputTokens)
     }

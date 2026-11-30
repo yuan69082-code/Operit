@@ -66,6 +66,7 @@ class CustomXmlRenderer(
     private val initialThinkingExpanded: Boolean = false,
     private val allowExpandedThinkingFullHeight: Boolean = false,
     private val enableDialogs: Boolean = true,  // 新增参数：是否启用弹窗功能，默认启用
+    private val translationContext: () -> String = { "" },
     private val fallback: XmlContentRenderer = DefaultXmlRenderer()
 ) : XmlContentRenderer {
     // 定义渲染器能够处理的内置标签集合
@@ -911,6 +912,8 @@ class CustomXmlRenderer(
                     },
                 )
 
+                val displayedThought = if (expanded && !isThinkingInProgress && thinkText.isNotBlank())
+                    ThoughtTranslationControl(thinkText, translationContext()) else thinkText
                 AnimatedVisibility(
                     visibleState = thinkVisibilityState,
                     enter =
@@ -1011,7 +1014,7 @@ class CustomXmlRenderer(
                                                 shapes = MaterialTheme.shapes
                                             ) {
                                                 StreamMarkdownRenderer(
-                                                    content = thinkText,
+                                                    content = displayedThought,
                                                     modifier = Modifier.fillMaxWidth(),
                                                     textColor = textColor.copy(alpha = 0.6f),
                                                     backgroundColor = Color.Transparent,

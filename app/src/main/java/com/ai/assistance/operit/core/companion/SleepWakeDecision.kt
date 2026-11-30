@@ -1,0 +1,74 @@
+package com.ai.assistance.operit.core.companion
+
+import android.content.Context
+import org.json.JSONObject
+
+/** Applies only the due sleep arrangement, never inferred emotions or a new dream. */
+internal class SleepWakeDecision(private val context: Context) {
+    private val store = CompanionStore(context)
+    private fun key(role: String) = "sleep-decision:$role"
+    fun question(role: String, chat: String, rest: JSONObject, now: Long): String? {
+        val version = rest.getInt("version")
+        var result: String? = null
+        store.update(key(role)) {
+            if (it.optInt("rest_version") != version) {
+                it.put("rest_version", version).put("phase", "wake").put("asked_at", now).put("chat", chat)
+            }
+            if (now - it.optLong("asked_at") >= 120_000L) result = "expired"
+            else result = it.optString("phase", "wake")
+        }
+        if (result == "expired") {
+            apply(role, chat, version, null, "到点询问两分钟未得到有效选择，按用户设置醒来")
+            return null
+        }
+        return result
+    }
+    fun choose(role: String, chat: String, action: String, minutes: Int?): JSONObject {
+        val pending = store.read(key(role))
+        check(pending.optString("chat") == chat && pending.optInt("rest_version") > 0) { "当前没有此私聊的到点询问" }
+        val version = pending.getInt("rest_version")
+        if (action == "request_extension") {
+            val rest = SubjectLife(context).rest(role)
+            check(rest?.optInt("version") == version && SubjectRestPolicy.due(rest.optJSONObject("content"), System.currentTimeMillis())) { "休息安排已经变化" }
+            return store.update(key(role)) { it.put("phase", "duration").put("asked_at", System.currentTimeMillis()) }
+                .put("question", "你要延长多久？请用action=extend_sleep和minutes填写分钟数，系统会延长。")
+        }
+        if (action == "extend_sleep") require(minutes != null && minutes in 1..10080) { "延长时间须为1至10080分钟" }
+        return apply(role, chat, version, if (action == "extend_sleep") minutes else null,
+            if (action == "extend_sleep") "主体选择延长休息" else "主体同意醒来")
+    }
+    private fun apply(role: String, chat: String, version: Int, minutes: Int?, reason: String): JSONObject {
+        val now = System.currentTimeMillis()
+        var saved = JSONObject().put("changed", false)
+        store.updateSubject(role, "internal-state", "scheduled_sleep_decision") { data ->
+            val old = CategoryEvents.row(data, "rest", "current") ?: return@updateSubject
+            val content = SleepWakeDecisionPolicy.apply(old, version, now, minutes) ?: return@updateSubject
+            content.put("device_state_inference", false).put("schedule_decision", reason)
+            val frame = InternalStateFrame("scheduled-wake:$version:$now", role, chat, SubjectStateBoundary.revision(data), now, emptySet(), emptyMap(), data.optLong("sequence"))
+            saved = JSONObject().put("storage_kind", "rest").put("id", "current").put("parent", "private")
+                .put("owner", role).put("source_chat", chat).put("version", version + 1).put("at", now)
+                .put("frame_id", frame.id).put("source", "scheduled_sleep_decision").put("content", content)
+            CategoryEvents.append(data, frame, saved)
+        }
+        return saved
+    }
+    fun finish(work: SubjectLife.Work, outcome: String) {
+        if (!work.id.startsWith("wake:") || outcome == "interrupted") return
+        val pending = store.read(key(work.role))
+        if (pending.optString("phase") != "duration") apply(work.role, work.chat, pending.optInt("rest_version"), null,
+            "到点询问未选择延长，按用户设置醒来")
+    }
+}
+
+internal object SleepWakeDecisionPolicy {
+    fun apply(rest: JSONObject, expected: Int, now: Long, minutes: Int?): JSONObject? {
+        if (rest.optInt("version") != expected || !SubjectRestPolicy.due(rest.optJSONObject("content"), now)) return null
+        val prior = rest.getJSONObject("content")
+        if (minutes != null) {
+            require(minutes in 1..10080)
+            return JSONObject(prior.toString()).put("until", now + minutes * 60_000L)
+        }
+        return SubjectRestPolicy.adopt(JSONObject().put("state", "awake"), prior, now, "scheduled-wake")
+            .put("previous_rest_version", expected)
+    }
+}

@@ -377,7 +377,11 @@ class MessageCoordinationDelegate(
                 coroutineScope.launch {
                     try {
                         val inbox = com.ai.assistance.operit.core.companion.SubjectMessageInbox(context)
-                        val row = withContext(Dispatchers.IO) { inbox.accept(targetRole, targetChat, inputId, captured, capturedAttachments, capturedReply) }
+                        val row = withContext(Dispatchers.IO) {
+                            val acceptedInput = inbox.accept(targetRole, targetChat, inputId, captured, capturedAttachments, capturedReply)
+                            com.ai.assistance.operit.core.companion.ReplyPrediction(context).invalidate(targetRole)
+                            acceptedInput
+                        }
                         val accepted = turnOptions.copy(subjectInboxId = inputId, subjectDispatch = true, subjectInputTimestamp = row.getLong("timestamp"),
                             acceptedAttachments = capturedAttachments, acceptedReplyTo = capturedReply)
                         if (messageTextOverride == null && messageProcessingDelegate.userMessage.value.text == captured) {

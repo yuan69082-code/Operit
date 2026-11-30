@@ -74,6 +74,7 @@ fun AiMessageComposable(
     val rendererState = remember(message.timestamp) { StreamMarkdownRendererState() }
 
     // 创建自定义XML渲染器
+    val translationMessage = androidx.compose.runtime.rememberUpdatedState(message.content)
     val xmlRenderer = remember(
         effectiveShowThinkingProcess,
         showStatusTags,
@@ -82,6 +83,7 @@ fun AiMessageComposable(
         enableDialogs
     ) {
         CustomXmlRenderer(
+            translationContext = { translationMessage.value },
             showThinkingProcess = effectiveShowThinkingProcess,
             showStatusTags = showStatusTags,
             initialThinkingExpanded = initialThinkingExpanded,

@@ -9,7 +9,7 @@ import kotlin.math.floor
  * 输入为 0 时命中率无意义，返回 "-"。
  */
 internal fun formatCacheHitRate(cachedInput: Long, input: Long): String {
-    if (input <= 0L) return "-"
+    if (input <= 0L || cachedInput < 0L) return "-"
     val rate = cachedInput.coerceAtLeast(0L) * 100.0 / input
     // +1e-9 仅用于抵消浮点表示误差，保证 95.88 不会被截成 95.87
     val truncated = floor(rate * 100.0 + 1e-9) / 100.0

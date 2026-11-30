@@ -17,14 +17,14 @@ import org.junit.Test
 class OpenAIResponsesPayloadAdapterTest {
 
     @Test
-    fun `explicit zero payload is observed usage with zero fields`() {
+    fun `explicit zero totals do not invent a missing cache count`() {
         val counts =
             OpenAIResponsesPayloadAdapter.parseUsageCounts(
                 JSONObject("""{"prompt_tokens": 0, "completion_tokens": 0}""")
             )!!
         assertEquals(0L, counts.totalInputTokens)
         assertEquals(0L, counts.outputTokens)
-        assertEquals(0L, counts.cachedInputTokens)
+        assertEquals(-1L, counts.cachedInputTokens)
         assertEquals(0L, counts.actualInputTokens)
     }
 
