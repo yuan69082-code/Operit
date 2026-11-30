@@ -173,7 +173,7 @@ jobs:
       - name: Run JVM unit tests
         run: |
           export LD_LIBRARY_PATH="$RUNNER_TEMP/operit-native${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          ./gradlew :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --stacktrace --no-daemon
+          ./gradlew :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --init-script ci/script/android_test_progress.gradle --stacktrace --no-daemon
 
       - name: Upload Android test reports
         if: always()

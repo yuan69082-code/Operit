@@ -1,7 +1,13 @@
-// CI diagnostics only: keep the last running test visible when a worker stalls.
+// CI test setup: keep progress visible and use the same configured repository as Gradle.
 // No exclusions, retry, timeout changes or altered test outcomes.
 allprojects {
     tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+        // Robolectric resolves its Android runtime outside Gradle's repositories. Without
+        // forwarding this setting it still uses repo1, causing HTTP 429 in run 46522871646.
+        def repositoryUrl = System.getenv('OPERIT_MAVEN_CENTRAL_URL')
+        if (repositoryUrl != null && !repositoryUrl.isBlank()) {
+            systemProperty 'robolectric.dependency.repo.url', repositoryUrl
+        }
         testLogging {
             events 'started', 'passed', 'skipped', 'failed'
         }

@@ -333,14 +333,11 @@ fun BubbleAiMessageComposable(
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val maxBubbleWidth = maxWidth
                 if (imageUrl != null) {
-                    AsyncImage(
-                        model = Uri.parse(imageUrl),
-                        contentDescription = "Image from AI",
-                        modifier = Modifier
-                            .widthIn(max = maxBubbleWidth)
-                            .heightIn(max = 80.dp)
-                            .clip(RoundedCornerShape(16.dp)),
-                        contentScale = ContentScale.Fit,
+                    com.ai.assistance.operit.ui.common.markdown.MarkdownImageRenderer(
+                        imageMarkdown = message.content.trim(),
+                        modifier = Modifier.widthIn(max = maxBubbleWidth),
+                        maxImageHeight = if (message.content.contains("![sticker:")) 80 else 280,
+                        enableDialogs = true,
                     )
                 } else {
                     val bubbleShape =

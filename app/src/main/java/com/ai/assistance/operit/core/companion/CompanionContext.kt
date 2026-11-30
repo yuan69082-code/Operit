@@ -53,6 +53,7 @@ object CompanionContext {
         val instructions = StringBuilder("\n[软件状态解读规则，仅作为内部上下文，不复述或朗读字段名]\n")
         if (capabilities.optBoolean("tools_enabled") && capabilities.optJSONObject("tool_visibility")?.optBoolean("companion_bug", true) != false)
             instructions.append(com.ai.assistance.operit.util.BugNotebook.instructions).append('\n')
+        instructions.append(com.ai.assistance.operit.util.MessageReferences.instructions).append('\n')
         val state = StringBuilder(STATE_START)
         var wakeClockRole: String? = null
         var predictionControl: JSONObject? = null

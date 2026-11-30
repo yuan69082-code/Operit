@@ -333,6 +333,7 @@ class OperitApplication : Application(), ImageLoaderFactory, WorkConfiguration.P
         AppLogger.d(TAG, "【启动计时】全局图片加载器初始化完成（超时配置：连接30s/读取60s） - ${System.currentTimeMillis() - startTime}ms")
         
         // 初始化图片池管理器，支持本地持久化缓存
+        com.ai.assistance.operit.util.CallVisualArchive.initialize(filesDir)
         ImagePoolManager.initialize(filesDir, preloadNow = false)
         AppLogger.d(TAG, "【启动计时】图片池管理器初始化完成 - ${System.currentTimeMillis() - startTime}ms")
 
@@ -344,6 +345,8 @@ class OperitApplication : Application(), ImageLoaderFactory, WorkConfiguration.P
 
         // 启动后重任务统一后台串行执行，避免多个大任务同时跑导致首屏掉帧
         applicationScope.launch(Dispatchers.Default) {
+            try { com.ai.assistance.operit.util.CallVisualArchive.schedule(this@OperitApplication) }
+            catch (failure: Exception) { AppLogger.e("CallVisualArchive", "无法安排画面记忆整理", failure) }
             // 给 UI 一个缓冲时间先完成首屏渲染
             kotlinx.coroutines.delay(800)
 
