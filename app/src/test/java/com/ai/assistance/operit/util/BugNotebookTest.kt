@@ -47,6 +47,13 @@ class BugNotebookTest {
         val exported = StringWriter().also { book.export(it) }
         assertEquals(25, JSONObject(exported.toString()).getJSONArray("items").length())
     }
+    @Test fun equalMessagesAtDifferentThrowSitesRemainSeparateProblems() {
+        val book = BugNotebook(context)
+        val first = book.report("runtime", "事件失败", "Check failed.", stack = "IllegalStateException\n at feature.A(A.kt:10)")
+        val second = book.report("runtime", "事件失败", "Check failed.", stack = "IllegalStateException\n at feature.B(B.kt:20)")
+        assertNotEquals(first.getString("id"), second.getString("id"))
+        assertEquals(2, book.page().size)
+    }
     @Test fun credentialsAreRemovedBeforeStorageAndExport() {
         val secret = "Authorization: Bearer very-secret-bearer\napi_key=private-query-key&x=1\n" +
             "{\"password\":\"private-password\",\"refresh_token\":\"private-refresh\"}\nCookie: session-private; next=also-private\n?token=query-secret&x=1"

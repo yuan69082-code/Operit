@@ -38,8 +38,11 @@ class BugNotebook(context: Context) {
         require(title.isNotBlank() && detail.isNotBlank()) { "请填写实际问题标题与现象" }
         val safeTitle = redact(title, 240)
         val safeDetail = redact(detail, 8000)
+        val safeStack = redact(stack, 24000)
+        // Equal generic messages at different throw sites are separate bugs, not repeats.
+        val throwSite = safeStack.lineSequence().take(3).joinToString("\n")
         val id = MessageDigest.getInstance("SHA-256").digest(
-            listOf(role, chat, source, version, safeTitle, safeDetail).joinToString("\u0000").toByteArray()
+            listOf(role, chat, source, version, safeTitle, safeDetail, throwSite).joinToString("\u0000").toByteArray()
         ).joinToString("") { "%02x".format(it) }
         return database { db ->
             db.beginTransaction()
@@ -47,7 +50,7 @@ class BugNotebook(context: Context) {
                 val old = read(db, id)
                 val row = JSONObject().put("id", id).put("role", role).put("chat", chat)
                     .put("source", source).put("title", safeTitle).put("detail", safeDetail)
-                    .put("event", redact(event, 500)).put("stack", redact(stack, 24000))
+                    .put("event", redact(event, 500)).put("stack", safeStack)
                     .put("expected", redact(expected, 3000)).put("steps", redact(steps, 4000))
                     .put("disposition", disposition).put("version", version).put("status", "open")
                     .put("first_at", old?.optLong("first_at") ?: now).put("last_at", now)
