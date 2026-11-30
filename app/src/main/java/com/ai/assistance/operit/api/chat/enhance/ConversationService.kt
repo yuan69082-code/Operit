@@ -1279,7 +1279,7 @@ class ConversationService(
             val result = contentBuilder.toString().trim()
             if (surroundingContext == null) result else com.ai.assistance.operit.util.ChatUtils.removeThinkingContent(result).trim()
         } finally {
-            withContext(kotlinx.coroutines.NonCancellable) { lease.close() }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { lease.close() }
         }
     }
 

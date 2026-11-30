@@ -211,7 +211,7 @@ object CompanionTools {
                                 check(InternalStateStore(context).enabled(role)) { "请先开启连续性内部状态" }
                                 if (action == "predict") ReplyPrediction(context).predict(role, chatId, required(tool, "request_id"),
                                     required(tool, "minutes").toInt(), required(tool, "purpose"))
-                                else SleepWakeDecision(context).choose(role, chatId, action, value(tool, "minutes")?.toIntOrNull())
+                                else SleepWakeDecision(context).choose(role, chatId, requireNotNull(action), value(tool, "minutes")?.toIntOrNull())
                             } else {
                             check(action == "get" || !CompanionRuntime.isExplorationWake(chatId)) { "探索请用 companion_explore 安排继续，主动联系计划保持独立" }
                             check(store.proactiveEnabled && roleId != null && store.proactiveRole == roleId) { "请开启主动联系并选择这位助手。" }
