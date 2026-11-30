@@ -69,6 +69,7 @@ class CharacterCardToolAccessResolver private constructor(private val context: C
         val globalSkillNames = if (includeExternalSources) LinkedHashSet(skillRepository.getAvailableSkillPackages().keys) else linkedSetOf()
         val globalMcpServerNames = if (includeExternalSources) LinkedHashSet(packageManager.getAvailableServerPackages().keys) else linkedSetOf()
 
+        roleCardId?.takeIf { it.isNotBlank() }?.let { characterCardManager.ensureBugNotebookTool(it) }
         val roleCardConfig = roleCardId
             ?.takeIf { it.isNotBlank() }
             ?.let { cardId ->

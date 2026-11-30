@@ -21,7 +21,8 @@ import kotlinx.coroutines.launch
 
 class ChatRuntimeHolder private constructor(context: Context) {
     private val appContext = context.applicationContext
-    private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
+        com.ai.assistance.operit.util.EventFailureBoundary.handler(appContext, "ChatRuntime"))
     private val cores = ConcurrentHashMap<ChatRuntimeSlot, ChatServiceCore>()
     private val _activeConversationCount = MutableStateFlow(0)
     val activeConversationCount: StateFlow<Int> = _activeConversationCount.asStateFlow()

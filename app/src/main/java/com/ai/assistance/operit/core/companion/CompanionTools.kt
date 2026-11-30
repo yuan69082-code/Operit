@@ -12,9 +12,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object CompanionTools {
-    val names = com.ai.assistance.operit.core.experience.ExperienceTools.names + RoomTools.names + setOf("companion_software", "companion_internal_state", "companion_state", "companion_library", "companion_todo", "companion_schedule", "companion_explore", "companion_capabilities", "phone_awareness", "software_awareness")
+    val names = com.ai.assistance.operit.core.experience.ExperienceTools.names + RoomTools.names + setOf(BugNotebookTools.name, "companion_software", "companion_internal_state", "companion_state", "companion_library", "companion_todo", "companion_schedule", "companion_explore", "companion_capabilities", "phone_awareness", "software_awareness")
 
-    fun prompts(): List<ToolPrompt> = com.ai.assistance.operit.core.experience.ExperienceTools.prompts() + RoomTools.prompts() + listOf(
+    fun prompts(): List<ToolPrompt> = com.ai.assistance.operit.core.experience.ExperienceTools.prompts() + RoomTools.prompts() + BugNotebookTools.prompt() + listOf(
         ToolPrompt(name = "companion_software",
             description = "在本助手私聊中使用现有计算器的持久表达式能力。build 用 id/source 保存纯四则算术模板，变量写成 ${'$'}{x}，previous_version 可关联上次产物进行调整；不执行源码，只校验并返回不可变版本。run 用 version 和 inputs JSON 数字对象真正执行；get 查原产物。只支持数字、括号及 + - * / %，不支持文件、网络、任意JS或自动状态修改。已有脚本和工具包仍用其原工具。技术运行结果与主体对结果的理解分开，回执用 internal_state section=action 查。可带 __operit_action 关联明确打算。",
             parametersStructured = listOf(param("action", "build/run/get", true), param("id", "能力名称"),
@@ -74,9 +74,10 @@ object CompanionTools {
         ToolParameterSchema(name = name, type = "string", description = description, required = required)
 
     fun register(handler: AIToolHandler, context: Context) {
+        BugNotebookTools.register(handler, context)
         RoomTools.register(handler, context)
         com.ai.assistance.operit.core.experience.ExperienceTools.register(handler, context)
-        names.filterNot { it in RoomTools.names || it in com.ai.assistance.operit.core.experience.ExperienceTools.names }.forEach { name ->
+        names.filterNot { it == BugNotebookTools.name || it in RoomTools.names || it in com.ai.assistance.operit.core.experience.ExperienceTools.names }.forEach { name ->
             handler.registerTool(name = name, descriptionGenerator = { name }, executor = { tool ->
                 try {
                     val chatId = required(tool, "__operit_package_chat_id")

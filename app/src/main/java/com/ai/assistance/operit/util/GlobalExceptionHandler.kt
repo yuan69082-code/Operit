@@ -14,6 +14,8 @@ class GlobalExceptionHandler(private val context: Context) : Thread.UncaughtExce
 
     override fun uncaughtException(thread: Thread, ex: Throwable) {
         val stackTrace = ThrowableTextFormatter.format(ex)
+        BugNotebook.capture(context, "uncaught:${thread.name}", "未捕获异常导致进程退出", ex,
+            disposition = "不可在当前线程安全续行；原崩溃报告保留，重启后查看")
 
         // The crash activity may never appear. Persist before launching it or exiting;
         // AppLogger's asynchronous queue cannot guarantee a write before process death.

@@ -24,32 +24,36 @@ class AutonomousJournalTest {
         store.preferences.edit().putBoolean("autonomous_enabled", true).remove("autonomous_pause_until").commit()
         store.update("autonomous-runtime") { it.put("phase", "waiting") }
     }
-    @Test fun transientRequestRetriesOnceAndKeepsBothAttemptsAcrossNewInstance() = runBlocking {
+    @Test fun failedRequestIsRecordedAndSkippedWithoutAutomaticRetry() = runBlocking {
         var calls = 0
-        AutonomousJournal(context).execute(role, "chat", "activity", "自主学习", pause = { }) {
-            if (++calls == 1) throw IOException("connection reset")
-        }
-        assertEquals(2, calls)
+        try {
+            AutonomousJournal(context).execute(role, "chat", "activity", "自主学习") {
+                calls++; throw IOException("connection reset")
+            }
+            fail()
+        } catch (_: IOException) { }
+        assertEquals(1, calls)
         val rows = AutonomousJournal(context).page(role).getJSONArray("items")
-        assertEquals(2, rows.length())
-        assertEquals("completed", rows.getJSONObject(0).getString("status"))
-        assertEquals("retried", rows.getJSONObject(1).getString("status"))
-        assertEquals(rows.getJSONObject(0).getString("chain"), rows.getJSONObject(1).getString("chain"))
-        assertTrue(rows.getJSONObject(1).getString("stack").contains("connection reset"))
+        assertEquals(1, rows.length())
+        assertEquals("skipped", rows.getJSONObject(0).getString("status"))
+        assertTrue(rows.getJSONObject(0).getString("stack").contains("connection reset"))
+        val bugs = com.ai.assistance.operit.util.BugNotebook(context).page(role = role, chat = "chat")
+        assertEquals(1, bugs.size)
+        assertEquals("activity", bugs.single().getString("event"))
     }
-    @Test fun exhaustedRetriesDoNotBlockNextActivity() = runBlocking {
+    @Test fun failedEventDoesNotBlockNextActivity() = runBlocking {
         var calls = 0
-        try { AutonomousJournal(context).execute(role, "chat", "bad", "主动唤醒", pause = { }) {
+        try { AutonomousJournal(context).execute(role, "chat", "bad", "主动唤醒") {
             calls++; throw IOException("offline")
         }; fail() } catch (_: IOException) { }
-        assertEquals(2, calls)
+        assertEquals(1, calls)
         assertTrue(AutonomousRuntimeControl(context).allowed())
         AutonomousJournal(context).execute(role, "chat", "next", "生活安排") { }
         assertEquals("next", AutonomousJournal(context).page(role).getJSONArray("items").getJSONObject(0).getString("activity"))
     }
     @Test fun toolsAreNeverReplayedAndFailureStillHasStepAndStack() = runBlocking {
         var calls = 0
-        try { AutonomousJournal(context).execute(role, "chat", "side-effect", "空闲接续", pause = { }) {
+        try { AutonomousJournal(context).execute(role, "chat", "side-effect", "空闲接续") {
             calls++
             AutonomousJournal.progress(context, "chat", "正在调用工具", "send_message")
             throw InternalStateReportStream.ProtocolException(InternalStateReportStream.ErrorCode.INVALID_JSON)
@@ -62,7 +66,7 @@ class AutonomousJournalTest {
     }
     @Test fun cancellationDoesNotRetryAndLateFailureDoesNotLeakOwnership() = runBlocking {
         var calls = 0
-        try { AutonomousJournal(context).execute(role, "chat", "cancelled", "主动唤醒", pause = { }) {
+        try { AutonomousJournal(context).execute(role, "chat", "cancelled", "主动唤醒") {
             calls++; throw CancellationException("user arrived")
         }; fail() } catch (_: CancellationException) { }
         assertEquals(1, calls)
@@ -71,7 +75,7 @@ class AutonomousJournalTest {
     }
     @Test fun storageFailureAfterModelCompletionDoesNotReplayAdoptedState() = runBlocking {
         var calls = 0
-        try { AutonomousJournal(context).execute(role, "chat", "adopted", "生活安排", pause = { }) {
+        try { AutonomousJournal(context).execute(role, "chat", "adopted", "生活安排") {
             calls++
             AutonomousJournal.responseCompleted(context, "chat")
             throw IOException("save failed after model completion")
@@ -82,10 +86,6 @@ class AutonomousJournalTest {
         assertEquals("skipped", row.getString("status"))
     }
     @Test fun programmingErrorsDoNotRetryAndHistoryIsPagedNewestFirst() = runBlocking {
-        assertFalse(AutonomousJournal.canRetry(IllegalStateException("bad state"), false, 1))
-        // A valid state report can commit before the public envelope is checked. Retrying
-        // the entire response would make another state decision for that same event.
-        assertFalse(AutonomousJournal.canRetry(AutonomousResponseException("missing quiet marker"), false, 1))
         for (i in 1..10) AutonomousJournal(context).execute(role, "chat", "work-$i", "空闲接续") { }
         val first = AutonomousJournal(context).page(role)
         assertEquals(8, first.getJSONArray("items").length())
@@ -120,7 +120,7 @@ class AutonomousJournalTest {
     @Test fun timeoutReleasesTheRunAndDoesNotRepeatAnUncertainRequest() = runBlocking {
         var calls = 0
         try {
-            AutonomousJournal(context).execute(role, "chat", "timeout", "主动唤醒", pause = { }) {
+            AutonomousJournal(context).execute(role, "chat", "timeout", "主动唤醒") {
                 calls++; withTimeout(10) { delay(1000) }
             }
             fail()

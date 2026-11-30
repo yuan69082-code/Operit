@@ -1,0 +1,138 @@
+package com.ai.assistance.operit.util
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
+import com.ai.assistance.operit.BuildConfig
+import java.io.Writer
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Diagnostic records are independent of chat history and psychological state. */
+class BugNotebook(context: Context) {
+    private val app = context.applicationContext
+    private class Database(context: Context) : SQLiteOpenHelper(context, "bug-notebook.db", null, 1) {
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL("CREATE TABLE bugs (id TEXT PRIMARY KEY, role TEXT NOT NULL, chat TEXT NOT NULL, updated INTEGER NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL)")
+            db.execSQL("CREATE INDEX bugs_updated ON bugs(updated DESC, id)")
+            db.execSQL("CREATE INDEX bugs_owner ON bugs(role, chat, updated DESC)")
+        }
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    }
+
+    private fun <T> database(block: (SQLiteDatabase) -> T): T = synchronized(lock) {
+        Database(app).use { block(it.writableDatabase) }
+    }
+
+    fun report(source: String, title: String, detail: String, role: String = "", chat: String = "",
+        event: String = "", stack: String = "", expected: String = "", steps: String = "",
+        disposition: String = "已记录，执行结果以原事件回执为准", version: String = BuildConfig.VERSION_NAME,
+        now: Long = System.currentTimeMillis()): JSONObject {
+        require(title.isNotBlank() && detail.isNotBlank()) { "请填写实际问题标题与现象" }
+        val safeTitle = redact(title, 240)
+        val safeDetail = redact(detail, 8000)
+        val id = MessageDigest.getInstance("SHA-256").digest(
+            listOf(role, chat, source, version, safeTitle, safeDetail).joinToString("\u0000").toByteArray()
+        ).joinToString("") { "%02x".format(it) }
+        return database { db ->
+            db.beginTransaction()
+            try {
+                val old = read(db, id)
+                val row = JSONObject().put("id", id).put("role", role).put("chat", chat)
+                    .put("source", source).put("title", safeTitle).put("detail", safeDetail)
+                    .put("event", redact(event, 500)).put("stack", redact(stack, 24000))
+                    .put("expected", redact(expected, 3000)).put("steps", redact(steps, 4000))
+                    .put("disposition", disposition).put("version", version).put("status", "open")
+                    .put("first_at", old?.optLong("first_at") ?: now).put("last_at", now)
+                    .put("count", (old?.optLong("count") ?: 0) + 1)
+                if (old?.has("resolved_at") == true) row.put("resolved_at", old.getLong("resolved_at"))
+                save(db, row)
+                db.setTransactionSuccessful()
+                row
+            } finally { db.endTransaction() }
+        }
+    }
+
+    fun page(offset: Int = 0, openOnly: Boolean = false, role: String? = null, chat: String? = null): List<JSONObject> {
+        require(offset >= 0)
+        return database { db ->
+            val conditions = mutableListOf<String>()
+            val args = mutableListOf<String>()
+            if (openOnly) conditions.add("status = 'open'")
+            if (role != null) { conditions.add("role = ?"); args.add(role) }
+            if (chat != null) { conditions.add("chat = ?"); args.add(chat) }
+            db.query("bugs", arrayOf("data"), conditions.takeIf { it.isNotEmpty() }?.joinToString(" AND "),
+                args.toTypedArray(), null, null, "updated DESC, id", "20 OFFSET $offset").use { cursor ->
+                buildList { while (cursor.moveToNext()) add(JSONObject(cursor.getString(0))) }
+            }
+        }
+    }
+
+    fun get(id: String, role: String? = null, chat: String? = null): JSONObject? = database { db ->
+        read(db, id)?.takeIf { (role == null || it.optString("role") == role) && (chat == null || it.optString("chat") == chat) }
+    }
+
+    fun resolve(id: String, resolved: Boolean) = database { db ->
+        val row = requireNotNull(read(db, id)) { "问题记录不存在" }
+        row.put("status", if (resolved) "resolved" else "open")
+        if (resolved) row.put("resolved_at", System.currentTimeMillis())
+        save(db, row)
+    }
+
+    fun export(writer: Writer) = database { db ->
+        writer.write("{\"format\":\"operit-bugs-v1\",\"items\":[")
+        db.query("bugs", arrayOf("data"), null, null, null, null, "updated DESC, id").use { cursor ->
+            var first = true
+            while (cursor.moveToNext()) {
+                if (!first) writer.write(",\n")
+                writer.write(cursor.getString(0)); first = false
+            }
+        }
+        writer.write("]}")
+    }
+
+    private fun read(db: SQLiteDatabase, id: String): JSONObject? =
+        db.query("bugs", arrayOf("data"), "id = ?", arrayOf(id), null, null, null).use {
+            if (it.moveToFirst()) JSONObject(it.getString(0)) else null
+        }
+
+    private fun save(db: SQLiteDatabase, row: JSONObject) {
+        val values = ContentValues().apply {
+            put("id", row.getString("id")); put("role", row.getString("role")); put("chat", row.getString("chat"))
+            put("updated", row.getLong("last_at")); put("status", row.getString("status")); put("data", row.toString())
+        }
+        check(db.insertWithOnConflict("bugs", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L) { "Bug 本写入失败" }
+    }
+
+    companion object {
+        private val lock = Any()
+        private val credential = Regex("(?i)([\\\"']?(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|password|cookie|secret)[\\\"']?\\s*[:=]\\s*)(?:[\\\"][^\\\"]*[\\\"]|'[^']*'|[^\\s,;}&]+)")
+        private val bearer = Regex("(?i)Bearer\\s+[^\\s,;\\\"']+")
+        private val key = Regex("(?:sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,})")
+        internal fun redact(text: String, limit: Int = 8000): String {
+            val clean = key.replace(credential.replace(bearer.replace(text, "Bearer [REDACTED]")) { "${it.groupValues[1]}[REDACTED]" }, "[REDACTED]")
+            return if (clean.length <= limit) clean else clean.take(limit) + "\n[内容过长，已截断]"
+        }
+
+        /** Error recording must never throw another application error, or recurse into AppLogger. */
+        fun capture(context: Context, source: String, title: String, failure: Throwable? = null,
+            detail: String = failure?.message ?: title, role: String = "", chat: String = "", event: String = "",
+            disposition: String = "当前事件失败，其他独立事件可继续"): String? {
+            if (failure is CancellationException && failure !is TimeoutCancellationException) return null
+            return try {
+                BugNotebook(context).report(source, title, detail.ifBlank { failure?.javaClass?.name ?: title }, role, chat,
+                    event, failure?.let { ThrowableTextFormatter.format(it) }.orEmpty(), disposition = disposition).getString("id")
+            } catch (save: Exception) {
+                Log.e("BugNotebook", "Could not save diagnostic record", save)
+                null
+            }
+        }
+
+        const val instructions = "[Bug 本]遇到真实报错、功能失常或预期与实际不符，主动用 companion_bug report 记录标题、实际现象、预期、复现步骤和已有事件/回执ID。区分观察与猜测，不编造原因，不写密钥或完整私人对话。系统记录过的问题可补充语境。报告成功才说已登记；失败时简短告知，不递归报告报告工具自己的故障。出错事件保留已完成步骤和回执，跳过失败步骤，继续无依赖的下一件事；依赖失败结果的步骤不执行，不把失败当成功，不自动重放可能产生副作用的操作。普通取消、用户拒绝、睡眠或权限拦截不算Bug。Bug 本不代表已修复，只有用户核验后标记处理。"
+    }
+}

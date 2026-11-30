@@ -27,11 +27,16 @@ object GroupWakeRuntime {
         val store = GroupStore(context)
         try {
             store.ids().forEach { chat ->
+              try {
                 com.ai.assistance.operit.core.tasks.TaskEvents.recover(com.ai.assistance.operit.core.tasks.TaskBoard(context, chat, true))
                 if (store.read(chat).optString("status") == "running") {
                     store.update(chat) { it.put("status", "paused").remove("speaker") }
                     store.log(chat, "恢复", "上次运行被中断，已保留进度，点击继续")
                 }
+              } catch (cancelled: CancellationException) { throw cancelled }
+              catch (failure: Exception) {
+                  com.ai.assistance.operit.util.BugNotebook.capture(context, "GroupWake", "群聊恢复失败", failure, chat = chat)
+              }
             }
             while (isActive) {
                 delay(10_000)
@@ -43,6 +48,7 @@ object GroupWakeRuntime {
                     val core = holder.getCore(ChatRuntimeSlot.MAIN)
                     val coordinator = core.getMessageCoordinationDelegate()
                     for (chatId in store.ids()) {
+                      try {
                         val state = store.read(chatId)
                         val chatGroupId = ChatHistoryManager.getInstance(context).getChatMetadata(chatId)?.characterGroupId
                         val chatGroup = chatGroupId?.let { CharacterGroupCardManager.getInstance(context).getCharacterGroupCard(it) }
@@ -101,6 +107,11 @@ object GroupWakeRuntime {
                             "主动唤醒：$purpose。先看最新群消息，不重复前次内容，可安静。结束前用 group_chat schedule 安排下次或 cancel_schedule 暂停。")
                         coordinator.groupJob(chatId)?.let { background = chatId to it }
                         break
+                      } catch (cancelled: CancellationException) { throw cancelled }
+                      catch (failure: Exception) {
+                          // One malformed group must not starve all later groups in this pass.
+                          com.ai.assistance.operit.util.BugNotebook.capture(context, "GroupWake", "群聊事件未完成", failure, chat = chatId)
+                      }
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) { AppLogger.e("GroupWake", "Group wake failed", failure) }

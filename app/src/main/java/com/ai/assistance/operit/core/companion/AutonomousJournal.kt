@@ -46,60 +46,46 @@ class AutonomousJournal(private val context: Context) {
     }
 
     internal suspend fun <T> execute(role: String, chat: String, activity: String, source: String,
-        retryAllowed: Boolean = true, pause: suspend (Long) -> Unit = { delay(it) }, block: suspend () -> T): T {
+        block: suspend () -> T): T {
+        currentCoroutineContext().ensureActive()
         val chain = java.util.UUID.randomUUID().toString()
+        val run = Run(role, chat, "$chain:1")
         val control = AutonomousRuntimeControl(context)
-        for (attempt in 1..2) {
-            currentCoroutineContext().ensureActive()
-            val run = Run(role, chat, "$chain:$attempt")
-            store.activityWrite(role, "runtime_run", run.id, "private") {
-                JSONObject().put("id", run.id).put("parent", "private").put("chain", chain).put("owner", role).put("source_chat", chat)
-                    .put("activity", activity).put("source", source).put("attempt", attempt)
-                    .put("at", System.currentTimeMillis()).put("status", "preparing").put("detail", "准备活动")
-            }
-            check(active.putIfAbsent(chat, run) == null) { "此窗口已有自主活动日志" }
-            var began = false
-            var success = false
-            var interrupted = false
-            var retry = false
-            try {
-                control.begin(role, activity); began = true
-                val result = block()
-                success = true
-                update(run, "completed", "本轮已结束；活动整体进度以原计划和回执为准")
-                return result
-            } catch (deferred: SubjectLife.Deferred) {
-                interrupted = true
-                update(run, "deferred", "已交接或按休息规则暂存，未执行本机判断")
-                throw deferred
-            } catch (cancelled: CancellationException) {
-                interrupted = cancelled !is TimeoutCancellationException
-                update(run, if (interrupted) "interrupted" else "skipped",
-                    if (interrupted) "用户交互、设置变更或服务停止；保留进展" else "活动超时；保留回执，继续其他活动", cancelled)
-                throw cancelled
-            } catch (failure: Exception) {
-                retry = retryAllowed && canRetry(failure, run.toolsTouched || run.responseCompleted, attempt) && control.allowed()
-                update(run, if (retry) "retry_wait" else "skipped", when {
-                    retry -> "尚未调用工具；5秒后重试一次当前模型请求"
-                    run.responseCompleted -> "模型响应已结束，状态可能已采用；保留进展，不整轮重试，继续其他活动"
-                    run.toolsTouched -> "已有工具尝试，不能重放未知副作用；保留回执并继续其他活动，续接前先核对"
-                    attempt == 2 -> "重试仍失败；跳过本次，继续其他活动"
-                    else -> "此错误不适合自动重试；保留原因并继续其他活动"
-                }, failure)
-                if (!retry) throw failure
-            } finally {
-                active.remove(chat, run)
-                if (began) control.finish(role, success, interrupted)
-            }
-            if (retry) {
-                try { pause(5000); update(run, "retried", "已进入第2次尝试；与下一条记录属于同一活动") }
-                catch (cancelled: CancellationException) {
-                    update(run, "interrupted", "等待重试时被取消，没有再次调用模型", cancelled)
-                    throw cancelled
-                }
-            }
+        store.activityWrite(role, "runtime_run", run.id, "private") {
+            JSONObject().put("id", run.id).put("parent", "private").put("chain", chain).put("owner", role)
+                .put("source_chat", chat).put("activity", activity).put("source", source).put("attempt", 1)
+                .put("at", System.currentTimeMillis()).put("status", "preparing").put("detail", "准备活动")
         }
-        error("自主重试次数越界")
+        check(active.putIfAbsent(chat, run) == null) { "此窗口已有自主活动日志" }
+        var began = false
+        var success = false
+        var interrupted = false
+        try {
+            control.begin(role, activity); began = true
+            val result = block()
+            success = true
+            update(run, "completed", "本轮已结束；活动整体进度以原计划和回执为准")
+            return result
+        } catch (deferred: SubjectLife.Deferred) {
+            interrupted = true
+            update(run, "deferred", "已交接或按休息规则暂存，未执行本机判断")
+            throw deferred
+        } catch (cancelled: CancellationException) {
+            interrupted = cancelled !is TimeoutCancellationException
+            if (!interrupted) com.ai.assistance.operit.util.BugNotebook.capture(context, source, "活动超时", cancelled,
+                role = role, chat = chat, event = activity)
+            update(run, if (interrupted) "interrupted" else "skipped",
+                if (interrupted) "用户交互、设置变更或服务停止；保留进展" else "活动超时；保留回执，继续其他活动", cancelled)
+            throw cancelled
+        } catch (failure: Exception) {
+            com.ai.assistance.operit.util.BugNotebook.capture(context, source, "活动失败，已跳过", failure,
+                role = role, chat = chat, event = activity)
+            update(run, "skipped", "已记录Bug；保留已完成步骤与回执，不自动重试，继续其他独立事件", failure)
+            throw failure
+        } finally {
+            active.remove(chat, run)
+            if (began) control.finish(role, success, interrupted)
+        }
     }
 
     internal fun recover(role: String, activity: String? = null) {
@@ -129,9 +115,6 @@ class AutonomousJournal(private val context: Context) {
 
     companion object {
         private val active = ConcurrentHashMap<String, Run>()
-        internal fun canRetry(failure: Exception, toolsTouched: Boolean, attempt: Int): Boolean =
-            !toolsTouched && attempt < 2 && (failure is java.io.IOException ||
-                failure is InternalStateReportStream.ProtocolException)
         internal fun progress(context: Context, chat: String?, phase: String, tool: String? = null) {
             val run = active[chat ?: return] ?: return
             if (tool != null) run.toolsTouched = true

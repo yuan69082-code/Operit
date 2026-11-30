@@ -193,7 +193,7 @@ object CompanionRuntime {
                             val idleChat = AssistantWindowRouter.chat(app, card.id) ?: continue
                             val ticket = control.claimIdle(card.id, System.currentTimeMillis()) ?: continue
                             val epoch = generation.get()
-                            decision = launch {
+                            decision = launchEvent(app, epoch, "空闲判断", idleChat, card.id, ticket) {
                                 try {
                                     withTimeout(300_000) { evaluate(app, idleChat, AutonomousRuntimeControl.idlePrompt, epoch,
                                         taskEvent = true, triggerId = ticket) }
@@ -231,7 +231,7 @@ object CompanionRuntime {
                         if (work != null) {
                             val epoch = generation.get()
                             predictionDecisionRole = work.role.takeIf { work.id.startsWith("prediction:") }
-                            decision = launch {
+                            decision = launchEvent(app, epoch, "生活活动", work.chat, work.role, work.id) {
                                 var outcome = "failed"
                                 try {
                                     withTimeout(if (work.id.startsWith("wake:")) 120_000L else 600_000L) {
@@ -243,7 +243,7 @@ object CompanionRuntime {
                                                     subjectInboxId = input.getString("id"), subjectDispatch = true, subjectInputTimestamp = input.getLong("timestamp"),
                                                     acceptedAttachments = SubjectMessageInbox(app).attachments(input), acceptedReplyTo = SubjectMessageInbox(app).reply(input)))
                                         } else if (work.dream) {
-                                            AutonomousJournal(app).execute(work.role, work.chat, work.id, "梦境", retryAllowed = false) {
+                                            AutonomousJournal(app).execute(work.role, work.chat, work.id, "梦境") {
                                                 ParticipatoryDreams(app).run(work)
                                             }
                                         }
@@ -290,7 +290,7 @@ object CompanionRuntime {
                         if (batch != null) {
                             val epoch = generation.get()
                             softwareDecision = true
-                            decision = launch {
+                            decision = launchEvent(app, epoch, "软件感知", batch.chat, batch.role, "software:${batch.id}") {
                                 try {
                                     withTimeout(180_000) { evaluate(app, batch.chat, batch.prompt, epoch,
                                         softwareRole = batch.role, softwareRevision = batch.revision, triggerId = "software:${batch.id}") }
@@ -328,7 +328,7 @@ object CompanionRuntime {
                         if (batch != null) {
                             val epoch = generation.get()
                             phoneDecision = true
-                            decision = launch {
+                            decision = launchEvent(app, epoch, "手机感知", batch.chat, batch.role, "phone:${batch.id}") {
                                 try {
                                     withTimeout(180_000) { evaluate(app, batch.chat, batch.prompt, epoch, phoneRole = batch.role, triggerId = "phone:${batch.id}") }
                                     phoneStore.finish(batch.id, "handled", "助手已完成判断；具体决定见唤醒日志")
@@ -362,7 +362,7 @@ object CompanionRuntime {
                         if (work != null) {
                             val current = work.board.claim(work.id, work.event) ?: continue
                             val taskEpoch = generation.get()
-                            decision = launch {
+                            decision = launchEvent(app, taskEpoch, "私人事项", work.chat, "", "todo:${work.id}:${work.event}") {
                                 try {
                                     withTimeout(300_000) { evaluate(app, work.chat, work.board.prompt(current), taskEpoch, taskEvent = true, triggerId = "todo:${work.id}:${work.event}") }
                                     work.board.dispatchState(work.id, work.event, "handled", "本次处理已结束，事项是否完成以状态和实际进展为准")
@@ -392,7 +392,7 @@ object CompanionRuntime {
                         val work = exploration.next()
                         if (work != null) {
                             explorationDecision = work
-                            decision = launch {
+                            decision = launchEvent(app, epoch, "自主探索", work.chat, work.role, "explore:${work.ticket}") {
                                 var outcome = "failed"
                                 try {
                                     withTimeout(300_000) { evaluate(app, work.chat, work.purpose, epoch, explorationWork = work, triggerId = "explore:${work.ticket}") }
@@ -432,9 +432,9 @@ object CompanionRuntime {
                         }
                         if (work != null) {
                             val epoch = generation.get()
-                            decision = launch {
+                            decision = launchEvent(app, epoch, "书房事件", work.chat, "", work.triggerId) {
                                 try {
-                                    if (!work.store.claim(work.book.getString("id"), work.ids)) return@launch
+                                    if (!work.store.claim(work.book.getString("id"), work.ids)) return@launchEvent
                                     withTimeout(300_000) { evaluate(app, work.chat, work.prompt(), epoch, taskEvent = true, studyEvent = true, triggerId = work.triggerId) }
                                     work.store.finish(work.book.getString("id"), work.ids, "handled")
                                 } catch (_: SubjectLife.Deferred) {
@@ -473,7 +473,7 @@ object CompanionRuntime {
                         }
                         if (work != null) {
                             val epoch = generation.get()
-                            decision = launch {
+                            decision = launchEvent(app, epoch, "通知事件", work.chat, "", work.triggerId) {
                                 var outcome = "failed"
                                 try {
                                     withTimeout(180_000) {
@@ -537,7 +537,7 @@ object CompanionRuntime {
                         if (schedule.optBoolean("interrupted")) "\n上次判断曾中断。先核对实际工具结果与进度，不重做已完成操作；重新决定是否继续。" else ""
                     val ticket = java.util.UUID.randomUUID().toString()
                     store.update(scheduleKey) { CompanionSchedule.claim(it, ticket, System.currentTimeMillis()); it.remove("interrupted") }
-                    decision = launch {
+                    decision = launchEvent(app, epoch, "主动联系", target, "", "schedule:$ticket") {
                         var completed = false
                         var deferred = false
                         try {
@@ -596,8 +596,28 @@ object CompanionRuntime {
                 phoneDecision = false
                 softwareDecision = false
                 explorationDecision = null
+                predictionDecisionRole = null
+                resumedExploration = null
                 store.preferences.unregisterOnSharedPreferenceChangeListener(listener)
                 while (events.tryReceive().isSuccess) { }
+            }
+        }
+    }
+
+    private fun CoroutineScope.launchEvent(context: Context, epoch: Long, source: String,
+        chat: String, role: String, event: String, block: suspend CoroutineScope.() -> Unit): Job = launch {
+        // Includes catch/finally failures. Catching only the body or join lets a child kill the dispatcher.
+        try {
+            com.ai.assistance.operit.util.EventFailureBoundary.run({ failure ->
+                com.ai.assistance.operit.util.BugNotebook.capture(context, source, "事件执行或收尾失败", failure,
+                    role = role, chat = chat, event = event)
+            }) { coroutineScope { block() } }
+        } finally {
+            withContext(NonCancellable) {
+                com.ai.assistance.operit.util.EventFailureBoundary.run({ failure ->
+                    com.ai.assistance.operit.util.BugNotebook.capture(context, source, "事件释放失败", failure,
+                        role = role, chat = chat, event = event)
+                }) { releaseTurn(epoch) }
             }
         }
     }
@@ -633,7 +653,7 @@ object CompanionRuntime {
         }
         val wakeId = java.util.UUID.randomUUID().toString()
         AutonomousJournal(context).execute(role, chatId, resumeActivity ?: ActivityNotes.scheduledId(role, "wake:$triggerId"),
-            source, retryAllowed = resumeActivity == null) {
+            source) {
             evaluateOnce(context, chatId, event, epoch, taskEvent, phoneRole, softwareRole, softwareRevision,
                 explorationWork, studyEvent, triggerId, wakeId, lifeAdmission, resumeActivity)
         }

@@ -36,6 +36,7 @@ internal fun CompanionActivityPanel(store: CompanionStore, role: String) {
         if (technical) logs = withContext(Dispatchers.IO) { chatId?.let { store.logs(it) } ?: emptyList() }
     }
     ReplyPredictionPanel(store, role)
+    com.ai.assistance.operit.ui.components.BugNotebookButton()
     Text("自主学习已移到“自主探索”：按助手独立开启，默认关闭，和这里的主动联系计划分别安排。")
     val at = schedule.optLong("at")
     val scheduleState = CompanionSchedule.state(schedule)

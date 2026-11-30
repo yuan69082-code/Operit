@@ -110,7 +110,7 @@ class ToolPermissionSystem private constructor(private val context: Context) {
     fun getToolPermissionFlow(toolName: String): Flow<PermissionLevel> {
         return context.toolPermissionsDataStore.data.map { preferences ->
             val key = toolPermissionKey(toolName)
-            PermissionLevel.fromString(preferences[key] ?: PermissionLevel.ASK.name)
+            PermissionLevel.fromString(preferences[key] ?: if (toolName == "companion_bug") PermissionLevel.ALLOW.name else PermissionLevel.ASK.name)
         }
     }
     
@@ -169,7 +169,7 @@ class ToolPermissionSystem private constructor(private val context: Context) {
     suspend fun getToolPermission(toolName: String): PermissionLevel {
         val preferences = context.toolPermissionsDataStore.data.first()
         val key = toolPermissionKey(toolName)
-        return PermissionLevel.fromString(preferences[key] ?: PermissionLevel.ASK.name)
+        return PermissionLevel.fromString(preferences[key] ?: if (toolName == "companion_bug") PermissionLevel.ALLOW.name else PermissionLevel.ASK.name)
     }
     
     suspend fun getToolPermissionOverride(toolName: String): PermissionLevel? {
@@ -197,7 +197,9 @@ class ToolPermissionSystem private constructor(private val context: Context) {
         val key = toolPermissionKey(tool.name)
         val overrideLevel = preferences[key]?.let { PermissionLevel.fromString(it) }
         
-        val permissionLevel = overrideLevel ?: masterSwitch
+        // Local diagnostic reports need no confirmation loop, but explicit forbids/overrides remain effective.
+        val permissionLevel = overrideLevel ?: if (tool.name == "companion_bug" && masterSwitch != PermissionLevel.FORBID)
+            PermissionLevel.ALLOW else masterSwitch
         
         return when (permissionLevel) {
             PermissionLevel.ALLOW -> ToolPermissionCheckResult.GRANTED

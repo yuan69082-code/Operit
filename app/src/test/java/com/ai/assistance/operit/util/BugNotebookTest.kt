@@ -1,0 +1,70 @@
+package com.ai.assistance.operit.util
+
+import android.app.Application
+import android.content.Context
+import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
+import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.StringWriter
+
+@RunWith(OperitStorageTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+class BugNotebookTest {
+    private lateinit var context: Context
+    @Before fun setup() {
+        context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("bug-notebook.db")
+    }
+    @Test fun repeatPersistsCountAndReopensResolvedIssueWithoutLosingFirstOccurrence() {
+        val first = BugNotebook(context).report("test", "保存失败", "disk error", "r", "c", now = 10)
+        val id = first.getString("id")
+        BugNotebook(context).report("test", "保存失败", "disk error", "r", "c", now = 20)
+        BugNotebook(context).resolve(id, true)
+        assertEquals(0, BugNotebook(context).page(openOnly = true).size)
+        val again = BugNotebook(context).report("test", "保存失败", "disk error", "r", "c", now = 30)
+        assertEquals(id, again.getString("id"))
+        assertEquals(3, again.getInt("count"))
+        assertEquals(10L, again.getLong("first_at"))
+        assertEquals(30L, again.getLong("last_at"))
+        assertEquals("open", again.getString("status"))
+        assertEquals(1, BugNotebook(context).page().size)
+    }
+    @Test fun modelReadCannotCrossAssistantOrChatAndExportIncludesAllPages() {
+        val book = BugNotebook(context)
+        repeat(25) { book.report("model", "bug-$it", "details", "r", "c", now = it.toLong()) }
+        val id = book.page().first().getString("id")
+        assertEquals(20, book.page(role = "r", chat = "c").size)
+        assertEquals(5, book.page(20, role = "r", chat = "c").size)
+        assertTrue(book.page(role = "other", chat = "c").isEmpty())
+        assertNull(book.get(id, "other", "c"))
+        assertNull(book.get(id, "r", "another-chat"))
+        val exported = StringWriter().also { book.export(it) }
+        assertEquals(25, JSONObject(exported.toString()).getJSONArray("items").length())
+    }
+    @Test fun credentialsAreRemovedBeforeStorageAndExport() {
+        val secret = "Authorization: Bearer very-secret-bearer\napi_key=private-query-key&x=1\n" +
+            "{\"password\":\"private-password\",\"refresh_token\":\"private-refresh\"}\nCookie: session-private"
+        BugNotebook(context).report("test", secret, secret, stack = secret)
+        val text = StringWriter().also { BugNotebook(context).export(it) }.toString()
+        for (value in listOf("very-secret-bearer", "private-query-key", "private-password", "private-refresh", "session-private")) {
+            assertFalse("Leaked $value", text.contains(value))
+        }
+        assertTrue(text.contains("REDACTED"))
+    }
+    @Test fun cancellationIsNotABugAndRecordFailureDoesNotThrow() {
+        assertNull(BugNotebook.capture(context, "test", "cancel", CancellationException("user stopped")))
+        assertTrue(BugNotebook(context).page().isEmpty())
+        context.deleteDatabase("bug-notebook.db")
+        val blocked = context.getDatabasePath("bug-notebook.db")
+        assertTrue(blocked.mkdirs())
+        try {
+            assertNull(BugNotebook.capture(context, "test", "ordinary error", IllegalStateException("problem")))
+        } finally { blocked.deleteRecursively() }
+    }
+}

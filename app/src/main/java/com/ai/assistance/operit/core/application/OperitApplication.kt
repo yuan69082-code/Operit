@@ -96,7 +96,8 @@ class OperitApplication : Application(), ImageLoaderFactory, WorkConfiguration.P
     }
 
     // 应用级协程作用域
-    private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO +
+        com.ai.assistance.operit.util.EventFailureBoundary.handler(this, "ApplicationTask"))
     private var memoryAutoSaveScheduler: MemoryAutoSaveScheduler? = null
     private val mainInitializationLock = Any()
     @Volatile

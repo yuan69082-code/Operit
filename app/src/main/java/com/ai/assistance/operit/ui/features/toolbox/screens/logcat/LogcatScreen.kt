@@ -69,6 +69,7 @@ fun LogcatScreen(navController: NavController? = null) {
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(8.dp))
+                    com.ai.assistance.operit.ui.components.BugNotebookButton()
                     Button(
                         onClick = { viewModel.saveLogsToFile() },
                         enabled = !isSaving,
