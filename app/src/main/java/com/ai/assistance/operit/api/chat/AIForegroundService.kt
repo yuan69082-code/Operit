@@ -750,7 +750,8 @@ class AIForegroundService : Service() {
     @Volatile
     private var lastAppliedRuntimeTaskViewHidden: Boolean? = null
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default +
+        com.ai.assistance.operit.util.EventFailureBoundary.handler(this, "AIForegroundService"))
     private val chatRuntimeHolder by lazy { ChatRuntimeHolder.getInstance(applicationContext) }
     private val wakePrefs by lazy { WakeWordPreferences(applicationContext) }
     @Volatile

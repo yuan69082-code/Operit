@@ -30,6 +30,8 @@ class CompanionToolBudgetTest {
         assertTrue(budget.admit("companion_schedule", "cancel"))
         assertTrue(budget.admit("companion_explore", "schedule"))
         assertTrue(budget.admit("companion_explore", "pause"))
+        assertTrue(budget.admit("companion_bug", "report"))
+        assertFalse(budget.admit("companion_bug", "list"))
         assertFalse(budget.admit("companion_explore", "status"))
         assertFalse(budget.admit("companion_explore", null))
         assertEquals(12, budget.used)

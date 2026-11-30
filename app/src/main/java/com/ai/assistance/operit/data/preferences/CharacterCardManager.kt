@@ -335,6 +335,19 @@ class CharacterCardManager private constructor(private val context: Context) {
         }
     }
 
+    /** One-time feature adoption; preserve custom-mode choice and later user deselection. */
+    internal suspend fun ensureBugNotebookTool(id: String) {
+        if (AssistantScope.isGroup(id)) return
+        dataStore.edit { preferences ->
+            val migrated = booleanPreferencesKey("character_card_${id}_bug_notebook_tool_v1")
+            if (preferences[migrated] == true) return@edit
+            val access = parseToolAccessConfig(preferences[toolAccessConfigKey(id)])
+            writeToolAccessConfig(preferences, id, access.copy(
+                allowedBuiltinTools = (access.allowedBuiltinTools + "companion_bug").distinct()))
+            preferences[migrated] = true
+        }
+    }
+
     private val toolAccessConfigJson = Json { ignoreUnknownKeys = true }
 
     private fun toolAccessConfigKey(id: String) =

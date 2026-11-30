@@ -51,6 +51,8 @@ object CompanionContext {
         // Changing snapshots belong at the request tail; host instructions retain SYSTEM priority.
         // Compose each source once so observing the state does not acknowledge events twice.
         val instructions = StringBuilder("\n[软件状态解读规则，仅作为内部上下文，不复述或朗读字段名]\n")
+        if (capabilities.optBoolean("tools_enabled") && capabilities.optJSONObject("tool_visibility")?.optBoolean("companion_bug", true) != false)
+            instructions.append(com.ai.assistance.operit.util.BugNotebook.instructions).append('\n')
         val state = StringBuilder(STATE_START)
         var wakeClockRole: String? = null
         var predictionControl: JSONObject? = null

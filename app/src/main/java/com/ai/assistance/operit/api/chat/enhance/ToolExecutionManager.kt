@@ -48,7 +48,8 @@ object ToolExecutionManager {
     data class ToolRuntimeContext(
         val callerCardId: String? = null,
         val toolExposureMode: ToolExposureMode = ToolExposureMode.FULL,
-        val hostInvocationId: String? = null
+        val hostInvocationId: String? = null,
+        val callerChatId: String? = null
     )
 
     private data class ResolvedToolTarget(
@@ -581,6 +582,12 @@ object ToolExecutionManager {
           }
         }
         suspend fun complete(index: Int, result: ToolResult, denied: Boolean = false) {
+            if (!result.success && !denied && result.executionStatus !in setOf("denied", "cancelled", "interrupted") &&
+                resolveToolTarget(invocations[index].tool).tool.name != "companion_bug") {
+                com.ai.assistance.operit.util.BugNotebook.capture(context, "tool", "工具失败：${resolveDisplayToolName(invocations[index].tool)}",
+                    detail = result.error ?: "工具返回失败，未提供原因", role = callerCardId.orEmpty(), chat = callerChatId.orEmpty(),
+                    event = invocations[index].hostInvocationId, disposition = "失败回执已返回；不自动重放，其他独立工具继续")
+            }
             val saved = if (actions == null) result else try {
                 withContext(kotlinx.coroutines.NonCancellable) {
                     actions.finish(requireNotNull(actionIds[index]), result,
@@ -611,6 +618,8 @@ object ToolExecutionManager {
             }
             return try { executeTool(invocation, toolHandler, packageManager, runtime) }
             catch (failure: Exception) {
+                com.ai.assistance.operit.util.BugNotebook.capture(context, "tool", "工具执行异常：${resolveDisplayToolName(invocation.tool)}", failure,
+                    role = callerCardId.orEmpty(), chat = callerChatId.orEmpty(), event = invocation.hostInvocationId)
                 val unknown = ToolResult(resolveDisplayToolName(invocation.tool), false, StringResultData(""),
                     "执行中断，结果未知：${failure.javaClass.simpleName}", executionStatus = "unknown")
                 if (actions != null) withContext(kotlinx.coroutines.NonCancellable) {
@@ -648,6 +657,7 @@ object ToolExecutionManager {
         val toolRuntimeContext =
             ToolRuntimeContext(
                 callerCardId = callerCardId,
+                callerChatId = callerChatId,
                 toolExposureMode = toolExposureMode
             )
 
@@ -685,6 +695,7 @@ object ToolExecutionManager {
         // 3. Hook 拦截与权限检查
         val permittedInvocations = mutableListOf<IndexedValue<ToolInvocation>>()
         for ((index, invocation) in roleCardPermittedInvocations) {
+          try {
             val target = resolveToolTarget(invocation.tool).tool
             val wakeDenial = com.ai.assistance.operit.core.companion.CompanionRuntime.beforeTool(
                 context, callerChatId, target.name, target.parameters.firstOrNull { it.name == "action" }?.value?.trim()
@@ -721,6 +732,13 @@ object ToolExecutionManager {
                     complete(index, interceptedResult, true)
                 }
             }
+          } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+          catch (failure: Exception) {
+              com.ai.assistance.operit.util.BugNotebook.capture(context, "tool", "工具准备失败：${resolveDisplayToolName(invocation.tool)}", failure,
+                  role = callerCardId.orEmpty(), chat = callerChatId.orEmpty(), event = invocation.hostInvocationId)
+              complete(index, ToolResult(resolveDisplayToolName(invocation.tool), false, StringResultData(""),
+                  "当前工具未执行：${failure.message}", executionStatus = "denied"), true)
+          }
         }
 
         val injectedInvocations =
@@ -758,6 +776,23 @@ object ToolExecutionManager {
             )
         }
 
+        suspend fun observeResult(invocation: ToolInvocation, result: ToolResult) {
+            suspend fun observe(stage: String, block: suspend () -> Unit) {
+                com.ai.assistance.operit.util.EventFailureBoundary.run({ failure ->
+                    com.ai.assistance.operit.util.BugNotebook.capture(context, "tool_observer", stage, failure,
+                        role = callerCardId.orEmpty(), chat = callerChatId.orEmpty(), event = invocation.hostInvocationId,
+                        disposition = "实际工具结果保留；观察记录失败不重放工具，继续其他独立工具")
+                }, block)
+            }
+            observe("唤醒工具日志未保存") {
+                com.ai.assistance.operit.core.companion.CompanionRuntime.afterTool(context, callerChatId, resolveDisplayToolName(invocation.tool), result.success)
+            }
+            observe("工具结果状态索引未保存") {
+                com.ai.assistance.operit.core.companion.InternalStateStore.noteTool(context, callerCardId, callerChatId, resolveToolTarget(invocation.tool).tool, result.success, invocation.hostInvocationId)
+            }
+            observe("工具诊断索引未保存") { trace.tool(traceKey, result) }
+        }
+
         // 5. 执行工具并收集聚合结果
         // 启动并行工具
         val parallelJobs = parallelInvocations.map { (index, invocation) ->
@@ -766,9 +801,7 @@ object ToolExecutionManager {
                     runRecorded(index, invocation, toolRuntimeContext.copy(hostInvocationId = invocation.hostInvocationId))
                 // Persist before observational hooks: cancellation there must not lose an executed fact.
                 complete(index, result)
-                com.ai.assistance.operit.core.companion.CompanionRuntime.afterTool(context, callerChatId, resolveDisplayToolName(invocation.tool), result.success)
-                com.ai.assistance.operit.core.companion.InternalStateStore.noteTool(context, callerCardId, callerChatId, resolveToolTarget(invocation.tool).tool, result.success, invocation.hostInvocationId)
-                trace.tool(traceKey, result)
+                observeResult(invocation, result)
             }
         }
 
@@ -777,9 +810,7 @@ object ToolExecutionManager {
             val result =
                 runRecorded(index, invocation, toolRuntimeContext.copy(hostInvocationId = invocation.hostInvocationId))
             complete(index, result)
-            com.ai.assistance.operit.core.companion.CompanionRuntime.afterTool(context, callerChatId, resolveDisplayToolName(invocation.tool), result.success)
-            com.ai.assistance.operit.core.companion.InternalStateStore.noteTool(context, callerCardId, callerChatId, resolveToolTarget(invocation.tool).tool, result.success, invocation.hostInvocationId)
-            trace.tool(traceKey, result)
+            observeResult(invocation, result)
         }
 
         // 等待所有并行任务完成

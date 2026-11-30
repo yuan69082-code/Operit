@@ -283,12 +283,17 @@ internal class SubjectLife(private val context: Context) {
         fun failure(context: Context, role: String): String? = CompanionStore(context)
             .activityRead(role, "runtime_failure", "latest")?.takeUnless { it.optBoolean("acknowledged") }?.optString("summary")
         fun recordFailure(context: Context, role: String, stage: String, error: Exception) {
+            com.ai.assistance.operit.util.BugNotebook.capture(context, "SubjectLife", stage, error, role = role)
+            try {
             AutonomousJournal(context).diagnostic(role, stage, error)
             CompanionStore(context).activityWrite(role, "runtime_failure", "latest", "private") {
                 JSONObject().put("id", "latest").put("parent", "private").put("owner", role)
                     .put("at", System.currentTimeMillis()).put("acknowledged", false)
                     .put("summary", "$stage：${error.javaClass.simpleName}；原记录保留，详情见自主运行日志。")
                     .put("error", error.message.orEmpty()).put("stack", com.ai.assistance.operit.util.AppLogger.getStackTraceString(error))
+            }
+            } catch (save: Exception) {
+                com.ai.assistance.operit.util.BugNotebook.capture(context, "SubjectLife", "活动失败详情未保存", save, role = role)
             }
             com.ai.assistance.operit.util.AppLogger.e("SubjectLife", stage, error)
         }

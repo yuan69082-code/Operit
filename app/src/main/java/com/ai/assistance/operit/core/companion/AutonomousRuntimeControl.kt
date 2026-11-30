@@ -37,7 +37,9 @@ class AutonomousRuntimeControl(private val context: Context) {
     }
     fun fail(stage: String, failure: Exception) {
         // A failed activity must not freeze unrelated sources or the next calendar slot.
-        store.update(key) { it.put("phase", "waiting").put("error", "$stage：${failure.javaClass.simpleName}；已留存日志，其他活动继续。") }
+        com.ai.assistance.operit.util.BugNotebook.capture(context, "AutonomousRuntime", stage, failure)
+        try { store.update(key) { it.put("phase", "waiting").put("error", "$stage：${failure.javaClass.simpleName}；已留存日志，其他活动继续。") } }
+        catch (save: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(context, "AutonomousRuntime", "失败状态未保存", save) }
         com.ai.assistance.operit.util.AppLogger.e("AutonomousRuntime", stage, failure)
     }
     fun recover() {
@@ -130,7 +132,7 @@ class AutonomousRuntimeControl(private val context: Context) {
         internal fun idleDue(row: JSONObject, now: Long, day: String): Boolean = row.optBoolean("enabled") &&
             !row.optBoolean("held") && row.has("next_at") && row.getLong("next_at") <= now &&
             (row.optString("day") != day || row.optInt("used") < row.getInt("daily_limit"))
-        const val instructions = "[自主运行]companion_life runtime_status查询实际时间、运行开关和自己的空闲安排；runtime_logs用offset分页核对真实步骤、重试及失败原因，不凭错误类型猜测发生经过。尚未用工具的网络或输出格式失败最多重试一次；已调用工具则保留回执、跳过本轮，其他来源继续，续接先核对原步骤；runtime_wait用details:{minutes:等待分钟,note:理由}选择下次机会，minutes:null暂停空闲接续。只有用户能开启总开关和空闲能力。空闲机会不要求成果、联系或状态变化；可联想、回顾、转向、放下。研究取材沿用companion_explore及其开关和预算，已安排活动用原入口续接，不重复预约同一活动。情绪、需要、兴趣、人格、关系等按本轮相关材料参与取舍，实际结果沿原状态报告和feedback回流，不另造状态。时间间隔不等于无聊或关系变化；无计算的等待不是持续思考，读取时间不生成经历。"
+        const val instructions = "[自主运行]companion_life runtime_status查询实际时间、运行开关和自己的空闲安排；runtime_logs用offset分页核对真实步骤、重试及失败原因，不凭错误类型猜测发生经过。遇到报错记录Bug并跳过本次事件，不自动重试；保留已有回执，其他来源继续，续接先核对原步骤；runtime_wait用details:{minutes:等待分钟,note:理由}选择下次机会，minutes:null暂停空闲接续。只有用户能开启总开关和空闲能力。空闲机会不要求成果、联系或状态变化；可联想、回顾、转向、放下。研究取材沿用companion_explore及其开关和预算，已安排活动用原入口续接，不重复预约同一活动。情绪、需要、兴趣、人格、关系等按本轮相关材料参与取舍，实际结果沿原状态报告和feedback回流，不另造状态。时间间隔不等于无聊或关系变化；无计算的等待不是持续思考，读取时间不生成经历。"
         const val idlePrompt = "这是用户开启的空闲判断机会，没有新的人类消息，也没有必须完成的任务。结合当前相关状态和挂着的念头，自行决定联想、回顾、探索方向、改变或放下想法、保持安静。可以没有结论或新的心理变化。想继续实际学习使用原companion_explore安排，避免与已有自由时间/活动重复。可用companion_life runtime_wait决定下一次空闲机会或暂停；未选择时沿用户配置的间隔和每日预算再提供机会，不代表你承诺继续。所有实际活动和反馈沿现有活动记录与状态报告保存，不把计划当成果。"
     }
 }

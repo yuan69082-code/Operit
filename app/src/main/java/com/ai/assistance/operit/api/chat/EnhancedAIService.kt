@@ -377,7 +377,8 @@ class EnhancedAIService private constructor(private val context: Context) {
     // MultiServiceManager 管理不同功能的 AIService 实例
     private val multiServiceManager = MultiServiceManager(context)
 
-    private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.Default +
+        com.ai.assistance.operit.util.EventFailureBoundary.handler(context, "AIInitialization"))
     private val initMutex = Mutex()
     @Volatile private var isServiceManagerInitialized = false
 
@@ -562,7 +563,8 @@ class EnhancedAIService private constructor(private val context: Context) {
 
     // Coroutine management
     // A failed tool continuation belongs to its request; future requests must keep a usable scope.
-    private val toolProcessingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val toolProcessingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO +
+        com.ai.assistance.operit.util.EventFailureBoundary.handler(context, "AIToolProcessing"))
     private val toolExecutionJobs = ConcurrentHashMap<String, Job>()
     // private val conversationHistory = mutableListOf<Pair<String, String>>() // Moved to MessageExecutionContext
     // private val conversationMutex = Mutex() // Moved to MessageExecutionContext

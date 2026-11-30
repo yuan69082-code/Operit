@@ -10,6 +10,7 @@ internal class CompanionToolBudget(private val limit: Int = 12) {
     fun reset(alreadyUsed: Int = 0) { require(alreadyUsed >= 0); count.set(alreadyUsed) }
 
     fun admit(tool: String, action: String?): Boolean {
+        if (tool == "companion_bug" && action == "report") return true
         // Exploration must use its own scheduling switch and interval policy.
         // It cannot be forced to use companion_schedule just because its work quota ran out.
         if (tool == "companion_life" && action == "runtime_wait" || tool == "companion_schedule" || tool == "companion_explore" && action in setOf("schedule", "pause")) return true

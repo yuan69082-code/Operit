@@ -46,13 +46,14 @@ object PhoneAwarenessRuntime {
         var publishedStatus: String? = null
         fun publishStatus(message: String) {
             if (publishedStatus == message) return
-            store.status(message)
-            publishedStatus = message
+            try { store.status(message); publishedStatus = message }
+            catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(app, "PhoneAwareness", "观察状态未保存", failure) }
         }
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (store.enabled) intent.action?.let { signals.trySend(it to System.currentTimeMillis()) }
+                try { if (store.enabled) intent.action?.let { signals.trySend(it to System.currentTimeMillis()) } }
+                catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(app, "PhoneAwareness", "手机事件接收失败", failure) }
             }
         }
         var registered = false
@@ -60,6 +61,7 @@ object PhoneAwarenessRuntime {
             app.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
         }.getOrNull()
         fun record(event: PhonePresence.Event) {
+          try {
             val toolActivity = duringToolActivity()
             val aiBusy = toolActivity || CompanionRuntime.hasActiveWork() || ChatRuntimeHolder.getInstance(app).activeConversationCount.value > 0
             // Generation alone is not evidence of self-induced UI changes: retain those events
@@ -71,6 +73,10 @@ object PhoneAwarenessRuntime {
             val isUrgent = event.kind == "unlock"
             store.record(event, PhoneAwareness.appName(app, event.app), wake, aiBusy, urgent = isUrgent)
             if (wake && store.wakeEnabled && event.app !in store.excluded) CompanionRuntime.signalPhoneEvent()
+          } catch (failure: Exception) {
+              com.ai.assistance.operit.util.BugNotebook.capture(app, "PhoneAwareness", "手机事件保存失败", failure,
+                  event = "${event.kind}:${event.at}")
+          }
         }
         try {
             ContextCompat.registerReceiver(app, receiver, IntentFilter().apply {

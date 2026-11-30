@@ -221,14 +221,29 @@ object AppLogger {
 
     @JvmStatic
     fun e(tag: String, msg: String): Int {
+        recordBug(tag, msg, null)
         writeToFile(ERROR, tag, msg, null)
         return if (enableSystemLog) Log.e(tag, msg) else 0
     }
 
     @JvmStatic
     fun e(tag: String, msg: String, tr: Throwable): Int {
+        recordBug(tag, msg, tr)
         writeToFile(ERROR, tag, msg, tr)
         return if (enableSystemLog) Log.e(tag, msg, tr) else 0
+    }
+
+    private fun recordBug(tag: String, message: String, failure: Throwable?) {
+        if (failure is kotlinx.coroutines.CancellationException && failure !is kotlinx.coroutines.TimeoutCancellationException) return
+        val context = boundContext ?: return
+        val role = com.ai.assistance.operit.data.preferences.AssistantScope.callerId().orEmpty()
+        val runtime = com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.currentToolRuntimeContext()
+        // Reuse the log writer; no second poller, no disk work on the UI thread, no log recursion.
+        fileLogExecutor.execute {
+            BugNotebook.capture(context, tag, message, failure, role = role, chat = runtime?.callerChatId.orEmpty(),
+                event = runtime?.hostInvocationId.orEmpty(),
+                disposition = "系统已记录；处理结果请核对原事件回执")
+        }
     }
 
     @JvmStatic
