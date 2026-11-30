@@ -26,16 +26,23 @@ object CompanionRuntime {
     private val generation = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var decision: Job? = null
     @Volatile private var cancellationBarrier: Job? = null
-    private data class OwnedTurn(val core: ChatServiceCore, val chatId: String, val epoch: Long, val role: String, val wakeId: String)
+    private data class OwnedTurn(val core: ChatServiceCore, val chatId: String, val epoch: Long, val role: String, val wakeId: String, val triggerId: String)
     private val ownershipLock = Any()
     private val owned = AtomicReference<OwnedTurn?>()
     private val toolBudget = CompanionToolBudget()
     private val events = Channel<String>(Channel.CONFLATED)
     private val running = java.util.concurrent.atomic.AtomicBoolean()
+    @Volatile private var predictionDecisionRole: String? = null
     @Volatile private var phoneDecision = false
     @Volatile private var softwareDecision = false
     @Volatile private var explorationDecision: ExplorationStore.Work? = null
     @Volatile private var resumedExploration: Pair<String, String>? = null
+
+    fun predictionSettingsChanged(role: String) {
+        val current = owned.get()
+        if (predictionDecisionRole == role || (current?.role == role && current.triggerId.startsWith("prediction:"))) noteUserInteraction()
+        events.trySend("prediction_settings")
+    }
 
     fun explorationSettingsChanged(role: String) {
         if (explorationDecision?.role == role || resumedExploration?.first == role) noteUserInteraction()
@@ -223,10 +230,11 @@ object CompanionRuntime {
                         }
                         if (work != null) {
                             val epoch = generation.get()
+                            predictionDecisionRole = work.role.takeIf { work.id.startsWith("prediction:") }
                             decision = launch {
                                 var outcome = "failed"
                                 try {
-                                    withTimeout(600_000) {
+                                    withTimeout(if (work.id.startsWith("wake:")) 120_000L else 600_000L) {
                                         if (work.input != null) {
                                             val input = work.input
                                             val core = taskHolder.getCore(ChatRuntimeSlot.MAIN)
@@ -239,8 +247,12 @@ object CompanionRuntime {
                                                 ParticipatoryDreams(app).run(work)
                                             }
                                         }
-                                        else evaluate(app, work.chat, work.text, epoch, taskEvent = true,
-                                            triggerId = work.id, lifeAdmission = true, resumeActivity = work.activity)
+                                        else {
+                                            if (work.id.startsWith("wake:")) CharacterCardManager.getInstance(app)
+                                                .setToolSelected(work.role, "builtin", "companion_schedule", true)
+                                            evaluate(app, work.chat, work.text, epoch, taskEvent = true,
+                                                triggerId = work.id, lifeAdmission = true, resumeActivity = work.activity)
+                                        }
                                     }
                                     outcome = "completed"
                                     SubjectLife.clearFailure(app, work.role)
@@ -260,6 +272,7 @@ object CompanionRuntime {
                                         catch (failure: Exception) { SubjectLife.recordFailure(app, work.role, "活动结束事实未保存", failure) }
                                     }
                                     SubjectLife.stopped(work.role)
+                                    predictionDecisionRole = null
                                     resumedExploration = null
                                     releaseTurn(epoch)
                                 }
@@ -607,6 +620,8 @@ object CompanionRuntime {
         val role = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context)
             .getChatMetadata(chatId)?.characterCardId ?: error("目标会话没有所属助手")
         val source = when {
+            triggerId.startsWith("prediction:") -> "预测回复检查"
+            triggerId.startsWith("wake:") -> "睡眠到点询问"
             triggerId.startsWith("idle:") -> "空闲接续"
             explorationWork != null -> "自主学习"
             studyEvent -> "书房活动"
@@ -636,6 +651,7 @@ object CompanionRuntime {
         val roleId = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context)
             .getChatMetadata(chatId)?.characterCardId ?: error("请先指定目标会话所属助手")
         check(epoch == generation.get() && AssistantWindowRouter.chat(context, roleId) == chatId) { "助手的活跃私聊已改变" }
+        if (triggerId.startsWith("prediction:")) check(ReplyPrediction(context).valid(roleId, triggerId)) { "预测已经取消或被新一轮替代" }
         if (!lifeAdmission && SubjectLife(context).defer(roleId, chatId, triggerId,
                 when { studyEvent -> "study"; phoneRole != null -> "phone"; softwareRole != null -> "software"; explorationWork != null || triggerId.startsWith("schedule:") -> "internal"; taskEvent -> "task"; else -> "notification" }, event)) {
             store.log(chatId, "已暂存", "休息期间保存了原触发，等待按主体安排续接")
@@ -781,7 +797,7 @@ object CompanionRuntime {
             taskEvent ->
                 "本次由待办提交触发，无需修改主动联系设置；可以更新事项、批注、完成或暂缓。以后确需继续可用 companion_todo submit 安排至少1分钟后的处理；不能把计划当作结果。"
             internalEnabled ->
-                "有下一次具体判断计划时用 companion_schedule action=set 记录时间和目的，明确停止后续可用 action=cancel；没有新安排也可以正常结束。只有工具返回保存成功才算已预约。连续性主体没有默认闲置判断或自动续约，未安排不代表设置失败。休息与梦通过本轮私域状态报告承接，不因设备锁屏或恢复服务而推断休息、做梦或醒来。"
+                "有下一次具体判断计划时用 companion_schedule action=set 记录时间和目的，明确停止后续可用 action=cancel；没有新安排也可以正常结束。只有工具返回保存成功才算已预约。未开启预测回复唤醒时，连续性主体没有默认闲置判断或自动续约；开启时必须遵循本轮prediction规则，用action=predict续约，不能用action=set替代。休息与梦通过本轮私域状态报告承接，不因设备锁屏或恢复服务而推断休息、做梦或醒来。"
             else ->
                 "结束前用 companion_schedule 安排下次主动联系判断的时间和想留意的事，或主动 cancel 暂停。"
         }
@@ -840,7 +856,7 @@ object CompanionRuntime {
             recordedExperience = recordedExperience || recording.isSuccess
         }
         val control = AutonomousRuntimeControl(context)
-        val turn = OwnedTurn(core, chatId, epoch, roleId, wakeId)
+        val turn = OwnedTurn(core, chatId, epoch, roleId, wakeId, triggerId)
         if (explorationWork != null) check(ExplorationStore(context).valid(explorationWork) && epoch == generation.get()) { "自主探索已撤销" }
         val started = async(start = CoroutineStart.UNDISPATCHED) { core.activeStreamingChatIds.first { chatId in it } }
         var activity: ActivityNotes.Ref? = null

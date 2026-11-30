@@ -63,8 +63,8 @@ object CompanionTools {
                 param("minutes", "submit 安排0–43200分钟后处理；thought 时为沉着多少分钟"), param("offset", "list 分页起点，每页20项"),
                 param("choice", "thought 时 now/sink/drop"))),
         ToolPrompt(name = "companion_schedule",
-            description = "安排这位助手下次主动联系判断。action=get|set|cancel。set 用 minutes 指定1至10080分钟后醒来，purpose 写下要留意的事；可以联系或保持安静。学习取材使用独立的 companion_explore 开关与预约。只在软件主动联系开启且这位助手为目标时生效，执行时跟随最近活跃私聊；工具权限与正常聊天相同。启用连续性内部状态时，只有具体后续打算才预约；其他助手沿原机制在醒来后重新安排或取消，不必固定间隔轮询。",
-            parametersStructured = listOf(param("action", "操作", true), param("minutes", "下次唤醒距现在的分钟数"), param("purpose", "下次主动联系判断想留意的事，最多500字；学习或探索计划用 companion_explore"))),
+            description = "安排这位助手下次主动联系判断。action=get|set|cancel|predict|wake|request_extension|extend_sleep。predict仅在用户开启预测开关后使用，request_id填本轮prediction.ticket、minutes填1至30、purpose填预测依据；可安静查看后再预测，不必发消息。睡眠到点询问：wake同意醒来并由系统更新；request_extension选择延长并取得询问时长；extend_sleep用minutes延长1至10080分钟。上述操作无需开启主动联系，不要求额外交rest报告；仅自己的私聊有效。set 用 minutes 指定1至10080分钟后醒来，purpose 写下要留意的事；可以联系或保持安静。学习取材使用独立的 companion_explore 开关与预约。只在软件主动联系开启且这位助手为目标时生效，执行时跟随最近活跃私聊；工具权限与正常聊天相同。启用连续性内部状态时，只有具体后续打算才预约；其他助手沿原机制在醒来后重新安排或取消，不必固定间隔轮询。",
+            parametersStructured = listOf(param("action", "操作", true), param("request_id", "predict时使用本轮prediction.ticket"), param("minutes", "下次唤醒距现在的分钟数"), param("purpose", "下次主动联系判断想留意的事，最多500字；学习或探索计划用 companion_explore"))),
         ToolPrompt(name = "companion_capabilities",
             description = "仅指定的软件观察助手在自己私聊中读取本会话最近请求的模型/工具能力与当前软件开关、麦克风和通知权限。可感知能力变化，但不把列出的能力当作已执行操作；没有健康数据源时不能声明能看到心率。",
             parametersStructured = emptyList())
@@ -202,6 +202,17 @@ object CompanionTools {
                                 } }
                         }
                         "companion_schedule" -> {
+                            if (action in setOf("predict", "wake", "request_extension", "extend_sleep")) {
+                                val role = requireNotNull(roleId) { "须绑定独立助手" }
+                                kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                    val target = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context).getChatMetadata(chatId)
+                                    check(target?.characterCardId == role && target.characterGroupId.isNullOrBlank()) { "只允许自己的私聊管理" }
+                                }
+                                check(InternalStateStore(context).enabled(role)) { "请先开启连续性内部状态" }
+                                if (action == "predict") ReplyPrediction(context).predict(role, chatId, required(tool, "request_id"),
+                                    required(tool, "minutes").toInt(), required(tool, "purpose"))
+                                else SleepWakeDecision(context).choose(role, chatId, requireNotNull(action), value(tool, "minutes")?.toIntOrNull())
+                            } else {
                             check(action == "get" || !CompanionRuntime.isExplorationWake(chatId)) { "探索请用 companion_explore 安排继续，主动联系计划保持独立" }
                             check(store.proactiveEnabled && roleId != null && store.proactiveRole == roleId) { "请开启主动联系并选择这位助手。" }
                             kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
@@ -233,6 +244,7 @@ object CompanionTools {
                                 }
                             }
                             CompanionSchedule.status(saved)
+                            }
                         }
                         "companion_capabilities" -> {
                             kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {

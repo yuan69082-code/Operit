@@ -1482,7 +1482,7 @@ private fun MessageFooterBar(
                 message.inputTokens,
                 message.outputTokens,
                 formatCacheHitRate(message.cachedInputTokens, message.inputTokens),
-            )
+            ).let { if (message.cachedInputTokens < 0) it.replace("-1", "?") else it }
         }
     val timeSummary =
         remember(message.waitDurationMs, message.outputDurationMs) {

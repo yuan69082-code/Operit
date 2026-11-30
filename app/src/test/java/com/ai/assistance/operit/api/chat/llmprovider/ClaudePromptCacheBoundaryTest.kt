@@ -31,7 +31,7 @@ class ClaudePromptCacheBoundaryTest {
     }
 
     @Test
-    fun `runtime changes preserve separate system blocks and tool history within three cache breakpoints`() {
+    fun `runtime changes preserve separate system blocks and tool history within four cache breakpoints`() {
         val firstSystem = "Keep the original spacing.\n\nEnd of the first system instruction."
         val secondSystem = "Identity: test agent."
         val stableHistory = listOf(
@@ -114,7 +114,8 @@ class ClaudePromptCacheBoundaryTest {
             assertFalse(before.system.getJSONObject(0).has("cache_control"))
             for (request in listOf(before, after)) {
                 val controls = cacheControls(request)
-                assertEquals(3, controls.size)
+                assertEquals(4, controls.size)
+                org.junit.Assert.assertTrue(request.messages.getJSONObject(3).getJSONArray("content").getJSONObject(0).has("cache_control"))
                 for (control in controls) {
                     assertEquals("ephemeral", control.getString("type"))
                     if (oneHourCache) {
