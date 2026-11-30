@@ -25,7 +25,10 @@ class BugNotebook(context: Context) {
     }
 
     private fun <T> database(block: (SQLiteDatabase) -> T): T = synchronized(lock) {
-        Database(app).use { block(it.writableDatabase) }
+        // Older Android helpers expose close() without implementing AutoCloseable.
+        // Kotlin's use() inserts a cast that fails there before any record can be read.
+        val helper = Database(app)
+        try { block(helper.writableDatabase) } finally { helper.close() }
     }
 
     fun report(source: String, title: String, detail: String, role: String = "", chat: String = "",
