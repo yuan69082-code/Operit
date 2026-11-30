@@ -71,8 +71,10 @@ class BugNotebook(context: Context) {
             if (openOnly) conditions.add("status = 'open'")
             if (role != null) { conditions.add("role = ?"); args.add(role) }
             if (chat != null) { conditions.add("chat = ?"); args.add(chat) }
+            // Android's query builder validates this argument before SQLite sees it;
+            // use the supported offset,count form so older devices can open every page.
             db.query("bugs", arrayOf("data"), conditions.takeIf { it.isNotEmpty() }?.joinToString(" AND "),
-                args.toTypedArray(), null, null, "updated DESC, id", "20 OFFSET $offset").use { cursor ->
+                args.toTypedArray(), null, null, "updated DESC, id", "$offset,20").use { cursor ->
                 buildList { while (cursor.moveToNext()) add(JSONObject(cursor.getString(0))) }
             }
         }

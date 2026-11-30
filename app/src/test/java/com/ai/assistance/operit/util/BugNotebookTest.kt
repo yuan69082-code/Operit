@@ -39,8 +39,11 @@ class BugNotebookTest {
         val book = BugNotebook(context)
         repeat(25) { book.report("model", "bug-$it", "details", "r", "c", now = it.toLong()) }
         val id = book.page().first().getString("id")
-        assertEquals(20, book.page(role = "r", chat = "c").size)
-        assertEquals(5, book.page(20, role = "r", chat = "c").size)
+        val firstPage = book.page(role = "r", chat = "c")
+        val secondPage = book.page(20, role = "r", chat = "c")
+        assertEquals((24 downTo 5).map { "bug-$it" }, firstPage.map { it.getString("title") })
+        assertEquals((4 downTo 0).map { "bug-$it" }, secondPage.map { it.getString("title") })
+        assertTrue(book.page(25, role = "r", chat = "c").isEmpty())
         assertTrue(book.page(role = "other", chat = "c").isEmpty())
         assertNull(book.get(id, "other", "c"))
         assertNull(book.get(id, "r", "another-chat"))
