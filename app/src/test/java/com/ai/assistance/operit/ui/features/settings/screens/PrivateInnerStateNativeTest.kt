@@ -64,7 +64,9 @@ class PrivateInnerStateNativeTest {
         compose.setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) { InternalStatePanel(role) }
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        InternalStatePanel(role, onOpenModelSettings = {})
+                    }
                 }
             }
         }

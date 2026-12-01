@@ -145,7 +145,7 @@ internal fun VioShell(
                         emptyList(), ::openDestination, onOpenPlugin,
                         network = if (isNetworkAvailable) networkType else "网络未连接")
                     VioTab.LIFE -> LifePage { openDestination(NavItem.MemoryBase) }
-                    VioTab.PRIVATE -> PrivatePage()
+                    VioTab.PRIVATE -> PrivatePage { onOpenScreen(Screen.FunctionalConfig) }
                     VioTab.CHAT, VioTab.DETAIL -> Unit
                 }
             }
@@ -239,7 +239,7 @@ private fun destinationHint(item: NavItem): String = when (item) {
 }
 
 @Composable
-private fun PrivatePage() {
+private fun PrivatePage(onOpenModelSettings: () -> Unit) {
     val context = LocalContext.current
     var role by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { role = (ActivePromptManager.getInstance(context).getActivePrompt() as? ActivePrompt.CharacterCard)?.id }
@@ -254,7 +254,7 @@ private fun PrivatePage() {
                     FilterChip(selected = privateSection == label, onClick = { privateSection = label }, label = { Text(label) })
                 }
             }
-            if (privateSection == "内部状态") InternalStatePanel(selected)
+            if (privateSection == "内部状态") InternalStatePanel(selected, onOpenModelSettings)
             else {
                 Text("这里保留他在醒来时明确留下的随记，片段或感受也可以。查看不等于他已在聊天中分享。")
                 com.ai.assistance.operit.ui.features.settings.screens.ActivityNotesPanel(selected, wakingOnly = true)
