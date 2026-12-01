@@ -44,8 +44,12 @@ data class SerializableMemory(
     val createdAt: Date,
     @Serializable(with = DateSerializer::class)
     val updatedAt: Date,
-    val tagNames: List<String> // 标签名称列表
+    val tagNames: List<String>, // 标签名称列表
+    val properties: List<SerializableMemoryProperty> = emptyList()
 )
+
+@Serializable
+data class SerializableMemoryProperty(val key: String, val value: String)
 
 /**
  * 可序列化的链接关系

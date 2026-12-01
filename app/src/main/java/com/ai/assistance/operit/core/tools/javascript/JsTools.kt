@@ -1210,6 +1210,7 @@ fun getJsToolsDefinition(): String {
                     if (options.limit !== undefined) params.limit = options.limit;
                     if (options.snapshotId !== undefined && options.snapshotId !== null) params.snapshot_id = String(options.snapshotId);
                     if (options.threshold !== undefined) params.threshold = options.threshold;
+                    if (options.automaticRecall !== undefined) params.automatic_recall = options.automaticRecall;
                     const normalizedCallerCardId = Tools.Memory._normalizeCallerCardId(options.callerCardId);
                     if (normalizedCallerCardId !== undefined) params.caller_card_id = normalizedCallerCardId;
                     return toolCall("query_memory", params);
@@ -1227,7 +1228,13 @@ fun getJsToolsDefinition(): String {
                                 limit,
                                 callerCardId
                             };
-                    const params = { title: options.title };
+                    const params = {};
+                    if (options.title !== undefined) params.title = options.title;
+                    if (options.uuid !== undefined) params.uuid = options.uuid;
+                    if (options.memoryId !== undefined) params.memory_id = options.memoryId;
+                    if (options.history !== undefined) params.history = options.history;
+                    if (options.revision !== undefined) params.revision = options.revision;
+                    if (options.offset !== undefined) params.offset = options.offset;
                     if (options.chunkIndex !== undefined) params.chunk_index = options.chunkIndex;
                     if (options.chunkRange) params.chunk_range = options.chunkRange;
                     if (options.query) params.query = options.query;

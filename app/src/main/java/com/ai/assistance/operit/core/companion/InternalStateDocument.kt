@@ -13,6 +13,7 @@ internal interface InternalStateHistoryAccess {
     fun strongDreamEpisode(start: Long, now: Long): JSONObject? = null
     fun categoryCount(kind: String, parent: String? = null): Long = 0L
     fun latestCategoryRow(kind: String, parent: String): JSONObject? = null
+    fun experienceOccurrence(id: String, eventId: String): JSONObject? = error("Experience occurrence archive is unavailable")
     fun relevantInnerRows(input: String, parent: String, limit: Int): List<JSONObject> = emptyList()
     fun relevantSubjectRows(kind: String, input: String, chat: String, limit: Int): List<JSONObject> = emptyList()
 }

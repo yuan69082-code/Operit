@@ -282,7 +282,9 @@ class MemoryAutoSaveScheduler(
                 conversationHistory = conversationHistory,
                 content = memoryContent,
                 aiService = memoryService,
-                profileIdOverride = profileId
+                profileIdOverride = profileId,
+                sourceWindow = com.ai.assistance.operit.data.repository.MemoryHistory.SourceWindow(
+                    chatId, messages.minOf { it.timestamp }, messages.maxOf { it.timestamp })
             )
             repository.deleteCandidates(candidateIds)
             AppLogger.d(

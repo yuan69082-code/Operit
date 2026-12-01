@@ -17,7 +17,7 @@ internal object SubjectRecall {
         val text = listOf("meaning", "interpretation", "decision", "objects", "members", "effects", "intention_refs",
             "text", "scope", "uncertainty", "purpose", "goal", "resolve", "ambition", "related",
             "understanding", "category_ref", "goals", "importance", "long_term_impact", "supporting", "opposing",
-            "title", "feeling", "keywords", "index_text", "design")
+            "title", "feeling", "keywords", "index_text", "design", "development")
             .filter { content.has(it) }.joinToString(" ") { content.get(it).toString() } +
             " " + row.optJSONObject("dream_review")?.toString().orEmpty() +
             if (row.getString("storage_kind") in setOf("dream", "dream_process", "dream_understanding"))

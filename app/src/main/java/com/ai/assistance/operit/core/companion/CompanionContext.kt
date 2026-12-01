@@ -128,9 +128,10 @@ object CompanionContext {
                 }
                 instructions.append("[近期实际活动]来自已保存记录，非模型自述。saved不代表用户已读；空回复不能否定其后已保存的补答。节选不完整，companion_room message用details.message_id和offset按页查聊天原文；不据此猜测新的经历。companion_study activity可查近期书房事实，note用id=书目ID/details.note_id=回复ID读原文；notes可追溯批注线程。\n")
                 val activity = JSONObject()
-                    .put("chat", org.json.JSONArray(history.recentAssistantActivity(roleId).map { row ->
+                    .put("chat", org.json.JSONArray((if (internalEnabled) history.recallAssistantActivity(roleId, currentInput)
+                        else history.recentAssistantActivity(roleId)).map { row ->
                         JSONObject().put("chat_id", row.chatId).put("message_id", row.messageId).put("timestamp", row.timestamp)
-                            .put("author", if (row.sender == "user") "user" else roleId).put("excerpt", row.content)
+                            .put("author", if (row.sender == "user") "user" else roleId).put("excerpt", row.content.substringBefore("<attachment"))
                             .put("state", if (row.completedAt > 0) "reply_saved" else "persisted_message")
                     })).put("study", StudyStore(context, roleId).recentActivity())
                 if (!internalEnabled) state.append("\n[近期实际活动]\n").append(activity).append("\n")
@@ -141,6 +142,7 @@ object CompanionContext {
                         retrievedMaterials.add(JSONObject().put("id", "material:chat:" + row.getLong("message_id"))
                             .put("type", "saved_chat_excerpt").put("owner", roleId).put("author", row.get("author"))
                             .put("at", row.getLong("timestamp")).put("text", row.getString("excerpt"))
+                            .put("excerpt", true).put("not_new_occurrence", true)
                             .put("status", "retrieved").put("save_state", row.getString("state"))
                             .put("locator", JSONObject().put("tool", "companion_room message")
                                 .put("chat_id", row.getString("chat_id")).put("message_id", row.get("message_id"))))

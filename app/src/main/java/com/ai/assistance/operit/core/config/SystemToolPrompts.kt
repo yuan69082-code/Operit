@@ -455,8 +455,8 @@ object SystemToolPrompts {
                     ToolParameterSchema(name = "folder_path", type = "string", description = "optional, string, the specific folder path to search within", required = false),
                     ToolParameterSchema(name = "start_time", type = "string", description = "optional, local-time string in `YYYY-MM-DD` or `YYYY-MM-DD HH:mm` format. Filters memories by createdAt >= start_time", required = false),
                     ToolParameterSchema(name = "end_time", type = "string", description = "optional, local-time string in `YYYY-MM-DD` or `YYYY-MM-DD HH:mm` format. Filters memories by createdAt <= end_time", required = false),
-                    ToolParameterSchema(name = "automatic_recall", type = "boolean", description = "Optional: true for automatic context injection; excludes graph-only matches and returns bounded matching excerpts. Manual searches default to false.", required = false),
-                    ToolParameterSchema(name = "snapshot_id", type = "string", description = "optional, string. Omit or pass empty to create a new snapshot automatically. If you pass a non-empty snapshot_id, that exact id will be used; if it does not exist yet, it will be created and can be reused across follow-up or parallel queries to exclude memories already returned by that snapshot", required = false),
+                    ToolParameterSchema(name = "automatic_recall", type = "boolean", description = "Optional: true for automatic context injection; excludes graph-only matches, returns bounded current/historical excerpts with UUID and revision. Historical text is not current fact. Automatic recall does not exclude previously returned records across turns. Manual searches default to false.", required = false),
+                    ToolParameterSchema(name = "snapshot_id", type = "string", description = "Optional query snapshot ID. Empty creates a new one. Manual follow-up/parallel searches reuse it to exclude already returned records; automatic_recall retains the ID for tracing but does not apply persistent seen-record exclusion.", required = false),
                     ToolParameterSchema(name = "threshold", type = "number", description = "optional, number >= 0. Minimum relevance score required for a memory to be returned. Defaults to 0 for query_memory", required = false, default = "0"),
                     ToolParameterSchema(name = "limit", type = "integer", description = "optional, int >= 1, maximum number of results to return. When > 20, only titles and truncated content are returned", required = false, default = "20")
                 )
@@ -465,7 +465,11 @@ object SystemToolPrompts {
                 name = "get_memory_by_title",
                 description = "Retrieves a memory by exact title, including document content or selected chunks.",
                 parametersStructured = listOf(
-                    ToolParameterSchema(name = "title", type = "string", description = "required, string, the exact title of the memory", required = true),
+                    ToolParameterSchema(name = "title", type = "string", description = "Exact title; required unless uuid is given", required = false),
+                    ToolParameterSchema(name = "uuid", type = "string", description = "Stable memory UUID; also follows merge lineage in your memory space", required = false),
+                    ToolParameterSchema(name = "history", type = "boolean", description = "Read 3 preserved old revisions per page. These describe then, not now. Source windows locate original messages, not proof that every message supports this record", required = false),
+                    ToolParameterSchema(name = "revision", type = "integer", description = "With history=true and original uuid, read the full preserved revision in 6000-character pages", required = false),
+                    ToolParameterSchema(name = "offset", type = "integer", description = "History item offset, or character offset when revision is supplied; continue with next_offset", required = false),
                     ToolParameterSchema(name = "memory_id", type = "integer", description = "Optional exact ID from query_memory; distinguishes records with the same title in your own memory space", required = false),
                     ToolParameterSchema(name = "chunk_index", type = "integer", description = "optional, int, read a specific chunk by its number, e.g., 3 for the 3rd chunk", required = false),
                     ToolParameterSchema(name = "chunk_range", type = "string", description = "optional, string, read a range of chunks in \"start-end\" format, e.g., \"3-7\" for chunks 3 through 7", required = false),
@@ -488,8 +492,8 @@ object SystemToolPrompts {
                     ToolParameterSchema(name = "folder_path", type = "string", description = "可选, string, 要搜索的特定文件夹路径", required = false),
                     ToolParameterSchema(name = "start_time", type = "string", description = "可选, 本地时间字符串，格式支持 `YYYY-MM-DD` 或 `YYYY-MM-DD HH:mm`。按创建时间过滤 createdAt >= start_time", required = false),
                     ToolParameterSchema(name = "end_time", type = "string", description = "可选, 本地时间字符串，格式支持 `YYYY-MM-DD` 或 `YYYY-MM-DD HH:mm`。按创建时间过滤 createdAt <= end_time", required = false),
-                    ToolParameterSchema(name = "automatic_recall", type = "boolean", description = "Optional: true for automatic context injection; excludes graph-only matches and returns bounded matching excerpts. Manual searches default to false.", required = false),
-                    ToolParameterSchema(name = "snapshot_id", type = "string", description = "可选, 字符串。不传或传空时会自动创建新快照；传入任意非空 snapshot_id 时会直接使用这个 id，不存在则按该 id 创建。后续串行或并发查询复用同一个 snapshot_id 时，会排除该快照里已经返回过的记忆", required = false),
+                    ToolParameterSchema(name = "automatic_recall", type = "boolean", description = "可选。自动上下文取材设true：排除仅图谱关联的命中，返回带UUID及版本的限长片段，区分当前记录与旧记录。旧记录不是当前事实；自动取材不因以前读过就永久排除。手动查询默认false。", required = false),
+                    ToolParameterSchema(name = "snapshot_id", type = "string", description = "可选查询快照ID，不传则新建。手动串行或并发查询复用同一ID会排除已返回记忆；automatic_recall仅保留ID用于追踪，不跨轮屏蔽旧记录。", required = false),
                     ToolParameterSchema(name = "threshold", type = "number", description = "可选, number >= 0。返回记忆所需的最小相关度分数。query_memory 默认值为 0", required = false, default = "0"),
                     ToolParameterSchema(name = "limit", type = "integer", description = "可选, int >= 1, 返回结果的最大数量. 当 > 20 时，只返回标题和截断内容", required = false, default = "20")
                 )
@@ -498,7 +502,11 @@ object SystemToolPrompts {
                 name = "get_memory_by_title",
                 description = "通过精确标题检索记忆，可读取完整内容或文档分块。",
                 parametersStructured = listOf(
-                    ToolParameterSchema(name = "title", type = "string", description = "必需, 字符串, 记忆的精确标题", required = true),
+                    ToolParameterSchema(name = "title", type = "string", description = "记忆的精确标题；提供 uuid 时可省略", required = false),
+                    ToolParameterSchema(name = "uuid", type = "string", description = "稳定记忆UUID；合并后仍可沿来源找到当前记录，只限自己的记忆空间", required = false),
+                    ToolParameterSchema(name = "history", type = "boolean", description = "true 按页读取保存的旧版本，每页3条；旧理解不代表现在。source_windows 是提取时原话范围，须读取核实，不能把整个范围当作事实证据", required = false),
+                    ToolParameterSchema(name = "revision", type = "integer", description = "配合 history=true 和原记录uuid，按6000字符一页读取完整旧版本", required = false),
+                    ToolParameterSchema(name = "offset", type = "integer", description = "历史列表条目起点；指定revision时为字符起点，续读用 next_offset", required = false),
                     ToolParameterSchema(name = "memory_id", type = "integer", description = "可选，query_memory返回的精确ID，用于区分自己记忆库内同标题的不同事件", required = false),
                     ToolParameterSchema(name = "chunk_index", type = "integer", description = "可选, 整数, 读取特定编号的分块, 例如3表示第3块", required = false),
                     ToolParameterSchema(name = "chunk_range", type = "string", description = "可选, 字符串, 读取分块范围，格式为\"起始-结束\"，例如\"3-7\"表示第3到第7块", required = false),

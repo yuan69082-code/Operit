@@ -66,7 +66,7 @@ function createToggleRow(ctx, title, subtitle, checked, onCheckedChange, enabled
         }),
     ]);
 }
-function createMemoryConfigSection(ctx, text, enabled, allowRepeatedMemorySearch, onAllowRepeatedMemorySearchChange, limitValue, onLimitChange, onApply) {
+function createMemoryConfigSection(ctx, text, enabled, limitValue, onLimitChange, onApply) {
     return ctx.UI.Column({
         fillMaxWidth: true,
         padding: { horizontal: 14, vertical: 12 },
@@ -82,7 +82,6 @@ function createMemoryConfigSection(ctx, text, enabled, allowRepeatedMemorySearch
             style: "bodySmall",
             color: "onSurfaceVariant",
         }),
-        createToggleRow(ctx, text.memoryRepeatToggleTitle, text.memoryRepeatToggleDescription, allowRepeatedMemorySearch, onAllowRepeatedMemorySearchChange, enabled),
         createDivider(ctx),
         ctx.UI.TextField({
             enabled,
@@ -156,7 +155,6 @@ function Screen(ctx) {
     const injectScreenTextState = useStateValue(ctx, "injectScreenText", initial.injectScreenText);
     const injectNotificationsState = useStateValue(ctx, "injectNotifications", initial.injectNotifications);
     const injectMemoryState = useStateValue(ctx, "injectMemory", initial.injectMemory);
-    const allowRepeatedMemorySearchState = useStateValue(ctx, "allowRepeatedMemorySearch", initial.allowRepeatedMemorySearch);
     const memoryLimitState = useStateValue(ctx, "memoryLimit", initial.memoryLimit);
     const memoryLimitInputState = useStateValue(ctx, "memoryLimitInput", String(initial.memoryLimit));
     const injectionTimeoutSecondsState = useStateValue(ctx, "injectionTimeoutSeconds", initial.injectionTimeoutSeconds);
@@ -177,7 +175,6 @@ function Screen(ctx) {
         injectScreenTextState.set(next.injectScreenText);
         injectNotificationsState.set(next.injectNotifications);
         injectMemoryState.set(next.injectMemory);
-        allowRepeatedMemorySearchState.set(next.allowRepeatedMemorySearch);
         memoryLimitState.set(next.memoryLimit);
         memoryLimitInputState.set(String(next.memoryLimit));
         injectionTimeoutSecondsState.set(next.injectionTimeoutSeconds);
@@ -246,9 +243,7 @@ function Screen(ctx) {
             ? text.summaryNotificationsEnabled
             : text.summaryNotificationsDisabled,
         injectMemoryState.value
-            ? `${text.summaryMemoryEnabled} (${text.memoryLimitLabel}: ${memoryLimitState.value}; ${allowRepeatedMemorySearchState.value
-                ? text.summaryMemoryRepeatEnabled
-                : text.summaryMemoryRepeatDisabled})`
+            ? `${text.summaryMemoryEnabled} (${text.memoryLimitLabel}: ${memoryLimitState.value})`
             : text.summaryMemoryDisabled,
         text.summaryRulesHint,
     ];
@@ -375,9 +370,7 @@ function Screen(ctx) {
                     persistSettings({ injectMemory: checked });
                 },
             },
-        ], createMemoryConfigSection(ctx, text, injectMemoryState.value, allowRepeatedMemorySearchState.value, checked => {
-            persistSettings({ allowRepeatedMemorySearch: checked });
-        }, memoryLimitInputState.value, value => {
+        ], createMemoryConfigSection(ctx, text, injectMemoryState.value, memoryLimitInputState.value, value => {
             memoryLimitInputState.set(value);
         }, applyMemorySettings)),
         createSectionTitle(ctx, "checkCircle", text.summarySectionTitle),

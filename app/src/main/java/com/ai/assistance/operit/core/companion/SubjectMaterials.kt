@@ -25,18 +25,21 @@ internal object SubjectMaterials {
             InnerRows(data, false).rotating(data.optLong("material_query_cursor")).filter { it.getJSONObject("content").getString("status") == "active" }
                 .forEach { add(it.getJSONObject("content").optString("kind")) }
         }.joinToString(" ")
-        fun terms(text: String) = com.ai.assistance.operit.util.TextSegmenter.segment(text)
-            .map { it.trim() }.filter { it.length >= 2 }.distinct().take(3)
+        fun terms(text: String) = com.ai.assistance.operit.data.repository.ChineseRecall.terms(text,
+            com.ai.assistance.operit.util.TextSegmenter.segment(text)).take(3)
         val terms = (terms(input) + terms(attention)).distinct()
         return try {
-            MemoryRepository(context, profile).subjectMaterials(terms, data.optLong("material_query_cursor")).map { row ->
-                val text = row.content.take(1200)
+            MemoryRepository(context, profile).subjectMaterials(terms, data.optLong("material_query_cursor"), includeIndependent = false).map { row ->
+                val text = com.ai.assistance.operit.data.repository.MemoryHistory.recall(row, terms, 1000)
                 JSONObject().put("id", "material:memory:$profile:${row.uuid}:${row.updatedAt.time}")
                     .put("type", "memory_record").put("author", JSONObject.NULL).put("owner", role)
                     .put("at", row.updatedAt.time).put("source", row.source).put("title", row.title.take(160))
-                    .put("text", text).put("excerpt", text.length < row.content.length)
-                    .put("locator", JSONObject().put("tool", "query_memory").put("profile", profile)
-                        .put("uuid", row.uuid).put("memory_id", row.id))
+                    .put("text", text).put("excerpt", true)
+                    .put("time_meaning", "at是整理更新时间，不能当成事件发生时间")
+                    .put("locator", JSONObject().put("tool", "get_memory_by_title").put("profile", profile)
+                        .put("uuid", row.uuid).put("memory_id", row.id)
+                        .put("revision", com.ai.assistance.operit.data.repository.MemoryHistory.version(row)))
+                    .put("full_text_tool", "get_memory_by_title uuid=${row.uuid}; history=true查旧版本；source_windows可按原工具查原话")
                     .put("status", "retrieved").put("not_new_occurrence", true)
             }
         } catch (e: CancellationException) { throw e

@@ -4,6 +4,7 @@ import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
 import com.ai.assistance.operit.core.tools.MemoryQueryResultData
+import com.ai.assistance.operit.data.repository.MemoryHistory
 import com.ai.assistance.operit.core.tools.MemoryLinkResultData
 import com.ai.assistance.operit.core.tools.MemoryLinkQueryResultData
 import com.ai.assistance.operit.core.tools.StringResultData
@@ -300,10 +301,12 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
 
             // Keep de-duplication stable even when multiple calls share the same snapshot in parallel.
             val (excludedBySnapshotCount, returnedMemories) = synchronized(snapshotState.lock) {
-                val excludedCount = results.count { it.id in snapshotState.seenMemoryIds }
-                val unseenResults = results.filterNot { it.id in snapshotState.seenMemoryIds }
+                // Automatic recall describes this turn. A previous turn having seen an item
+                // cannot prove the model still has it after compression or a topic change.
+                val excludedCount = if (automaticRecall) 0 else results.count { it.id in snapshotState.seenMemoryIds }
+                val unseenResults = if (automaticRecall) results else results.filterNot { it.id in snapshotState.seenMemoryIds }
                 val selectedResults = unseenResults.take(validLimit)
-                if (selectedResults.isNotEmpty()) {
+                if (!automaticRecall && selectedResults.isNotEmpty()) {
                     snapshotState.seenMemoryIds.addAll(selectedResults.map { it.id })
                 }
                 snapshotState.lastAccessAtMs = System.currentTimeMillis()
@@ -335,12 +338,13 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
         val profileId = resolveActiveProfileId(tool)
         val memoryRepository = getMemoryRepository(profileId)
         val title = tool.parameters.find { it.name == "title" }?.value
-        if (title.isNullOrBlank()) {
+        val uuid = tool.parameters.find { it.name == "uuid" }?.value
+        if (title.isNullOrBlank() && uuid.isNullOrBlank()) {
             return ToolResult(
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
-                error = "title parameter is required"
+                error = "title or uuid parameter is required"
             )
         }
 
@@ -354,7 +358,8 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
 
         return try {
             val requestedId = tool.parameters.find { it.name == "memory_id" }?.value
-            val memory = if (requestedId == null) memoryRepository.findMemoryByTitle(title)
+            val memory = if (!uuid.isNullOrBlank()) memoryRepository.resolveMemoryUuidForRead(uuid)
+                else if (requestedId == null) memoryRepository.findMemoryByTitle(requireNotNull(title))
                 else memoryRepository.findMemoryById(requestedId.toLong())?.also {
                     require(it.title == title) { "记忆ID与标题不一致，请重新检索" }
                 }
@@ -365,6 +370,14 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                     result = StringResultData(""),
                     error = "Memory not found with title: $title"
                 )
+            }
+
+            if (tool.parameters.find { it.name == "history" }?.value == "true") {
+                val offset = tool.parameters.find { it.name == "offset" }?.value?.toInt() ?: 0
+                val revision = tool.parameters.find { it.name == "revision" }?.value?.toInt()
+                return ToolResult(toolName = tool.name, success = true,
+                    result = StringResultData((if (revision == null) MemoryHistory.page(memory, offset)
+                        else MemoryHistory.read(memory, uuid ?: memory.uuid, revision, offset)).toString()))
             }
 
             // 如果是文档节点且提供了分块参数，则进行特殊处理
@@ -381,7 +394,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
             }
 
             // 默认行为：返回完整记忆
-            val formattedResult = buildResultData(memoryRepository, listOf(memory), title, 1)
+            val formattedResult = buildResultData(memoryRepository, listOf(memory), memory.title, 1)
             AppLogger.d(TAG, "Found memory by title '$title':\n$formattedResult")
             ToolResult(
                 toolName = tool.name,
@@ -1353,16 +1366,19 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
 
             MemoryQueryResultData.MemoryInfo(
                 title = memory.title,
-                content = if (automaticRecall) com.ai.assistance.operit.data.repository.ChineseRecall.excerpt(
-                    content, com.ai.assistance.operit.data.repository.ChineseRecall.terms(query,
-                        com.ai.assistance.operit.util.TextSegmenter.segment(query)), 218) else content,
+                content = if (automaticRecall && !memory.isDocumentNode) MemoryHistory.recall(memory,
+                    com.ai.assistance.operit.data.repository.ChineseRecall.terms(query,
+                        com.ai.assistance.operit.util.TextSegmenter.segment(query))) else content,
                 source = memory.source,
                 tags = memory.tags.map { it.name },
                 createdAt = sdf.format(memory.createdAt),
                 chunkInfo = chunkInfo,
                 chunkIndices = chunkIndices,
                 memoryId = memory.id,
-                isExcerpt = automaticRecall && content.length > 218
+                uuid = memory.uuid,
+                revision = MemoryHistory.version(memory),
+                sourceWindows = MemoryHistory.sourcePreview(memory),
+                isExcerpt = automaticRecall
             )
         }
         MemoryQueryResultData(

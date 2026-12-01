@@ -19,10 +19,18 @@ export namespace Memory {
         endTime?: string;
         snapshotId?: string;
         threshold?: number;
+        automaticRecall?: boolean;
     }
 
     interface GetByTitleOptions extends CallerScopedOptions {
-        title: string;
+        /** Exact title or uuid is required. */
+        title?: string;
+        uuid?: string;
+        memoryId?: number;
+        history?: boolean;
+        revision?: number;
+        /** Item offset, or character offset when revision is specified. */
+        offset?: number;
         chunkIndex?: number;
         chunkRange?: string;
         query?: string;

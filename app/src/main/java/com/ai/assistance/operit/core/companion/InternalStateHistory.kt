@@ -487,6 +487,19 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         return null
     }
 
+    fun experienceOccurrence(id: String, eventId: String): JSONObject? {
+        val needle = JSONObject().put("event_id", eventId).toString().removePrefix("{").removeSuffix("}")
+        db().rawQuery("SELECT payload FROM history WHERE scope=? AND kind='category_versions' AND lookup=? AND instr(payload,?)>0 ORDER BY rowid",
+            arrayOf(scope, "experience:$id", needle)).use { cursor ->
+            while (cursor.moveToNext()) {
+                val row = JSONObject(cursor.getString(0))
+                val development = row.getJSONObject("content").optJSONObject("development") ?: continue
+                if (development.optString("kind") == "occurrence" && development.optString("event_id") == eventId) return row
+            }
+        }
+        return null
+    }
+
     fun categoryVersions(id: String, offset: Int): List<JSONObject> {
         require(offset >= 0)
         if (!file.exists()) return emptyList()

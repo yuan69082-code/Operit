@@ -6,6 +6,8 @@ import com.ai.assistance.operit.R
 import com.ai.assistance.operit.data.db.ObjectBoxManager
 import com.ai.assistance.operit.data.model.Memory
 import com.ai.assistance.operit.data.model.MemoryLink
+import com.ai.assistance.operit.data.model.MemoryProperty
+import com.ai.assistance.operit.data.model.MemoryProperty_
 import com.ai.assistance.operit.data.model.MemoryTag
 import com.ai.assistance.operit.data.model.MemoryTag_
 import com.ai.assistance.operit.data.model.Memory_
@@ -92,6 +94,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
     private val tagBox = store.boxFor<MemoryTag>()
     private val linkBox = store.boxFor<MemoryLink>()
     private val chunkBox = store.boxFor<DocumentChunk>()
+    private val propertyBox = store.boxFor<MemoryProperty>()
 
     private val searchSettingsPreferences = MemorySearchSettingsPreferences(context, profileId)
     private val cloudEmbeddingService = CloudEmbeddingService(context)
@@ -691,8 +694,23 @@ class MemoryRepository(private val context: Context, profileId: String) {
         if (fragments.isEmpty() || scopedMemories.isEmpty()) return emptyList()
 
         val byId = scopedMemories.associateBy { it.id }
-        return ChineseRecall.rank(scopedMemories.map { ChineseRecall.Document(it.id, it.title, it.content) }, fragments)
+        val historical = historyCandidates(fragments).map { it.id }.toSet()
+        return ChineseRecall.rank(scopedMemories.map { ChineseRecall.Document(it.id, it.title,
+            if (it.id in historical) MemoryHistory.searchableText(it) else it.content) }, fragments)
             .map { TitleMatchCandidate(byId.getValue(it.id), it.hits) }
+    }
+
+    private fun historyCandidates(terms: List<String>): List<Memory> {
+        val clues = terms.map { it.replace("*", "").trim() }.filter { it.length >= 2 }.distinct().take(32)
+        if (clues.isEmpty()) return emptyList()
+        val conditions: List<io.objectbox.query.QueryCondition<MemoryProperty>> = clues.map {
+            MemoryProperty_.value.contains(it, QueryBuilder.StringOrder.CASE_INSENSITIVE)
+        }
+        val text = conditions.reduce { left, right -> left.or(right) }
+        val query = memoryBox.query()
+        query.link(Memory_.properties).apply(MemoryProperty_.key.startsWith(MemoryHistory.REVISION,
+            QueryBuilder.StringOrder.CASE_SENSITIVE).and(text))
+        return query.build().use { it.find() }.distinctBy { it.id }
     }
 
     private fun queryTagCandidatesByFragments(
@@ -797,7 +815,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
      * @param memory The memory object to be saved.
      * @return The ID of the saved memory.
      */
-    suspend fun saveMemory(memory: Memory): Long = withContext(Dispatchers.IO){
+    suspend fun saveMemory(memory: Memory, sourceWindow: MemoryHistory.SourceWindow? = null): Long = withContext(Dispatchers.IO){
         val cloudConfig = searchSettingsPreferences.loadCloudEmbedding()
         val previousDimension = memory.id.takeIf { it > 0L }
             ?.let { existingId -> memoryBox.get(existingId)?.embedding?.vector?.size }
@@ -808,9 +826,36 @@ class MemoryRepository(private val context: Context, profileId: String) {
         if (textForEmbedding.isNotBlank()) {
             memory.embedding = generateEmbedding(textForEmbedding, cloudConfig)
         }
-        val id = memoryBox.put(memory)
+        val id = putWithHistory(memory, "save", sourceWindow)
         addMemoryToIndexInternal(memory, previousDimension = previousDimension)
         id
+    }
+
+    // Read the persisted value before writing: callers may already have mutated their object.
+    private fun putWithHistory(memory: Memory, reason: String, sourceWindow: MemoryHistory.SourceWindow? = null): Long {
+        var id = 0L
+        store.runInTx {
+            val previous = if (memory.id > 0) memoryBox.get(memory.id) else null
+            if (previous != null) {
+                MemoryHistory.copyMissing(memory, previous.properties)
+                if (MemoryHistory.changed(previous, memory)) {
+                    MemoryHistory.copyMissing(memory, listOf(MemoryHistory.snapshot(previous, reason)))
+                    memory.updatedAt = Date()
+                }
+            }
+            MemoryHistory.addSource(memory, sourceWindow)
+            id = memoryBox.put(memory)
+        }
+        return id
+    }
+
+    private fun removeContinuityProperties(memories: Iterable<Memory>) {
+        // Copies made during merge/import own their properties. Explicit deletion also removes
+        // archived text rather than leaving it as orphaned ObjectBox rows.
+        val ids = memories.flatMap { memory -> memory.properties.filter {
+            it.key.startsWith("continuity:")
+        }.map { it.id } }.filter { it > 0 }.distinct()
+        if (ids.isNotEmpty()) propertyBox.removeByIds(ids)
     }
 
     /**
@@ -828,7 +873,17 @@ class MemoryRepository(private val context: Context, profileId: String) {
      * @return The found Memory object, or null if not found.
      */
     suspend fun findMemoryByUuid(uuid: String): Memory? = withContext(Dispatchers.IO) {
-        memoryBox.query(Memory_.uuid.equal(uuid)).build().findFirst()
+        memoryBox.query(Memory_.uuid.equal(uuid)).build().use { it.findFirst() }
+    }
+
+    /** Read-only lineage lookup. Destructive file-provider operations must use exact UUIDs. */
+    suspend fun resolveMemoryUuidForRead(uuid: String): Memory? = withContext(Dispatchers.IO) {
+        val exact = memoryBox.query(Memory_.uuid.equal(uuid)).build().use { it.findFirst() }
+        if (exact != null) return@withContext exact
+        val query = memoryBox.query()
+        query.link(Memory_.properties).equal(MemoryProperty_.key, MemoryHistory.ORIGIN + uuid,
+            QueryBuilder.StringOrder.CASE_SENSITIVE)
+        query.build().use { it.findFirst() }
     }
 
     /**
@@ -876,7 +931,11 @@ class MemoryRepository(private val context: Context, profileId: String) {
                 "Deleted ${linkIdsToDelete.size} links while deleting memory id=$memoryId."
             )
         }
-        val removed = memoryBox.remove(memory)
+        var removed = false
+        store.runInTx {
+            removeContinuityProperties(listOf(memory))
+            removed = memoryBox.remove(memory)
+        }
         if (removed) {
             removeMemoryFromIndexInternal(memory, memoryAlreadyRemoved = true)
         }
@@ -1091,16 +1150,23 @@ class MemoryRepository(private val context: Context, profileId: String) {
      * No embedding/model call and no loading the entire graph before taking a few results.
      * Includes a rotating independent sample so current feelings cannot exclude all other views.
      */
-    suspend fun subjectMaterials(terms: List<String>, offset: Long): List<Memory> = withContext(Dispatchers.IO) {
+    suspend fun subjectMaterials(terms: List<String>, offset: Long, includeIndependent: Boolean = true): List<Memory> = withContext(Dispatchers.IO) {
         val keys = terms.filter { it.isNotBlank() }.distinct().take(6)
         val relevant = if (keys.isEmpty()) emptyList() else {
             val condition = keys.map { key ->
                 Memory_.title.contains(key, QueryBuilder.StringOrder.CASE_INSENSITIVE)
                     .or(Memory_.content.contains(key, QueryBuilder.StringOrder.CASE_INSENSITIVE))
             }.reduce { left, right -> left.or(right) }
-            memoryBox.query(condition).orderDesc(Memory_.updatedAt).build().use { it.find(0, 3) }
+            val current = memoryBox.query(condition).build().use { it.find() }
+            val historical = historyCandidates(keys)
+            val historyIds = historical.map { it.id }.toSet()
+            val candidates = (current + historical).distinctBy { it.id }.filterNot(::isFolderPlaceholderMemory)
+            val byId = candidates.associateBy { it.id }
+            ChineseRecall.rank(candidates.map { ChineseRecall.Document(it.id, it.title,
+                if (it.id in historyIds) MemoryHistory.searchableText(it) else it.content) }, keys)
+                .take(3).map { byId.getValue(it.id) }
         }
-        val independent = memoryBox.query().order(Memory_.id).build().use { query ->
+        val independent = if (!includeIndependent) emptyList() else memoryBox.query().order(Memory_.id).build().use { query ->
             val count = query.count()
             if (count == 0L) emptyList() else query.find(offset % count, 1)
         }
@@ -2242,7 +2308,8 @@ class MemoryRepository(private val context: Context, profileId: String) {
         newCredibility: Float = memory.credibility,
         newImportance: Float = memory.importance,
         newFolderPath: String? = memory.folderPath,
-        newTags: List<String>? = null // 可选的要更新的标签列表
+        newTags: List<String>? = null, // 可选的要更新的标签列表
+        sourceWindow: MemoryHistory.SourceWindow? = null
     ): Memory? = withContext(Dispatchers.IO) {
         val cloudConfig = searchSettingsPreferences.loadCloudEmbedding()
         val previousDimension = memory.embedding?.vector?.size
@@ -2296,7 +2363,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
 
         // 这里不再需要调用 saveMemory，因为 memory 对象已经被修改，
         // 最后的 memoryBox.put(memory) 会保存所有更改。
-        memoryBox.put(memory)
+        putWithHistory(memory, "update", sourceWindow)
 
         if (needsReEmbedding) {
             addMemoryToIndexInternal(memory, previousDimension = previousDimension)
@@ -2312,7 +2379,8 @@ class MemoryRepository(private val context: Context, profileId: String) {
         newTitle: String,
         newContent: String,
         newTags: List<String>,
-        folderPath: String
+        folderPath: String,
+        sourceWindow: MemoryHistory.SourceWindow? = null
     ): Memory? = withContext(Dispatchers.IO) {
         // Step 1: Find all unique source memories from the given titles.
         // Using a Set ensures that we handle each memory object only once, even if titles are duplicated.
@@ -2337,6 +2405,15 @@ class MemoryRepository(private val context: Context, profileId: String) {
                     folderPath = normalizeFolderPath(folderPath),
                     source = "merged_from_memory"
                 )
+                // Copy history and current source records before the original nodes are removed.
+                // Stable origin UUIDs continue to resolve even after several successive merges.
+                sourceMemories.forEach { original ->
+                    MemoryHistory.copyMissing(mergedMemory, original.properties)
+                    MemoryHistory.copyMissing(mergedMemory, listOf(
+                        MemoryHistory.snapshot(original, "merge"),
+                        MemoryProperty(key = MemoryHistory.ORIGIN + original.uuid, value = original.title)))
+                }
+                MemoryHistory.addSource(mergedMemory, sourceWindow)
                 memoryBox.put(mergedMemory) // Save to get an ID
 
                 // 3. Add tags to the new memory
@@ -2378,6 +2455,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
                         }
                     }
                 }
+                removeContinuityProperties(sourceMemories)
                 memoryBox.removeByIds(sourceIdsSet.toList())
 
                 newMemory = mergedMemory
@@ -2459,6 +2537,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
                 }
 
                 // 3. 批量删除记忆本身
+                removeContinuityProperties(memoriesToDelete)
                 memoryBox.removeByIds(memoryIdsToDelete.toList())
                 com.ai.assistance.operit.util.AppLogger.d("MemoryRepo", "Bulk-deleted ${memoriesToDelete.size} memories.")
             }
@@ -2604,7 +2683,8 @@ class MemoryRepository(private val context: Context, profileId: String) {
                 folderPath = memory.folderPath,
                 createdAt = memory.createdAt,
                 updatedAt = memory.updatedAt,
-                tagNames = tagNames
+                tagNames = tagNames,
+                properties = memory.properties.map { com.ai.assistance.operit.data.model.SerializableMemoryProperty(it.key, it.value) }
             )
         }
         
@@ -2695,7 +2775,10 @@ class MemoryRepository(private val context: Context, profileId: String) {
                             folderPath = normalizeFolderPath(serializableMemory.folderPath)
                             updatedAt = Date()
                         }
-                        memoryBox.put(existingMemory)
+                        MemoryHistory.copyMissing(existingMemory, serializableMemory.properties.map {
+                            MemoryProperty(key = it.key, value = it.value)
+                        })
+                        putWithHistory(existingMemory, "import_update")
                         updatedCount++
                         uuidMap[serializableMemory.uuid] = existingMemory
                         
@@ -2783,8 +2866,11 @@ class MemoryRepository(private val context: Context, profileId: String) {
             updatedAt = serializable.updatedAt
         )
         
+        MemoryHistory.copyMissing(memory, serializable.properties.map {
+            MemoryProperty(key = it.key, value = it.value)
+        })
         memoryBox.put(memory)
-        
+
         // 添加标签
         updateMemoryTags(memory, serializable.tagNames)
         

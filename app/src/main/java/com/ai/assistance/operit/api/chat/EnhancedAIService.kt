@@ -3558,7 +3558,8 @@ class EnhancedAIService private constructor(private val context: Context) {
         lastContent: String,
         memorySpaceIdOverride: String? = null,
         onSuccess: (suspend () -> Unit)? = null,
-        onError: (suspend (Exception) -> Unit)? = null
+        onError: (suspend (Exception) -> Unit)? = null,
+        sourceWindow: com.ai.assistance.operit.data.repository.MemoryHistory.SourceWindow? = null
     ) {
         AppLogger.d(TAG, "手动触发记忆更新...")
         toolProcessingScope.launch {
@@ -3571,6 +3572,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                     content = lastContent,
                     aiService = memoryService,
                     profileIdOverride = memorySpaceIdOverride,
+                    sourceWindow = sourceWindow,
                     onSuccess = {
                         AppLogger.d(TAG, "手动记忆更新成功")
                         onSuccess?.invoke()
