@@ -29,6 +29,28 @@ object MemoryHistory {
     fun sourcePreview(memory: Memory): List<String> = memory.properties.filter { it.key.startsWith(SOURCE) }
         .takeLast(2).map { it.value }
 
+    fun revisions(memory: Memory): List<JSONObject> = memory.properties.filter { it.key.startsWith(REVISION) }
+        .map { JSONObject(it.value) }
+
+    fun searchableText(memory: Memory): String = buildString {
+        append(memory.content)
+        revisions(memory).forEach { append('\n').append(it.getString("title")).append('\n').append(it.getString("content")) }
+    }
+
+    /** Current understanding and a relevant old detail remain explicitly separate. */
+    fun recall(memory: Memory, terms: List<String>, limit: Int = 700): String {
+        val history = revisions(memory).filter { it.getString("content") != memory.content }
+        val match = ChineseRecall.rank(history.mapIndexed { i, row ->
+            ChineseRecall.Document(i.toLong(), row.getString("title"), row.getString("content"))
+        }, terms).firstOrNull()
+        if (match == null) return ChineseRecall.excerpt(memory.content, terms, limit - 2)
+        val old = history[match.id.toInt()]
+        val heading = "\n旧记录（非当前事实；uuid=${old.getString("uuid")} v${old.getInt("version")}，保存于${old.getLong("updated_at")}）：\n"
+        val current = "当前记录：" + ChineseRecall.excerpt(memory.content, terms, minOf(220, limit / 3))
+        val remaining = (limit - current.length - heading.length - 2).coerceAtLeast(20)
+        return (current + heading + ChineseRecall.excerpt(old.getString("content"), terms, remaining)).take(limit)
+    }
+
     fun changed(before: Memory, after: Memory): Boolean =
         before.title != after.title || before.content != after.content ||
             before.contentType != after.contentType || before.source != after.source ||
@@ -59,8 +81,7 @@ object MemoryHistory {
 
     fun page(memory: Memory, offset: Int, limit: Int = 3): JSONObject {
         require(offset >= 0 && limit in 1..10)
-        val revisions = memory.properties.filter { it.key.startsWith(REVISION) }
-            .map { JSONObject(it.value) }
+        val revisions = revisions(memory)
             .sortedWith(compareByDescending<JSONObject> { it.getLong("updated_at") }
                 .thenByDescending { it.getInt("version") }.thenBy { it.getString("uuid") })
         val items = revisions.drop(offset).take(limit).map { original ->

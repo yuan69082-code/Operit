@@ -694,8 +694,21 @@ class MemoryRepository(private val context: Context, profileId: String) {
         if (fragments.isEmpty() || scopedMemories.isEmpty()) return emptyList()
 
         val byId = scopedMemories.associateBy { it.id }
-        return ChineseRecall.rank(scopedMemories.map { ChineseRecall.Document(it.id, it.title, it.content) }, fragments)
+        val historical = historyCandidates(fragments).map { it.id }.toSet()
+        return ChineseRecall.rank(scopedMemories.map { ChineseRecall.Document(it.id, it.title,
+            if (it.id in historical) MemoryHistory.searchableText(it) else it.content) }, fragments)
             .map { TitleMatchCandidate(byId.getValue(it.id), it.hits) }
+    }
+
+    private fun historyCandidates(terms: List<String>): List<Memory> {
+        val clues = terms.map { it.replace("*", "").trim() }.filter { it.length >= 2 }.distinct().take(32)
+        if (clues.isEmpty()) return emptyList()
+        val text = clues.map { MemoryProperty_.value.contains(it, QueryBuilder.StringOrder.CASE_INSENSITIVE) }
+            .reduce { left, right -> left.or(right) }
+        val query = memoryBox.query()
+        query.link(Memory_.properties).apply(MemoryProperty_.key.startsWith(MemoryHistory.REVISION,
+            QueryBuilder.StringOrder.CASE_SENSITIVE).and(text))
+        return query.build().use { it.find() }.distinctBy { it.id }
     }
 
     private fun queryTagCandidatesByFragments(
@@ -1135,16 +1148,23 @@ class MemoryRepository(private val context: Context, profileId: String) {
      * No embedding/model call and no loading the entire graph before taking a few results.
      * Includes a rotating independent sample so current feelings cannot exclude all other views.
      */
-    suspend fun subjectMaterials(terms: List<String>, offset: Long): List<Memory> = withContext(Dispatchers.IO) {
+    suspend fun subjectMaterials(terms: List<String>, offset: Long, includeIndependent: Boolean = true): List<Memory> = withContext(Dispatchers.IO) {
         val keys = terms.filter { it.isNotBlank() }.distinct().take(6)
         val relevant = if (keys.isEmpty()) emptyList() else {
             val condition = keys.map { key ->
                 Memory_.title.contains(key, QueryBuilder.StringOrder.CASE_INSENSITIVE)
                     .or(Memory_.content.contains(key, QueryBuilder.StringOrder.CASE_INSENSITIVE))
             }.reduce { left, right -> left.or(right) }
-            memoryBox.query(condition).orderDesc(Memory_.updatedAt).build().use { it.find(0, 3) }
+            val current = memoryBox.query(condition).build().use { it.find() }
+            val historical = historyCandidates(keys)
+            val historyIds = historical.map { it.id }.toSet()
+            val candidates = (current + historical).distinctBy { it.id }.filterNot(::isFolderPlaceholderMemory)
+            val byId = candidates.associateBy { it.id }
+            ChineseRecall.rank(candidates.map { ChineseRecall.Document(it.id, it.title,
+                if (it.id in historyIds) MemoryHistory.searchableText(it) else it.content) }, keys)
+                .take(3).map { byId.getValue(it.id) }
         }
-        val independent = memoryBox.query().order(Memory_.id).build().use { query ->
+        val independent = if (!includeIndependent) emptyList() else memoryBox.query().order(Memory_.id).build().use { query ->
             val count = query.count()
             if (count == 0L) emptyList() else query.find(offset % count, 1)
         }

@@ -126,7 +126,8 @@ internal object CurrentRequestContext {
         check(currentIndex >= 0) { "Current request context requires the finalized user turn" }
         return clean.mapIndexed { index, turn ->
             if (index != currentIndex) turn else turn.copy(
-                content = attachment + "\n\n" + turn.content,
+                content = attachment + "\n\n" + MemoryRequestSelection.filter(turn.content,
+                    internalStateFrame(clean)?.materialSources?.values.orEmpty()),
                 metadata = turn.metadata + (ORIGINAL_CONTENT_KEY to turn.content)
             )
         }

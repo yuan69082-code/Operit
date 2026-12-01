@@ -18,6 +18,23 @@ class MemoryHistoryIntegrationTest {
     private fun repository(id: String = UUID.randomUUID().toString()) =
         MemoryRepository(RuntimeEnvironment.getApplication(), id)
 
+    @Test fun oldDetailRemainsSearchableAfterCompressionAndUnrelatedMemoriesDoNotFillSlots(): Unit = runBlocking {
+        val repo = repository()
+        val memory = Memory(title = "早餐经历", content = "日常记录".repeat(500) + "那次绕路买肠粉加了鸡蛋，四点吃的")
+        repo.saveMemory(memory)
+        repo.updateMemory(memory, memory.title, "最近更喜欢在食堂吃")
+        repeat(10) { repo.saveMemory(Memory(title = "更新的记录$it", content = "今天看电影")) }
+        val rows = repo.subjectMaterials(listOf("肠粉", "鸡蛋"), 0, includeIndependent = false)
+        assertEquals(listOf(memory.id), rows.map { it.id })
+        val excerpt = MemoryHistory.recall(rows.single(), listOf("肠粉", "鸡蛋"))
+        assertTrue(excerpt, excerpt.contains("四点吃的"))
+        assertTrue(excerpt, excerpt.contains("非当前事实"))
+        assertTrue(excerpt, excerpt.contains("最近更喜欢在食堂吃"))
+        assertTrue(excerpt.length <= 700)
+        assertTrue(repo.subjectMaterials(listOf("完全无关的话题"), 0, includeIndependent = false).isEmpty())
+        assertEquals(listOf(memory.id), repo.searchMemories("肠粉", semanticWeight = 0f, automaticRecall = true).map { it.id })
+    }
+
     @Test fun updateMergeReloadAndExportKeepThenAndNowSeparate(): Unit = runBlocking {
         val profile = UUID.randomUUID().toString()
         val repo = repository(profile)

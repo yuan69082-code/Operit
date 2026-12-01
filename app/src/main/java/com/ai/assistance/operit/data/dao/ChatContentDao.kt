@@ -91,6 +91,22 @@ abstract class ChatContentDao {
         "ORDER BY messages.timestamp DESC, messages.messageId DESC LIMIT 8")
     abstract suspend fun recentAssistantActivity(role: String): List<AssistantActivityRow>
 
+    // Only the user's own selected text supplies automatic old-event clues. Injected memory
+    // attachments are excluded before matching, so recall cannot become its own evidence.
+    @Query("WITH originals AS (SELECT messages.chatId, messages.messageId, messages.timestamp, messages.sender, " +
+        "CASE WHEN messages.selectedVariantIndex=0 THEN messages.content ELSE selectedVariant.content END AS body, " +
+        "messages.completedAt FROM messages JOIN chats ON chats.id=messages.chatId " +
+        "LEFT JOIN message_variants AS selectedVariant ON selectedVariant.chatId=messages.chatId " +
+        "AND selectedVariant.messageTimestamp=messages.timestamp AND selectedVariant.variantIndex=messages.selectedVariantIndex " +
+        "WHERE chats.characterCardId=:role AND (chats.characterGroupId IS NULL OR chats.characterGroupId='') " +
+        "AND messages.displayMode='NORMAL' AND messages.sender='user'), " +
+        "plain AS (SELECT *, SUBSTR(body,1,CASE WHEN instr(body,'<attachment')>0 THEN instr(body,'<attachment')-1 ELSE length(body) END) AS prose FROM originals) " +
+        "SELECT chatId,messageId,timestamp,sender,completedAt, " +
+        "SUBSTR(prose,MAX(1,instr(LOWER(prose),LOWER(:clue))-160),900) AS content FROM plain " +
+        "WHERE instr(LOWER(prose),LOWER(:clue))>0 " +
+        "ORDER BY CASE WHEN :oldest THEN timestamp END ASC, CASE WHEN NOT :oldest THEN timestamp END DESC,messageId LIMIT 6")
+    abstract suspend fun searchAssistantUserActivity(role: String, clue: String, oldest: Boolean): List<AssistantActivityRow>
+
     @Query("SELECT MAX(messages.timestamp) FROM messages JOIN chats ON chats.id=messages.chatId " +
         "WHERE chats.characterCardId=:role AND (chats.characterGroupId IS NULL OR chats.characterGroupId='') " +
         "AND messages.displayMode='NORMAL' AND ((:user=1 AND messages.sender='user') OR " +

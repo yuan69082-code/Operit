@@ -1039,6 +1039,20 @@ class ChatHistoryManager private constructor(private val context: Context) {
         chatContentDao.recentAssistantActivity(role)
     }
 
+    suspend fun recallAssistantActivity(role: String, input: String) = withContext(Dispatchers.IO) {
+        com.ai.assistance.operit.core.companion.SubjectStateBoundary.authorize(role,
+            com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val plainInput = input.replace(Regex("<attachment\\b[\\s\\S]*?</attachment>", RegexOption.IGNORE_CASE), " ")
+        val terms = ChineseRecall.terms(plainInput, com.ai.assistance.operit.util.TextSegmenter.segment(plainInput)).take(4)
+        val candidates = terms.flatMap { clue ->
+            chatContentDao.searchAssistantUserActivity(role, clue, true) + chatContentDao.searchAssistantUserActivity(role, clue, false)
+        }.distinctBy { it.messageId }
+        val byId = candidates.associateBy { it.messageId }
+        val relevant = ChineseRecall.rank(candidates.map { ChineseRecall.Document(it.messageId, "", it.content) }, terms)
+            .take(3).map { byId.getValue(it.id) }
+        (relevant + chatContentDao.recentAssistantActivity(role)).distinctBy { it.messageId }.take(8)
+    }
+
     /**
      * 批量更新聊天记录的顺序和分组
      * @param updatedHistories 包含更新信息的ChatHistory列表

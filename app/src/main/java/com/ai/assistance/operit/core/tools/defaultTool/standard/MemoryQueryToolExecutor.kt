@@ -301,10 +301,12 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
 
             // Keep de-duplication stable even when multiple calls share the same snapshot in parallel.
             val (excludedBySnapshotCount, returnedMemories) = synchronized(snapshotState.lock) {
-                val excludedCount = results.count { it.id in snapshotState.seenMemoryIds }
-                val unseenResults = results.filterNot { it.id in snapshotState.seenMemoryIds }
+                // Automatic recall describes this turn. A previous turn having seen an item
+                // cannot prove the model still has it after compression or a topic change.
+                val excludedCount = if (automaticRecall) 0 else results.count { it.id in snapshotState.seenMemoryIds }
+                val unseenResults = if (automaticRecall) results else results.filterNot { it.id in snapshotState.seenMemoryIds }
                 val selectedResults = unseenResults.take(validLimit)
-                if (selectedResults.isNotEmpty()) {
+                if (!automaticRecall && selectedResults.isNotEmpty()) {
                     snapshotState.seenMemoryIds.addAll(selectedResults.map { it.id })
                 }
                 snapshotState.lastAccessAtMs = System.currentTimeMillis()
@@ -1364,9 +1366,9 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
 
             MemoryQueryResultData.MemoryInfo(
                 title = memory.title,
-                content = if (automaticRecall) com.ai.assistance.operit.data.repository.ChineseRecall.excerpt(
-                    content, com.ai.assistance.operit.data.repository.ChineseRecall.terms(query,
-                        com.ai.assistance.operit.util.TextSegmenter.segment(query)), 218) else content,
+                content = if (automaticRecall && !memory.isDocumentNode) MemoryHistory.recall(memory,
+                    com.ai.assistance.operit.data.repository.ChineseRecall.terms(query,
+                        com.ai.assistance.operit.util.TextSegmenter.segment(query))) else content,
                 source = memory.source,
                 tags = memory.tags.map { it.name },
                 createdAt = sdf.format(memory.createdAt),
@@ -1376,7 +1378,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 uuid = memory.uuid,
                 revision = MemoryHistory.version(memory),
                 sourceWindows = MemoryHistory.sourcePreview(memory),
-                isExcerpt = automaticRecall && content.length > 218
+                isExcerpt = automaticRecall
             )
         }
         MemoryQueryResultData(

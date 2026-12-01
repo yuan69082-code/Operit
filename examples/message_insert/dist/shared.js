@@ -852,7 +852,7 @@ function buildMemorySnapshotId(chatId) {
     if (!normalized) {
         return "";
     }
-    return normalized.slice(0, 6);
+    return normalized;
 }
 function resolveMemoryCallerCardId(activePrompt) {
     if (!activePrompt || activePrompt.type !== "character_card") {
@@ -903,24 +903,39 @@ async function buildMemoryContent(messageText, chatId, activePrompt) {
         ...(reuseSnapshot ? { snapshot_id: snapshotId } : {}),
         ...(callerCardId ? { caller_card_id: callerCardId } : {}),
     });
-    const memories = Array.isArray(result?.memories) ? result.memories : [];
+    const memories = result.memories;
     lines.push(`${text.memoryResultCountLabel}: ${memories.length}`);
     if (!memories.length) {
         lines.push(text.memoryEmpty);
         return lines.join("\n");
     }
-    memories.forEach((memory, index) => {
-        const tags = Array.isArray(memory?.tags)
-            ? memory.tags.map((item) => collapseInlineWhitespace(item, 40)).filter(Boolean)
-            : [];
-        lines.push(`#${index + 1}`, `${text.memoryTitleLabel}: ${collapseInlineWhitespace(memory?.title, 80)}`, `${text.memoryContentLabel}: ${collapseInlineWhitespace(memory?.content, 220)}`, `${text.memorySourceLabel}: ${collapseInlineWhitespace(memory?.source, 60)}`, `${text.memoryCreatedAtLabel}: ${collapseInlineWhitespace(memory?.createdAt, 40)}`);
+    let remaining = 3200;
+    for (const [index, memory] of memories.entries()) {
+        const tags = memory.tags.map(item => collapseInlineWhitespace(item, 40)).filter(Boolean);
+        const entry = [
+            `#${index + 1}`,
+            `${text.memoryTitleLabel}: ${collapseInlineWhitespace(memory.title, 80)}`,
+            `${text.memoryContentLabel}: [[operit-memory-text]]${collapseInlineWhitespace(memory.content, 700)}[[/operit-memory-text]]`,
+            `${text.memorySourceLabel}: ${collapseInlineWhitespace(memory.source, 60)}`,
+            `${text.memoryCreatedAtLabel}: ${collapseInlineWhitespace(memory.createdAt, 40)} (record creation, not event time)`
+        ];
+        if (memory.uuid)
+            entry.push(`get_memory_by_title uuid=${memory.uuid}; history=true for prior versions; revision=${memory.revision}`);
         if (tags.length) {
-            lines.push(`${text.memoryTagsLabel}: ${tags.join(", ")}`);
+            entry.push(`${text.memoryTagsLabel}: ${tags.join(", ")}`);
         }
-        if (String(memory?.chunkInfo || "").trim()) {
-            lines.push(`${text.memoryChunkInfoLabel}: ${collapseInlineWhitespace(memory.chunkInfo, 80)}`);
+        if (memory.chunkInfo) {
+            entry.push(`${text.memoryChunkInfoLabel}: ${collapseInlineWhitespace(memory.chunkInfo, 80)}`);
         }
-    });
+        const body = entry.join("\n");
+        if (body.length > remaining)
+            break;
+        remaining -= body.length;
+        lines.push(memory.uuid
+            ? `[[operit-memory:${memory.uuid}:${memory.revision}]]\n${body}\n[[/operit-memory]]`
+            : body);
+    }
+    lines.push("Retrieved excerpts, not new occurrences. Old revisions are historical. Read details/source_windows for exact facts; do not invent missing details. Result count is retrieved, not necessarily delivered after the shared budget.");
     return lines.join("\n");
 }
 // Normal no-op exits stay silent because hook callers can probe this path repeatedly.
