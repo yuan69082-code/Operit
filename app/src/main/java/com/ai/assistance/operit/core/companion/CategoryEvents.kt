@@ -197,7 +197,8 @@ internal object CategoryEvents {
                 if (definition != null) InnerStructure.registerEventCategory(data, frame, definition, id,
                     bindings, now, a.getString("reason"))
                 content.put("source_bindings", bindings)
-                val related = if (a.has("related")) SubjectContracts.array(a, "related") else JSONArray()
+                val related = if (a.has("related")) SubjectContracts.array(a, "related")
+                    else old?.getJSONObject("content")?.optJSONArray("related")?.let { JSONArray(it.toString()) } ?: JSONArray()
                 for (j in 0 until related.length()) {
                     val link = related.getJSONObject(j)
                     fields(link, setOf("id", "relation"))
@@ -205,6 +206,7 @@ internal object CategoryEvents {
                     SubjectContracts.expect(other != id && row(data, "episode", other) != null, "related[$j].id", "RELATED_EPISODE_REQUIRED", "须引用已存在且不同于自身的心理事件ID。")
                     SubjectContracts.choice(link, "relation", setOf("same_matter", "split_from", "merged_from", "corrects"), "related[$j].relation")
                 }
+                content.put("related", related)
                 // Original bindings remain immutable even when new input changes interpretation.
                 content.put("original_sources", old?.getJSONObject("content")?.getJSONObject("original_sources") ?: bindings)
             } else {
