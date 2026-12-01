@@ -1,6 +1,7 @@
 ---
 repository: https://github.com/yuan69082-code/Operit
 baseline: dfec741951b950ef0906140934c46c8ea365d971
+pull_request: https://github.com/yuan69082-code/Operit/pull/92
 ---
 
 # 记忆与经历的连续性
@@ -15,6 +16,8 @@ baseline: dfec741951b950ef0906140934c46c8ea365d971
 4. [状态闭环](04-integration.md)：新理解回写、状态相互影响、正负经验、模型规则、证据与回归发布。
 
 每批审查接口兼容、实际读写路径和相应测试后再进入下一批。最终检查集成候选的 Android 测试和构建、Windows/Web 共用客户端回归，确认发布产物对应合并结果。自动化测试只能验证系统链路，不能把模拟模型报告说成真实模型长期效果。
+
+四批代码已完成并审核。代码候选run 289通过Android全套JVM测试、仪器测试源码编译、Windows 26项回归、WebChat类型和构建；后续仅补充本审核记录，按已有同提交交付门禁合并发布。每批的验证范围及实际限制见对应文档。
 
 ## 验收例子
 
