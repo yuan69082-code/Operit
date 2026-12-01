@@ -622,14 +622,19 @@ object CompanionRuntime {
         }
     }
 
-    private suspend fun releaseTurn(epoch: Long) = withContext(NonCancellable + Dispatchers.Main.immediate) {
-        val cancellation = synchronized(ownershipLock) {
-            val turn = owned.get()
-            if (turn != null && turn.epoch == epoch && owned.compareAndSet(turn, null)) {
-                turn.core.cancelMessageAndWait(turn.chatId).also { cancellationBarrier = it }
-            } else null
+    internal suspend fun releaseTurn(epoch: Long) = withContext(NonCancellable) {
+        // Keep the return from Main inside the non-cancellable scope too. Combining the
+        // dispatcher and NonCancellable in one withContext throws on return to a cancelled
+        // IO caller, skipping its activity-lease release and interrupted schedule receipt.
+        withContext(Dispatchers.Main.immediate) {
+            val cancellation = synchronized(ownershipLock) {
+                val turn = owned.get()
+                if (turn != null && turn.epoch == epoch && owned.compareAndSet(turn, null)) {
+                    turn.core.cancelMessageAndWait(turn.chatId).also { cancellationBarrier = it }
+                } else null
+            }
+            cancellation?.join()
         }
-        cancellation?.join()
     }
 
     private suspend fun evaluate(context: Context, chatId: String, event: String, epoch: Long, taskEvent: Boolean = false, phoneRole: String? = null,
