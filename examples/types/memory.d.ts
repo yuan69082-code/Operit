@@ -29,6 +29,8 @@ export namespace Memory {
         memoryId?: number;
         history?: boolean;
         revision?: number;
+        /** Exact preserved message key from history.source_keys. */
+        sourceKey?: string;
         /** Item offset, or character offset when revision is specified. */
         offset?: number;
         chunkIndex?: number;

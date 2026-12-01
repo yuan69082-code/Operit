@@ -29,6 +29,9 @@ import io.objectbox.query.QueryBuilder
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
+import org.json.JSONArray
+import org.json.JSONObject
 import io.objectbox.query.QueryCondition
 import java.util.UUID
 import java.util.Date
@@ -709,7 +712,8 @@ class MemoryRepository(private val context: Context, profileId: String) {
         val text = conditions.reduce { left, right -> left.or(right) }
         val query = memoryBox.query()
         query.link(Memory_.properties).apply(MemoryProperty_.key.startsWith(MemoryHistory.REVISION,
-            QueryBuilder.StringOrder.CASE_SENSITIVE).and(text))
+            QueryBuilder.StringOrder.CASE_SENSITIVE).or(MemoryProperty_.key.startsWith(MemoryHistory.MESSAGE,
+            QueryBuilder.StringOrder.CASE_SENSITIVE)).and(text))
         return query.build().use { it.find() }.distinctBy { it.id }
     }
 
@@ -810,12 +814,134 @@ class MemoryRepository(private val context: Context, profileId: String) {
 
     // --- Memory CRUD Operations ---
 
+    internal fun extractionApplied(receipt: String): Boolean = propertyBox.query(
+        MemoryProperty_.key.equal("continuity:batch:$receipt", QueryBuilder.StringOrder.CASE_SENSITIVE)
+    ).build().use { it.count() > 0 }
+
+    /** Prepare expensive embeddings before the transaction. Recheck every read and name inside
+     * the transaction, then persist nodes, history, links and retry receipt together. */
+    internal suspend fun applyExtraction(plan: MemoryChangePlan, source: MemoryHistory.SourceWindow?): List<Memory> = withContext(Dispatchers.IO) {
+        if (extractionApplied(plan.receipt)) return@withContext emptyList()
+        require(plan.nodes.map { it.title }.distinct().size == plan.nodes.size) { "本次整理重复写同一个标题" }
+        val replacedTitles = plan.nodes.flatMap { it.replaceTitles }
+        require(replacedTitles.distinct().size == replacedTitles.size) { "本次整理重复修改同一记录" }
+        val targets = linkedMapOf<String, Memory>()
+        for (title in (replacedTitles + plan.nodes.mapNotNull { it.alias } + plan.links.flatMap { listOf(it.from, it.to) }).distinct()) {
+            val matches = findMemoriesByTitle(title)
+            require(matches.size <= 1) { "同名对象需要先用具体身份区分，不能猜测：$title" }
+            matches.singleOrNull()?.let { targets[title] = it }
+        }
+        for (title in replacedTitles) {
+            val row = requireNotNull(targets[title]) { "待修改的记忆不存在：$title" }
+            require(plan.observed[row.uuid] == MemoryHistory.version(row)) { "完整当前版本未提供或已变化：$title" }
+        }
+        val sourceByTitle = plan.nodes.filter { it.alias == null }.associate { it.title to source?.select(it.evidence) }
+        val cloudConfig = searchSettingsPreferences.loadCloudEmbedding()
+        val prepared = linkedMapOf<String, Memory>()
+        for (node in plan.nodes.filter { it.alias == null }) {
+            val previous = node.replaceTitles.singleOrNull()?.let { targets.getValue(it) }
+            require(node.content.isNotBlank() && node.reason.isNotBlank()) { "整理内容和修改原因不能为空" }
+            require(node.change in setOf("development", "correction", "explanation", "repair", "recall", "uncertain")) { "未知记忆变化类型" }
+            val row = previous?.copy(content = node.content, title = node.title) ?: Memory(title = node.title, content = node.content, source = "memory_analysis")
+            // ObjectBox relation properties are not data-class constructor fields.
+            if (previous != null) {
+                MemoryHistory.copyMissing(row, previous.properties)
+                row.tags.addAll(previous.tags)
+            }
+            row.folderPath = normalizeFolderPath(node.folder ?: previous?.folderPath)
+            node.credibility?.let { row.credibility = it.coerceIn(0f, 1f) }
+            node.importance?.let { row.importance = it.coerceIn(0f, 1f) }
+            row.embedding = generateEmbedding(generateTextForEmbedding(row), cloudConfig)
+            prepared[node.title] = row
+        }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        val changed = mutableListOf<Memory>()
+        val removed = mutableListOf<Memory>()
+        store.runInTx {
+            if (!extractionApplied(plan.receipt)) {
+                // A concurrent tool edit, delete or same-name insert invalidates the whole plan.
+                for ((title, old) in targets) {
+                    val now = memoryBox.get(old.id)
+                    require(now != null && now.uuid == old.uuid && MemoryHistory.version(now) == MemoryHistory.version(old)) { "记忆在整理期间发生变化：$title" }
+                    val sameName = memoryBox.query(Memory_.title.equal(title, QueryBuilder.StringOrder.CASE_SENSITIVE)).build().use { it.find() }
+                    require(sameName.size == 1 && sameName.single().id == old.id) { "记忆身份在整理期间发生变化：$title" }
+                }
+                for (node in plan.nodes.filter { it.alias == null }) {
+                    val existing = memoryBox.query(Memory_.title.equal(node.title, QueryBuilder.StringOrder.CASE_SENSITIVE)).build().use { it.find() }
+                    require(existing.all { it.title in node.replaceTitles }) { "新标题已存在，需读取后明确修改：${node.title}" }
+                    val row = prepared.getValue(node.title)
+                    for (title in node.replaceTitles) {
+                        val old = targets.getValue(title)
+                        require(!old.isDocumentNode) { "文档节点不能通过聊天提取覆盖或合并" }
+                        MemoryHistory.copyMissing(row, old.properties)
+                        if (old.uuid != row.uuid || MemoryHistory.changed(old, row)) {
+                            MemoryHistory.copyMissing(row, listOf(MemoryHistory.snapshot(old, node.reason)))
+                        }
+                        if (old.uuid != row.uuid) {
+                            MemoryHistory.copyMissing(row, listOf(MemoryProperty(key = MemoryHistory.ORIGIN + old.uuid, value = old.title)))
+                            removed.add(old)
+                        }
+                    }
+                    val selectedSource = sourceByTitle[node.title]
+                    MemoryHistory.addSource(row, selectedSource)
+                    MemoryHistory.copyMissing(row, listOf(MemoryProperty(
+                        key = MemoryHistory.CHANGE + plan.receipt,
+                        value = JSONObject().put("reason", node.reason).put("kind", node.change)
+                            .put("recorded_at", System.currentTimeMillis()).put("evidence", JSONArray(node.evidence))
+                            .put("supersedes", JSONArray(node.replaceTitles.map { targets.getValue(it).uuid }))
+                            .put("source_status", MemoryHistory.provenanceStatus(row)).toString())))
+                    row.updatedAt = Date()
+                    node.tags?.let { names ->
+                        row.tags.clear()
+                        names.distinct().forEach { name ->
+                            val tag = tagBox.query(MemoryTag_.name.equal(name, QueryBuilder.StringOrder.CASE_SENSITIVE)).build().use { it.findFirst() }
+                                ?: MemoryTag(name = name).also { tagBox.put(it) }
+                            row.tags.add(tag)
+                        }
+                    }
+                    memoryBox.put(row)
+                    changed.add(row)
+                }
+                val resolved = targets.toMutableMap().apply { putAll(prepared) }
+                for (node in plan.nodes.filter { it.alias != null }) {
+                    resolved[node.title] = requireNotNull(resolved[node.alias]) { "别名对象不存在：${node.alias}" }
+                }
+                for (node in plan.nodes) for (title in node.replaceTitles) resolved[title] = resolved.getValue(node.title)
+                for (old in removed) {
+                    val replacement = resolved.getValue(old.title)
+                    (old.links.toList() + old.backlinks.toList()).distinctBy { it.id }.forEach { link ->
+                        if (link.source.targetId == old.id) link.source.target = replacement
+                        if (link.target.targetId == old.id) link.target.target = replacement
+                        linkBox.put(link)
+                    }
+                }
+                for (edge in plan.links) {
+                    val from = requireNotNull(resolved[edge.from]) { "关系起点不存在：${edge.from}" }
+                    val to = requireNotNull(resolved[edge.to]) { "关系终点不存在：${edge.to}" }
+                    val oldLink = from.links.firstOrNull { it.target.targetId == to.id && it.type == edge.type }
+                    val link = oldLink ?: MemoryLink(type = edge.type)
+                    link.source.target = from; link.target.target = to
+                    link.weight = edge.weight; link.description = edge.description
+                    linkBox.put(link)
+                }
+                removeContinuityProperties(removed)
+                memoryBox.removeByIds(removed.map { it.id })
+                propertyBox.put(MemoryProperty(key = "continuity:batch:${plan.receipt}", value = JSONObject()
+                    .put("committed_at", System.currentTimeMillis()).put("records", JSONArray(changed.map { it.uuid })).toString()))
+            }
+        }
+        removed.forEach(::removeMemoryFromIndexInternal)
+        changed.forEach { addMemoryToIndexInternal(it, previousDimension = targets[it.title]?.embedding?.vector?.size) }
+        changed
+    }
+
     /**
      * Creates or updates a memory, automatically generating its embedding.
      * @param memory The memory object to be saved.
      * @return The ID of the saved memory.
      */
     suspend fun saveMemory(memory: Memory, sourceWindow: MemoryHistory.SourceWindow? = null): Long = withContext(Dispatchers.IO){
+        val expectedVersion = if (memory.id > 0) MemoryHistory.version(memory) else null
         val cloudConfig = searchSettingsPreferences.loadCloudEmbedding()
         val previousDimension = memory.id.takeIf { it > 0L }
             ?.let { existingId -> memoryBox.get(existingId)?.embedding?.vector?.size }
@@ -826,16 +952,19 @@ class MemoryRepository(private val context: Context, profileId: String) {
         if (textForEmbedding.isNotBlank()) {
             memory.embedding = generateEmbedding(textForEmbedding, cloudConfig)
         }
-        val id = putWithHistory(memory, "save", sourceWindow)
+        val id = putWithHistory(memory, "save", sourceWindow, expectedVersion)
         addMemoryToIndexInternal(memory, previousDimension = previousDimension)
         id
     }
 
     // Read the persisted value before writing: callers may already have mutated their object.
-    private fun putWithHistory(memory: Memory, reason: String, sourceWindow: MemoryHistory.SourceWindow? = null): Long {
+    private fun putWithHistory(memory: Memory, reason: String, sourceWindow: MemoryHistory.SourceWindow? = null, expectedVersion: Int? = null): Long {
         var id = 0L
         store.runInTx {
             val previous = if (memory.id > 0) memoryBox.get(memory.id) else null
+            if (expectedVersion != null) require(previous != null && previous.uuid == memory.uuid && MemoryHistory.version(previous) == expectedVersion) {
+                "记忆在读取后已更新或删除，请重新读取再修改"
+            }
             if (previous != null) {
                 MemoryHistory.copyMissing(memory, previous.properties)
                 if (MemoryHistory.changed(previous, memory)) {
@@ -2312,6 +2441,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
         sourceWindow: MemoryHistory.SourceWindow? = null
     ): Memory? = withContext(Dispatchers.IO) {
         val cloudConfig = searchSettingsPreferences.loadCloudEmbedding()
+        val expectedVersion = MemoryHistory.version(memory)
         val previousDimension = memory.embedding?.vector?.size
         val sanitizedCredibility = newCredibility.coerceIn(0.0f, 1.0f)
         val sanitizedImportance = newImportance.coerceIn(0.0f, 1.0f)
@@ -2363,7 +2493,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
 
         // 这里不再需要调用 saveMemory，因为 memory 对象已经被修改，
         // 最后的 memoryBox.put(memory) 会保存所有更改。
-        putWithHistory(memory, "update", sourceWindow)
+        putWithHistory(memory, "update", sourceWindow, expectedVersion)
 
         if (needsReEmbedding) {
             addMemoryToIndexInternal(memory, previousDimension = previousDimension)

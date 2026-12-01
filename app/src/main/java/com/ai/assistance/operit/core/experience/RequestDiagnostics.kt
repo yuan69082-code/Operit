@@ -45,5 +45,13 @@ class RequestDiagnostics(context: Context) {
     private fun guarded(block: () -> Unit) { synchronized(lock) {
         try { block() } catch (e: Exception) { AppLogger.e("RequestDiagnostics", "Cannot persist request evidence", e) }
     } }
-    companion object { private val lock = Any() }
+    companion object {
+        private val lock = Any()
+        /** Background memory extraction is chat-scoped; no memory text is copied into receipts. */
+        fun append(context: Context, chat: String, stage: String, detail: String) {
+            val trace = RequestDiagnostics(context)
+            val keys = trace.prefs.all.filterKeys { it.startsWith("active:$chat:") }.values.filterIsInstance<String>().distinct()
+            keys.forEach { trace.append(it, stage, detail) }
+        }
+    }
 }

@@ -1234,6 +1234,7 @@ fun getJsToolsDefinition(): String {
                     if (options.memoryId !== undefined) params.memory_id = options.memoryId;
                     if (options.history !== undefined) params.history = options.history;
                     if (options.revision !== undefined) params.revision = options.revision;
+                    if (options.sourceKey !== undefined) params.source_key = options.sourceKey;
                     if (options.offset !== undefined) params.offset = options.offset;
                     if (options.chunkIndex !== undefined) params.chunk_index = options.chunkIndex;
                     if (options.chunkRange) params.chunk_range = options.chunkRange;

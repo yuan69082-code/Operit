@@ -372,6 +372,12 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 )
             }
 
+            val sourceKey = tool.parameters.find { it.name == "source_key" }?.value
+            if (sourceKey != null) {
+                val offset = tool.parameters.find { it.name == "offset" }?.value?.toInt() ?: 0
+                return ToolResult(toolName = tool.name, success = true,
+                    result = StringResultData(MemoryHistory.sourcePage(memory, sourceKey, offset).toString()))
+            }
             if (tool.parameters.find { it.name == "history" }?.value == "true") {
                 val offset = tool.parameters.find { it.name == "offset" }?.value?.toInt() ?: 0
                 val revision = tool.parameters.find { it.name == "revision" }?.value?.toInt()

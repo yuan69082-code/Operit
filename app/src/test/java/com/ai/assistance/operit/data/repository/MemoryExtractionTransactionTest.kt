@@ -1,0 +1,70 @@
+package com.ai.assistance.operit.data.repository
+
+import android.app.Application
+import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
+import com.ai.assistance.operit.data.model.Memory
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.util.UUID
+
+@RunWith(OperitStorageTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+class MemoryExtractionTransactionTest {
+    private fun repo(id: String = UUID.randomUUID().toString()) = MemoryRepository(RuntimeEnvironment.getApplication(), id)
+    private val source = MemoryHistory.SourceWindow("chat", 100, 100, listOf(
+        MemoryHistory.SourceMessage(100, "user", 0, "四点绕路买了肠粉，加了鸡蛋")))
+    private val keys get() = source.messages.map { it.key(source.chatId) }
+    private fun node(title: String) = MemoryChangePlan.Node(title, "今天吃了早餐", reason = "保存早餐经历", evidence = keys)
+
+    @Test fun transactionRollsBackNodesWhenItsLinkIsInvalid(): Unit = runBlocking {
+        val r = repo()
+        val plan = MemoryChangePlan(listOf(node("早餐")), listOf(MemoryChangePlan.Link("早餐", "missing", "related", "", 1f)), emptyMap(), "rollback")
+        try { r.applyExtraction(plan, source); fail("invalid edge") } catch (_: IllegalArgumentException) { }
+        assertNull(r.findMemoryByTitle("早餐"))
+        assertFalse(r.extractionApplied("rollback"))
+    }
+
+    @Test fun retryAfterRestartDoesNotRecreateAndOriginalVersionSurvivesEditing(): Unit = runBlocking {
+        val id = UUID.randomUUID().toString()
+        val r = repo(id)
+        val plan = MemoryChangePlan(listOf(node("早餐")), emptyList(), emptyMap(), "once")
+        val saved = r.applyExtraction(plan, source).single()
+        assertTrue(repo(id).applyExtraction(plan, source).isEmpty())
+        val copy = repo(id).findMemoryByUuid(saved.uuid)!!
+        assertEquals("message_versions_preserved", MemoryHistory.provenanceStatus(copy))
+        assertTrue(MemoryHistory.sourcePage(copy, keys.single(), 0).toString().contains("四点绕路"))
+        assertTrue(r.searchMemories("肠粉", semanticWeight = 0f, automaticRecall = true).any { it.uuid == saved.uuid })
+        val updated = node("早餐").copy(content = "最近吃腻了", replaceTitles = listOf("早餐"), reason = "用户说明最近吃得太频繁", change = "development")
+        r.applyExtraction(MemoryChangePlan(listOf(updated), emptyList(), mapOf(saved.uuid to 1), "change"), source)
+        val current = r.findMemoryByUuid(saved.uuid)!!
+        assertEquals("最近吃腻了", current.content)
+        assertEquals("用户说明最近吃得太频繁", MemoryHistory.revisions(current).single().getString("reason"))
+        assertTrue(MemoryHistory.sourcePage(current, keys.single(), 0).toString().contains("鸡蛋"))
+    }
+
+    @Test fun staleWholePlanCannotOverwriteConcurrentToolEdit(): Unit = runBlocking {
+        val r = repo(); val memory = Memory(title = "偏好", content = "喜欢")
+        r.saveMemory(memory)
+        val stale = r.findMemoryByUuid(memory.uuid)!!
+        r.updateMemory(memory, memory.title, "不喜欢")
+        val plan = MemoryChangePlan(listOf(node("偏好").copy(replaceTitles = listOf("偏好"))), emptyList(), mapOf(memory.uuid to 1), "stale")
+        try { r.applyExtraction(plan, source); fail("stale extraction") } catch (_: IllegalArgumentException) { }
+        try { r.updateMemory(stale, stale.title, "错误覆盖"); fail("stale tool") } catch (_: IllegalArgumentException) { }
+        assertEquals("不喜欢", r.findMemoryByUuid(memory.uuid)!!.content)
+        assertFalse(r.extractionApplied("stale"))
+    }
+
+    @Test fun missingOrInventedSourceRejectsWholeWrite(): Unit = runBlocking {
+        val r = repo()
+        for (evidence in listOf(emptyList(), listOf("invented"))) {
+            try { r.applyExtraction(MemoryChangePlan(listOf(node("早餐").copy(evidence = evidence)), emptyList(), emptyMap(), "bad"), source); fail("source") }
+            catch (_: IllegalArgumentException) { }
+        }
+        assertNull(r.findMemoryByTitle("早餐"))
+        assertEquals("legacy_source_unverified", MemoryHistory.provenanceStatus(Memory(title = "旧记录", content = "资料")))
+    }
+}
