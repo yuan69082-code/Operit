@@ -382,6 +382,9 @@ class CompanionStore(context: Context) {
         override fun experienceOccurrence(id: String, eventId: String) = synchronized(lock(scope)) {
             history(scope).use { it.experienceOccurrence(id, eventId) }
         }
+        override fun experienceSource(fingerprint: String) = synchronized(lock(scope)) {
+            history(scope).use { it.experienceSource(fingerprint) }
+        }
         override fun latestCategoryRow(kind: String, parent: String) = synchronized(lock(scope)) {
             history(scope).use { it.latestCategoryRow(kind, parent) }
         }

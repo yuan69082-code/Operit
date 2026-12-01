@@ -21,9 +21,11 @@ class RecallEvidence(private val context: Context) {
         val key = RequestDiagnostics(context).active(frame.chatId, frame.roleId) ?: return@withContext
         try {
             val content = org.json.JSONArray(frame.materialSources.values.map { JSONObject(it) }).toString()
+            val decisions = org.json.JSONArray((frame.materialDecisions + frame.attachmentDecisions).map { JSONObject(it) })
+            RequestDiagnostics(context).append(key, "memory_selection", decisions.toString())
             check(prefs.edit().putString(key, JSONObject().put("role", frame.roleId)
                 .put("strategy", "主体统一预算材料；工具正文仍见原返回")
-                .put("content", content).put("frame_id", frame.id).toString()).commit())
+                .put("content", content + "\n选择与省略：\n" + decisions).put("frame_id", frame.id).toString()).commit())
         } catch (e: Exception) { AppLogger.e("RecallEvidence", "Cannot persist selected material evidence", e) }
     }
     fun read(chatId: String, sentAt: Long, roleId: String? = null): String? {

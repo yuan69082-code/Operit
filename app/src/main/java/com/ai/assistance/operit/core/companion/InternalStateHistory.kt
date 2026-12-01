@@ -507,6 +507,13 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             arrayOf(scope, id, offset.toString())).use { c -> buildList { while (c.moveToNext()) add(JSONObject(c.getString(0))) } }
     }
 
+    fun experienceSource(fingerprint: String): JSONObject? {
+        if (!file.exists()) return null
+        val needle = JSONObject().put("event_fingerprint", fingerprint).toString().removePrefix("{").removeSuffix("}")
+        return db().rawQuery("SELECT payload FROM history WHERE scope=? AND kind='category_versions' AND lookup LIKE 'experience:%' AND instr(payload,?)>0 ORDER BY rowid LIMIT 1",
+            arrayOf(scope, needle)).use { if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
+    }
+
     fun categoryCount(kind: String, parent: String?): Long {
         if (!file.exists()) return 0L
         val filter = if (parent == null) "" else " AND parent=?"

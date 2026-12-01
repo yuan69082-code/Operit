@@ -18,8 +18,12 @@ object MemoryHistory {
         fun key(chatId: String) = "$chatId:$at:$variant:$digest"
         fun json(chatId: String) = JSONObject().put("key", key(chatId)).put("chat_id", chatId)
             .put("message_at", at).put("role", role).put("variant", variant).put("sha256", digest)
-            .put("text", text).put("kind", "preserved_message_version")
+            .put("text", text).put("search_text", visibleText(text)).put("kind", "preserved_message_version")
     }
+
+    fun visibleText(text: String): String = com.ai.assistance.operit.util.ChatUtils.removeThinkingContent(
+        com.ai.assistance.operit.util.ChatUtils.stripGeminiThoughtSignatureMeta(text.substringBefore("<attachment")))
+        .replace(com.ai.assistance.operit.util.ChatMarkupRegex.pruneToolResultContentPattern, "[工具结果见实际操作来源]")
 
     fun digest(text: String): String = java.security.MessageDigest.getInstance("SHA-256")
         .digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
@@ -29,7 +33,8 @@ object MemoryHistory {
         companion object {
             fun capture(chatId: String, messages: List<com.ai.assistance.operit.data.model.ChatMessage>) = SourceWindow(
                 chatId, messages.minOf { it.timestamp }, messages.maxOf { it.timestamp },
-                messages.map { SourceMessage(it.timestamp, it.sender, it.selectedVariantIndex, it.content) })
+                messages.filter { it.sender in setOf("user", "ai", "assistant") }
+                    .map { SourceMessage(it.timestamp, it.sender, it.selectedVariantIndex, it.content) })
         }
         init { require(chatId.isNotBlank() && from > 0 && to >= from) }
         fun select(keys: List<String>): SourceWindow {
@@ -59,6 +64,9 @@ object MemoryHistory {
     fun sourceKeys(memory: Memory): List<String> = memory.properties.filter { it.key.startsWith(MESSAGE) }
         .map { it.key.removePrefix(MESSAGE) }.distinct()
 
+    fun sourceIdentities(memory: Memory): List<String> = memory.properties.filter { it.key.startsWith(MESSAGE) }
+        .map { JSONObject(it.value) }.map { "chat:${it.getString("chat_id")}:${it.getLong("message_at")}" }.distinct()
+
     fun provenanceStatus(memory: Memory): String = when {
         sourceKeys(memory).isNotEmpty() -> "message_versions_preserved"
         memory.properties.any { it.key.startsWith(SOURCE) } -> "window_only_unverified"
@@ -79,7 +87,7 @@ object MemoryHistory {
     fun searchableText(memory: Memory): String = buildString {
         append(memory.content)
         memory.properties.filter { it.key.startsWith(MESSAGE) }.forEach {
-            append('\n').append(JSONObject(it.value).getString("text"))
+            append('\n').append(JSONObject(it.value).getString("search_text"))
         }
         revisions(memory).forEach { append('\n').append(it.getString("title")).append('\n').append(it.getString("content")) }
     }
@@ -88,13 +96,13 @@ object MemoryHistory {
     fun recall(memory: Memory, terms: List<String>, limit: Int = 700): String {
         val originals = memory.properties.filter { it.key.startsWith(MESSAGE) }.map { JSONObject(it.value) }
         val originalMatch = ChineseRecall.rank(originals.mapIndexed { i, row ->
-            ChineseRecall.Document(i.toLong(), "", row.getString("text"))
+            ChineseRecall.Document(i.toLong(), "", row.getString("search_text"))
         }, terms).firstOrNull()
         if (originalMatch != null) {
             val original = originals[originalMatch.id.toInt()]
             val heading = "\n原消息节选（当时表达，非当前事实；${original.getString("role")}，消息时间=${original.getLong("message_at")}）：\n"
             val current = "当前记录：" + ChineseRecall.excerpt(memory.content, terms, minOf(220, limit / 3))
-            return (current + heading + ChineseRecall.excerpt(original.getString("text"), terms,
+            return (current + heading + ChineseRecall.excerpt(original.getString("search_text"), terms,
                 (limit - current.length - heading.length - 2).coerceAtLeast(20))).take(limit)
         }
         val history = revisions(memory).filter { it.getString("content") != memory.content }
@@ -103,7 +111,8 @@ object MemoryHistory {
         }, terms).firstOrNull()
         if (match == null) return ChineseRecall.excerpt(memory.content, terms, limit - 2)
         val old = history[match.id.toInt()]
-        val heading = "\n旧记录（非当前事实；uuid=${old.getString("uuid")} v${old.getInt("version")}，保存于${old.getLong("updated_at")}）：\n"
+        val validity = if (old.optString("replaced_by_kind") == "correction") "已纠正的错误记录，不能作为过去或现在的事实" else "非当前事实"
+        val heading = "\n旧记录（$validity；uuid=${old.getString("uuid")} v${old.getInt("version")}，保存于${old.getLong("updated_at")}）：\n"
         val current = "当前记录：" + ChineseRecall.excerpt(memory.content, terms, minOf(220, limit / 3))
         val remaining = (limit - current.length - heading.length - 2).coerceAtLeast(20)
         return (current + heading + ChineseRecall.excerpt(old.getString("content"), terms, remaining)).take(limit)
@@ -114,14 +123,14 @@ object MemoryHistory {
             before.contentType != after.contentType || before.source != after.source ||
             before.credibility != after.credibility || before.importance != after.importance
 
-    fun snapshot(memory: Memory, reason: String): MemoryProperty = MemoryProperty(
+    fun snapshot(memory: Memory, reason: String, replacementKind: String = "unspecified"): MemoryProperty = MemoryProperty(
         key = "$REVISION${memory.uuid}:${version(memory)}",
         value = JSONObject().put("uuid", memory.uuid).put("version", version(memory))
             .put("title", memory.title).put("content", memory.content)
             .put("content_type", memory.contentType).put("source", memory.source)
             .put("created_at", memory.createdAt.time).put("updated_at", memory.updatedAt.time)
             .put("credibility", memory.credibility).put("importance", memory.importance)
-            .put("reason", reason).put("source_windows", sources(memory))
+            .put("reason", reason).put("replaced_by_kind", replacementKind).put("source_windows", sources(memory))
             .put("source_keys", JSONArray(sourceKeys(memory))).put("source_status", provenanceStatus(memory)).toString()
     )
 

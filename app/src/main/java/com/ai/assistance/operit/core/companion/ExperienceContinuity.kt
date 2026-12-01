@@ -19,7 +19,7 @@ internal object ExperienceContinuity {
             "事情的发展写入experience；direction通过related关联经历，继续保留自己的目的。")
         val change = action.optJSONObject("development")
             ?: throw InternalStateReportIssue("input", "development", "EXPECTED_OBJECT")
-        SubjectContracts.fields(change, setOf("kind", "event_id", "observation", "happened_at"), "development")
+        SubjectContracts.fields(change, setOf("kind", "event_id", "observation", "happened_at", "source_anchor"), "development")
         val kind = SubjectContracts.choice(change, "kind", kinds, "development.kind")
         SubjectContracts.text(change, "observation", path = "development.observation")
         val event = if (kind == "uncertain" && !change.has("event_id")) null
@@ -40,6 +40,45 @@ internal object ExperienceContinuity {
             } == true
             SubjectContracts.expect(known == null && !pending, "development.event_id", "EVENT_ALREADY_RECORDED",
                 "这件事已记录；回顾、继续讨论、解释、纠正或修复沿用event_id并改变kind，只有确认另一次发生才用新event_id。")
+            val anchor = change.optJSONObject("source_anchor")
+            val anchorRef = anchor?.let {
+                SubjectContracts.fields(it, setOf("evidence", "quote"), "development.source_anchor")
+                SubjectContracts.text(it, "evidence", 250, path = "development.source_anchor.evidence")
+            }
+            if (anchorRef != null) SubjectContracts.expect(bindings.has(anchorRef), "development.source_anchor.evidence",
+                "SOURCE_NOT_DELIVERED", "锚点须是本次evidence中实际读过的来源。")
+            val sourceRefs = if (anchorRef != null) listOf(anchorRef) else bindings.keys().asSequence().filter { ref ->
+                val b = bindings.getJSONObject(ref)
+                b.optString("source") in setOf("user_message", "group_context") || b.optString("type") in setOf("saved_chat_excerpt", "actual_operation")
+            }.toList()
+            SubjectContracts.expect(sourceRefs.isNotEmpty(), "development", "OCCURRENCE_SOURCE_REQUIRED",
+                "确认事件需具体原消息或实际操作来源；标题、既有理解和梦不能代替。拿不准用uncertain。")
+            val identities = sourceRefs.map { ref ->
+                val b = bindings.getJSONObject(ref)
+                SubjectContracts.expect(b.optString("source") in setOf("user_message", "group_context") ||
+                    b.optString("type") in setOf("saved_chat_excerpt", "actual_operation"), "development.source_anchor",
+                    "OCCURRENCE_SOURCE_REQUIRED", "需要具体原消息或实际操作来源，既有理解不能代替发生证据。")
+                val snapshot = b.optJSONObject("snapshot")
+                val sourceText = snapshot?.optString("text") ?: InternalStateEngine.rows(data, "events")
+                    .firstOrNull { it.getString("id") == ref }?.optString("detail").orEmpty()
+                val quote = anchor?.let { SubjectContracts.text(it, "quote", 1000, path = "development.source_anchor.quote") }
+                if (quote != null) SubjectContracts.expect(sourceText.contains(quote), "development.source_anchor.quote",
+                    "QUOTE_NOT_IN_SOURCE", "锚点必须逐字存在于实际读到的原文；不能改写后伪装原话。")
+                val locator = snapshot?.optJSONObject("locator")
+                val identity = if (locator != null && locator.has("chat_id") && snapshot.has("at"))
+                    "chat:${locator.getString("chat_id")}:${snapshot.getLong("at")}" else b.getString("hash")
+                identity + ":" + (quote ?: "whole_source")
+            }.sorted()
+            val fingerprint = InnerStructure.hash(identities.joinToString("\n"))
+            val inThisCommit = data.optJSONObject("category_commit")?.optJSONArray("rows")?.let { rows ->
+                (0 until rows.length()).map { rows.getJSONObject(it) }.firstOrNull {
+                    it.optString("storage_kind") == "experience" && it.getJSONObject("content").optString("event_fingerprint") == fingerprint
+                }
+            }
+            SubjectContracts.expect(history.experienceSource(fingerprint) == null && inThisCommit == null,
+                "development.source_anchor", "EVENT_SOURCE_ALREADY_RECORDED",
+                "同一具体来源事件已被记录；换event_id或experience.id不能再计一次。继续讨论沿用旧记录；同条消息的另一件事用不同的准确原文锚点。")
+            content.put("event_fingerprint", fingerprint)
             count = Math.addExact(count, 1)
         }
         content.put("development", JSONObject(change.toString())).put("development_recorded_at", now)
@@ -57,6 +96,7 @@ internal object ExperienceContinuity {
 
     val instructions = """
         [同一事情的发展]
+        occurrence由宿主核对实际来源身份，不能换event_id或小本子ID重复记同一来源。若一条消息明确包含多件不同的事，给development.source_anchor:{evidence:"本轮已读来源ID",quote:"该事件对应的逐字原文"}分别定位。省略锚点表示整条原消息是一个事件；来源不明时用uncertain。新的消息回顾旧事件仍是recall，不因消息时间新就当成新发生。
         用同一个experience稳定ID承接同一人、偏好或长期事情的小本子；一次重要经历即可建立。text写你目前如何理解，development.observation写实际听到/看到什么，两者不能混成事实判决。后来的解释、履约、快乐、信任、兴趣、成功、失败都可以改变理解，勿只保存委屈。
         life的experience可附 development:{kind:"occurrence|recall|continuation|explanation|correction|repair|uncertain",event_id:"这件具体事件的稳定ID",observation:"实际观察或明确报告的事实及不确定处",happened_at?:有证据的发生时间毫秒}。evidence仍须为本轮已读来源。occurrence表示确认记录独立事件，不表示刚刚发生；回顾旧事、同件事聊五轮、补细节、解释、纠正、修复都沿用原event_id，选相应kind，不增加次数。拿不准用uncertain，可省略event_id；不要为了计数编时间或事件。
         recorded_occurrences由宿主维护，仅统计采用本机制后的明确事件，不等于全部历史总数。它不增加或翻倍情绪，不决定原谅。旧版本保留当时事实/理解；新的text、scope、uncertainty和development写回后，下次读最新理解。事实纠错用correction，正常偏好改变写清时期和情境，不把旧事实判为造假。category_versions id=experience:该ID 可查完整变化。

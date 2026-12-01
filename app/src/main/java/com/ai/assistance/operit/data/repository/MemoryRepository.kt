@@ -818,6 +818,27 @@ class MemoryRepository(private val context: Context, profileId: String) {
         MemoryProperty_.key.equal("continuity:batch:$receipt", QueryBuilder.StringOrder.CASE_SENSITIVE)
     ).build().use { it.count() > 0 }
 
+    /** Incremental legacy enrichment only when an already recorded window and exact text agree.
+     * A new recollection of an old event cannot silently become its original source. */
+    internal fun backfillVerifiedSources(memories: List<Memory>, available: MemoryHistory.SourceWindow) {
+        store.runInTx {
+            for (candidate in memories) {
+                val current = memoryBox.get(candidate.id) ?: continue
+                val windows = current.properties.filter { it.key.startsWith(MemoryHistory.SOURCE) }.map { JSONObject(it.value) }
+                val texts = listOf(current.content) + MemoryHistory.revisions(current).map { it.getString("content") }
+                val verified = available.messages.filter { message ->
+                    windows.any { it.getString("chat_id") == available.chatId && message.at in it.getLong("from")..it.getLong("to") } &&
+                        texts.any { it.length >= 8 && message.text.contains(it) }
+                }
+                if (verified.isNotEmpty()) {
+                    MemoryHistory.addSource(current, available.copy(messages = verified))
+                    memoryBox.put(current)
+                    MemoryHistory.copyMissing(candidate, current.properties)
+                }
+            }
+        }
+    }
+
     /** Prepare expensive embeddings before the transaction. Recheck every read and name inside
      * the transaction, then persist nodes, history, links and retry receipt together. */
     internal suspend fun applyExtraction(plan: MemoryChangePlan, source: MemoryHistory.SourceWindow?): List<Memory> = withContext(Dispatchers.IO) {
@@ -842,11 +863,14 @@ class MemoryRepository(private val context: Context, profileId: String) {
             val previous = node.replaceTitles.singleOrNull()?.let { targets.getValue(it) }
             require(node.content.isNotBlank() && node.reason.isNotBlank()) { "整理内容和修改原因不能为空" }
             require(node.change in setOf("development", "correction", "explanation", "repair", "recall", "uncertain")) { "未知记忆变化类型" }
-            val row = previous?.copy(content = node.content, title = node.title) ?: Memory(title = node.title, content = node.content, source = "memory_analysis")
+            val row = previous?.copy(id = 0, content = node.content, title = node.title) ?: Memory(title = node.title, content = node.content, source = "memory_analysis")
             // ObjectBox relation properties are not data-class constructor fields.
             if (previous != null) {
-                MemoryHistory.copyMissing(row, previous.properties)
+                // Initialize relations while the detached copy is new; then restore the ID.
+                // Reuse this same record's owned properties instead of orphaning copied rows.
+                row.properties.addAll(previous.properties)
                 row.tags.addAll(previous.tags)
+                row.id = previous.id
             }
             row.folderPath = normalizeFolderPath(node.folder ?: previous?.folderPath)
             node.credibility?.let { row.credibility = it.coerceIn(0f, 1f) }
@@ -875,7 +899,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
                         require(!old.isDocumentNode) { "文档节点不能通过聊天提取覆盖或合并" }
                         MemoryHistory.copyMissing(row, old.properties)
                         if (old.uuid != row.uuid || MemoryHistory.changed(old, row)) {
-                            MemoryHistory.copyMissing(row, listOf(MemoryHistory.snapshot(old, node.reason)))
+                            MemoryHistory.copyMissing(row, listOf(MemoryHistory.snapshot(old, node.reason, node.change)))
                         }
                         if (old.uuid != row.uuid) {
                             MemoryHistory.copyMissing(row, listOf(MemoryProperty(key = MemoryHistory.ORIGIN + old.uuid, value = old.title)))
@@ -993,7 +1017,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
      * @return The found Memory object, or null if not found.
      */
     suspend fun findMemoryById(id: Long): Memory? = withContext(Dispatchers.IO) {
-        memoryBox.get(id)
+        memoryBox.get(id)?.apply { properties.size }
     }
 
     /**
@@ -1002,7 +1026,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
      * @return The found Memory object, or null if not found.
      */
     suspend fun findMemoryByUuid(uuid: String): Memory? = withContext(Dispatchers.IO) {
-        memoryBox.query(Memory_.uuid.equal(uuid)).build().use { it.findFirst() }
+        memoryBox.query(Memory_.uuid.equal(uuid)).build().use { it.findFirst()?.apply { properties.size } }
     }
 
     /** Read-only lineage lookup. Destructive file-provider operations must use exact UUIDs. */
@@ -1021,7 +1045,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
      * @return The found Memory object, or null if not found.
      */
     suspend fun findMemoryByTitle(title: String): Memory? = withContext(Dispatchers.IO) {
-        memoryBox.query(Memory_.title.equal(title)).build().findFirst()
+        memoryBox.query(Memory_.title.equal(title)).build().use { it.findFirst()?.apply { properties.size } }
     }
 
     /**
@@ -1030,7 +1054,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
      * @return A list of found Memory objects.
      */
     suspend fun findMemoriesByTitle(title: String): List<Memory> = withContext(Dispatchers.IO) {
-        memoryBox.query(Memory_.title.equal(title)).build().find()
+        memoryBox.query(Memory_.title.equal(title)).build().use { it.find().onEach { row -> row.properties.size } }
     }
 
     /**
@@ -1279,7 +1303,9 @@ class MemoryRepository(private val context: Context, profileId: String) {
      * No embedding/model call and no loading the entire graph before taking a few results.
      * Includes a rotating independent sample so current feelings cannot exclude all other views.
      */
-    suspend fun subjectMaterials(terms: List<String>, offset: Long, includeIndependent: Boolean = true): List<Memory> = withContext(Dispatchers.IO) {
+    suspend fun subjectMaterials(terms: List<String>, offset: Long, includeIndependent: Boolean = true,
+                                input: String = terms.joinToString(" "),
+                                diagnostics: ((List<Memory>, List<Memory>) -> Unit)? = null): List<Memory> = withContext(Dispatchers.IO) {
         val keys = terms.filter { it.isNotBlank() }.distinct().take(6)
         val relevant = if (keys.isEmpty()) emptyList() else {
             val condition = keys.map { key ->
@@ -1291,9 +1317,14 @@ class MemoryRepository(private val context: Context, profileId: String) {
             val historyIds = historical.map { it.id }.toSet()
             val candidates = (current + historical).distinctBy { it.id }.filterNot(::isFolderPlaceholderMemory)
             val byId = candidates.associateBy { it.id }
-            ChineseRecall.rank(candidates.map { ChineseRecall.Document(it.id, it.title,
+            val matches = ChineseRecall.rank(candidates.map { ChineseRecall.Document(it.id, it.title,
                 if (it.id in historyIds) MemoryHistory.searchableText(it) else it.content) }, keys)
-                .take(3).map { byId.getValue(it.id) }
+            val floor = (matches.firstOrNull()?.score ?: 0.0) * 0.5
+            val selected = RecallPlan.choose(matches.filter { it.score >= floor }.map { byId.getValue(it.id) }, input, 3) {
+                if (RecallPlan.need(input) == RecallPlan.Need.PROGRESS) it.updatedAt.time else RecallPlan.memoryTime(it)
+            }
+            diagnostics?.invoke(matches.map { byId.getValue(it.id) }, selected)
+            selected
         }
         val independent = if (!includeIndependent) emptyList() else memoryBox.query().order(Memory_.id).build().use { query ->
             val count = query.count()

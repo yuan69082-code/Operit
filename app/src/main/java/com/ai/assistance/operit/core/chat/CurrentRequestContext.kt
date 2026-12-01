@@ -124,10 +124,13 @@ internal object CurrentRequestContext {
         // applyFinalizedCurrentUserTurn has already supplied the current USER at this boundary.
         val currentIndex = clean.indexOfLast { it.kind == PromptTurnKind.USER }
         check(currentIndex >= 0) { "Current request context requires the finalized user turn" }
-        return clean.mapIndexed { index, turn ->
+        val frame = internalStateFrame(clean)
+        val selection = MemoryRequestSelection.select(clean[currentIndex].content, frame?.materialSources?.values.orEmpty())
+        return clean.mapIndexed { index, original ->
+            val turn = if (original.metadata[INTERNAL_STATE_FRAME_KEY] is InternalStateFrame && frame != null)
+                original.copy(metadata = original.metadata + (INTERNAL_STATE_FRAME_KEY to frame.copy(attachmentDecisions = selection.decisions))) else original
             if (index != currentIndex) turn else turn.copy(
-                content = attachment + "\n\n" + MemoryRequestSelection.filter(turn.content,
-                    internalStateFrame(clean)?.materialSources?.values.orEmpty()),
+                content = attachment + "\n\n" + selection.text,
                 metadata = turn.metadata + (ORIGINAL_CONTENT_KEY to turn.content)
             )
         }

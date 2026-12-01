@@ -163,4 +163,45 @@ class ExperienceContinuityEntryPointsTest {
         assertFalse(c.getJSONObject("development").has("happened_at"))
         assertTrue(states.inspectCategory(role, chat, "category_versions", "experience:participation", 0).toString().contains("被认真对待"))
     }
+
+    @Test fun changingNotebookAndEventIdsCannotCountTheSameSourceTwice(): Unit = runBlocking {
+        val f = frame("一起吃了肠粉，然后看了电影")
+        val one = life(f, 0, "occurrence", "一起吃早餐")
+        val duplicate = life(f, 0, "occurrence", "同一次早餐", "another-id").put("id", "another-notebook")
+        try {
+            submitFields(f, JSONObject().put("life", JSONArray().put(one).put(duplicate)))
+            fail("same source must not count twice")
+        } catch (issue: InternalStateReportIssue) {
+            assertEquals("EVENT_SOURCE_ALREADY_RECORDED", issue.rule)
+        }
+        assertTrue(states.inspectCategory(role, chat, "experience", "participation", 0).isNull("item"))
+    }
+
+    @Test fun separateExactAnchorsAllowTwoEventsInOneMessage(): Unit = runBlocking {
+        val f = frame("一起吃了肠粉，然后看了电影")
+        fun anchored(id: String, quote: String) = life(f, 0, "occurrence", quote, id).put("id", id).apply {
+            getJSONObject("development").put("source_anchor", JSONObject().put("evidence", f.eventIds.first()).put("quote", quote))
+        }
+        submitFields(f, JSONObject().put("life", JSONArray().put(anchored("food", "一起吃了肠粉")).put(anchored("film", "看了电影"))))
+        assertEquals(1, states.inspectCategory(role, chat, "experience", "food", 0).getJSONObject("item").getJSONObject("content").getInt("recorded_occurrences"))
+        assertEquals(1, states.inspectCategory(role, chat, "experience", "film", 0).getJSONObject("item").getJSONObject("content").getInt("recorded_occurrences"))
+    }
+
+    @Test fun personOverviewTracksChangeAndCannotSwitchToAHomonym(): Unit = runBlocking {
+        val first = frame("小林是同事，喜欢一起看电影")
+        val identity = JSONObject().put("kind", "person").put("label", "小林").put("identity", "宠物医院的同事小林")
+        submit(first, life(first, 0, "occurrence", "小林是同事，喜欢电影").put("subject", identity))
+        val next = frame("小林最近改看纪录片", true)
+        submit(next, life(next, 1, "explanation", "小林最近更喜欢纪录片"))
+        val c = saved().getJSONObject("content")
+        assertEquals(2, c.getJSONArray("trajectory").length())
+        assertEquals("宠物医院的同事小林", c.getJSONObject("subject").getString("identity"))
+        assertEquals("小林是同事，喜欢电影", c.getJSONArray("trajectory").getJSONObject(0).getString("understanding"))
+        val other = frame("另外一个小林是邻居", true)
+        try {
+            submit(other, life(other, 2, "explanation", "小林是邻居").put("subject", JSONObject(identity.toString()).put("identity", "邻居小林")))
+            fail("different person")
+        } catch (issue: InternalStateReportIssue) { assertEquals("SUBJECT_IDENTITY_CHANGED", issue.rule) }
+        assertEquals(2, saved().getInt("version"))
+    }
 }

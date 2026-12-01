@@ -1048,9 +1048,12 @@ class ChatHistoryManager private constructor(private val context: Context) {
             chatContentDao.searchAssistantUserActivity(role, clue, true) + chatContentDao.searchAssistantUserActivity(role, clue, false)
         }.distinctBy { it.messageId }
         val byId = candidates.associateBy { it.messageId }
-        val relevant = ChineseRecall.rank(candidates.map { ChineseRecall.Document(it.messageId, "", it.content) }, terms)
-            .take(3).map { byId.getValue(it.id) }
-        (relevant + chatContentDao.recentAssistantActivity(role)).distinctBy { it.messageId }.take(8)
+        val ranked = ChineseRecall.rank(candidates.map { ChineseRecall.Document(it.messageId, "", it.content) }, terms)
+        val relevant = RecallPlan.choose(ranked.filter { it.score >= (ranked.firstOrNull()?.score ?: 0.0) * 0.5 }
+            .map { byId.getValue(it.id) }, plainInput, 3) { it.timestamp }
+        val recent = if (plainInput.isBlank() || RecallPlan.need(plainInput) == RecallPlan.Need.PROGRESS)
+            chatContentDao.recentAssistantActivity(role) else emptyList()
+        (relevant + recent).distinctBy { it.messageId }.take(8)
     }
 
     /**

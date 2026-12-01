@@ -17,6 +17,31 @@ import org.robolectric.annotation.Config
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class SubjectMaterialBudgetTest {
+    @Test fun sourceDuplicatesAreRemovedOnlyWhenTheReplacementIsActuallySelected() {
+        fun raw() = JSONObject().put("id", "raw").put("type", "saved_chat_excerpt").put("text", "四点绕路买了肠粉加鸡蛋")
+            .put("evidence_keys", JSONArray().put("chat:one:100"))
+        fun memory(prefix: String) = JSONObject().put("id", "memory").put("type", "memory_record")
+            .put("text", prefix + "四点绕路买了肠粉加鸡蛋").put("evidence_keys", JSONArray().put("chat:one:100"))
+        val source = payload().put("retrieved_materials", JSONArray().put(raw()).put(memory("当时原话：")))
+        val trace = JSONArray()
+        val result = SubjectMaterialBudget.select(source, 2048, trace)
+        assertEquals(1, result.getJSONArray("retrieved_materials").length())
+        assertTrue(trace.toString().contains("duplicate_of:memory"))
+        val oversized = payload().put("retrieved_materials", JSONArray().put(raw()).put(memory("超长背景".repeat(5000))))
+        val smallTrace = JSONArray()
+        val small = SubjectMaterialBudget.select(oversized, 2048, smallTrace)
+        assertEquals("raw", small.getJSONArray("retrieved_materials").getJSONObject(0).getString("id"))
+        assertTrue(smallTrace.toString().contains("material_budget"))
+        assertFalse(small.toString().contains("duplicate_of")) // diagnostics never occupy model input
+        assertEquals(result.toString(), SubjectMaterialBudget.select(source, 2048).toString()) // available again next turn
+    }
+
+    @Test fun anInterpretationAndARealEventAreNotMergedEvenWithIdenticalWords() {
+        val rows = listOf("saved_chat_excerpt", "subject_experience").map { type -> JSONObject()
+            .put("id", type).put("type", type).put("text", "我希望参与讨论这件事情")
+            .put("evidence_keys", JSONArray().put("chat:one:100")) }
+        assertTrue(MaterialEvidence.duplicateOf(rows).isEmpty())
+    }
     @Test fun standingNotesAndOldRecallShareOneBudgetAndDoNotDuplicate() {
         val source = payload().put("_concern_config", JSONObject().put("old", 1).put("mode", "rotation"))
         repeat(4) { index -> source.getJSONArray("retrieved_materials").put(JSONObject()

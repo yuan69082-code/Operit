@@ -67,4 +67,18 @@ class MemoryExtractionTransactionTest {
         assertNull(r.findMemoryByTitle("早餐"))
         assertEquals("legacy_source_unverified", MemoryHistory.provenanceStatus(Memory(title = "旧记录", content = "资料")))
     }
+
+    @Test fun legacyBackfillNeedsBothOriginalWindowAndExactText(): Unit = runBlocking {
+        val r = repo()
+        val text = source.messages.single().text
+        val known = Memory(title = "有范围", content = text)
+        val unknown = Memory(title = "没有范围", content = text)
+        r.saveMemory(known, source.copy(messages = emptyList())); r.saveMemory(unknown)
+        r.backfillVerifiedSources(listOf(known, unknown), source.copy(chatId = "another-chat"))
+        assertTrue(MemoryHistory.sourceKeys(r.findMemoryById(known.id)!!).isEmpty())
+        r.backfillVerifiedSources(listOf(known, unknown), source)
+        assertEquals(keys, MemoryHistory.sourceKeys(r.findMemoryById(known.id)!!))
+        assertEquals("legacy_source_unverified", MemoryHistory.provenanceStatus(r.findMemoryById(unknown.id)!!))
+        assertEquals(1, MemoryHistory.version(r.findMemoryById(known.id)!!))
+    }
 }

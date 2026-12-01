@@ -477,6 +477,8 @@ object MemoryLibrary {
                 edgeWeight = searchConfig.edgeWeight
             ).take(15)
 
+            sourceWindow?.let { memoryRepository.backfillVerifiedSources(candidateMemories, it) }
+
             AppLogger.d(
                 TAG,
                 "候选记忆检索完成: count=${candidateMemories.size}, " +
@@ -676,14 +678,14 @@ object MemoryLibrary {
             sourceWindow: MemoryHistory.SourceWindow? = null
     ): String {
         val messageBuilder = StringBuilder()
-        if (useEnglish) {
+        if (sourceWindow?.messages?.isNotEmpty() != true && useEnglish) {
             messageBuilder.appendLine("Question:")
             messageBuilder.appendLine(query)
             messageBuilder.appendLine()
             messageBuilder.appendLine("Solution:")
             messageBuilder.appendLine(solution.take(3000))
             messageBuilder.appendLine()
-        } else {
+        } else if (sourceWindow?.messages?.isNotEmpty() != true) {
             messageBuilder.appendLine(context.getString(R.string.memory_analysis_question))
             messageBuilder.appendLine(query)
             messageBuilder.appendLine()
@@ -694,9 +696,10 @@ object MemoryLibrary {
         if (sourceWindow != null && sourceWindow.messages.isNotEmpty()) {
             messageBuilder.appendLine("Source message versions (quote keys in evidence_keys; model replies are interpretations, not user facts):")
             sourceWindow.messages.forEach { message ->
+                val visible = MemoryHistory.visibleText(message.text)
                 messageBuilder.appendLine(JSONObject().put("source_key", message.key(sourceWindow.chatId))
                     .put("role", message.role).put("recorded_at", message.at)
-                    .put("excerpt", message.text.length > 4000).put("text", message.text.take(4000)))
+                    .put("excerpt", visible.length > 4000).put("text", visible.take(4000)))
             }
             return messageBuilder.toString()
         }

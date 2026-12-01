@@ -305,7 +305,11 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 // cannot prove the model still has it after compression or a topic change.
                 val excludedCount = if (automaticRecall) 0 else results.count { it.id in snapshotState.seenMemoryIds }
                 val unseenResults = if (automaticRecall) results else results.filterNot { it.id in snapshotState.seenMemoryIds }
-                val selectedResults = unseenResults.take(validLimit)
+                val selectedResults = if (automaticRecall) com.ai.assistance.operit.data.repository.RecallPlan.choose(
+                    unseenResults, query, validLimit) { row ->
+                        if (com.ai.assistance.operit.data.repository.RecallPlan.need(query) == com.ai.assistance.operit.data.repository.RecallPlan.Need.PROGRESS)
+                            row.updatedAt.time else com.ai.assistance.operit.data.repository.RecallPlan.memoryTime(row)
+                    } else unseenResults.take(validLimit)
                 if (!automaticRecall && selectedResults.isNotEmpty()) {
                     snapshotState.seenMemoryIds.addAll(selectedResults.map { it.id })
                 }
@@ -1384,6 +1388,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 uuid = memory.uuid,
                 revision = MemoryHistory.version(memory),
                 sourceWindows = MemoryHistory.sourcePreview(memory),
+                evidenceKeys = MemoryHistory.sourceIdentities(memory),
                 isExcerpt = automaticRecall
             )
         }

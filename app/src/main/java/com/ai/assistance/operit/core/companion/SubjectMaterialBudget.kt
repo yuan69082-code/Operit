@@ -32,7 +32,7 @@ internal object SubjectMaterialBudget {
 
     private data class Lane(val path: String, val target: JSONArray, val rows: List<Any>)
     /** Complete objects only. Selection changes no persisted state, focus or priority. */
-    fun select(source: JSONObject, requested: Int = DEFAULT_TOKENS): JSONObject {
+    fun select(source: JSONObject, requested: Int = DEFAULT_TOKENS, decisions: JSONArray? = null): JSONObject {
         require(requested in 1..MAX_TOKENS)
         val result = JSONObject(source.toString())
         val concerns = result.optJSONObject("_concern_config")
@@ -42,7 +42,14 @@ internal object SubjectMaterialBudget {
             val a = parent.optJSONArray(field) ?: return
             val empty = JSONArray()
             parent.put(field, empty)
-            lanes += Lane(path, empty, (0 until a.length()).map { a.get(it) })
+            val original = (0 until a.length()).map { a.get(it) }
+            val ordered = if (path == "retrieved_materials") {
+                val records = original.filterIsInstance<JSONObject>()
+                val byId = records.associateBy { it.getString("id") }
+                val duplicates = MaterialEvidence.duplicateOf(records)
+                records.flatMap { row -> listOfNotNull(duplicates[row.getString("id")]?.let { byId[it] }, row) }.distinctBy { it.getString("id") }
+            } else original
+            lanes += Lane(path, empty, ordered)
         }
         val inner = result.getJSONObject("inner_structure")
         val priority = inner.optJSONArray("_relevance_first")?.let { ids ->
@@ -82,9 +89,13 @@ internal object SubjectMaterialBudget {
             if (missing == 0) omitted.remove(lane.path) else omitted.put(lane.path, missing)
         }
         lanes.forEach(::count)
+        val materialRows = lanes.firstOrNull { it.path == "retrieved_materials" }?.rows.orEmpty().filterIsInstance<JSONObject>()
+        val duplicates = MaterialEvidence.duplicateOf(materialRows)
         // This envelope is small and bounded, regardless of the history volume.
         require(estimate(result.toString()) + ENVELOPE_RESERVE <= requested) { "主体材料预算不足以容纳来源与版本信息" }
         fun include(lane: Lane, row: Any) {
+            if (lane.path == "retrieved_materials" && row is JSONObject && row.optString("id") in duplicates &&
+                (0 until lane.target.length()).any { lane.target.optJSONObject(it)?.optString("id") == duplicates[row.optString("id")] }) return
             lane.target.put(row)
             count(lane)
             if (estimate(result.toString()) + ENVELOPE_RESERVE > requested) {
@@ -173,6 +184,11 @@ internal object SubjectMaterialBudget {
         }
         // One relevant adopted association/interpretation gets a bounded opportunity before
         // unrelated directories. It still competes inside the SAME budget, not an extra block.
+        lanes.firstOrNull { it.path == "retrieved_materials" }?.let { lane ->
+            val index = lane.rows.indexOfFirst { it is JSONObject && it.optString("type") == "memory_record" &&
+                it.optString("selection_reason") == "CURRENT_INPUT_RELEVANCE" }
+            if (index >= 0 && prioritized.add(lane.path to index)) include(lane, lane.rows[index])
+        }
         val relevantKinds = listOf("category_events.episodes" to "", "unions.items" to "", "retrieved_materials" to "adopted_feedback",
             "retrieved_materials" to "adopted_decision", "retrieved_materials" to "subject_experience",
             "retrieved_materials" to "subject_direction")
@@ -235,6 +251,16 @@ internal object SubjectMaterialBudget {
             foundationLanes.forEach { if (index < it.rows.size && (it.path to index) !in prioritized) include(it, it.rows[index]) }
         budget.put("estimated_tokens", estimate(result.toString()) + ENVELOPE_RESERVE)
         check(estimate(result.toString()) + ENVELOPE_RESERVE <= requested)
+        if (decisions != null) for (lane in lanes) for (row in lane.rows.filterIsInstance<JSONObject>()) {
+            val id = row.optString("id", row.optString("record_id"))
+            val sent = (0 until lane.target.length()).mapNotNull { lane.target.optJSONObject(it) }.firstOrNull {
+                if (id.isNotBlank()) it.optString("id", it.optString("record_id")) == id else it.toString() == row.toString()
+            }
+            decisions.put(MaterialEvidence.decision(sent ?: row, sent != null,
+                if (sent != null) "selected_within_budget" else if (id in duplicates && (0 until lane.target.length()).any {
+                    lane.target.optJSONObject(it)?.optString("id") == duplicates[id]
+                }) "duplicate_of:${duplicates.getValue(id)}" else "material_budget", lane.path))
+        }
         return result
     }
 }

@@ -25,6 +25,8 @@ data class InternalStateFrame(
     val materialSources: Map<String, String> = emptyMap(),
     val materialTokenLimit: Int = 2048,
     val materialText: String = "",
+    val materialDecisions: List<String> = emptyList(),
+    val attachmentDecisions: List<String> = emptyList(),
     val foundationVersions: Map<String, Int> = emptyMap()
 )
 

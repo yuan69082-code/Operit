@@ -20,6 +20,11 @@ class InternalStateStore(private val context: Context) {
     /** Stores only safe failure metadata. Neither report bodies nor personal memories enter logs. */
     internal fun noteReportFailure(frame: InternalStateFrame, failure: Exception, report: JSONObject? = null): InternalStateReportIssue {
         val issue = InternalStateReportDiagnostics.issue(failure, "report_commit")
+        com.ai.assistance.operit.core.experience.RequestDiagnostics(context).let { trace ->
+            trace.append(trace.active(frame.chatId, frame.roleId), "subject_writeback", JSONObject()
+                .put("status", "rejected").put("frame_id", frame.id).put("stage", issue.stage)
+                .put("path", issue.path).put("rule", issue.rule).toString())
+        }
         store.update(failureKey(frame.roleId)) { state ->
             state.put("status", "unresolved").put("code", issue.code).put("stage", issue.stage)
                 .put("path", issue.path).put("rule", issue.rule)
@@ -485,6 +490,12 @@ class InternalStateStore(private val context: Context) {
             AppLogger.e("InternalState", "报告已提交，但诊断状态未更新", failure)
         }
         AppLogger.d("InternalState", "Accepted subject=${frame.roleId} chat=${frame.chatId} frame=${frame.id} read=${frame.stateVersion} saved=${SubjectStateBoundary.revision(saved)} semantic=${InternalStateEngine.semanticRevision(saved)}")
+        com.ai.assistance.operit.core.experience.RequestDiagnostics(context).let { trace ->
+            trace.append(trace.active(frame.chatId, frame.roleId), "subject_writeback", JSONObject()
+                .put("status", "committed").put("frame_id", frame.id).put("receipt", receipt)
+                .put("state_version", SubjectStateBoundary.revision(saved))
+                .put("semantic_revision", InternalStateEngine.semanticRevision(saved)).toString())
+        }
         return receipt
     }
 
@@ -745,6 +756,13 @@ class InternalStateStore(private val context: Context) {
                 if (repairs.length() > 0) payload.put("pending_episode_repair", repairs.getJSONObject(0).getString("id"))
             }
             payload.put("material_selection_cursor", innerCursor)
+            val candidateDecisions = JSONArray()
+            val cleanRetrieved = retrievedMaterials.map { original -> JSONObject(original.toString()).apply {
+                optJSONArray("_candidate_decisions")?.let { rows ->
+                    for (i in 0 until rows.length()) candidateDecisions.put(rows.getJSONObject(i))
+                }
+                remove("_candidate_decisions")
+            } }
             payload.put("foundation", InnerFoundations.material(data, selectionInput, innerCursor, now))
             payload.put("inner_structure", InnerStructure.material(data, selectionInput, innerCursor))
                 .put("category_events", CategoryEvents.material(data, persist, now, selectionInput, chat))
@@ -752,13 +770,13 @@ class InternalStateStore(private val context: Context) {
                 .put("inner_source_ids", JSONArray(innerSources.keys.take(16))).put("inner_source_count", innerSources.size)
                 .put("inner_object_ids", JSONArray(innerObjects.sorted().take(32))).put("inner_object_count", innerObjects.size)
                 .put("host_materials", JSONArray(hostMaterials))
-                .put("retrieved_materials", JSONArray(if (groupInput) retrievedMaterials.filter {
+                .put("retrieved_materials", JSONArray(if (groupInput) cleanRetrieved.filter {
                     // Only this group's own actual operations; never private cross-window material.
                     it.optString("type") == "actual_operation" && it.optString("owner") == actor &&
                         it.optJSONObject("locator")?.optString("parent") == "group:$chat"
                 } else (ActionUnderstanding.materials(data, selectionInput, chat) +
                     concerns.map { SubjectConcerns.material(it).put("selection_reason", "STANDING_CONCERN") } +
-                    LifeUnderstandings.materials(data, selectionInput, chat) + retrievedMaterials)
+                    LifeUnderstandings.materials(data, selectionInput, chat) + cleanRetrieved)
                     .distinctBy { it.getString("id") }))
             if (frame != null) payload.put("frame_id", frame.id).put("semantic_revision", frame.revision)
                 .put("subject_id", actor).put("state_version", frame.stateVersion).put("at", frame.at)
@@ -778,9 +796,11 @@ class InternalStateStore(private val context: Context) {
                 SubjectConcerns.connect(data, payload, concerns, chat, now)
                 if (concerns.isNotEmpty() || data.has("concern_settings")) payload.put("_concern_config", SubjectConcerns.config(data))
             }
+            val materialDecisions = candidateDecisions
             payload = SubjectMaterialBudget.select(payload,
                 capabilities.optInt("subject_material_tokens", data.optInt("material_budget_tokens", SubjectMaterialBudget.DEFAULT_TOKENS))
-                    .coerceIn(SubjectMaterialBudget.DEFAULT_TOKENS, SubjectMaterialBudget.MAX_TOKENS))
+                    .coerceIn(SubjectMaterialBudget.DEFAULT_TOKENS, SubjectMaterialBudget.MAX_TOKENS), materialDecisions)
+            frame = frame?.copy(materialDecisions = (0 until materialDecisions.length()).map { materialDecisions.getJSONObject(it).toString() })
             if (!groupInput && frame != null) {
                 val members = mutableMapOf<String, Int>()
                 val inner = payload.getJSONObject("inner_structure")
