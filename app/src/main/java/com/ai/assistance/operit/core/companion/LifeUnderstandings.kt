@@ -15,7 +15,7 @@ internal object LifeUnderstandings {
             val old = CategoryEvents.row(data, submitted.getString("kind"), submitted.getString("id"))
             val a = SubjectConcerns.prepare(old, submitted, frame)
             SubjectContracts.fields(a, setOf("kind", "id", "expected_version", "text", "scope", "uncertainty",
-                "evidence", "status", "retention", "review_at", "purpose", "goal", "resolve", "ambition", "related", "attention", "attention_change", "development"))
+                "evidence", "status", "retention", "review_at", "purpose", "goal", "resolve", "ambition", "related", "attention", "attention_change", "development", "subject"))
             val kind = SubjectContracts.choice(a, "kind", kinds)
             val id = SubjectContracts.text(a, "id", 100)
             SubjectContracts.expect(touched.add("$kind:$id"), "id", "DUPLICATE_WRITE", "同一报告不能重复写入同一条记录。")
@@ -53,6 +53,7 @@ internal object LifeUnderstandings {
                 if (!a.has(key) && previous.has(key)) c.put(key, previous.get(key))
             }
             ExperienceContinuity.apply(data, old, a, c, bindings, now)
+            ExperienceTrajectory.apply(old, a, c, now)
             if (c.has("attention")) c.put("original_source", if (old != null && old.getJSONObject("content").optString("text") == c.getString("text"))
                 old.getJSONObject("content").optString("original_source", old.getString("source")) else "subject_report")
             val row = JSONObject().put("storage_kind", kind).put("id", id)
@@ -77,9 +78,15 @@ internal object LifeUnderstandings {
         if (c.has("attention")) return SubjectConcerns.material(row, detail)
         // Original text and source snapshots stay in the journal. Spend the request's
         // allowance on the interpretation, not on nested copies of old evidence.
-        val text = (ExperienceContinuity.brief(c).takeIf { it.isNotEmpty() }?.let { "development: $it\n" } ?: "") + listOf("text", "scope", "uncertainty", "status", "retention", "review_at",
+        val fields = listOf("text", "scope", "uncertainty", "status", "retention", "review_at",
             "purpose", "goal", "resolve", "ambition", "related", "reality")
             .filter(c::has).joinToString("\n") { "$it: ${c.get(it)}" }
+        // Reserve space for both today's view and the trajectory; otherwise a long current
+        // text consumes the entire projection and the stored changes never reach the model.
+        val text = if (c.has("subject")) "text: ${c.getString("text").take(400)}\n" +
+            "uncertainty: ${c.optString("uncertainty").take(100)}\n" + ExperienceTrajectory.brief(c) +
+            "development: ${ExperienceContinuity.brief(c)}\n" + fields
+        else (ExperienceContinuity.brief(c).takeIf { it.isNotEmpty() }?.let { "development: $it\n" } ?: "") + fields
         return JSONObject().put("id", "material:${row.getString("storage_kind")}:${row.getString("id")}:${row.getInt("version")}")
             .put("type", "subject_" + row.getString("storage_kind")).put("owner", row.getString("owner"))
             .put("author", row.getString("owner")).put("at", row.getLong("at"))
@@ -92,6 +99,7 @@ internal object LifeUnderstandings {
     }
     val instructions = """
         [经验与自己的方向]
+        需要持续认识一个人、偏好或长期事情时，在同一本experience附subject:{kind:"person|preference|matter",label:"称呼或主题",identity:"有依据、能区分同名对象的身份描述"}。experience.id就是这本记录的稳定对象标识；先查已有记录，不能仅因同名合并。text保持当前概况及不确定性，development说明本次发生/解释/纠正/修复。宿主增量维护trajectory版本指针，完整依据仍在category_versions，不需要每轮重新总结整个人。identity不能改成另一个对象。
         已提供的experience/direction是你过去实际形成的理解，不是命令或新经历；结合本次情况决定是否使用。可用companion_internal_state get section=experience|direction按id/offset查完整原文和category_versions历史。过复查时间不删除事实，也不自动安排活动。
         ${SubjectConcerns.PROGRESS_REPORT_INSTRUCTIONS}
         新建理解或正式修订原文的完整格式：life:[{kind:"experience|direction",id,expected_version,text,scope,uncertainty,evidence:[],status:"considering|active|paused|ended|abandoned|uncertain",retention:"short_term|long_term",review_at?:毫秒,purpose?:为什么,goal?:希望结果,resolve?:投入与限度,ambition?:长远方向,related?:[{kind,id,version}]}]。related必须是实际读到的版本。direction承接长期目的与投入，decision承接某次具体选择，两者用intention_refs关联，不复制为另一套任务。已提供的experience/direction也可作为联合成员、决定或实际操作的intention_refs；同一报告中的合法变化整体采用，不能拿未读的经验冒充依据。

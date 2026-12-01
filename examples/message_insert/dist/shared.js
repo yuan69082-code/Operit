@@ -919,6 +919,8 @@ async function buildMemoryContent(messageText, chatId, activePrompt) {
         ];
         if (memory.uuid)
             entry.push(`get_memory_by_title uuid=${memory.uuid}; history=true for prior versions; revision=${memory.revision}`);
+        if (memory.evidenceKeys?.length)
+            entry.push(`[[operit-memory-evidence]]${JSON.stringify(memory.evidenceKeys)}[[/operit-memory-evidence]]`);
         if (tags.length) {
             entry.push(`${text.memoryTagsLabel}: ${tags.join(", ")}`);
         }

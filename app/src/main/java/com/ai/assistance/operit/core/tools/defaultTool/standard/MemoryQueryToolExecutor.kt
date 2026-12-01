@@ -305,7 +305,11 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 // cannot prove the model still has it after compression or a topic change.
                 val excludedCount = if (automaticRecall) 0 else results.count { it.id in snapshotState.seenMemoryIds }
                 val unseenResults = if (automaticRecall) results else results.filterNot { it.id in snapshotState.seenMemoryIds }
-                val selectedResults = unseenResults.take(validLimit)
+                val selectedResults = if (automaticRecall) com.ai.assistance.operit.data.repository.RecallPlan.choose(
+                    unseenResults, query, validLimit) { row ->
+                        if (com.ai.assistance.operit.data.repository.RecallPlan.need(query) == com.ai.assistance.operit.data.repository.RecallPlan.Need.PROGRESS)
+                            row.updatedAt.time else com.ai.assistance.operit.data.repository.RecallPlan.memoryTime(row)
+                    } else unseenResults.take(validLimit)
                 if (!automaticRecall && selectedResults.isNotEmpty()) {
                     snapshotState.seenMemoryIds.addAll(selectedResults.map { it.id })
                 }
@@ -372,6 +376,12 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 )
             }
 
+            val sourceKey = tool.parameters.find { it.name == "source_key" }?.value
+            if (sourceKey != null) {
+                val offset = tool.parameters.find { it.name == "offset" }?.value?.toInt() ?: 0
+                return ToolResult(toolName = tool.name, success = true,
+                    result = StringResultData(MemoryHistory.sourcePage(memory, sourceKey, offset).toString()))
+            }
             if (tool.parameters.find { it.name == "history" }?.value == "true") {
                 val offset = tool.parameters.find { it.name == "offset" }?.value?.toInt() ?: 0
                 val revision = tool.parameters.find { it.name == "revision" }?.value?.toInt()
@@ -603,7 +613,9 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
         AppLogger.d(TAG, "Updating memory with title: $oldTitle")
 
         return try {
-            val memory = memoryRepository.findMemoryByTitle(oldTitle)
+            val matches = memoryRepository.findMemoriesByTitle(oldTitle)
+            require(matches.size <= 1) { "存在同名记忆，请先核对对象与来源，不能任选一条修改" }
+            val memory = matches.singleOrNull()
             if (memory == null) {
                 return ToolResult(
                     toolName = tool.name,
@@ -623,6 +635,11 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
             val newFolderPath = tool.parameters.find { it.name == "folder_path" }?.value ?: memory.folderPath
             val tagsParam = tool.parameters.find { it.name == "tags" }?.value
             val newTags = tagsParam?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            tool.parameters.find { it.name == "expected_version" }?.value?.let { version ->
+                require(version.toIntOrNull() == MemoryHistory.version(memory)) { "记忆版本已变化，请重新读取当前正文再修改" }
+            }
+            val changeReason = tool.parameters.find { it.name == "change_reason" }?.value ?: "update: caller did not supply a reason"
+            val changeKind = tool.parameters.find { it.name == "change_kind" }?.value ?: "unspecified"
             
             val updatedMemory = memoryRepository.updateMemory(
                 memory = memory,
@@ -633,7 +650,9 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 newCredibility = newCredibility,
                 newImportance = newImportance,
                 newFolderPath = newFolderPath,
-                newTags = newTags
+                newTags = newTags,
+                changeReason = changeReason,
+                changeKind = changeKind
             )
             
             if (updatedMemory != null) {
@@ -1378,6 +1397,8 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 uuid = memory.uuid,
                 revision = MemoryHistory.version(memory),
                 sourceWindows = MemoryHistory.sourcePreview(memory),
+                evidenceKeys = MemoryHistory.sourceIdentities(memory, com.ai.assistance.operit.data.repository.ChineseRecall.terms(query,
+                    com.ai.assistance.operit.util.TextSegmenter.segment(query))),
                 isExcerpt = automaticRecall
             )
         }

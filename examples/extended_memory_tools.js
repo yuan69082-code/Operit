@@ -27,9 +27,12 @@
         },
         {
             "name": "update_memory",
-            "description": { "zh": "按标题更新已有记忆节点。", "en": "Update an existing memory node by title." },
+            "description": { "zh": "先读取当前完整正文和版本，再更新记忆；填写修改原因，区分过去记错与后来改变。标题或相似度不能当作完整依据；不确定来源时说明未核实。旧版本和原因保留供回查。", "en": "Read the current full text and version before updating. Explain why; distinguish a correction from change over time. A title or similarity is not full evidence. State unverified provenance explicitly; revisions and reasons remain readable." },
             "parameters": [
                 { "name": "old_title", "description": { "zh": "原始标题（用于定位记忆）", "en": "Old title (to locate the memory)" }, "type": "string", "required": true },
+                { "name": "expected_version", "description": { "zh": "刚读到的当前版本；不匹配时拒绝覆盖", "en": "Version just read; stale updates are rejected" }, "type": "number", "required": false },
+                { "name": "change_reason", "description": { "zh": "为什么修改及依据；这是提交者说明，不自动认证为事实", "en": "Why and on what basis; a caller explanation, not verified fact" }, "type": "string", "required": false },
+                { "name": "change_kind", "description": { "zh": "development后来改变 / correction记错更正 / explanation解释 / repair修复 / recall回顾 / uncertain不确定", "en": "development, correction, explanation, repair, recall or uncertain" }, "type": "string", "required": false },
                 { "name": "new_title", "description": { "zh": "可选：新标题（重命名）", "en": "Optional: new title (rename)" }, "type": "string", "required": false },
                 { "name": "content", "description": { "zh": "可选：新内容", "en": "Optional: new content" }, "type": "string", "required": false },
                 { "name": "content_type", "description": { "zh": "可选：内容类型", "en": "Optional: content type" }, "type": "string", "required": false },
@@ -138,6 +141,9 @@ const ExtendedMemoryTools = (function () {
     async function update_memory(params) {
         const result = await Tools.Memory.update({
             oldTitle: params.old_title,
+            expectedVersion: params.expected_version,
+            changeReason: params.change_reason,
+            changeKind: params.change_kind,
             newTitle: params.new_title,
             content: params.content,
             contentType: params.content_type,

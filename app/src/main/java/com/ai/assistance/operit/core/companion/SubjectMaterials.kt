@@ -29,18 +29,32 @@ internal object SubjectMaterials {
             com.ai.assistance.operit.util.TextSegmenter.segment(text)).take(3)
         val terms = (terms(input) + terms(attention)).distinct()
         return try {
-            MemoryRepository(context, profile).subjectMaterials(terms, data.optLong("material_query_cursor"), includeIndependent = false).map { row ->
+            val candidates = org.json.JSONArray()
+            val memories = MemoryRepository(context, profile).subjectMaterials(terms, data.optLong("material_query_cursor"),
+                includeIndependent = false, input = input, diagnostics = { found, selected ->
+                    found.take(50).forEach { row -> candidates.put(JSONObject().put("id", row.uuid)
+                        .put("stage", "candidate_shortlist").put("selected", row.id in selected.map { it.id })
+                        .put("reason", if (row.id in selected.map { it.id }) "query_need_and_relevance" else "relevance_or_shortlist_limit")
+                        .put("recall_need", com.ai.assistance.operit.data.repository.RecallPlan.need(input).name)
+                        .put("candidate_count", found.size).put("diagnostic_sample_limit", 50)) }
+                })
+            memories.mapIndexed { index, row ->
                 val text = com.ai.assistance.operit.data.repository.MemoryHistory.recall(row, terms, 1000)
                 JSONObject().put("id", "material:memory:$profile:${row.uuid}:${row.updatedAt.time}")
                     .put("type", "memory_record").put("author", JSONObject.NULL).put("owner", role)
                     .put("at", row.updatedAt.time).put("source", row.source).put("title", row.title.take(160))
                     .put("text", text).put("excerpt", true)
+                    .put("selection_reason", "CURRENT_INPUT_RELEVANCE")
+                    .put("recall_need", com.ai.assistance.operit.data.repository.RecallPlan.need(input).name)
+                    .put("source_status", com.ai.assistance.operit.data.repository.MemoryHistory.provenanceStatus(row))
+                    .put("evidence_keys", org.json.JSONArray(com.ai.assistance.operit.data.repository.MemoryHistory.sourceIdentities(row, terms)))
                     .put("time_meaning", "at是整理更新时间，不能当成事件发生时间")
                     .put("locator", JSONObject().put("tool", "get_memory_by_title").put("profile", profile)
                         .put("uuid", row.uuid).put("memory_id", row.id)
                         .put("revision", com.ai.assistance.operit.data.repository.MemoryHistory.version(row)))
                     .put("full_text_tool", "get_memory_by_title uuid=${row.uuid}; history=true查旧版本；source_windows可按原工具查原话")
                     .put("status", "retrieved").put("not_new_occurrence", true)
+                    .apply { if (index == 0) put("_candidate_decisions", candidates) }
             }
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {

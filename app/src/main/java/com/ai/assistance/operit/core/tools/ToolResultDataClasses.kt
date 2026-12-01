@@ -1406,7 +1406,8 @@ data class MemoryQueryResultData(
         val isExcerpt: Boolean = false,
         val uuid: String? = null,
         val revision: Int = 1,
-        val sourceWindows: List<String> = emptyList()
+        val sourceWindows: List<String> = emptyList(),
+        val evidenceKeys: List<String> = emptyList()
     )
 
     override fun toString(): String {

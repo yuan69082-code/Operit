@@ -13,6 +13,7 @@ import com.ai.assistance.operit.data.preferences.MemorySpaceProfileDocumentRepos
 import com.ai.assistance.operit.data.preferences.preferencesManager
 import com.ai.assistance.operit.data.repository.MemoryRepository
 import com.ai.assistance.operit.data.repository.MemoryHistory
+import com.ai.assistance.operit.data.repository.MemoryChangePlan
 import com.ai.assistance.operit.util.ChatUtils
 import com.ai.assistance.operit.core.chat.hooks.toPromptTurns
 import com.ai.assistance.operit.core.config.FunctionalPrompts
@@ -55,7 +56,8 @@ object MemoryLibrary {
         val content: String,
         val tags: List<String>,
         val aliasFor: String?,
-        val folderPath: String
+        val folderPath: String,
+        val evidence: List<String> = emptyList()
     )
 
     internal data class ParsedUpdate(
@@ -63,7 +65,9 @@ object MemoryLibrary {
         val newContent: String,
         val reason: String,
         val newCredibility: Float?,
-        val newImportance: Float?
+        val newImportance: Float?,
+        val change: String = "development",
+        val evidence: List<String> = emptyList()
     )
 
     internal data class ParsedMerge(
@@ -72,7 +76,8 @@ object MemoryLibrary {
         val newContent: String,
         val newTags: List<String>,
         val folderPath: String,
-        val reason: String
+        val reason: String,
+        val evidence: List<String> = emptyList()
     )
 
     internal data class ParsedAnalysis(
@@ -369,6 +374,16 @@ object MemoryLibrary {
                 return@withLock
             }
 
+            val presentedSource = sourceWindow?.copy(messages = sourceWindow.messages.takeLast(analysisHistoryLimit))
+            val receipt = MemoryHistory.digest("extraction-v2\n" +
+                presentedSource?.let { "${it.chatId}:${it.from}:${it.to}\n" }.orEmpty() +
+                (if (presentedSource?.messages?.isNotEmpty() == true) presentedSource.messages.joinToString("\n") { it.key(presentedSource.chatId) }
+                else processedHistory.toString()) + "\n" + prunedContent)
+            if (memoryRepository.extractionApplied(receipt)) {
+                memoryRepository.finishExtractionIndexes(receipt)
+                return@withLock
+            }
+
             // Generate the graph analysis from the conversation
             val analysis = generateAnalysis(
                 context = context,
@@ -379,197 +394,56 @@ object MemoryLibrary {
                 memoryRepository = memoryRepository,
                 profileId = profileId,
                 analysisHistoryLimit = analysisHistoryLimit,
-                propagateFailure = propagateAnalysisFailure
+                propagateFailure = propagateAnalysisFailure,
+                sourceWindow = presentedSource
             )
 
-            // Validate the entire replacement plan before any profile/graph mutation. Seeing
-            // a 150-character index is not permission to replace a much longer original.
-            val targets = mutableListOf<MemoryExtractionGuard.Snapshot>()
-            suspend fun collect(title: String, allowMany: Boolean) {
-                val records = memoryRepository.findMemoriesByTitle(title)
-                require(allowMany || records.size <= 1) { "同名记忆不唯一，不能猜测要覆盖哪一份：$title" }
-                targets.addAll(records.map { MemoryExtractionGuard.Snapshot(it.uuid, MemoryHistory.version(it), it.title, it.content) })
+            val nodes = mutableListOf<MemoryChangePlan.Node>()
+            analysis.mergedEntities.forEach { merge -> nodes.add(MemoryChangePlan.Node(
+                merge.newTitle, merge.newContent, merge.newTags, merge.folderPath, merge.sourceTitles,
+                reason = merge.reason, evidence = merge.evidence)) }
+            analysis.updatedEntities.forEach { update -> nodes.add(MemoryChangePlan.Node(
+                update.titleToUpdate, update.newContent, replaceTitles = listOf(update.titleToUpdate),
+                reason = update.reason, change = update.change, evidence = update.evidence,
+                credibility = update.newCredibility, importance = update.newImportance)) }
+            analysis.mainProblem?.let { main ->
+                val existing = memoryRepository.findMemoriesByTitle(main.title)
+                require(existing.size <= 1) { "同名主要事件不唯一，需明确身份" }
+                nodes.add(MemoryChangePlan.Node(main.title, main.content, main.tags, main.folderPath,
+                    replaceTitles = existing.map { it.title }, reason = "本次对话的主要事件与后续发展",
+                    evidence = main.evidence, importance = 0.8f))
             }
-            analysis.mergedEntities.forEach { merge -> merge.sourceTitles.distinct().forEach { collect(it, true) } }
-            analysis.updatedEntities.forEach { collect(it.titleToUpdate, false) }
-            analysis.mainProblem?.let { collect(it.title, false) }
-            MemoryExtractionGuard.validate(analysis.observedVersions, targets)
-
-            analysis.profileMarkdown?.let { markdown ->
-                try {
-                    val saved = MemorySpaceProfileDocumentRepository.getInstance(context)
-                        .saveAutomatic(profileId, markdown)
-                    if (saved) AppLogger.d(TAG, "记忆空间资料已自动更新: profileId=$profileId")
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    AppLogger.e(TAG, "自动更新记忆空间资料失败: profileId=$profileId", error)
-                }
-            }
-
-            // If analysis is empty (trivial conversation), abort early.
-            if (analysis.mainProblem == null && analysis.extractedEntities.isEmpty() &&
-                analysis.updatedEntities.isEmpty() && analysis.mergedEntities.isEmpty() &&
-                analysis.links.isEmpty() &&
-                analysis.profileMarkdown == null
-            ) {
-                AppLogger.d(TAG, "分析结果为空，判断为无需记忆的对话，跳过保存。")
-                return@withLock
-            }
-
-            // Create a map to track all memories (new and updated) for linking
-            val createdMemories = mutableMapOf<String, Memory>()
-
-            // First, apply any merges to existing memories
-            if (analysis.mergedEntities.isNotEmpty()) {
-                AppLogger.d(TAG, "开始合并 ${analysis.mergedEntities.size} 组记忆...")
-                analysis.mergedEntities.forEach { merge ->
-                    AppLogger.d(TAG, "正在合并: ${merge.sourceTitles.joinToString(", ")} -> '${merge.newTitle}'. 原因: ${merge.reason}")
-                    val mergedMemory = memoryRepository.mergeMemories(
-                        sourceTitles = merge.sourceTitles,
-                        newTitle = merge.newTitle,
-                        newContent = merge.newContent,
-                        newTags = merge.newTags,
-                        folderPath = merge.folderPath,
-                        sourceWindow = sourceWindow
-                    )
-                    if (mergedMemory != null) {
-                        createdMemories[mergedMemory.title] = mergedMemory
-                    }
-                }
-            }
-
-            // Second, apply any updates to existing memories
-            if (analysis.updatedEntities.isNotEmpty()) {
-                AppLogger.d(TAG, "开始更新 ${analysis.updatedEntities.size} 个现有记忆...")
-                analysis.updatedEntities.forEach { update ->
-                    val memoryToUpdate = memoryRepository.findMemoryByTitle(update.titleToUpdate)
-                    if (memoryToUpdate != null) {
-                        AppLogger.d(TAG, "正在更新记忆: '${update.titleToUpdate}'. 原因: ${update.reason}")
-                        val updatedMemory = memoryRepository.updateMemory(
-                                memory = memoryToUpdate,
-                                newTitle = memoryToUpdate.title, // For now, let's not change the title
-                                newContent = update.newContent,
-                                newCredibility = update.newCredibility ?: memoryToUpdate.credibility,
-                                newImportance = update.newImportance ?: memoryToUpdate.importance,
-                                sourceWindow = sourceWindow
-                        )
-                        if (updatedMemory != null) {
-                            createdMemories[updatedMemory.title] = updatedMemory
-                        }
-                    } else {
-                        AppLogger.w(TAG, "想要更新的记忆未找到: '${update.titleToUpdate}'")
-                    }
-                }
-            }
-
-            AppLogger.d(TAG, "开始构建记忆图谱...")
-            AppLogger.d(
-                TAG,
-                "AI分析结果 - 主要事件: '${analysis.mainProblem?.title ?: "无"}', " +
-                    "实体: ${analysis.extractedEntities.size}, 链接: ${analysis.links.size}"
-            )
-
-
+            analysis.extractedEntities.forEach { entity -> nodes.add(MemoryChangePlan.Node(
+                entity.title, entity.content, entity.tags, entity.folderPath, alias = entity.aliasFor,
+                reason = "本次对话提取", evidence = entity.evidence)) }
+            val plan = MemoryChangePlan(nodes, analysis.links.map {
+                MemoryChangePlan.Link(it.sourceTitle, it.targetTitle, it.type, it.description, it.weight)
+            }, analysis.observedVersions, receipt)
             try {
-                // 1. Create main problem memory
-                val mainProblemMemory = analysis.mainProblem?.let { mainProblem ->
-                    val existingMemory = memoryRepository.findMemoryByTitle(mainProblem.title)
-                    if (existingMemory != null) {
-                        AppLogger.d(TAG, "1. 发现同名核心记忆，更新内容: '${mainProblem.title}'")
-                        existingMemory.content = mainProblem.content
-                        memoryRepository.saveMemory(existingMemory, sourceWindow)
-                        existingMemory
-                    } else {
-                        AppLogger.d(TAG, "1. 创建主要问题记忆节点: '${mainProblem.title}'")
-                        val memory = Memory(
-                            title = mainProblem.title,
-                            content = mainProblem.content,
-                            importance = 0.8f, // Main problems are highly important
-                            credibility = 1.0f,
-                            folderPath = mainProblem.folderPath
-                        )
-                        memoryRepository.saveMemory(memory, sourceWindow)
-                        mainProblem.tags.forEach { tagName ->
-                            memoryRepository.addTagToMemory(memory, tagName)
-                        }
-                        memory
+                val saved = memoryRepository.applyExtraction(plan, presentedSource)
+                sourceWindow?.let { source -> com.ai.assistance.operit.core.experience.RequestDiagnostics.append(
+                    context, source.chatId, "memory_writeback", JSONObject().put("status", "committed")
+                        .put("receipt", receipt).put("records", JSONArray(saved.map { it.uuid })).toString()) }
+                // The profile document has its own atomic writer, outside the graph transaction.
+                analysis.profileMarkdown?.let { markdown ->
+                    try {
+                        val savedProfile = MemorySpaceProfileDocumentRepository.getInstance(context).saveAutomatic(profileId, markdown)
+                        sourceWindow?.let { source -> com.ai.assistance.operit.core.experience.RequestDiagnostics.append(
+                            context, source.chatId, "memory_profile_writeback", "saved=$savedProfile") }
+                    } catch (error: CancellationException) { throw error
+                    } catch (error: Exception) {
+                        AppLogger.e(TAG, "记忆图谱已提交，但独立资料文档未更新", error)
+                        sourceWindow?.let { source -> com.ai.assistance.operit.core.experience.RequestDiagnostics.append(
+                            context, source.chatId, "memory_profile_writeback", "status=failed; reason=" + error.message) }
                     }
                 }
-                mainProblemMemory?.let {
-                    createdMemories[it.title] = it
-                }
-
-                // 2. Process entities with new LLM-driven deduplication logic
-                analysis.extractedEntities.forEach { entity ->
-                    AppLogger.d(TAG, "2. 处理实体: '${entity.title}'")
-                    var memory: Memory? = null
-
-                    if (!entity.aliasFor.isNullOrBlank()) {
-                        // This entity is an alias for an existing one, as determined by the LLM.
-                        AppLogger.d(TAG, "   -> LLM 识别此实体为 '${entity.aliasFor}' 的别名。")
-                        // Try to find the canonical memory, first in the ones we just created, then in the DB.
-                        memory = createdMemories[entity.aliasFor] ?: memoryRepository.findMemoryByTitle(entity.aliasFor)
-
-                        if (memory != null) {
-                            AppLogger.d(TAG, "   -> 复用已存在的记忆节点 (ID: ${memory.id}).")
-                        } else {
-                            // This is an edge case: LLM said it's an alias, but we can't find the original.
-                            // We will treat it as a new entity.
-                            AppLogger.w(TAG, "   -> 无法找到别名 '${entity.aliasFor}' 的原始记忆。将其作为新实体处理。")
-                        }
-                    }
-
-                    // If it's not an alias, or if the original for the alias wasn't found, create a new memory.
-                    if (memory == null) {
-                        AppLogger.d(TAG, "   -> 创建新的记忆节点。")
-                        memory = Memory(
-                            title = entity.title,
-                            content = entity.content,
-                            source = "memory_analysis",
-                            folderPath = entity.folderPath
-                        )
-                        memoryRepository.saveMemory(memory, sourceWindow)
-                        entity.tags.forEach { tagName ->
-                            memoryRepository.addTagToMemory(memory, tagName)
-                        }
-                    }
-
-                    // Map the title of the entity (whether it's an alias or new) to the resolved memory object.
-                    // This ensures that links pointing to the alias title will resolve to the correct canonical memory.
-                    createdMemories[entity.title] = memory
-                }
-
-                // 3. Create links between the memories
-                AppLogger.d(TAG, "3. 开始创建记忆链接...")
-                analysis.links.forEach { link ->
-                    // Try to find source: first in newly created/updated memories, then in existing DB
-                    val source = createdMemories[link.sourceTitle] 
-                        ?: memoryRepository.findMemoryByTitle(link.sourceTitle)
-                    
-                    // Try to find target: first in newly created/updated memories, then in existing DB
-                    val target = createdMemories[link.targetTitle] 
-                        ?: memoryRepository.findMemoryByTitle(link.targetTitle)
-                    
-                    if (source != null && target != null) {
-                        AppLogger.d(TAG, "   -> 正在链接: '${link.sourceTitle}' --(${link.type}, weight=${link.weight})--> '${link.targetTitle}'")
-                        memoryRepository.linkMemories(source, target, link.type, weight = link.weight, description = link.description)
-                    } else {
-                        AppLogger.w(TAG, "   -> 无法创建链接，源或目标实体未找到: ${link.sourceTitle} -> ${link.targetTitle}")
-                        if (source == null) AppLogger.w(TAG, "      源节点 '${link.sourceTitle}' 未找到")
-                        if (target == null) AppLogger.w(TAG, "      目标节点 '${link.targetTitle}' 未找到")
-                    }
-                }
-
-                AppLogger.d(TAG, "成功从对话中提取并保存了记忆图谱")
-
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                AppLogger.e(TAG, "保存记忆图谱失败", e)
-                if (propagateAnalysisFailure) {
-                    throw e
-                }
+                AppLogger.e(TAG, "记忆整理未完成", e)
+                sourceWindow?.let { source -> com.ai.assistance.operit.core.experience.RequestDiagnostics.append(
+                    context, source.chatId, "memory_writeback", "status=failed; reason=" + e.message) }
+                if (propagateAnalysisFailure) throw e
             }
         }
     }
@@ -586,7 +460,8 @@ object MemoryLibrary {
         memoryRepository: MemoryRepository,
         profileId: String,
         analysisHistoryLimit: Int,
-        propagateFailure: Boolean
+        propagateFailure: Boolean,
+        sourceWindow: MemoryHistory.SourceWindow? = null
     ): ParsedAnalysis {
         try {
             val useEnglish = !LocaleUtils.usesChineseContent(context)
@@ -613,6 +488,8 @@ object MemoryLibrary {
                 semanticWeight = searchConfig.vectorWeight,
                 edgeWeight = searchConfig.edgeWeight
             ).take(15)
+
+            sourceWindow?.let { memoryRepository.backfillVerifiedSources(candidateMemories, it) }
 
             AppLogger.d(
                 TAG,
@@ -677,7 +554,8 @@ object MemoryLibrary {
                 solution = solution,
                 conversationHistory = conversationHistory,
                 useEnglish = useEnglish,
-                historyLimit = analysisHistoryLimit
+                historyLimit = analysisHistoryLimit,
+                sourceWindow = sourceWindow
             )
             val messages = listOf(Pair("system", systemPrompt), Pair("user", analysisMessage)).toPromptTurns()
             val result = StringBuilder()
@@ -808,23 +686,34 @@ object MemoryLibrary {
             solution: String,
             conversationHistory: List<Pair<String, String>>,
             useEnglish: Boolean,
-            historyLimit: Int
+            historyLimit: Int,
+            sourceWindow: MemoryHistory.SourceWindow? = null
     ): String {
         val messageBuilder = StringBuilder()
-        if (useEnglish) {
+        if (sourceWindow?.messages?.isNotEmpty() != true && useEnglish) {
             messageBuilder.appendLine("Question:")
             messageBuilder.appendLine(query)
             messageBuilder.appendLine()
             messageBuilder.appendLine("Solution:")
             messageBuilder.appendLine(solution.take(3000))
             messageBuilder.appendLine()
-        } else {
+        } else if (sourceWindow?.messages?.isNotEmpty() != true) {
             messageBuilder.appendLine(context.getString(R.string.memory_analysis_question))
             messageBuilder.appendLine(query)
             messageBuilder.appendLine()
             messageBuilder.appendLine(context.getString(R.string.memory_analysis_solution))
             messageBuilder.appendLine(solution.take(3000))
             messageBuilder.appendLine()
+        }
+        if (sourceWindow != null && sourceWindow.messages.isNotEmpty()) {
+            messageBuilder.appendLine("Source message versions (quote keys in evidence_keys; model replies are interpretations, not user facts):")
+            sourceWindow.messages.forEach { message ->
+                val visible = MemoryHistory.visibleText(message.text)
+                messageBuilder.appendLine(JSONObject().put("source_key", message.key(sourceWindow.chatId))
+                    .put("role", message.role).put("recorded_at", message.at)
+                    .put("excerpt", visible.length > 4000).put("text", visible.take(4000)))
+            }
+            return messageBuilder.toString()
         }
         val recentHistory = conversationHistory.takeLast(historyLimit)
         if (recentHistory.isNotEmpty()) {
@@ -901,6 +790,11 @@ object MemoryLibrary {
         return value
     }
 
+    private fun JSONObject.evidenceKeys(): List<String> {
+        val values = optJSONArray("evidence_keys") ?: return emptyList()
+        return List(values.length()) { values.getString(it) }
+    }
+
     private fun JSONObject.toParsedEntity(context: String, aliasAllowed: Boolean): ParsedEntity =
         ParsedEntity(
             title = requiredString("title", context),
@@ -908,7 +802,8 @@ object MemoryLibrary {
             tags = requiredStringArray("tags", context),
             aliasFor =
                 if (aliasAllowed) optionalString("alias_for") else null,
-            folderPath = requiredString("folder_path", context)
+            folderPath = requiredString("folder_path", context),
+            evidence = evidenceKeys()
         )
 
     private fun JSONObject.toParsedUpdate(context: String): ParsedUpdate =
@@ -917,7 +812,9 @@ object MemoryLibrary {
             newContent = requiredString("content", context),
             reason = requiredString("reason", context),
             newCredibility = optionalUnitFloat("credibility", context),
-            newImportance = optionalUnitFloat("importance", context)
+            newImportance = optionalUnitFloat("importance", context),
+            change = optionalString("change_kind") ?: "development",
+            evidence = evidenceKeys()
         )
 
     private fun JSONObject.toParsedMerge(context: String): ParsedMerge =
@@ -927,7 +824,8 @@ object MemoryLibrary {
             newContent = requiredString("content", context),
             newTags = requiredStringArray("tags", context),
             folderPath = requiredString("folder_path", context),
-            reason = requiredString("reason", context)
+            reason = requiredString("reason", context),
+            evidence = evidenceKeys()
         )
 
     private fun JSONObject.toParsedLink(context: String): ParsedLink =

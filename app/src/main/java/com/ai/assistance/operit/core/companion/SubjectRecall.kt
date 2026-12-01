@@ -5,7 +5,7 @@ import org.json.JSONObject
 /** Retrieval of adopted interpretations, not new experience, psychological scoring or dispatch. */
 internal object SubjectRecall {
     val kinds = setOf("decision", "feedback", "union", "experience", "direction", "episode", "dream", "dream_process", "dream_understanding")
-    data class Entry(val id: String, val localChat: String, val terms: Set<String>) {
+    data class Entry(val id: String, val localChat: String, val terms: Set<String>, val at: Long = 0L) {
         val weight: Long get() = id.length.toLong() + localChat.length + terms.sumOf { it.length.toLong() + 32 }
     }
 
@@ -17,30 +17,43 @@ internal object SubjectRecall {
         val text = listOf("meaning", "interpretation", "decision", "objects", "members", "effects", "intention_refs",
             "text", "scope", "uncertainty", "purpose", "goal", "resolve", "ambition", "related",
             "understanding", "category_ref", "goals", "importance", "long_term_impact", "supporting", "opposing",
-            "title", "feeling", "keywords", "index_text", "design", "development")
+            "title", "feeling", "keywords", "index_text", "design", "development", "subject", "trajectory")
             .filter { content.has(it) }.joinToString(" ") { content.get(it).toString() } +
             " " + row.optJSONObject("dream_review")?.toString().orEmpty() +
             if (row.getString("storage_kind") in setOf("dream", "dream_process", "dream_understanding"))
                 " " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date(row.getLong("at"))) else ""
         // Source snapshots and old quoted evidence must not make an unrelated interpretation match.
-        return Entry(row.getString("id"), row.optString("local_chat"), InnerMaterialSelection.terms(text))
+        return Entry(row.getString("id"), row.optString("local_chat"), InnerMaterialSelection.terms(text), row.optLong("at"))
     }
 
     fun ranked(entries: Sequence<Entry>, input: String, chat: String, limit: Int): List<String> {
         require(limit in 1..8)
         val query = InnerMaterialSelection.terms(input)
         if (query.isEmpty()) return emptyList()
-        val best = mutableListOf<Pair<String, Int>>()
-        val order = compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first }
+        val best = mutableListOf<Pair<Entry, Int>>()
+        val edges = mutableMapOf<Int, Pair<Entry, Entry>>()
+        val order = compareByDescending<Pair<Entry, Int>> { it.second }.thenBy { it.first.id }
         entries.filter { it.localChat.isBlank() || it.localChat == chat }.forEach { entry ->
             val score = entry.terms.count { it in query }
             if (score > 0) {
-                best += entry.id to score
+                best += entry to score
                 best.sortWith(order)
                 if (best.size > limit) best.removeAt(best.lastIndex)
+                if (entry.at > 0) {
+                    val before = edges[score]
+                    edges[score] = (if (before == null || entry.at < before.first.at) entry else before.first) to
+                        (if (before == null || entry.at > before.second.at) entry else before.second)
+                }
             }
         }
-        return best.map { it.first }
+        if (com.ai.assistance.operit.data.repository.RecallPlan.need(input) !in setOf(
+                com.ai.assistance.operit.data.repository.RecallPlan.Need.HISTORY,
+                com.ai.assistance.operit.data.repository.RecallPlan.Need.PERSON,
+                com.ai.assistance.operit.data.repository.RecallPlan.Need.PROGRESS)) return best.map { it.first.id }
+        val floor = (best.firstOrNull()?.second ?: 0) / 2.0
+        val candidates = (best.filter { it.second >= floor }.map { it.first } + edges.filterKeys { it >= floor }
+            .values.flatMap { listOf(it.first, it.second) }).distinctBy { it.id }
+        return com.ai.assistance.operit.data.repository.RecallPlan.choose(candidates, input, limit) { it.at }.map { it.id }
     }
 
     /** Relevance and rotation share the existing archive. No new stored schema or history copy. */

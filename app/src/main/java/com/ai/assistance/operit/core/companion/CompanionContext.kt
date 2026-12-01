@@ -142,6 +142,8 @@ object CompanionContext {
                         retrievedMaterials.add(JSONObject().put("id", "material:chat:" + row.getLong("message_id"))
                             .put("type", "saved_chat_excerpt").put("owner", roleId).put("author", row.get("author"))
                             .put("at", row.getLong("timestamp")).put("text", row.getString("excerpt"))
+                            .put("evidence_keys", org.json.JSONArray().put("chat:${row.getString("chat_id")}:${row.getLong("timestamp")}"))
+                            .put("recall_need", com.ai.assistance.operit.data.repository.RecallPlan.need(currentInput).name)
                             .put("excerpt", true).put("not_new_occurrence", true)
                             .put("status", "retrieved").put("save_state", row.getString("state"))
                             .put("locator", JSONObject().put("tool", "companion_room message")

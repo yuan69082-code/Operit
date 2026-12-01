@@ -1916,6 +1916,7 @@ export interface MemoryQueryResultMemoryInfo {
     isExcerpt?: boolean;
     /** JSON source-window locators, not proof that every sentence supports this memory. */
     sourceWindows?: string[];
+    evidenceKeys?: string[];
     /** Memory title */
     title: string;
     /** Memory content or formatted document chunk summary */

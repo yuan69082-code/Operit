@@ -35,4 +35,11 @@ class MemoryRequestSelectionTest {
         assertTrue(result.length + selected.length < 4200)
         assertEquals(Regex("\\[\\[operit-memory:m").findAll(result).count(), Regex("\\[\\[/operit-memory]]").findAll(result).count())
     }
+    @Test fun attachmentReceiptsExplainDuplicateAndBudgetDecisions() {
+        val selection = MemoryRequestSelection.select(bundle(block("one", "肠粉与鸡蛋") + block("long", "甲".repeat(5000))), listOf(source("肠粉与鸡蛋")))
+        val trace = selection.decisions.map { JSONObject(it) }
+        assertEquals(listOf("duplicate_of_host_or_attachment", "ordinary_memory_budget"), trace.map { it.getString("reason") })
+        assertTrue(trace.none { it.getBoolean("selected") })
+        assertFalse(selection.text.contains("ordinary_memory_budget"))
+    }
 }

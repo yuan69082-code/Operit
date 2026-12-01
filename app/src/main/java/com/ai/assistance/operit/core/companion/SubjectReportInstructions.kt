@@ -41,6 +41,7 @@ internal object SubjectReportInstructions {
 
     private val life = """
         [经验、方向与便签]
+        取材按本次需要提供细节、人物概况、跨时变化或进度；recall_need是宿主选择提示，不是对用户意图的裁决。excerpt是节选，title_index_only没读正文。来源不清时不要补猜；需核实时沿locator读原消息或版本。人物/偏好/长期事情可用life的subject身份及trajectory承接变化；具体格式查contract id=life。确认occurrence时以实际消息为依据，一条消息多件事用source_anchor逐字定位；旧事再次提到仍是recall。
         ${SubjectConcerns.PROGRESS_REPORT_INSTRUCTIONS}
         新建理解或正式修订原文的完整格式用get section=contract id=life查看。experience/direction保留形成的理解与原文，复查时间不产生预约。可用当前版本关联联合、决定与真实回执，反过来更新理解。稳定人格仍走inner。
         同一事情沿用experience的稳定ID：text写当前理解，development写实际观察和事件ID，区分occurrence/recall/continuation/explanation/correction/repair/uncertain，详细格式见contract id=life。一次重要经历即可建立；聊五轮不算发生五次，拿不准保留不确定。新的解释、履约、快乐、信任和兴趣也要写回；发生次数不自动决定情绪。unions说明相互影响，成员变化仍通过其原更新字段采用；原话和历程用来源及category_versions按需查看。

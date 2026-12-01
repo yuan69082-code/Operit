@@ -2,6 +2,23 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {buildExtraInfoAttachmentTags} = require('../../examples/message_insert/dist/shared.js');
 
+test('shipped memory update forwards version and change explanation to the native tool', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  let received, result;
+  const context = {exports: {}, console, getCallerCardId: () => 'owner',
+    Tools: {Memory: {update: async args => { received = args; return 'updated'; }}},
+    complete: value => { result = value; }};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../../app/src/main/assets/packages/extended_memory_tools.js'), 'utf8'), context);
+  await context.exports.update_memory({old_title: '早餐', expected_version: 2,
+    change_reason: '原话是四点', change_kind: 'correction', content: '四点吃饭'});
+  assert.equal(received.expectedVersion, 2);
+  assert.equal(received.changeReason, '原话是四点');
+  assert.equal(received.changeKind, 'correction');
+  assert.equal(received.callerCardId, 'owner');
+  assert.equal(result.success, true);
+});
+
 test('memory hook carries bounded old details and stable locators without chat-prefix collisions', async () => {
   const settings = {masterEnabled: true, injectMemory: true, injectTime: false, injectBattery: false,
     injectWeather: false, injectLocation: false, injectCurrentScreenApp: false, injectRecentAppUsage: false,
