@@ -183,7 +183,10 @@ class ChatMemoryRebuildManager private constructor(private val context: Context)
                             content = content,
                             aiService = memoryService,
                             profileIdOverride = plannedChat.memoryProfileId,
-                            analysisHistoryLimit = window.messages.size
+                            analysisHistoryLimit = window.messages.size,
+                            sourceWindow = com.ai.assistance.operit.data.repository.MemoryHistory.SourceWindow(
+                                plannedChat.history.id, window.messages.minOf { it.timestamp },
+                                window.messages.maxOf { it.timestamp })
                         )
                     } catch (error: Exception) {
                         if (error is CancellationException) throw error

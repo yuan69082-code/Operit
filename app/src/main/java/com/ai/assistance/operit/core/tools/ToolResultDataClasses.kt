@@ -1403,7 +1403,10 @@ data class MemoryQueryResultData(
         val chunkInfo: String? = null,
         val chunkIndices: List<Int>? = null,
         val memoryId: Long? = null,
-        val isExcerpt: Boolean = false
+        val isExcerpt: Boolean = false,
+        val uuid: String? = null,
+        val revision: Int = 1,
+        val sourceWindows: List<String> = emptyList()
     )
 
     override fun toString(): String {
@@ -1429,12 +1432,14 @@ data class MemoryQueryResultData(
         val memoryText = memories.joinToString("\n---\n") { memory ->
             """
             Memory ID: ${memory.memoryId}
+            UUID: ${memory.uuid}; revision: ${memory.revision}; history: get_memory_by_title(uuid, history=true, offset=0)
             Title: ${memory.title}
             Reading: ${if (memory.isExcerpt) "检索片段，需用 get_memory_by_title 查原文；保留来源和时间，不将不同事件合并" else "本次返回的记录内容"}
             Content: ${memory.content}
             Source: ${memory.source}
             Tags: ${memory.tags.joinToString(", ")}
             Created: ${memory.createdAt}
+            Source windows: ${memory.sourceWindows.joinToString("; ")}
             """.trimIndent()
         }
         return if (snapshotSummary.isBlank()) {

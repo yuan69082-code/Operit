@@ -1,0 +1,72 @@
+package com.ai.assistance.operit.data.repository
+
+import android.app.Application
+import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
+import com.ai.assistance.operit.data.model.Memory
+import com.ai.assistance.operit.data.model.ImportStrategy
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.util.UUID
+
+@RunWith(OperitStorageTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+class MemoryHistoryIntegrationTest {
+    private fun repository(id: String = UUID.randomUUID().toString()) =
+        MemoryRepository(RuntimeEnvironment.getApplication(), id)
+
+    @Test fun updateMergeReloadAndExportKeepThenAndNowSeparate(): Unit = runBlocking {
+        val profile = UUID.randomUUID().toString()
+        val repo = repository(profile)
+        val source = MemoryHistory.SourceWindow("original-window", 1000, 2000)
+        val food = Memory(title = "肠粉", content = "四点绕路买肠粉，加了鸡蛋")
+        repo.saveMemory(food, source)
+        // This is the in-place mutation used by the existing extraction and document APIs.
+        food.content = "最近吃腻了肠粉"
+        repo.saveMemory(food, source)
+        repo.saveMemory(food, source)
+        assertEquals(2, MemoryHistory.version(repo.findMemoryById(food.id)!!))
+        val other = Memory(title = "早餐", content = "通常在食堂吃")
+        repo.saveMemory(other)
+        val merged = requireNotNull(repo.mergeMemories(listOf(food.title, other.title),
+            "早餐变化", "以前绕路买肠粉，最近吃腻了，通常吃食堂", emptyList(), ""))
+        val reloaded = repository(profile)
+        assertNull(reloaded.findMemoryByUuid(food.uuid)) // writes/deletes never redirect
+        val redirected = requireNotNull(reloaded.resolveMemoryUuidForRead(food.uuid))
+        assertEquals(merged.uuid, redirected.uuid)
+        val page = MemoryHistory.page(redirected, 0, 10)
+        assertEquals(3, page.getInt("total"))
+        assertTrue(page.toString().contains("四点绕路买肠粉，加了鸡蛋"))
+        assertTrue(page.toString().contains("最近吃腻了肠粉"))
+        assertTrue(page.toString().contains("original-window"))
+        assertEquals(1, MemoryHistory.sources(redirected).length())
+        assertNull(repository().resolveMemoryUuidForRead(food.uuid))
+
+        val imported = repository()
+        imported.importMemoriesFromJson(reloaded.exportMemoriesToJson(), ImportStrategy.UPDATE)
+        val restored = requireNotNull(imported.resolveMemoryUuidForRead(food.uuid))
+        assertEquals(page.getJSONArray("items").toString(), MemoryHistory.page(restored, 0, 10).getJSONArray("items").toString())
+        assertEquals(merged.content, restored.content)
+    }
+
+    @Test fun oldRecordsAreVersionedFromFirstEditAndHistoryPagesDoNotRepeat(): Unit = runBlocking {
+        val repo = repository()
+        val memory = Memory(title = "一个人的偏好", content = "喜欢")
+        repo.saveMemory(memory)
+        listOf("吃腻了", "又想吃了", "只是偶尔想吃", "现在喜欢别的").forEach {
+            repo.updateMemory(memory, memory.title, it)
+        }
+        val latest = requireNotNull(repo.findMemoryById(memory.id))
+        assertEquals(5, MemoryHistory.version(latest))
+        val first = MemoryHistory.page(latest, 0)
+        val last = MemoryHistory.page(latest, first.getInt("next_offset"))
+        assertEquals(3, first.getJSONArray("items").length())
+        assertEquals(1, last.getJSONArray("items").length())
+        assertTrue(last.isNull("next_offset"))
+        assertEquals("喜欢", last.getJSONArray("items").getJSONObject(0).getString("content"))
+        assertEquals(0, MemoryHistory.sources(latest).length()) // never manufacture old provenance
+    }
+}

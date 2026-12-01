@@ -4,6 +4,7 @@ import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
 import com.ai.assistance.operit.core.tools.MemoryQueryResultData
+import com.ai.assistance.operit.data.repository.MemoryHistory
 import com.ai.assistance.operit.core.tools.MemoryLinkResultData
 import com.ai.assistance.operit.core.tools.MemoryLinkQueryResultData
 import com.ai.assistance.operit.core.tools.StringResultData
@@ -335,12 +336,13 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
         val profileId = resolveActiveProfileId(tool)
         val memoryRepository = getMemoryRepository(profileId)
         val title = tool.parameters.find { it.name == "title" }?.value
-        if (title.isNullOrBlank()) {
+        val uuid = tool.parameters.find { it.name == "uuid" }?.value
+        if (title.isNullOrBlank() && uuid.isNullOrBlank()) {
             return ToolResult(
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
-                error = "title parameter is required"
+                error = "title or uuid parameter is required"
             )
         }
 
@@ -354,7 +356,8 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
 
         return try {
             val requestedId = tool.parameters.find { it.name == "memory_id" }?.value
-            val memory = if (requestedId == null) memoryRepository.findMemoryByTitle(title)
+            val memory = if (!uuid.isNullOrBlank()) memoryRepository.resolveMemoryUuidForRead(uuid)
+                else if (requestedId == null) memoryRepository.findMemoryByTitle(requireNotNull(title))
                 else memoryRepository.findMemoryById(requestedId.toLong())?.also {
                     require(it.title == title) { "记忆ID与标题不一致，请重新检索" }
                 }
@@ -365,6 +368,12 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                     result = StringResultData(""),
                     error = "Memory not found with title: $title"
                 )
+            }
+
+            if (tool.parameters.find { it.name == "history" }?.value == "true") {
+                val offset = tool.parameters.find { it.name == "offset" }?.value?.toInt() ?: 0
+                return ToolResult(toolName = tool.name, success = true,
+                    result = StringResultData(MemoryHistory.page(memory, offset).toString()))
             }
 
             // 如果是文档节点且提供了分块参数，则进行特殊处理
@@ -381,7 +390,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
             }
 
             // 默认行为：返回完整记忆
-            val formattedResult = buildResultData(memoryRepository, listOf(memory), title, 1)
+            val formattedResult = buildResultData(memoryRepository, listOf(memory), memory.title, 1)
             AppLogger.d(TAG, "Found memory by title '$title':\n$formattedResult")
             ToolResult(
                 toolName = tool.name,
@@ -1362,6 +1371,11 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 chunkInfo = chunkInfo,
                 chunkIndices = chunkIndices,
                 memoryId = memory.id,
+                uuid = memory.uuid,
+                revision = MemoryHistory.version(memory),
+                sourceWindows = MemoryHistory.sources(memory).let { sources ->
+                    (maxOf(0, sources.length() - 2) until sources.length()).map { sources.getJSONObject(it).toString() }
+                },
                 isExcerpt = automaticRecall && content.length > 218
             )
         }

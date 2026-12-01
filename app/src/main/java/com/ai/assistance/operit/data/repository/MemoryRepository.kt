@@ -6,6 +6,8 @@ import com.ai.assistance.operit.R
 import com.ai.assistance.operit.data.db.ObjectBoxManager
 import com.ai.assistance.operit.data.model.Memory
 import com.ai.assistance.operit.data.model.MemoryLink
+import com.ai.assistance.operit.data.model.MemoryProperty
+import com.ai.assistance.operit.data.model.MemoryProperty_
 import com.ai.assistance.operit.data.model.MemoryTag
 import com.ai.assistance.operit.data.model.MemoryTag_
 import com.ai.assistance.operit.data.model.Memory_
@@ -797,7 +799,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
      * @param memory The memory object to be saved.
      * @return The ID of the saved memory.
      */
-    suspend fun saveMemory(memory: Memory): Long = withContext(Dispatchers.IO){
+    suspend fun saveMemory(memory: Memory, sourceWindow: MemoryHistory.SourceWindow? = null): Long = withContext(Dispatchers.IO){
         val cloudConfig = searchSettingsPreferences.loadCloudEmbedding()
         val previousDimension = memory.id.takeIf { it > 0L }
             ?.let { existingId -> memoryBox.get(existingId)?.embedding?.vector?.size }
@@ -808,9 +810,27 @@ class MemoryRepository(private val context: Context, profileId: String) {
         if (textForEmbedding.isNotBlank()) {
             memory.embedding = generateEmbedding(textForEmbedding, cloudConfig)
         }
-        val id = memoryBox.put(memory)
+        val id = putWithHistory(memory, "save", sourceWindow)
         addMemoryToIndexInternal(memory, previousDimension = previousDimension)
         id
+    }
+
+    // Read the persisted value before writing: callers may already have mutated their object.
+    private fun putWithHistory(memory: Memory, reason: String, sourceWindow: MemoryHistory.SourceWindow? = null): Long {
+        var id = 0L
+        store.runInTx {
+            val previous = if (memory.id > 0) memoryBox.get(memory.id) else null
+            if (previous != null) {
+                MemoryHistory.copyMissing(memory, previous.properties)
+                if (MemoryHistory.changed(previous, memory)) {
+                    MemoryHistory.copyMissing(memory, listOf(MemoryHistory.snapshot(previous, reason)))
+                    memory.updatedAt = Date()
+                }
+            }
+            MemoryHistory.addSource(memory, sourceWindow)
+            id = memoryBox.put(memory)
+        }
+        return id
     }
 
     /**
@@ -828,7 +848,17 @@ class MemoryRepository(private val context: Context, profileId: String) {
      * @return The found Memory object, or null if not found.
      */
     suspend fun findMemoryByUuid(uuid: String): Memory? = withContext(Dispatchers.IO) {
-        memoryBox.query(Memory_.uuid.equal(uuid)).build().findFirst()
+        memoryBox.query(Memory_.uuid.equal(uuid)).build().use { it.findFirst() }
+    }
+
+    /** Read-only lineage lookup. Destructive file-provider operations must use exact UUIDs. */
+    suspend fun resolveMemoryUuidForRead(uuid: String): Memory? = withContext(Dispatchers.IO) {
+        val exact = memoryBox.query(Memory_.uuid.equal(uuid)).build().use { it.findFirst() }
+        if (exact != null) return@withContext exact
+        val query = memoryBox.query()
+        query.link(Memory_.properties).equal(MemoryProperty_.key, MemoryHistory.ORIGIN + uuid,
+            QueryBuilder.StringOrder.CASE_SENSITIVE)
+        query.build().use { it.findFirst() }
     }
 
     /**
@@ -2242,7 +2272,8 @@ class MemoryRepository(private val context: Context, profileId: String) {
         newCredibility: Float = memory.credibility,
         newImportance: Float = memory.importance,
         newFolderPath: String? = memory.folderPath,
-        newTags: List<String>? = null // 可选的要更新的标签列表
+        newTags: List<String>? = null, // 可选的要更新的标签列表
+        sourceWindow: MemoryHistory.SourceWindow? = null
     ): Memory? = withContext(Dispatchers.IO) {
         val cloudConfig = searchSettingsPreferences.loadCloudEmbedding()
         val previousDimension = memory.embedding?.vector?.size
@@ -2296,7 +2327,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
 
         // 这里不再需要调用 saveMemory，因为 memory 对象已经被修改，
         // 最后的 memoryBox.put(memory) 会保存所有更改。
-        memoryBox.put(memory)
+        putWithHistory(memory, "update", sourceWindow)
 
         if (needsReEmbedding) {
             addMemoryToIndexInternal(memory, previousDimension = previousDimension)
@@ -2312,7 +2343,8 @@ class MemoryRepository(private val context: Context, profileId: String) {
         newTitle: String,
         newContent: String,
         newTags: List<String>,
-        folderPath: String
+        folderPath: String,
+        sourceWindow: MemoryHistory.SourceWindow? = null
     ): Memory? = withContext(Dispatchers.IO) {
         // Step 1: Find all unique source memories from the given titles.
         // Using a Set ensures that we handle each memory object only once, even if titles are duplicated.
@@ -2337,6 +2369,15 @@ class MemoryRepository(private val context: Context, profileId: String) {
                     folderPath = normalizeFolderPath(folderPath),
                     source = "merged_from_memory"
                 )
+                // Copy history and current source records before the original nodes are removed.
+                // Stable origin UUIDs continue to resolve even after several successive merges.
+                sourceMemories.forEach { original ->
+                    MemoryHistory.copyMissing(mergedMemory, original.properties)
+                    MemoryHistory.copyMissing(mergedMemory, listOf(
+                        MemoryHistory.snapshot(original, "merge"),
+                        MemoryProperty(key = MemoryHistory.ORIGIN + original.uuid, value = original.title)))
+                }
+                MemoryHistory.addSource(mergedMemory, sourceWindow)
                 memoryBox.put(mergedMemory) // Save to get an ID
 
                 // 3. Add tags to the new memory
@@ -2604,7 +2645,8 @@ class MemoryRepository(private val context: Context, profileId: String) {
                 folderPath = memory.folderPath,
                 createdAt = memory.createdAt,
                 updatedAt = memory.updatedAt,
-                tagNames = tagNames
+                tagNames = tagNames,
+                properties = memory.properties.map { com.ai.assistance.operit.data.model.SerializableMemoryProperty(it.key, it.value) }
             )
         }
         
@@ -2695,7 +2737,10 @@ class MemoryRepository(private val context: Context, profileId: String) {
                             folderPath = normalizeFolderPath(serializableMemory.folderPath)
                             updatedAt = Date()
                         }
-                        memoryBox.put(existingMemory)
+                        MemoryHistory.copyMissing(existingMemory, serializableMemory.properties.map {
+                            MemoryProperty(key = it.key, value = it.value)
+                        })
+                        putWithHistory(existingMemory, "import_update")
                         updatedCount++
                         uuidMap[serializableMemory.uuid] = existingMemory
                         
@@ -2783,8 +2828,11 @@ class MemoryRepository(private val context: Context, profileId: String) {
             updatedAt = serializable.updatedAt
         )
         
+        MemoryHistory.copyMissing(memory, serializable.properties.map {
+            MemoryProperty(key = it.key, value = it.value)
+        })
         memoryBox.put(memory)
-        
+
         // 添加标签
         updateMemoryTags(memory, serializable.tagNames)
         

@@ -12,6 +12,7 @@ import com.ai.assistance.operit.data.preferences.MemorySearchSettingsPreferences
 import com.ai.assistance.operit.data.preferences.MemorySpaceProfileDocumentRepository
 import com.ai.assistance.operit.data.preferences.preferencesManager
 import com.ai.assistance.operit.data.repository.MemoryRepository
+import com.ai.assistance.operit.data.repository.MemoryHistory
 import com.ai.assistance.operit.util.ChatUtils
 import com.ai.assistance.operit.core.chat.hooks.toPromptTurns
 import com.ai.assistance.operit.core.config.FunctionalPrompts
@@ -148,7 +149,8 @@ object MemoryLibrary {
         conversationHistory: List<Pair<String, String>>,
         content: String,
         aiService: AIService,
-        profileIdOverride: String? = null
+        profileIdOverride: String? = null,
+        sourceWindow: MemoryHistory.SourceWindow? = null
     ) {
         saveMemory(
             context = context,
@@ -158,6 +160,7 @@ object MemoryLibrary {
             aiService = aiService,
             profileIdOverride = profileIdOverride,
             analysisHistoryLimit = DEFAULT_ANALYSIS_HISTORY_MESSAGE_COUNT,
+            sourceWindow = sourceWindow,
             propagateAnalysisFailure = true
         )
     }
@@ -169,7 +172,8 @@ object MemoryLibrary {
         content: String,
         aiService: AIService,
         profileIdOverride: String?,
-        analysisHistoryLimit: Int
+        analysisHistoryLimit: Int,
+        sourceWindow: MemoryHistory.SourceWindow? = null
     ) {
         require(analysisHistoryLimit > 0) { "Analysis history limit must be positive" }
         ensureInitialized(context)
@@ -181,6 +185,7 @@ object MemoryLibrary {
             aiService = aiService,
             profileIdOverride = profileIdOverride,
             analysisHistoryLimit = analysisHistoryLimit,
+            sourceWindow = sourceWindow,
             propagateAnalysisFailure = true
         )
     }
@@ -318,7 +323,8 @@ object MemoryLibrary {
             aiService: AIService,
             profileIdOverride: String? = null,
             analysisHistoryLimit: Int,
-            propagateAnalysisFailure: Boolean = false
+            propagateAnalysisFailure: Boolean = false,
+            sourceWindow: MemoryHistory.SourceWindow? = null
     ) {
         mutex.withLock {
             val profileId = profileIdOverride ?: preferencesManager.activeMemorySpaceIdFlow.first()
@@ -408,7 +414,8 @@ object MemoryLibrary {
                         newTitle = merge.newTitle,
                         newContent = merge.newContent,
                         newTags = merge.newTags,
-                        folderPath = merge.folderPath
+                        folderPath = merge.folderPath,
+                        sourceWindow = sourceWindow
                     )
                     if (mergedMemory != null) {
                         createdMemories[mergedMemory.title] = mergedMemory
@@ -428,7 +435,8 @@ object MemoryLibrary {
                                 newTitle = memoryToUpdate.title, // For now, let's not change the title
                                 newContent = update.newContent,
                                 newCredibility = update.newCredibility ?: memoryToUpdate.credibility,
-                                newImportance = update.newImportance ?: memoryToUpdate.importance
+                                newImportance = update.newImportance ?: memoryToUpdate.importance,
+                                sourceWindow = sourceWindow
                         )
                         if (updatedMemory != null) {
                             createdMemories[updatedMemory.title] = updatedMemory
@@ -454,7 +462,7 @@ object MemoryLibrary {
                     if (existingMemory != null) {
                         AppLogger.d(TAG, "1. 发现同名核心记忆，更新内容: '${mainProblem.title}'")
                         existingMemory.content = mainProblem.content
-                        memoryRepository.saveMemory(existingMemory)
+                        memoryRepository.saveMemory(existingMemory, sourceWindow)
                         existingMemory
                     } else {
                         AppLogger.d(TAG, "1. 创建主要问题记忆节点: '${mainProblem.title}'")
@@ -465,7 +473,7 @@ object MemoryLibrary {
                             credibility = 1.0f,
                             folderPath = mainProblem.folderPath
                         )
-                        memoryRepository.saveMemory(memory)
+                        memoryRepository.saveMemory(memory, sourceWindow)
                         mainProblem.tags.forEach { tagName ->
                             memoryRepository.addTagToMemory(memory, tagName)
                         }
@@ -505,7 +513,7 @@ object MemoryLibrary {
                             source = "memory_analysis",
                             folderPath = entity.folderPath
                         )
-                        memoryRepository.saveMemory(memory)
+                        memoryRepository.saveMemory(memory, sourceWindow)
                         entity.tags.forEach { tagName ->
                             memoryRepository.addTagToMemory(memory, tagName)
                         }
