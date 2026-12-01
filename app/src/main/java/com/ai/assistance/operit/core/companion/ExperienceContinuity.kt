@@ -65,7 +65,7 @@ internal object ExperienceContinuity {
                 if (quote != null) SubjectContracts.expect(sourceText.contains(quote), "development.source_anchor.quote",
                     "QUOTE_NOT_IN_SOURCE", "锚点必须逐字存在于实际读到的原文；不能改写后伪装原话。")
                 val locator = snapshot?.optJSONObject("locator")
-                val identity = if (locator != null && locator.has("chat_id") && snapshot.has("at"))
+                val identity = if (locator != null && locator.has("chat_id") && snapshot?.has("at") == true)
                     "chat:${locator.getString("chat_id")}:${snapshot.getLong("at")}" else b.getString("hash")
                 identity + ":" + (quote ?: "whole_source")
             }.sorted()

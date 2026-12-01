@@ -9,7 +9,7 @@ internal object ExperienceTrajectory {
         val previous = old?.optJSONObject("content")
         val subject = action.optJSONObject("subject")
         if (subject != null) {
-            SubjectContracts.expect(action.getString("kind") == "experience", "subject", "EXPERIENCE_REQUIRED")
+            SubjectContracts.expect(action.getString("kind") == "experience", "subject", "EXPERIENCE_REQUIRED", "对象概况保存在experience，方向继续通过related关联。")
             SubjectContracts.fields(subject, setOf("kind", "label", "identity"), "subject")
             SubjectContracts.choice(subject, "kind", setOf("person", "preference", "matter"), "subject.kind")
             SubjectContracts.text(subject, "label", 160, path = "subject.label")
