@@ -4652,7 +4652,7 @@
     <string name="function_type_video_recognition">Video Recognition</string>
 
     <!-- Function Descriptions -->
-    <string name="function_desc_translation">Provides multi-language translation functionality, supporting language conversion of text content. It is recommended to use models that support multiple languages.</string>
+    <string name="function_desc_translation">Used for text translation and thought translation, sharing the model selected here. A multilingual model is recommended.</string>
     <string name="function_desc_image_recognition">Used for image content recognition and analysis, supports intent parameter when calling read_file tool for deep understanding. Recommend using multimodal models with vision capabilities.</string>
     <string name="function_desc_audio_recognition">Used for audio content recognition and analysis. When calling read_file for audio, you can pass an intent for deeper understanding (e.g., transcription, summarization, speaker content). Recommend using models that support audio input or high-quality transcription.</string>
     <string name="function_desc_video_recognition">Used for video content recognition and analysis. When calling read_file for video, you can pass an intent for deeper understanding (e.g., frame-based understanding, scene description, dialogue summary). Recommend using multimodal models that support video/image input.</string>
@@ -8542,4 +8542,14 @@
     <string name="dream_model_missing">Selected model is unavailable — choose again</string>
     <string name="dream_model_choose">Choose dream scene model</string>
     <string name="dream_settings_close">Close</string>
+    <string name="functional_auxiliary_models">Other feature models</string>
+    <string name="functional_dream_scope">Dream helper: choose an assistant. Each assistant keeps its own selection.</string>
+    <string name="functional_embedding_scope">Vector service and model are saved per memory space. Search weights, automatic organization and index rebuilding remain in memory settings.</string>
+    <string name="functional_choose_memory_space">Choose memory space</string>
+    <string name="functional_edit_embedding_model">Configure vector service and model</string>
+    <string name="functional_speech_models_description">Services, models and voices for speech synthesis and transcription, using the existing configuration page.</string>
+    <string name="functional_open_speech_models">Choose speech services and models</string>
+    <string name="functional_dream_model_moved">Helper model moved to Settings · Feature models</string>
+    <string name="functional_embedding_model_moved">Vector model moved to Settings · Feature models</string>
+    <string name="functional_reset_standard_models">Reset the general feature models above</string>
 </resources>

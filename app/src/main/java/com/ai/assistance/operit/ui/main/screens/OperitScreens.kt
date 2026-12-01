@@ -182,7 +182,7 @@ sealed class Screen(
                 onError: (String) -> Unit,
                 onGestureConsumed: (Boolean) -> Unit
         ) {
-            MemoryScreen()
+            MemoryScreen(onOpenModelSettings = { navigateTo(FunctionalConfig) })
         }
     }
 
@@ -1015,7 +1015,8 @@ sealed class Screen(
         ) {
             FunctionalConfigScreen(
                     onBackPressed = onGoBack,
-                    onNavigateToModelConfig = { navigateTo(ModelConfig) }
+                    onNavigateToModelConfig = { navigateTo(ModelConfig) },
+                    onNavigateToSpeechServices = { navigateTo(SpeechServicesSettings) }
             )
         }
     }

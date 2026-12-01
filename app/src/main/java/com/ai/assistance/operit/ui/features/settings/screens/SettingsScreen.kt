@@ -193,12 +193,6 @@ fun SettingsScreen(
                                 onClick = navigateToFunctionalConfig
                         )
                         
-                        CompactSettingsItem(
-                                title = stringResource(id = R.string.settings_speech_services),
-                                subtitle = stringResource(id = R.string.settings_speech_services_subtitle),
-                                icon = Icons.Default.RecordVoiceOver,
-                                onClick = navigateToSpeechServicesSettings
-                        )
                         
                 }
 

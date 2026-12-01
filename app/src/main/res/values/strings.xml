@@ -3147,7 +3147,7 @@
     <string name="function_desc_memory">处理记忆并存放到记忆库</string>
     <string name="function_desc_file_binding">处理文件内容的智能绑定与混合，提供更精确的代码处理能力。建议使用快速的廉价模型如Gemini Flash，不建议使用DeepSeek R1</string>
     <string name="function_desc_ui_controller">用于UI界面的自动遍历与操作，对应的 UI 控制器模型仅在用户明确要求使用“智能体”控制时才会启用，例如可选择 autoglm 等专用模型。</string>
-    <string name="function_desc_translation">提供多语言翻译功能，支持文本内容的语言转换。建议使用支持多语言的模型。</string>
+    <string name="function_desc_translation">提供多语言翻译及思考内容翻译，共用此处选择的模型。建议使用支持多语言的模型。</string>
     <string name="function_desc_grep">用于grep_context的检索规划与结果筛选（多轮grep_code）</string>
     <string name="function_desc_role_response_planner">用于在群组中动态决定本轮发言顺序与跳过策略，支持多轮讨论</string>
     <string name="function_desc_image_recognition">用于图像内容识别和分析，调用read_file工具读取图片时支持intent参数进行深度理解。建议使用支持视觉的多模态模型。</string>
@@ -8528,4 +8528,14 @@
     <string name="dream_model_missing">所选模型已不可用，请重新选择</string>
     <string name="dream_model_choose">选择梦境场景辅助模型</string>
     <string name="dream_settings_close">关闭</string>
+    <string name="functional_auxiliary_models">其他功能模型</string>
+    <string name="functional_dream_scope">做梦辅助模型：先选择要配置的助手，各助手的选择分别保存。</string>
+    <string name="functional_embedding_scope">按记忆空间保存向量服务和模型。搜索权重、自动整理和索引重建仍在记忆库设置中。</string>
+    <string name="functional_choose_memory_space">选择记忆空间</string>
+    <string name="functional_edit_embedding_model">配置向量服务与模型</string>
+    <string name="functional_speech_models_description">语音合成与语音转文字的服务、模型和音色，沿用原来的配置页面。</string>
+    <string name="functional_open_speech_models">选择语音服务与模型</string>
+    <string name="functional_dream_model_moved">辅助模型已移至设置 · 功能模型设置</string>
+    <string name="functional_embedding_model_moved">向量模型已移至设置 · 功能模型设置</string>
+    <string name="functional_reset_standard_models">重置上方通用功能模型</string>
 </resources>

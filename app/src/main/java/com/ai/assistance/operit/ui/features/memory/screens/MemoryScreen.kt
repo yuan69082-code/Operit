@@ -132,7 +132,7 @@ fun MemorySearchBar(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun MemoryScreen() {
+fun MemoryScreen(onOpenModelSettings: () -> Unit) {
     val context = LocalContext.current
     val profileList by preferencesManager.assistantMemorySpaceListFlow.collectAsState(initial = emptyList())
     val activeProfileId by
@@ -418,17 +418,25 @@ fun MemoryScreen() {
                     error = uiState.error,
                     isRebuilding = uiState.isEmbeddingRebuildRunning,
                     onDismiss = { viewModel.showSearchSettingsDialog(false) },
-                    onSave = { config, cloudConfig, autoSaveIntervalMinutes, memoryExtractionCustomRules ->
+                    onSave = { config, _, autoSaveIntervalMinutes, memoryExtractionCustomRules ->
                         viewModel.saveSearchSettings(
                             config,
-                            cloudConfig,
+                            // Model settings now have a separate editor. Do not overwrite a newer
+                            // selection with this screen's previously loaded search-settings state.
+                            com.ai.assistance.operit.data.preferences.MemorySearchSettingsPreferences(
+                                context, selectedProfileId
+                            ).loadCloudEmbedding(),
                             autoSaveIntervalMinutes,
                             memoryExtractionCustomRules
                         )
                         viewModel.searchMemories()
                     },
                     onRebuild = { viewModel.rebuildVectorIndex() },
-                    onSimulateSearch = { viewModel.openSearchSimulationDialog() }
+                    onSimulateSearch = { viewModel.openSearchSimulationDialog() },
+                    onOpenModelSettings = {
+                        viewModel.showSearchSettingsDialog(false)
+                        onOpenModelSettings()
+                    }
                 )
             }
 

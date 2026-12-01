@@ -52,7 +52,8 @@ import kotlinx.coroutines.flow.first
 @Composable
 fun FunctionalConfigScreen(
         onBackPressed: () -> Unit = {},
-        onNavigateToModelConfig: () -> Unit = {}
+        onNavigateToModelConfig: () -> Unit = {},
+        onNavigateToSpeechServices: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -194,7 +195,12 @@ fun FunctionalConfigScreen(
                 }
 
                 item {
-                    // 重置按钮
+                    AuxiliaryModelSettings(onNavigateToSpeechServices)
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                item {
+                    // Only the original function mappings participate in this reset.
                     OutlinedButton(
                             onClick = {
                                 scope.launch {
@@ -214,7 +220,7 @@ fun FunctionalConfigScreen(
                                 modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(id = R.string.reset_all_functions_to_default))
+                        Text(stringResource(id = R.string.functional_reset_standard_models))
                     }
 
                     // 成功提示
