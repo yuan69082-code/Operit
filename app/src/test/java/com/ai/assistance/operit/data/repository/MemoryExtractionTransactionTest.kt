@@ -5,8 +5,8 @@ import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
 import com.ai.assistance.operit.data.model.Memory
 import com.ai.assistance.operit.data.model.CloudEmbeddingConfig
 import com.ai.assistance.operit.data.preferences.MemorySearchSettingsPreferences
-import com.sun.net.httpserver.HttpServer
-import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -116,17 +116,30 @@ class MemoryExtractionTransactionTest {
         val prefs = MemorySearchSettingsPreferences(RuntimeEnvironment.getApplication(), id)
         val arrived = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/v1/embeddings") { exchange ->
-            exchange.requestBody.use { it.readBytes() }
-            arrived.countDown()
-            release.await(10, TimeUnit.SECONDS)
-            val bytes = "{\"data\":[{\"embedding\":[0.1,0.2,0.3]}]}".toByteArray()
-            exchange.sendResponseHeaders(200, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 10000
+        val response = launch(Dispatchers.IO) {
+            server.accept().use { socket ->
+                socket.soTimeout = 10000
+                val input = socket.getInputStream().buffered()
+                val headers = StringBuilder()
+                while (!headers.endsWith("\r\n\r\n")) {
+                    val byte = input.read()
+                    check(byte >= 0 && headers.length < 8192)
+                    headers.append(byte.toChar())
+                }
+                val length = Regex("(?im)^Content-Length: *([0-9]+)").find(headers)!!.groupValues[1].toInt()
+                repeat(length) { check(input.read() >= 0) }
+                arrived.countDown()
+                release.await(10, TimeUnit.SECONDS)
+                val bytes = "{\"data\":[{\"embedding\":[0.1,0.2,0.3]}]}".toByteArray()
+                socket.getOutputStream().use { output ->
+                    output.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    output.write(bytes)
+                }
+            }
         }
-        server.start()
-        prefs.saveCloudEmbedding(CloudEmbeddingConfig(true, "http://127.0.0.1:${server.address.port}", "test", "test"))
+        prefs.saveCloudEmbedding(CloudEmbeddingConfig(true, "http://127.0.0.1:${server.localPort}", "test", "test"))
         try {
             val task = launch(Dispatchers.IO) {
                 r.applyExtraction(MemoryChangePlan(listOf(node("早餐")), emptyList(), emptyMap(), "cancel"), source)
@@ -138,7 +151,7 @@ class MemoryExtractionTransactionTest {
             }
             assertNull(r.findMemoryByTitle("早餐")); assertFalse(r.extractionApplied("cancel"))
         } finally {
-            release.countDown(); server.stop(0); prefs.resetCloudEmbedding()
+            release.countDown(); server.close(); response.join(); prefs.resetCloudEmbedding()
         }
     }
 
