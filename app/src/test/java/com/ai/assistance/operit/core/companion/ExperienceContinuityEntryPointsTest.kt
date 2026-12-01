@@ -50,13 +50,68 @@ class ExperienceContinuityEntryPointsTest {
         .put("status", "active").put("evidence", JSONArray().put(f.eventIds.first()))
         .put("development", JSONObject().put("kind", kind).put("event_id", event).put("observation", f.id + " 对应的本轮明确说明"))
     private suspend fun submit(f: InternalStateFrame, life: JSONObject): JSONObject {
+        return submitFields(f, JSONObject().put("life", JSONArray().put(life)))
+    }
+    private suspend fun submitFields(f: InternalStateFrame, fields: JSONObject): JSONObject {
         val report = JSONObject().put("frame_id", f.id).put("updates", JSONArray()).put("create", JSONArray())
-            .put("life", JSONArray().put(life))
+        fields.keys().forEach { report.put(it, fields.get(it)) }
         val parser = InternalStateReportStream()
         assertEquals("正文", parser.append("<operit_state_report>$report</operit_state_report>正文") + parser.finish())
         return InnerStructureContext.submit(context, f, requireNotNull(parser.report))
     }
     private fun saved() = states.inspectCategory(role, chat, "experience", "participation", 0).getJSONObject("item")
+
+    @Test fun newUnderstandingEmotionsAndDirectionInfluenceEachOtherAndPersistWithoutReplay(): Unit = runBlocking {
+        val instructions = InnerStructureContext.prepare(context, role, chat, true, input = "开始讨论").instructions
+        assertTrue(instructions.contains("development"))
+        val contract = SubjectContracts.query("life").getString("contract")
+        assertTrue(contract.contains("recorded_occurrences"))
+        assertTrue(contract.contains("category_versions"))
+        assertTrue(contract.contains("unions"))
+        val first = frame("我希望参与，又感觉没有被理解")
+        val feeling = JSONObject().put("op", "appraise").put("id", "feeling").put("expected_version", 0)
+            .put("category_ref", "foundation:feeling:open").put("intensity", 0.7).put("importance", "影响讨论")
+            .put("long_term_impact", "需要进一步理解").put("attention", "foreground").put("status", "processing")
+            .put("understanding", "这次有些失落").put("basis", "input").put("reason", "对本次体验的判断")
+            .put("evidence", JSONArray().put(first.eventIds.first()))
+        val direction = JSONObject().put("kind", "direction").put("id", "expression").put("expected_version", 0)
+            .put("text", "希望把自己的想法表达清楚").put("scope", "表达方式").put("uncertainty", "方法还需要验证")
+            .put("status", "active").put("evidence", JSONArray().put(first.eventIds.first()))
+        submitFields(first, JSONObject().put("life", JSONArray().put(life(first, 0, "occurrence", "我想参与讨论")).put(direction))
+            .put("episodes", JSONArray().put(feeling)))
+        var read = frame("她解释是因为另一种表达更清楚，我也愿意调整", true)
+        read = nativeInnerRead(context, read, "episode", "feeling")
+        read = nativeInnerRead(context, read, "direction", "expression")
+        fun ref(kind: String, id: String) = JSONObject().put("kind", kind).put("id", id).put("version", 1)
+        val union = JSONObject().put("id", "participation-change").put("expected_version", 0)
+            .put("members", JSONArray().put(ref("experience", "participation")).put(ref("episode", "feeling")).put(ref("direction", "expression")))
+            .put("objects", JSONArray()).put("evidence", JSONArray().put(read.eventIds.first()))
+            .put("interpretation", "新的解释改变了旧事的意义，想参与也可以通过改善表达实现")
+            .put("decision", "认真听解释，并尝试表达得更清楚").put("status", "active")
+            .put("effects", JSONArray()
+                .put(JSONObject().put("from", "experience:participation").put("to", "episode:feeling").put("meaning", "理解解释后失落有所缓和"))
+                .put(JSONObject().put("from", "episode:feeling").put("to", "direction:expression").put("meaning", "仍然在意，所以想改善交流"))
+                .put(JSONObject().put("from", "direction:expression").put("to", "experience:participation").put("meaning", "参与可以有不同方式")))
+        val explanation = life(read, 1, "explanation", "我仍希望参与，但不要求每件事排第一；可以改善表达")
+            .put("related", JSONArray().put(ref("direction", "expression")))
+        submitFields(read, JSONObject().put("life", JSONArray().put(explanation).put(JSONObject(direction.toString())
+            .put("expected_version", 1).put("text", "下一次先听问题，再解释清楚").put("evidence", JSONArray().put(read.eventIds.first()))))
+            .put("episodes", JSONArray().put(JSONObject(feeling.toString()).put("expected_version", 1).put("intensity", 0.2)
+                .put("understanding", "理解后有所缓和，也保留参与愿望").put("evidence", JSONArray().put(read.eventIds.first()))))
+            .put("unions", JSONArray().put(union)))
+        repeat(3) {
+            val next = frame("再回顾参与讨论", true, otherWindow)
+            assertTrue(next.materialSources.values.joinToString().contains("不要求每件事排第一"))
+        }
+        assertEquals(1, saved().getJSONObject("content").getInt("recorded_occurrences"))
+        assertEquals(2, saved().getInt("version"))
+        val emotion = states.inspectCategory(role, chat, "episode", "feeling", 0).getJSONObject("item")
+        assertEquals(2, emotion.getInt("version"))
+        assertEquals(0.2, emotion.getJSONObject("content").getDouble("intensity"), 0.0)
+        val shared = states.inspectCategory(role, chat, "union", "participation-change", 0).getJSONObject("item")
+        assertEquals(3, shared.getJSONObject("content").getJSONArray("transitions").length())
+        assertEquals(3, shared.getJSONObject("content").getJSONArray("effects").length())
+    }
 
     @Test fun fiveDiscussionsAndAnExplanationDoNotBecomeSixOccurrences(): Unit = runBlocking {
         var f = frame("她先去询问了GPT")

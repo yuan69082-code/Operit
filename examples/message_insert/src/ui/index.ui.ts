@@ -112,8 +112,6 @@ function createMemoryConfigSection(
   ctx: ComposeDslContext,
   text: ReturnType<typeof resolveExtraInfoI18n>,
   enabled: boolean,
-  allowRepeatedMemorySearch: boolean,
-  onAllowRepeatedMemorySearchChange: (checked: boolean) => void,
   limitValue: string,
   onLimitChange: (value: string) => void,
   onApply: () => void
@@ -135,14 +133,6 @@ function createMemoryConfigSection(
         style: "bodySmall",
         color: "onSurfaceVariant",
       }),
-      createToggleRow(
-        ctx,
-        text.memoryRepeatToggleTitle,
-        text.memoryRepeatToggleDescription,
-        allowRepeatedMemorySearch,
-        onAllowRepeatedMemorySearchChange,
-        enabled
-      ),
       createDivider(ctx),
       ctx.UI.TextField({
         enabled,
@@ -266,11 +256,6 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
     initial.injectNotifications
   );
   const injectMemoryState = useStateValue(ctx, "injectMemory", initial.injectMemory);
-  const allowRepeatedMemorySearchState = useStateValue(
-    ctx,
-    "allowRepeatedMemorySearch",
-    initial.allowRepeatedMemorySearch
-  );
   const memoryLimitState = useStateValue(ctx, "memoryLimit", initial.memoryLimit);
   const memoryLimitInputState = useStateValue(
     ctx,
@@ -304,7 +289,6 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
     injectScreenTextState.set(next.injectScreenText);
     injectNotificationsState.set(next.injectNotifications);
     injectMemoryState.set(next.injectMemory);
-    allowRepeatedMemorySearchState.set(next.allowRepeatedMemorySearch);
     memoryLimitState.set(next.memoryLimit);
     memoryLimitInputState.set(String(next.memoryLimit));
     injectionTimeoutSecondsState.set(next.injectionTimeoutSeconds);
@@ -388,11 +372,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
       ? text.summaryNotificationsEnabled
       : text.summaryNotificationsDisabled,
     injectMemoryState.value
-      ? `${text.summaryMemoryEnabled} (${text.memoryLimitLabel}: ${memoryLimitState.value}; ${
-          allowRepeatedMemorySearchState.value
-            ? text.summaryMemoryRepeatEnabled
-            : text.summaryMemoryRepeatDisabled
-        })`
+      ? `${text.summaryMemoryEnabled} (${text.memoryLimitLabel}: ${memoryLimitState.value})`
       : text.summaryMemoryDisabled,
     text.summaryRulesHint,
   ];
@@ -553,10 +533,6 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
         ctx,
         text,
         injectMemoryState.value,
-        allowRepeatedMemorySearchState.value,
-        checked => {
-          persistSettings({ allowRepeatedMemorySearch: checked });
-        },
         memoryLimitInputState.value,
         value => {
           memoryLimitInputState.set(value);

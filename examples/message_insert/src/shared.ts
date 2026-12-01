@@ -212,7 +212,7 @@ const ZH_CN_I18N: ExtraInfoI18n = {
   memoryToggleTitle: "注入记忆",
   memoryToggleDescription: "每次发送消息时根据当前输入自动分词检索记忆，并把命中的记忆摘要附加进去。",
   memoryConfigTitle: "记忆检索设置",
-  memoryConfigDescription: "记忆搜索会直接使用软件内的记忆搜索设置；这里仅控制同会话去重和每次最多注入多少条。默认会复用当前会话 id 的前六位作为快照 id；开启“允许重复命中”后，将不再复用快照，同一条记忆后续还可以再次被检索到。",
+  memoryConfigDescription: "每轮按当前话题检索；同一轮的相同片段只保留一份，相关旧事以后仍可再次想起。条数是上限，实际还受总长度限制；完整历史可按需查回。",
   memoryRepeatToggleTitle: "允许重复命中同一记忆",
   memoryRepeatToggleDescription: "开启后，每次都会使用新的记忆查询快照，不再排除本会话里之前命中过的记忆。",
   memoryLimitFieldLabel: "记忆上限",
@@ -346,7 +346,7 @@ const EN_US_I18N: ExtraInfoI18n = {
   memoryToggleTitle: "Inject Memory",
   memoryToggleDescription: "Tokenize the current input, query related memories, and attach the matched memory summaries on every send.",
   memoryConfigTitle: "Memory Search Settings",
-  memoryConfigDescription: "Memory lookup directly uses the app's memory search settings. This panel only controls same-chat de-duplication and how many memories are injected each time. By default, the first 6 characters of the current chat id are reused as the snapshot id. When repeated hits are allowed, a fresh snapshot is used for each query so previously matched memories can appear again.",
+  memoryConfigDescription: "Each turn searches for the current topic. Identical excerpts are included once per turn; relevant old events can return in later turns. The item limit and a shared length allowance both apply. Full history remains available on demand.",
   memoryRepeatToggleTitle: "Allow repeated memory hits",
   memoryRepeatToggleDescription: "When enabled, each query uses a fresh snapshot instead of excluding memories that were already matched earlier in this chat.",
   memoryLimitFieldLabel: "Memory limit",
@@ -1195,17 +1195,15 @@ async function buildMemoryContent(
 ): Promise<string> {
   const text = resolveExtraInfoI18n();
   const settings = loadSettings();
-  const reuseSnapshot = !settings.allowRepeatedMemorySearch;
-  const snapshotId = reuseSnapshot ? buildMemorySnapshotId(chatId) : "";
+  // Retain the old setting in stored configurations, but automatic recall no longer
+  // permanently excludes a record merely because it appeared earlier in the chat.
+  const snapshotId = buildMemorySnapshotId(chatId);
   const callerCardId = resolveMemoryCallerCardId(activePrompt);
-  if (reuseSnapshot && !snapshotId) {
-    throw new Error(text.memorySnapshotUnavailable);
-  }
 
   const searchQuery = buildMemorySearchQuery(messageText);
   const lines = [
     text.attachmentMemoryTitle,
-    `${text.memoryQueryLabel}: ${searchQuery || "-"}`,
+    `${text.memoryQueryLabel}: ${collapseInlineWhitespace(searchQuery, 200) || "-"}`,
     `${text.memorySnapshotLabel}: ${snapshotId || "-"}`,
     `${text.memoryLimitLabel}: ${settings.memoryLimit}`,
   ];
@@ -1222,7 +1220,7 @@ async function buildMemoryContent(
     query: searchQuery,
     automatic_recall: true,
     limit: settings.memoryLimit,
-    ...(reuseSnapshot ? { snapshot_id: snapshotId } : {}),
+    ...(snapshotId ? { snapshot_id: snapshotId } : {}),
     ...(callerCardId ? { caller_card_id: callerCardId } : {}),
   });
 

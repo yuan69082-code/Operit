@@ -81,7 +81,8 @@ object MemoryLibrary {
         val links: List<ParsedLink> = emptyList(),
         val updatedEntities: List<ParsedUpdate> = emptyList(),
         val mergedEntities: List<ParsedMerge> = emptyList(),
-        val profileMarkdown: String? = null
+        val profileMarkdown: String? = null,
+        val observedVersions: Map<String, Int> = emptyMap()
     )
 
 
@@ -381,6 +382,19 @@ object MemoryLibrary {
                 propagateFailure = propagateAnalysisFailure
             )
 
+            // Validate the entire replacement plan before any profile/graph mutation. Seeing
+            // a 150-character index is not permission to replace a much longer original.
+            val targets = mutableListOf<MemoryExtractionGuard.Snapshot>()
+            suspend fun collect(title: String, allowMany: Boolean) {
+                val records = memoryRepository.findMemoriesByTitle(title)
+                require(allowMany || records.size <= 1) { "同名记忆不唯一，不能猜测要覆盖哪一份：$title" }
+                targets.addAll(records.map { MemoryExtractionGuard.Snapshot(it.uuid, MemoryHistory.version(it), it.title, it.content) })
+            }
+            analysis.mergedEntities.forEach { merge -> merge.sourceTitles.distinct().forEach { collect(it, true) } }
+            analysis.updatedEntities.forEach { collect(it.titleToUpdate, false) }
+            analysis.mainProblem?.let { collect(it.title, false) }
+            MemoryExtractionGuard.validate(analysis.observedVersions, targets)
+
             analysis.profileMarkdown?.let { markdown ->
                 try {
                     val saved = MemorySpaceProfileDocumentRepository.getInstance(context)
@@ -630,9 +644,12 @@ object MemoryLibrary {
             // 2. Proactively find duplicates among candidates and instruct LLM to merge them
             val duplicatesPromptPart = findAndDescribeDuplicates(candidateMemories, memoryRepository, useEnglish)
 
+            val candidateSelection = MemoryExtractionGuard.select(candidateMemories.map {
+                MemoryExtractionGuard.Snapshot(it.uuid, MemoryHistory.version(it), it.title, it.content)
+            })
             val existingMemoriesPrompt = if (candidateMemories.isNotEmpty()) {
                 FunctionalPrompts.knowledgeGraphExistingMemoriesPrefix(useEnglish) +
-                    candidateMemories.joinToString("\n") { "- \"${it.title}\": ${it.content.take(150).replace("\n", " ")}..." }
+                    candidateSelection.prompt
             } else {
                 FunctionalPrompts.knowledgeGraphNoExistingMemoriesMessage(useEnglish)
             }
@@ -652,7 +669,7 @@ object MemoryLibrary {
                 profileDocument = profileDocument,
                 profileUpdateEnabled = profileUpdateEnabled,
                 memoryExtractionCustomRules = memoryExtractionCustomRules
-            )
+            ) + "\n" + MemoryExtractionGuard.instructions
 
             val analysisMessage = buildAnalysisMessage(
                 context = context,
@@ -674,7 +691,7 @@ object MemoryLibrary {
                 stream.collect { content -> result.append(content) }
             }
 
-            return parseAnalysisResult(ChatUtils.removeThinkingContent(result.toString()))
+            return parseAnalysisResult(ChatUtils.removeThinkingContent(result.toString())).copy(observedVersions = candidateSelection.versions)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

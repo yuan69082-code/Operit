@@ -43,6 +43,7 @@ internal object SubjectReportInstructions {
         [经验、方向与便签]
         ${SubjectConcerns.PROGRESS_REPORT_INSTRUCTIONS}
         新建理解或正式修订原文的完整格式用get section=contract id=life查看。experience/direction保留形成的理解与原文，复查时间不产生预约。可用当前版本关联联合、决定与真实回执，反过来更新理解。稳定人格仍走inner。
+        同一事情沿用experience的稳定ID：text写当前理解，development写实际观察和事件ID，区分occurrence/recall/continuation/explanation/correction/repair/uncertain，详细格式见contract id=life。一次重要经历即可建立；聊五轮不算发生五次，拿不准保留不确定。新的解释、履约、快乐、信任和兴趣也要写回；发生次数不自动决定情绪。unions说明相互影响，成员变化仍通过其原更新字段采用；原话和历程用来源及category_versions按需查看。
         ${SubjectConcerns.briefInstructions}
     """.trimIndent()
 

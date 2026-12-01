@@ -60,5 +60,6 @@ internal object ExperienceContinuity {
         用同一个experience稳定ID承接同一人、偏好或长期事情的小本子；一次重要经历即可建立。text写你目前如何理解，development.observation写实际听到/看到什么，两者不能混成事实判决。后来的解释、履约、快乐、信任、兴趣、成功、失败都可以改变理解，勿只保存委屈。
         life的experience可附 development:{kind:"occurrence|recall|continuation|explanation|correction|repair|uncertain",event_id:"这件具体事件的稳定ID",observation:"实际观察或明确报告的事实及不确定处",happened_at?:有证据的发生时间毫秒}。evidence仍须为本轮已读来源。occurrence表示确认记录独立事件，不表示刚刚发生；回顾旧事、同件事聊五轮、补细节、解释、纠正、修复都沿用原event_id，选相应kind，不增加次数。拿不准用uncertain，可省略event_id；不要为了计数编时间或事件。
         recorded_occurrences由宿主维护，仅统计采用本机制后的明确事件，不等于全部历史总数。它不增加或翻倍情绪，不决定原谅。旧版本保留当时事实/理解；新的text、scope、uncertainty和development写回后，下次读最新理解。事实纠错用correction，正常偏好改变写清时期和情境，不把旧事实判为造假。category_versions id=experience:该ID 可查完整变化。
+        问同一个人或长期事情时，text保留有依据的当前概况和关键变化，原话与详细历程按需翻category_versions及来源。要改变情绪、需要、关系、价值或目标，先读对应权威记录，用既有episodes/foundation/inner/life等字段写回；用unions说明彼此如何影响，成员须是实际读过的版本。union的meaning不会自动修改成员数值，也不自动执行行动。新的认识应更新同一本experience；若影响既有direction，在保留其本意和保护规则的前提下写入变化。行动是否成功仍看真实工具回执，工具成功也不等于心理满足。
     """.trimIndent()
 }

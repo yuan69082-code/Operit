@@ -703,8 +703,10 @@ class MemoryRepository(private val context: Context, profileId: String) {
     private fun historyCandidates(terms: List<String>): List<Memory> {
         val clues = terms.map { it.replace("*", "").trim() }.filter { it.length >= 2 }.distinct().take(32)
         if (clues.isEmpty()) return emptyList()
-        val text = clues.map { MemoryProperty_.value.contains(it, QueryBuilder.StringOrder.CASE_INSENSITIVE) }
-            .reduce { left, right -> left.or(right) }
+        val conditions: List<io.objectbox.query.QueryCondition<MemoryProperty>> = clues.map {
+            MemoryProperty_.value.contains(it, QueryBuilder.StringOrder.CASE_INSENSITIVE)
+        }
+        val text = conditions.reduce { left, right -> left.or(right) }
         val query = memoryBox.query()
         query.link(Memory_.properties).apply(MemoryProperty_.key.startsWith(MemoryHistory.REVISION,
             QueryBuilder.StringOrder.CASE_SENSITIVE).and(text))
