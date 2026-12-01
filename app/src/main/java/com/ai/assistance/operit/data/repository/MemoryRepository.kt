@@ -94,6 +94,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
     private val tagBox = store.boxFor<MemoryTag>()
     private val linkBox = store.boxFor<MemoryLink>()
     private val chunkBox = store.boxFor<DocumentChunk>()
+    private val propertyBox = store.boxFor<MemoryProperty>()
 
     private val searchSettingsPreferences = MemorySearchSettingsPreferences(context, profileId)
     private val cloudEmbeddingService = CloudEmbeddingService(context)
@@ -833,6 +834,15 @@ class MemoryRepository(private val context: Context, profileId: String) {
         return id
     }
 
+    private fun removeContinuityProperties(memories: Iterable<Memory>) {
+        // Copies made during merge/import own their properties. Explicit deletion also removes
+        // archived text rather than leaving it as orphaned ObjectBox rows.
+        val ids = memories.flatMap { memory -> memory.properties.filter {
+            it.key.startsWith("continuity:")
+        }.map { it.id } }.filter { it > 0 }.distinct()
+        if (ids.isNotEmpty()) propertyBox.removeByIds(ids)
+    }
+
     /**
      * Finds a memory by its ID.
      * @param id The ID of the memory to find.
@@ -906,7 +916,11 @@ class MemoryRepository(private val context: Context, profileId: String) {
                 "Deleted ${linkIdsToDelete.size} links while deleting memory id=$memoryId."
             )
         }
-        val removed = memoryBox.remove(memory)
+        var removed = false
+        store.runInTx {
+            removeContinuityProperties(listOf(memory))
+            removed = memoryBox.remove(memory)
+        }
         if (removed) {
             removeMemoryFromIndexInternal(memory, memoryAlreadyRemoved = true)
         }
@@ -2419,6 +2433,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
                         }
                     }
                 }
+                removeContinuityProperties(sourceMemories)
                 memoryBox.removeByIds(sourceIdsSet.toList())
 
                 newMemory = mergedMemory
@@ -2500,6 +2515,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
                 }
 
                 // 3. 批量删除记忆本身
+                removeContinuityProperties(memoriesToDelete)
                 memoryBox.removeByIds(memoryIdsToDelete.toList())
                 com.ai.assistance.operit.util.AppLogger.d("MemoryRepo", "Bulk-deleted ${memoriesToDelete.size} memories.")
             }

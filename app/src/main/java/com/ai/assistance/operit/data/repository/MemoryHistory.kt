@@ -16,7 +16,7 @@ object MemoryHistory {
         fun json() = JSONObject().put("chat_id", chatId).put("from", from).put("to", to)
             .put("kind", "analysis_window").put("tool", "group_chat")
             .put("action", "history").put("after", from).put("end", to)
-            .put("meaning", "提取时可见的原话范围，不代表其中每句话都支持这条记忆；需读取核实")
+            .put("meaning", "本次提取对应的聊天范围，可能含未送入模型的邻近消息；不代表逐句证据，需读取核实")
     }
 
     fun version(memory: Memory): Int = memory.properties.count {
@@ -25,6 +25,9 @@ object MemoryHistory {
 
     fun sources(memory: Memory) = JSONArray(memory.properties.filter { it.key.startsWith(SOURCE) }
         .map { JSONObject(it.value) })
+
+    fun sourcePreview(memory: Memory): List<String> = memory.properties.filter { it.key.startsWith(SOURCE) }
+        .takeLast(2).map { it.value }
 
     fun changed(before: Memory, after: Memory): Boolean =
         before.title != after.title || before.content != after.content ||
@@ -60,12 +63,28 @@ object MemoryHistory {
             .map { JSONObject(it.value) }
             .sortedWith(compareByDescending<JSONObject> { it.getLong("updated_at") }
                 .thenByDescending { it.getInt("version") }.thenBy { it.getString("uuid") })
-        val items = revisions.drop(offset).take(limit)
+        val items = revisions.drop(offset).take(limit).map { original ->
+            JSONObject(original.toString()).apply {
+                val text = getString("content")
+                put("content", text.take(1200)).put("excerpt", text.length > 1200)
+                remove("source_windows")
+                put("detail", "get_memory_by_title uuid=${getString("uuid")} history=true revision=${getInt("version")} offset=0")
+            }
+        }
         return JSONObject().put("uuid", memory.uuid).put("title", memory.title)
             .put("current_version", version(memory)).put("offset", offset)
             .put("total", revisions.size).put("items", JSONArray(items))
             .put("next_offset", if (offset + items.size < revisions.size) offset + items.size else JSONObject.NULL)
-            .put("source_windows", sources(memory))
+            .put("source_windows", JSONArray(sourcePreview(memory).map { JSONObject(it) }))
             .put("rules", "历史为当时记录，不能当成当前偏好；analysis_window 仅定位原话。未保存的旧版本不能推测补造。")
+    }
+
+    fun read(memory: Memory, originUuid: String, revision: Int, offset: Int): JSONObject {
+        val snapshot = memory.properties.singleOrNull { it.key == "$REVISION$originUuid:$revision" }
+            ?: error("旧版本不存在或版本不唯一，请先分页查看历史，不能推测原文")
+        val page = com.ai.assistance.operit.core.chat.HistoryTextPage.read(snapshot.value, offset)
+        return JSONObject().put("uuid", originUuid).put("revision", revision).put("text", page.text)
+            .put("total_characters", page.total).put("next_offset", page.next ?: JSONObject.NULL)
+            .put("complete", page.next == null).put("format", "preserved_revision_json")
     }
 }

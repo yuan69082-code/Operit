@@ -1606,6 +1606,11 @@ class MessageCoordinationDelegate(
                 conversationHistory = history,
                 lastContent = lastMessageContent,
                 memorySpaceIdOverride = memorySpaceIdOverride,
+                sourceWindow = currentChatId?.let {
+                    com.ai.assistance.operit.data.repository.MemoryHistory.SourceWindow(it,
+                        sourceMessages.minOf { message -> message.timestamp },
+                        sourceMessages.maxOf { message -> message.timestamp })
+                },
                 onSuccess = {
                     uiStateDelegate.showToast(context.getString(R.string.chat_memory_manually_updated))
                     _isUpdatingMemory.value = false

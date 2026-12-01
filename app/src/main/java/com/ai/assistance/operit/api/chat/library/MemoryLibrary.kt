@@ -119,7 +119,8 @@ object MemoryLibrary {
             aiService: AIService,
             profileIdOverride: String? = null,
             onSuccess: (suspend () -> Unit)? = null,
-            onError: (suspend (Exception) -> Unit)? = null
+            onError: (suspend (Exception) -> Unit)? = null,
+            sourceWindow: MemoryHistory.SourceWindow? = null
     ) {
         ensureInitialized(context)
 
@@ -131,7 +132,8 @@ object MemoryLibrary {
                     conversationHistory,
                     content,
                     aiService,
-                    profileIdOverride = profileIdOverride
+                    profileIdOverride = profileIdOverride,
+                    sourceWindow = sourceWindow
                 )
                 onSuccess?.invoke()
             } catch (e: CancellationException) {

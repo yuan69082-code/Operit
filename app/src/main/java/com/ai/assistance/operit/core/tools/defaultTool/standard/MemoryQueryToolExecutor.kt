@@ -372,8 +372,10 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
 
             if (tool.parameters.find { it.name == "history" }?.value == "true") {
                 val offset = tool.parameters.find { it.name == "offset" }?.value?.toInt() ?: 0
+                val revision = tool.parameters.find { it.name == "revision" }?.value?.toInt()
                 return ToolResult(toolName = tool.name, success = true,
-                    result = StringResultData(MemoryHistory.page(memory, offset).toString()))
+                    result = StringResultData((if (revision == null) MemoryHistory.page(memory, offset)
+                        else MemoryHistory.read(memory, uuid ?: memory.uuid, revision, offset)).toString()))
             }
 
             // 如果是文档节点且提供了分块参数，则进行特殊处理
@@ -1373,9 +1375,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 memoryId = memory.id,
                 uuid = memory.uuid,
                 revision = MemoryHistory.version(memory),
-                sourceWindows = MemoryHistory.sources(memory).let { sources ->
-                    (maxOf(0, sources.length() - 2) until sources.length()).map { sources.getJSONObject(it).toString() }
-                },
+                sourceWindows = MemoryHistory.sourcePreview(memory),
                 isExcerpt = automaticRecall && content.length > 218
             )
         }

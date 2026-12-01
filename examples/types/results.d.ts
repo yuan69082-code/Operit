@@ -1910,6 +1910,12 @@ export interface ChatMessagesResult extends BaseResult {
  * Single memory item returned by memory query
  */
 export interface MemoryQueryResultMemoryInfo {
+    memoryId?: number | null;
+    uuid?: string | null;
+    revision?: number;
+    isExcerpt?: boolean;
+    /** JSON source-window locators, not proof that every sentence supports this memory. */
+    sourceWindows?: string[];
     /** Memory title */
     title: string;
     /** Memory content or formatted document chunk summary */

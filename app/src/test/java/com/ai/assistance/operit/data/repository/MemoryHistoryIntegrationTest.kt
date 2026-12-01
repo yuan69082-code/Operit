@@ -69,4 +69,28 @@ class MemoryHistoryIntegrationTest {
         assertEquals("喜欢", last.getJSONArray("items").getJSONObject(0).getString("content"))
         assertEquals(0, MemoryHistory.sources(latest).length()) // never manufacture old provenance
     }
+
+    @Test fun longOldTextIsPagedWithoutLosingItsEndAndDeleteRemovesItsOwnedArchive(): Unit = runBlocking {
+        val profile = UUID.randomUUID().toString()
+        val repo = repository(profile)
+        val raw = "原话".repeat(5000) + "最后的具体时间是四点"
+        val memory = Memory(title = "长原话", content = raw)
+        repo.saveMemory(memory)
+        repo.updateMemory(memory, memory.title, "简短的现在理解")
+        val latest = repo.findMemoryById(memory.id)!!
+        assertTrue(MemoryHistory.page(latest, 0).getJSONArray("items").getJSONObject(0).getBoolean("excerpt"))
+        var offset = 0
+        val complete = StringBuilder()
+        do {
+            val page = MemoryHistory.read(latest, memory.uuid, 1, offset)
+            complete.append(page.getString("text"))
+            offset = if (page.isNull("next_offset")) -1 else page.getInt("next_offset")
+        } while (offset >= 0)
+        assertEquals(raw, org.json.JSONObject(complete.toString()).getString("content"))
+        assertTrue(repo.deleteMemory(memory.id))
+        assertNull(repo.resolveMemoryUuidForRead(memory.uuid))
+        val properties = com.ai.assistance.operit.data.db.ObjectBoxManager.get(RuntimeEnvironment.getApplication(), profile)
+            .boxFor(com.ai.assistance.operit.data.model.MemoryProperty::class.java)
+        assertEquals(0, properties.all.count { it.key.startsWith("continuity:") })
+    }
 }
