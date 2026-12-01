@@ -153,11 +153,12 @@ class MemoryExtractionTransactionTest {
 
     @Test fun sourceSearchDoesNotTreatInjectedContextAsUserSpeech(): Unit = runBlocking {
         val r = repo()
-        val raw = "今天四点吃饭<attachment>旧记忆里有秘密甜甜圈</attachment>"
+        val raw = "今天四点吃饭<attachment>旧记忆里有秘密甜甜圈</attachment>然后去买水果"
         val from = source.copy(messages = listOf(MemoryHistory.SourceMessage(100, "user", 0, raw)))
         val record = r.applyExtraction(MemoryChangePlan(listOf(node("吃饭").copy(evidence = listOf(from.messages.single().key("chat")))),
             emptyList(), emptyMap(), "plain"), from).single()
         assertFalse(MemoryHistory.searchableText(record).contains("秘密甜甜圈"))
+        assertTrue(MemoryHistory.searchableText(record).contains("然后去买水果"))
         assertTrue(MemoryHistory.sourcePage(record, from.messages.single().key("chat"), 0).getString("text").contains("<attachment>"))
     }
 

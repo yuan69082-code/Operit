@@ -22,7 +22,8 @@ object MemoryHistory {
     }
 
     fun visibleText(text: String): String = com.ai.assistance.operit.util.ChatUtils.removeThinkingContent(
-        com.ai.assistance.operit.util.ChatUtils.stripGeminiThoughtSignatureMeta(text.substringBefore("<attachment")))
+        com.ai.assistance.operit.util.ChatUtils.stripGeminiThoughtSignatureMeta(
+            text.replace(Regex("<attachment\\b[\\s\\S]*?</attachment>", RegexOption.IGNORE_CASE), " ")))
         .replace(com.ai.assistance.operit.util.ChatMarkupRegex.pruneToolResultContentPattern, "[工具结果见实际操作来源]")
 
     fun digest(text: String): String = java.security.MessageDigest.getInstance("SHA-256")

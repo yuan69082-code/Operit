@@ -362,8 +362,8 @@ class MemoryRepository(private val context: Context, profileId: String) {
     private fun rebuildMemoryVectorIndexForDimension(
         dimension: Int,
         excludedMemoryId: Long? = null
-    ): Int {
-        if (dimension <= 0) return 0
+    ): Int = synchronized(store) {
+        if (dimension <= 0) return@synchronized 0
 
         val items = memoryBox.all
             .asSequence()
@@ -376,20 +376,23 @@ class MemoryRepository(private val context: Context, profileId: String) {
             .toList()
 
         val indexFile = memoryIndexFileForDimension(dimension)
-        deleteIndexFileIfExists(indexFile)
-        if (items.isEmpty()) return 0
+        if (items.isEmpty()) {
+            deleteIndexFileIfExists(indexFile)
+            return@synchronized 0
+        }
 
         val manager = VectorIndexManager<IndexItem<Long, Long>, Long>(
             dimensions = dimension,
             maxElements = items.size.coerceAtLeast(1),
-            indexFile = indexFile
+            indexFile = indexFile,
+            loadExisting = false
         )
         items.forEach { item ->
             manager.addItem(item)
         }
         manager.save()
         manager.close()
-        return items.size
+        items.size
     }
 
     private fun rebuildAffectedMemoryVectorIndices(
@@ -432,7 +435,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
         }
     }
 
-    private fun rebuildAllMemoryVectorIndices(onItemIndexed: (() -> Unit)? = null): Int {
+    private fun rebuildAllMemoryVectorIndices(onItemIndexed: (() -> Unit)? = null): Int = synchronized(store) {
         val memoriesByDimension = memoryBox.all
             .mapNotNull { memory ->
                 val item = createMemoryIndexItem(memory) ?: return@mapNotNull null
@@ -444,14 +447,14 @@ class MemoryRepository(private val context: Context, profileId: String) {
                 valueTransform = { it.second }
             )
 
-        currentProfileMemoryIndexFiles().forEach { deleteIndexFileIfExists(it) }
         var indexedCount = 0
 
         memoriesByDimension.forEach { (dimension, items) ->
             val manager = VectorIndexManager<IndexItem<Long, Long>, Long>(
                 dimensions = dimension,
                 maxElements = items.size.coerceAtLeast(1),
-                indexFile = memoryIndexFileForDimension(dimension)
+                indexFile = memoryIndexFileForDimension(dimension),
+                loadExisting = false
             )
             items.forEach { item ->
                 manager.addItem(item)
@@ -462,7 +465,9 @@ class MemoryRepository(private val context: Context, profileId: String) {
             manager.close()
         }
 
-        return indexedCount
+        val activeFiles = memoriesByDimension.keys.map(::memoryIndexFileForDimension).toSet()
+        currentProfileMemoryIndexFiles().filterNot { it in activeFiles }.forEach { deleteIndexFileIfExists(it) }
+        indexedCount
     }
 
     private fun resolveDocumentIndexDimension(chunks: List<DocumentChunk>, forcedDimension: Int?): Int? {

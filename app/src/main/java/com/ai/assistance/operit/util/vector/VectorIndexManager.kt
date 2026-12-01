@@ -7,6 +7,9 @@ import java.io.File
 import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
 import java.io.IOException
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * 精简的HNSW向量索引管理器，支持初始化、添加、查询、保存、加载。
@@ -14,7 +17,8 @@ import java.io.IOException
 class VectorIndexManager<T : Item<Id, FloatArray>, Id : Any>(
     private val dimensions: Int,
     private val maxElements: Int,
-    private val indexFile: File? = null
+    private val indexFile: File? = null,
+    private val loadExisting: Boolean = true
 ) {
     private var index: HnswIndex<Id, FloatArray, T, Float>? = null
 
@@ -24,7 +28,7 @@ class VectorIndexManager<T : Item<Id, FloatArray>, Id : Any>(
 
     /** 初始化索引（新建或加载） */
     fun initIndex() {
-        index = if (indexFile != null && indexFile.exists()) {
+        index = if (loadExisting && indexFile != null && indexFile.exists()) {
             try {
                 ObjectInputStream(indexFile.inputStream()).use { it.readObject() as HnswIndex<Id, FloatArray, T, Float> }
             } catch (e: Exception) {
@@ -74,12 +78,26 @@ class VectorIndexManager<T : Item<Id, FloatArray>, Id : Any>(
     /** 保存索引到文件 */
     fun save() {
         if (indexFile != null && index != null) {
+            var temporary: File? = null
             try {
-                // 确保父目录存在
-                indexFile.parentFile?.mkdirs()
-                ObjectOutputStream(indexFile.outputStream()).use { it.writeObject(index) }
+                val target = indexFile.absoluteFile.toPath()
+                Files.createDirectories(target.parent)
+                val staging = Files.createTempFile(target.parent, indexFile.name, ".pending").toFile()
+                temporary = staging
+                FileOutputStream(staging).use { stream ->
+                    ObjectOutputStream(stream).use { output ->
+                        output.writeObject(index)
+                        output.flush()
+                        stream.fd.sync()
+                    }
+                }
+                // A cancelled or failed write must never leave a half-written published index.
+                Files.move(staging.toPath(), target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (e: IOException) {
                 com.ai.assistance.operit.util.AppLogger.e("VectorIndexManager", "Failed to save index to ${indexFile.absolutePath}", e)
+                throw e
+            } finally {
+                temporary?.takeIf { it.exists() }?.delete()
             }
         }
     }
