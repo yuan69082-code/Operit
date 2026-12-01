@@ -3,6 +3,16 @@ package com.ai.assistance.operit.data.repository
 import android.app.Application
 import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
 import com.ai.assistance.operit.data.model.Memory
+import com.ai.assistance.operit.data.model.CloudEmbeddingConfig
+import com.ai.assistance.operit.data.preferences.MemorySearchSettingsPreferences
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -80,5 +90,85 @@ class MemoryExtractionTransactionTest {
         assertEquals(keys, MemoryHistory.sourceKeys(r.findMemoryById(known.id)!!))
         assertEquals("legacy_source_unverified", MemoryHistory.provenanceStatus(r.findMemoryById(unknown.id)!!))
         assertEquals(1, MemoryHistory.version(r.findMemoryById(known.id)!!))
+    }
+
+    @Test fun mergeRetainsExactSourcesReasonsAndLinksAndCorrectionIsNotAChangedPreference(): Unit = runBlocking {
+        val r = repo()
+        val first = r.applyExtraction(MemoryChangePlan(listOf(node("肠粉"), node("早餐")),
+            listOf(MemoryChangePlan.Link("肠粉", "早餐", "part_of", "同一次饭", 1f)), emptyMap(), "start"), source)
+        val merged = r.applyExtraction(MemoryChangePlan(listOf(node("早餐经历").copy(
+            replaceTitles = first.map { it.title }, reason = "两个条目都描述原话中的同一次早餐")), emptyList(),
+            first.associate { it.uuid to 1 }, "merge"), source).single()
+        for (original in first) assertEquals(merged.uuid, r.resolveMemoryUuidForRead(original.uuid)!!.uuid)
+        assertEquals(2, MemoryHistory.revisions(merged).size)
+        assertTrue(MemoryHistory.revisions(merged).all { it.getString("reason").contains("同一次早餐") })
+        val corrected = r.applyExtraction(MemoryChangePlan(listOf(node("早餐经历").copy(
+            replaceTitles = listOf("早餐经历"), content = "原话明确加了鸡蛋，之前遗漏了", reason = "原句有鸡蛋", change = "correction")),
+            emptyList(), mapOf(merged.uuid to 1), "correct"), source).single()
+        val revision = MemoryHistory.revisions(corrected).single { it.getString("uuid") == merged.uuid }
+        assertEquals("correction", revision.getString("replaced_by_kind"))
+        assertTrue(MemoryHistory.sourcePage(corrected, keys.single(), 0).getString("text").contains("四点"))
+    }
+
+    @Test fun cancellationDuringPreparationCreatesNeitherDataNorReceipt(): Unit = runBlocking {
+        val id = UUID.randomUUID().toString()
+        val r = repo(id)
+        val prefs = MemorySearchSettingsPreferences(RuntimeEnvironment.getApplication(), id)
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/embeddings") { exchange ->
+            exchange.requestBody.use { it.readBytes() }
+            arrived.countDown()
+            release.await(10, TimeUnit.SECONDS)
+            val bytes = "{\"data\":[{\"embedding\":[0.1,0.2,0.3]}]}".toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        prefs.saveCloudEmbedding(CloudEmbeddingConfig(true, "http://127.0.0.1:${server.address.port}", "test", "test"))
+        try {
+            val task = launch(Dispatchers.IO) {
+                r.applyExtraction(MemoryChangePlan(listOf(node("早餐")), emptyList(), emptyMap(), "cancel"), source)
+            }
+            try {
+                assertTrue("must cancel real preparation, not an unstarted coroutine", arrived.await(10, TimeUnit.SECONDS))
+            } finally {
+                task.cancel(); release.countDown(); task.join()
+            }
+            assertNull(r.findMemoryByTitle("早餐")); assertFalse(r.extractionApplied("cancel"))
+        } finally {
+            release.countDown(); server.stop(0); prefs.resetCloudEmbedding()
+        }
+    }
+
+    @Test fun concurrentRetriesCommitTheBatchOnce(): Unit = runBlocking {
+        val id = UUID.randomUUID().toString()
+        val plan = MemoryChangePlan(listOf(node("早餐")), emptyList(), emptyMap(), "concurrent")
+        val results = (1..8).map { async(Dispatchers.IO) { repo(id).applyExtraction(plan, source) } }.awaitAll()
+        assertEquals(1, results.sumOf { it.size })
+        assertEquals(1, repo(id).findMemoriesByTitle("早餐").size)
+        assertEquals(1, MemoryHistory.version(repo(id).findMemoryByTitle("早餐")!!))
+    }
+
+    @Test fun sourceSearchDoesNotTreatInjectedContextAsUserSpeech(): Unit = runBlocking {
+        val r = repo()
+        val raw = "今天四点吃饭<attachment>旧记忆里有秘密甜甜圈</attachment>"
+        val from = source.copy(messages = listOf(MemoryHistory.SourceMessage(100, "user", 0, raw)))
+        val record = r.applyExtraction(MemoryChangePlan(listOf(node("吃饭").copy(evidence = listOf(from.messages.single().key("chat")))),
+            emptyList(), emptyMap(), "plain"), from).single()
+        assertFalse(MemoryHistory.searchableText(record).contains("秘密甜甜圈"))
+        assertTrue(MemoryHistory.sourcePage(record, from.messages.single().key("chat"), 0).getString("text").contains("<attachment>"))
+    }
+
+    @Test fun manualCorrectionPreservesReasonAndDoesNotPresentTheErrorAsAPastFact(): Unit = runBlocking {
+        val r = repo()
+        val memory = Memory(title = "肠粉", content = "五点吃饭")
+        r.saveMemory(memory)
+        r.updateMemory(memory, memory.title, "四点吃饭", changeReason = "用户指出时间记错，原话是四点", changeKind = "correction")
+        val saved = r.findMemoryById(memory.id)!!
+        assertEquals("correction", MemoryHistory.revisions(saved).single().getString("replaced_by_kind"))
+        assertEquals("用户指出时间记错，原话是四点", MemoryHistory.revisions(saved).single().getString("reason"))
+        assertTrue(MemoryHistory.recall(saved, listOf("五点"), 700).contains("已纠正的错误记录"))
     }
 }

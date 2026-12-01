@@ -40,7 +40,17 @@ internal object ExperienceTrajectory {
         content.put("trajectory", JSONArray(selected)).put("trajectory_complete", list.size <= 6 && previous?.optBoolean("trajectory_complete", true) != false)
     }
 
-    fun brief(content: JSONObject): String = if (!content.has("subject")) "" else
-        "subject: ${content.getJSONObject("subject")}\ntrajectory: ${content.optJSONArray("trajectory") ?: JSONArray()}\n" +
-            "历程为版本指针和节选；recorded_at不是发生时间，完整历史用category_versions。\n"
+    fun brief(content: JSONObject): String {
+        if (!content.has("subject")) return ""
+        val subject = content.getJSONObject("subject")
+        val points = content.optJSONArray("trajectory") ?: JSONArray()
+        val all = (0 until points.length()).map { points.getJSONObject(it) }
+        val selected = listOfNotNull(all.firstOrNull(), all.dropLast(1).lastOrNull {
+            it.optString("kind") in setOf("correction", "repair", "explanation")
+        }, all.lastOrNull()).distinctBy { it.getInt("version") }
+        return "subject: ${subject.getString("label").take(80)} (${subject.getString("identity").take(120)})\n" +
+            selected.joinToString("\n") { point ->
+                "v${point.getInt("version")} ${point.getString("kind")} event_at=${point.opt("event_at")} recorded_at=${point.getLong("recorded_at")}: ${point.getString("understanding").take(90)}"
+            } + "\n历程为版本指针和节选；recorded_at不是发生时间，完整历史用category_versions。\n"
+    }
 }

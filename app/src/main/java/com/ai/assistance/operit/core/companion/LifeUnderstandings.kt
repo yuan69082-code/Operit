@@ -78,9 +78,15 @@ internal object LifeUnderstandings {
         if (c.has("attention")) return SubjectConcerns.material(row, detail)
         // Original text and source snapshots stay in the journal. Spend the request's
         // allowance on the interpretation, not on nested copies of old evidence.
-        val text = (ExperienceContinuity.brief(c).takeIf { it.isNotEmpty() }?.let { "development: $it\n" } ?: "") + listOf("text", "scope", "uncertainty", "status", "retention", "review_at",
+        val fields = listOf("text", "scope", "uncertainty", "status", "retention", "review_at",
             "purpose", "goal", "resolve", "ambition", "related", "reality")
-            .filter(c::has).joinToString("\n") { "$it: ${c.get(it)}" } + "\n" + ExperienceTrajectory.brief(c)
+            .filter(c::has).joinToString("\n") { "$it: ${c.get(it)}" }
+        // Reserve space for both today's view and the trajectory; otherwise a long current
+        // text consumes the entire projection and the stored changes never reach the model.
+        val text = if (c.has("subject")) "text: ${c.getString("text").take(400)}\n" +
+            "uncertainty: ${c.optString("uncertainty").take(100)}\n" + ExperienceTrajectory.brief(c) +
+            "development: ${ExperienceContinuity.brief(c)}\n" + fields
+        else (ExperienceContinuity.brief(c).takeIf { it.isNotEmpty() }?.let { "development: $it\n" } ?: "") + fields
         return JSONObject().put("id", "material:${row.getString("storage_kind")}:${row.getString("id")}:${row.getInt("version")}")
             .put("type", "subject_" + row.getString("storage_kind")).put("owner", row.getString("owner"))
             .put("author", row.getString("owner")).put("at", row.getLong("at"))

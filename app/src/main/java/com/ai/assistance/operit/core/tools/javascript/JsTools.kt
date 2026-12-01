@@ -1274,6 +1274,9 @@ fun getJsToolsDefinition(): String {
                             ? oldTitle
                             : { oldTitle, ...updates, callerCardId };
                     const params = { old_title: options.oldTitle };
+                    if (options.expectedVersion !== undefined) params.expected_version = options.expectedVersion;
+                    if (options.changeReason !== undefined) params.change_reason = options.changeReason;
+                    if (options.changeKind !== undefined) params.change_kind = options.changeKind;
                     if (options.newTitle) params.new_title = options.newTitle;
                     if (options.content) params.content = options.content;
                     if (options.contentType) params.content_type = options.contentType;

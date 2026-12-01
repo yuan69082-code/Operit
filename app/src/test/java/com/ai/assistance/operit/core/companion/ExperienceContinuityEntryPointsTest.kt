@@ -62,6 +62,7 @@ class ExperienceContinuityEntryPointsTest {
     private fun saved() = states.inspectCategory(role, chat, "experience", "participation", 0).getJSONObject("item")
 
     @Test fun newUnderstandingEmotionsAndDirectionInfluenceEachOtherAndPersistWithoutReplay(): Unit = runBlocking {
+        com.ai.assistance.operit.core.experience.RequestDiagnostics(context).begin(chat, 100, role)
         val instructions = InnerStructureContext.prepare(context, role, chat, true, input = "开始讨论").instructions
         assertTrue(instructions.contains("development"))
         val contract = SubjectContracts.query("life").getString("contract")
@@ -111,6 +112,10 @@ class ExperienceContinuityEntryPointsTest {
         val shared = states.inspectCategory(role, chat, "union", "participation-change", 0).getJSONObject("item")
         assertEquals(3, shared.getJSONObject("content").getJSONArray("transitions").length())
         assertEquals(3, shared.getJSONObject("content").getJSONArray("effects").length())
+        val diagnostic = com.ai.assistance.operit.core.experience.RequestDiagnostics(context).read(chat, 100, role)!!
+        assertTrue(diagnostic, diagnostic.contains("subject_writeback"))
+        assertTrue(diagnostic, diagnostic.contains("committed"))
+        assertTrue(diagnostic, diagnostic.contains("semantic_revision"))
     }
 
     @Test fun fiveDiscussionsAndAnExplanationDoNotBecomeSixOccurrences(): Unit = runBlocking {
@@ -192,11 +197,15 @@ class ExperienceContinuityEntryPointsTest {
         val identity = JSONObject().put("kind", "person").put("label", "小林").put("identity", "宠物医院的同事小林")
         submit(first, life(first, 0, "occurrence", "小林是同事，喜欢电影").put("subject", identity))
         val next = frame("小林最近改看纪录片", true)
-        submit(next, life(next, 1, "explanation", "小林最近更喜欢纪录片"))
+        submit(next, life(next, 1, "explanation", "小林最近更喜欢纪录片" + "，还有许多当前细节".repeat(180)))
         val c = saved().getJSONObject("content")
         assertEquals(2, c.getJSONArray("trajectory").length())
         assertEquals("宠物医院的同事小林", c.getJSONObject("subject").getString("identity"))
         assertEquals("小林是同事，喜欢电影", c.getJSONArray("trajectory").getJSONObject(0).getString("understanding"))
+        val recalled = frame("你还记得小林吗", window = otherWindow).materialSources.values.joinToString()
+        assertTrue(recalled, recalled.contains("小林是同事，喜欢电影"))
+        assertTrue(recalled, recalled.contains("小林最近更喜欢纪录片"))
+        assertTrue(recalled, recalled.contains("recorded_at不是发生时间"))
         val other = frame("另外一个小林是邻居", true)
         try {
             submit(other, life(other, 2, "explanation", "小林是邻居").put("subject", JSONObject(identity.toString()).put("identity", "邻居小林")))

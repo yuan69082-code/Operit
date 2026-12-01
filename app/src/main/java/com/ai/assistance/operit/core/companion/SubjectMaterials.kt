@@ -47,7 +47,7 @@ internal object SubjectMaterials {
                     .put("selection_reason", "CURRENT_INPUT_RELEVANCE")
                     .put("recall_need", com.ai.assistance.operit.data.repository.RecallPlan.need(input).name)
                     .put("source_status", com.ai.assistance.operit.data.repository.MemoryHistory.provenanceStatus(row))
-                    .put("evidence_keys", org.json.JSONArray(com.ai.assistance.operit.data.repository.MemoryHistory.sourceIdentities(row)))
+                    .put("evidence_keys", org.json.JSONArray(com.ai.assistance.operit.data.repository.MemoryHistory.sourceIdentities(row, terms)))
                     .put("time_meaning", "at是整理更新时间，不能当成事件发生时间")
                     .put("locator", JSONObject().put("tool", "get_memory_by_title").put("profile", profile)
                         .put("uuid", row.uuid).put("memory_id", row.id)

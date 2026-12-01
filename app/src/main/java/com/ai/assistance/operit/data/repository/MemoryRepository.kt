@@ -818,6 +818,18 @@ class MemoryRepository(private val context: Context, profileId: String) {
         MemoryProperty_.key.equal("continuity:batch:$receipt", QueryBuilder.StringOrder.CASE_SENSITIVE)
     ).build().use { it.count() > 0 }
 
+    internal suspend fun finishExtractionIndexes(receipt: String) = withContext(Dispatchers.IO) {
+        val record = propertyBox.query(MemoryProperty_.key.equal("continuity:batch:$receipt", QueryBuilder.StringOrder.CASE_SENSITIVE))
+            .build().use { it.findUnique() } ?: error("记忆批次尚未提交")
+        val status = JSONObject(record.value)
+        if (!status.getBoolean("index_ready")) {
+            val dimensions = status.getJSONArray("index_dimensions")
+            rebuildAffectedMemoryVectorIndices((0 until dimensions.length()).map { dimensions.getInt(it) })
+            record.value = status.put("index_ready", true).toString()
+            propertyBox.put(record)
+        }
+    }
+
     /** Incremental legacy enrichment only when an already recorded window and exact text agree.
      * A new recollection of an old event cannot silently become its original source. */
     internal fun backfillVerifiedSources(memories: List<Memory>, available: MemoryHistory.SourceWindow) {
@@ -842,7 +854,10 @@ class MemoryRepository(private val context: Context, profileId: String) {
     /** Prepare expensive embeddings before the transaction. Recheck every read and name inside
      * the transaction, then persist nodes, history, links and retry receipt together. */
     internal suspend fun applyExtraction(plan: MemoryChangePlan, source: MemoryHistory.SourceWindow?): List<Memory> = withContext(Dispatchers.IO) {
-        if (extractionApplied(plan.receipt)) return@withContext emptyList()
+        if (extractionApplied(plan.receipt)) {
+            finishExtractionIndexes(plan.receipt)
+            return@withContext emptyList()
+        }
         require(plan.nodes.map { it.title }.distinct().size == plan.nodes.size) { "本次整理重复写同一个标题" }
         val replacedTitles = plan.nodes.flatMap { it.replaceTitles }
         require(replacedTitles.distinct().size == replacedTitles.size) { "本次整理重复修改同一记录" }
@@ -951,11 +966,12 @@ class MemoryRepository(private val context: Context, profileId: String) {
                 removeContinuityProperties(removed)
                 memoryBox.removeByIds(removed.map { it.id })
                 propertyBox.put(MemoryProperty(key = "continuity:batch:${plan.receipt}", value = JSONObject()
-                    .put("committed_at", System.currentTimeMillis()).put("records", JSONArray(changed.map { it.uuid })).toString()))
+                    .put("committed_at", System.currentTimeMillis()).put("records", JSONArray(changed.map { it.uuid }))
+                    .put("index_ready", false).put("index_dimensions", JSONArray((targets.values + changed)
+                        .mapNotNull { it.embedding?.vector?.size }.distinct())).toString()))
             }
         }
-        removed.forEach(::removeMemoryFromIndexInternal)
-        changed.forEach { addMemoryToIndexInternal(it, previousDimension = targets[it.title]?.embedding?.vector?.size) }
+        finishExtractionIndexes(plan.receipt)
         changed
     }
 
@@ -982,7 +998,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
     }
 
     // Read the persisted value before writing: callers may already have mutated their object.
-    private fun putWithHistory(memory: Memory, reason: String, sourceWindow: MemoryHistory.SourceWindow? = null, expectedVersion: Int? = null): Long {
+    private fun putWithHistory(memory: Memory, reason: String, sourceWindow: MemoryHistory.SourceWindow? = null, expectedVersion: Int? = null, changeKind: String = "unspecified"): Long {
         var id = 0L
         store.runInTx {
             val previous = if (memory.id > 0) memoryBox.get(memory.id) else null
@@ -992,7 +1008,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
             if (previous != null) {
                 MemoryHistory.copyMissing(memory, previous.properties)
                 if (MemoryHistory.changed(previous, memory)) {
-                    MemoryHistory.copyMissing(memory, listOf(MemoryHistory.snapshot(previous, reason)))
+                    MemoryHistory.copyMissing(memory, listOf(MemoryHistory.snapshot(previous, reason, changeKind)))
                     memory.updatedAt = Date()
                 }
             }
@@ -1320,7 +1336,9 @@ class MemoryRepository(private val context: Context, profileId: String) {
             val matches = ChineseRecall.rank(candidates.map { ChineseRecall.Document(it.id, it.title,
                 if (it.id in historyIds) MemoryHistory.searchableText(it) else it.content) }, keys)
             val floor = (matches.firstOrNull()?.score ?: 0.0) * 0.5
-            val selected = RecallPlan.choose(matches.filter { it.score >= floor }.map { byId.getValue(it.id) }, input, 3) {
+            val eligible = if (includeIndependent || RecallPlan.need(input) in setOf(RecallPlan.Need.DETAIL, RecallPlan.Need.RELATED))
+                matches else matches.filter { it.score >= floor }
+            val selected = RecallPlan.choose(eligible.map { byId.getValue(it.id) }, input, 3) {
                 if (RecallPlan.need(input) == RecallPlan.Need.PROGRESS) it.updatedAt.time else RecallPlan.memoryTime(it)
             }
             diagnostics?.invoke(matches.map { byId.getValue(it.id) }, selected)
@@ -2469,8 +2487,13 @@ class MemoryRepository(private val context: Context, profileId: String) {
         newImportance: Float = memory.importance,
         newFolderPath: String? = memory.folderPath,
         newTags: List<String>? = null, // 可选的要更新的标签列表
-        sourceWindow: MemoryHistory.SourceWindow? = null
+        sourceWindow: MemoryHistory.SourceWindow? = null,
+        changeReason: String = "update: caller did not supply a reason",
+        changeKind: String = "unspecified"
     ): Memory? = withContext(Dispatchers.IO) {
+        require(changeReason.isNotBlank() && changeKind in setOf("unspecified", "development", "correction", "explanation", "repair", "recall", "uncertain")) {
+            "修改原因不能为空，变化类型必须是unspecified/development/correction/explanation/repair/recall/uncertain"
+        }
         val cloudConfig = searchSettingsPreferences.loadCloudEmbedding()
         val expectedVersion = MemoryHistory.version(memory)
         val previousDimension = memory.embedding?.vector?.size
@@ -2524,7 +2547,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
 
         // 这里不再需要调用 saveMemory，因为 memory 对象已经被修改，
         // 最后的 memoryBox.put(memory) 会保存所有更改。
-        putWithHistory(memory, "update", sourceWindow, expectedVersion)
+        putWithHistory(memory, changeReason, sourceWindow, expectedVersion, changeKind)
 
         if (needsReEmbedding) {
             addMemoryToIndexInternal(memory, previousDimension = previousDimension)

@@ -375,9 +375,14 @@ object MemoryLibrary {
             }
 
             val presentedSource = sourceWindow?.copy(messages = sourceWindow.messages.takeLast(analysisHistoryLimit))
-            val receipt = MemoryHistory.digest("extraction-v2\n" + (presentedSource?.messages?.joinToString("\n") { it.key(presentedSource.chatId) }
-                ?: processedHistory.toString()) + "\n" + prunedContent)
-            if (memoryRepository.extractionApplied(receipt)) return@withLock
+            val receipt = MemoryHistory.digest("extraction-v2\n" +
+                presentedSource?.let { "${it.chatId}:${it.from}:${it.to}\n" }.orEmpty() +
+                (if (presentedSource?.messages?.isNotEmpty() == true) presentedSource.messages.joinToString("\n") { it.key(presentedSource.chatId) }
+                else processedHistory.toString()) + "\n" + prunedContent)
+            if (memoryRepository.extractionApplied(receipt)) {
+                memoryRepository.finishExtractionIndexes(receipt)
+                return@withLock
+            }
 
             // Generate the graph analysis from the conversation
             val analysis = generateAnalysis(
@@ -421,9 +426,16 @@ object MemoryLibrary {
                         .put("receipt", receipt).put("records", JSONArray(saved.map { it.uuid })).toString()) }
                 // The profile document has its own atomic writer, outside the graph transaction.
                 analysis.profileMarkdown?.let { markdown ->
-                    val savedProfile = MemorySpaceProfileDocumentRepository.getInstance(context).saveAutomatic(profileId, markdown)
-                    sourceWindow?.let { source -> com.ai.assistance.operit.core.experience.RequestDiagnostics.append(
-                        context, source.chatId, "memory_profile_writeback", "saved=$savedProfile") }
+                    try {
+                        val savedProfile = MemorySpaceProfileDocumentRepository.getInstance(context).saveAutomatic(profileId, markdown)
+                        sourceWindow?.let { source -> com.ai.assistance.operit.core.experience.RequestDiagnostics.append(
+                            context, source.chatId, "memory_profile_writeback", "saved=$savedProfile") }
+                    } catch (error: CancellationException) { throw error
+                    } catch (error: Exception) {
+                        AppLogger.e(TAG, "记忆图谱已提交，但独立资料文档未更新", error)
+                        sourceWindow?.let { source -> com.ai.assistance.operit.core.experience.RequestDiagnostics.append(
+                            context, source.chatId, "memory_profile_writeback", "status=failed; reason=" + error.message) }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

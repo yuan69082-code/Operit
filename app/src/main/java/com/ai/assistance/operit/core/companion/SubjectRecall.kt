@@ -46,6 +46,10 @@ internal object SubjectRecall {
                 }
             }
         }
+        if (com.ai.assistance.operit.data.repository.RecallPlan.need(input) !in setOf(
+                com.ai.assistance.operit.data.repository.RecallPlan.Need.HISTORY,
+                com.ai.assistance.operit.data.repository.RecallPlan.Need.PERSON,
+                com.ai.assistance.operit.data.repository.RecallPlan.Need.PROGRESS)) return best.map { it.first.id }
         val floor = (best.firstOrNull()?.second ?: 0) / 2.0
         val candidates = (best.filter { it.second >= floor }.map { it.first } + edges.filterKeys { it >= floor }
             .values.flatMap { listOf(it.first, it.second) }).distinctBy { it.id }

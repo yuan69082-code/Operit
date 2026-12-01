@@ -64,8 +64,14 @@ object MemoryHistory {
     fun sourceKeys(memory: Memory): List<String> = memory.properties.filter { it.key.startsWith(MESSAGE) }
         .map { it.key.removePrefix(MESSAGE) }.distinct()
 
-    fun sourceIdentities(memory: Memory): List<String> = memory.properties.filter { it.key.startsWith(MESSAGE) }
-        .map { JSONObject(it.value) }.map { "chat:${it.getString("chat_id")}:${it.getLong("message_at")}" }.distinct()
+    fun sourceIdentities(memory: Memory, terms: List<String> = emptyList()): List<String> {
+        val messages = memory.properties.filter { it.key.startsWith(MESSAGE) }.map { JSONObject(it.value) }
+        val matches = ChineseRecall.rank(messages.mapIndexed { i, row ->
+            ChineseRecall.Document(i.toLong(), "", row.getString("search_text"))
+        }, terms)
+        val selected = if (terms.isEmpty()) messages.takeLast(3) else matches.take(1).map { messages[it.id.toInt()] }
+        return selected.map { "chat:${it.getString("chat_id")}:${it.getLong("message_at")}" }.distinct()
+    }
 
     fun provenanceStatus(memory: Memory): String = when {
         sourceKeys(memory).isNotEmpty() -> "message_versions_preserved"

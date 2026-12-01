@@ -104,6 +104,11 @@ export namespace Memory {
      */
     interface UpdateOptions {
         oldTitle?: string;
+        /** Version from the current full read. A stale version rejects the update. */
+        expectedVersion?: number;
+        /** Caller explanation, not independently verified evidence. */
+        changeReason?: string;
+        changeKind?: 'development' | 'correction' | 'explanation' | 'repair' | 'recall' | 'uncertain';
         newTitle?: string;
         content?: string;
         contentType?: string;
