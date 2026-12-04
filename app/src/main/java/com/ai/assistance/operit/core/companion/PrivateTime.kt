@@ -136,6 +136,11 @@ internal class PrivateTime(private val context: Context) {
                 .put("updated_at", System.currentTimeMillis())
         }
         invalidate(role, date)
+        val failureId = "$date:${a.getString("slot_id")}"
+        if (store.activityRead(role, "calendar_failure", failureId) != null)
+            store.activityWrite(role, "calendar_failure", failureId, "acknowledged") { old ->
+                requireNotNull(old).put("parent", "acknowledged")
+            }
         try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
         catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "安排已保存，后台服务刷新失败", failure, role = role) }
         return row
@@ -219,7 +224,7 @@ internal class PrivateTime(private val context: Context) {
     fun finishAttempt(role: String, trigger: String, outcome: String, error: String = "") {
         val (date, selected) = slot(role, trigger) ?: return
         if (outcome == "completed" && System.currentTimeMillis() < selected.getLong("end")) return
-        store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
+        val saved = store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
             requireNotNull(current)
             val item = current.getJSONArray("items").objects().first { it.getString("id") == selected.getString("id") }
             if (item.optString("status") !in PrivateTimePolicy.terminal) {
@@ -230,12 +235,22 @@ internal class PrivateTime(private val context: Context) {
             current
         }
         invalidate(role, date)
+        val failed = saved.getJSONArray("items").objects().first { it.getString("id") == selected.getString("id") }
+        if (failed.optBoolean("failure_pending")) {
+            val id = "$date:${failed.getString("id")}"
+            store.activityWrite(role, "calendar_failure", id, "pending") {
+                JSONObject().put("id", id).put("parent", "pending").put("date", date).put("slot_id", failed.getString("id"))
+            }
+        }
     }
 
     fun failureReminder(role: String): String {
-        val failed = store.activityPage(role, "private_time_plan", "calendar", 0).flatMap { p ->
-            p.getJSONArray("items").objects().filter { it.optBoolean("failure_pending") }.map { p.getString("date") to it }
-        }.sortedByDescending { it.second.optLong("failure_at") }.take(2)
+        val failed = store.activityPage(role, "calendar_failure", "pending", 0).take(2).mapNotNull { ref ->
+            val date = ref.getString("date")
+            plan(role, date)?.getJSONArray("items")?.objects()?.firstOrNull {
+                it.getString("id") == ref.getString("slot_id") && it.optBoolean("failure_pending")
+            }?.let { date to it }
+        }
         return failed.joinToString("\n") { (date, item) ->
             "未完成活动：$date / ${item.getString("id")} ${item.getString("goal").take(160)}；进度：${item.optString("progress").take(240)}；错误：${item.optString("failure").take(500)}。先处理当下活动，之后自行决定重试、改期、放弃或暂不处理；用free_status核对回执，不能重放未知操作。"
         }

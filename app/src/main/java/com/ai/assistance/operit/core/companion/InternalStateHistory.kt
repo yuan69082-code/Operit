@@ -436,7 +436,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     fun categoryPage(kind: String, offset: Int, limit: Int, parent: String?): List<JSONObject> {
         require(offset >= 0 && limit in 1..21)
         if (!file.exists()) return emptyList()
-        val privateRecent = kind in SubjectRestDreams.kinds || kind in setOf("activity", "activity_part", "waking_note", "runtime_run")
+        val privateRecent = kind in SubjectRestDreams.kinds || kind in setOf("activity", "activity_part", "waking_note", "runtime_run", "calendar_failure")
         val actualParent = parent ?: if (privateRecent) "private" else null
         val filter = if (actualParent == null) "" else " AND parent=?"
         val args = listOf(scope, kind) + listOfNotNull(actualParent) + listOf(limit.toString(), offset.toString())

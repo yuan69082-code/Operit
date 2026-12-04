@@ -692,6 +692,14 @@ class SubjectLifeEntryPointsTest {
         assertEquals(2, second.getJSONArray("items").length())
         val work = requireNotNull(SubjectLife(context).next(role, chat, w.start))
         assertTrue(work.id.contains("first"))
+        // Old days must not hide a new failure behind history pagination.
+        repeat(12) { index ->
+            val date = java.time.LocalDate.parse(w.date).minusDays(index + 1L).toString()
+            CompanionStore(context).activityWrite(role, "private_time_plan", date, "calendar") {
+                JSONObject().put("id", date).put("parent", "calendar").put("date", date).put("items", JSONArray())
+                    .put("window_end", w.start - (index + 1L) * 86_400_000L)
+            }
+        }
         time.finishAttempt(role, work.id, "failed", "read_file: 文件不存在")
         SubjectLife(context).finish(work, "failed")
         val next = requireNotNull(SubjectLife(context).next(role, chat, w.start + 1))
@@ -700,6 +708,10 @@ class SubjectLifeEntryPointsTest {
         assertTrue(time.failureReminder(role).contains("先处理当下"))
         assertEquals("failed", time.status(role, w.date, false).getJSONObject("plan").getJSONArray("items")
             .let { rows -> (0 until rows.length()).map(rows::getJSONObject).first { it.getString("id") == "first" } }.getString("status"))
+        val current = time.status(role, w.date, false).getJSONObject("plan")
+        time.progress(role, JSONObject().put("date", w.date).put("expected_version", current.getInt("version"))
+            .put("slot_id", "first").put("status", "cancelled").put("note", "决定不重试"))
+        assertEquals("", time.failureReminder(role))
     }
 
     @Test fun calendarUserInvitationRequiresAndPreservesOriginalMessage() {
