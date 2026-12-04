@@ -158,12 +158,13 @@ internal fun AutonomyDayPanel(role: String) {
             if (chosen.isEmpty()) Text("这一刻没有安排。")
             chosen.forEach { item -> key(clockItemKey(item)) { AutonomyEventNote(role, item, shown.zone) } }
         }
-        if (settings) AutonomySheet("自主运行 · 设置", onClose = { settings = false; revision++ }) {
-            PrivateTimePanel(role, shown.date.toString())
-            PrivateFold("后台运行与空闲设置") { AutonomousRuntimePanel(role) }
-            PrivateFold("预测回复、原有唤醒设置与记录") { CompanionActivityPanel(CompanionStore(LocalContext.current), role) }
-            PrivateFold("运行诊断") { AutonomousJournalPanel(role) }
-        }
+    }
+    if (day == null) TextButton(onClick = { settings = true }) { Text("自主运行设置") }
+    if (settings) AutonomySheet("自主运行 · 设置", onClose = { settings = false; revision++ }) {
+        PrivateTimePanel(role, day?.date?.toString())
+        PrivateFold("后台运行与空闲设置") { AutonomousRuntimePanel(role) }
+        PrivateFold("预测回复、原有唤醒设置与记录") { CompanionActivityPanel(CompanionStore(LocalContext.current), role) }
+        PrivateFold("运行诊断") { AutonomousJournalPanel(role) }
     }
 }
 

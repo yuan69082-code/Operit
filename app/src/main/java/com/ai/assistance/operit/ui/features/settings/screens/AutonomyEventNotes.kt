@@ -25,6 +25,7 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId) {
     val ids = item.optJSONArray("activity_ids")?.let { a -> (0 until a.length()).map(a::getString).distinct() }.orEmpty()
     var heads by remember(role, item.getString("id")) { mutableStateOf<List<JSONObject>>(emptyList()) }
     var error by remember(role, item.getString("id")) { mutableStateOf("") }
+    var loading by remember(role, item.getString("id")) { mutableStateOf(true) }
     var expanded by remember(role, item.getString("id")) { mutableStateOf(false) }
     LaunchedEffect(role, ids) {
         while (isActive) {
@@ -35,6 +36,7 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId) {
                 error = ""
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { AppLogger.e("AutonomyNote", "读取事件随记失败", failure); error = "随记暂时未能读取，原记录保留。" }
+            finally { loading = false }
             delay(10_000)
         }
     }
@@ -50,7 +52,8 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("碎碎念", style = MaterialTheme.typography.titleMedium)
             val notes = heads.filter { it.optString("note_preview").isNotBlank() }
-            if (notes.isEmpty() && error.isBlank()) Text("还没有留下可见随记。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (!loading && notes.isEmpty() && error.isBlank()) Text("还没有留下可见随记。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             notes.forEach { head -> SelectionContainer { Text(head.getString("note_preview")) } }
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "▴ 收起详细内容" else "▾ 详细内容 · ${heads.size}段活动") }
@@ -58,7 +61,7 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId) {
                 if (item.optString("progress").isNotBlank()) SelectionContainer { Text("实际进展：${item.getString("progress")}") }
                 if (item.optString("failure").isNotBlank()) Text("未完成原因：${item.getString("failure")}", color = MaterialTheme.colorScheme.error)
                 if (item.has("review_results")) SelectionContainer { Text(item.getJSONArray("review_results").toString(2), style = MaterialTheme.typography.bodySmall) }
-                heads.forEach { head -> key(head.getString("id")) { ActivityNoteCard(role, head, showPreview = false) } }
+                heads.forEach { head -> key(head.getString("id")) { ActivityNoteCard(role, head, showPreview = false, displayZone = zone) } }
                 if (heads.isEmpty()) Text("尚无关联的活动记录。没有记录不表示已经完成。", style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -70,7 +73,7 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId) {
 internal fun AutonomyDateRecords(role: String, date: LocalDate, zone: ZoneId) {
     val context = LocalContext.current
     var revision by remember(role, date) { mutableIntStateOf(0) }
-    var busy by remember(role, date) { mutableStateOf(false) }
+    var busy by remember(role, date) { mutableStateOf(true) }
     var error by remember(role, date) { mutableStateOf("") }
     var activities by remember(role, date) { mutableStateOf<List<JSONObject>>(emptyList()) }
     var journal by remember(role, date) { mutableStateOf<List<JSONObject>>(emptyList()) }
@@ -107,7 +110,7 @@ internal fun AutonomyDateRecords(role: String, date: LocalDate, zone: ZoneId) {
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     if (!busy && error.isBlank() && activities.isEmpty() && journal.isEmpty()) Text("这一天没有留存唤醒记录。")
-    activities.forEach { head -> key(head.getString("id")) { ActivityNoteCard(role, head) } }
+    activities.forEach { head -> key(head.getString("id")) { ActivityNoteCard(role, head, displayZone = zone) } }
     if (journal.isNotEmpty()) PrivateFold("执行记录 · ${journal.size}条") {
         journal.forEach { row ->
             Text("${Instant.ofEpochMilli(row.getLong("at")).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))} · ${row.getString("source")}", style = MaterialTheme.typography.titleSmall)
