@@ -169,6 +169,7 @@ internal class SubjectLife(private val context: Context) {
             "按刚才明确选择继续原时间表活动，先核对activity_part/action回执，不能重放已完成步骤；原时段结束即暂停。", calendarResume.getString("id"))
         PrivateTime(context).next(role, chat, now) { id, text -> claim(role, chat, id, text) }?.let { return it }
         ReplyPrediction(context).next(role, chat, now)?.let { return it }
+        if (PrivateTime(context).occupied(role, now)) return null
         val resume = ready.firstOrNull { activity ->
             PrivateTime(context).slot(role, "resume:${activity.getString("id")}:${activity.getInt("version")}") == null
         }

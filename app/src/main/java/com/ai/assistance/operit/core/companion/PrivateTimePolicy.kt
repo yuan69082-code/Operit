@@ -62,8 +62,9 @@ internal object PrivateTimePolicy {
             SubjectContracts.text(a, "goal")
             val start = a.getLong("start")
             val end = a.getLong("end")
-            require(start >= w.start && end <= w.end && start < end) { "items[$i]必须在自由时间内，start/end为毫秒时间戳" }
             val previous = old?.optJSONArray("items")?.objects()?.firstOrNull { it.getString("id") == id }
+            val unchangedLegacyTime = previous != null && start == previous.getLong("start") && end == previous.getLong("end")
+            require(start < end && ((start >= w.start && end <= w.end) || unchangedLegacyTime)) { "items[$i]必须在所选日期内，start/end为毫秒时间戳；跨日的新安排请分日提交" }
             require(end > now || previous != null) { "不能新建已经过期的时段" }
             val checks = a.optJSONArray("checks") ?: JSONArray()
             val checkTimes = (0 until checks.length()).map { checks.getLong(it) }
@@ -92,21 +93,31 @@ internal object PrivateTimePolicy {
             // Incremental additions never erase omitted activities.
             normalized += it
         }
-        val active = normalized.filter { it.getString("status") !in terminal }.sortedBy { it.getLong("start") }
-        for (a in active) {
-            require(active.none { b -> a !== b && (a.getString("activity") == "sleep" || b.getString("activity") == "sleep") &&
-                a.getLong("start") < b.getLong("end") && b.getLong("start") < a.getLong("end") }) { "睡眠与其他活动不能重叠" }
-        }
-        var cell = w.start
-        while (cell < w.end) {
-            require(active.count { it.getLong("start") < cell + GRID_MINUTES * 60_000L && it.getLong("end") > cell } <= GRID_CAPACITY) {
-                "15分钟格子已满，最多两件事；已有安排未覆盖，请另选时间"
-            }
-            cell += GRID_MINUTES * 60_000L
-        }
+        validateCapacity(normalized)
+        val oldOrder = old?.optJSONArray("items")?.objects().orEmpty().mapIndexed { index, item -> item.getString("id") to index }.toMap()
+        val ordered = normalized.sortedWith(compareBy<JSONObject> { it.getLong("start") }.thenBy { oldOrder[it.getString("id")] ?: Int.MAX_VALUE })
         return (old ?: JSONObject().put("id", w.date).put("parent", "calendar"))
             .put("date", w.date).put("window_start", w.start).put("window_end", w.end).put("zone", c.getString("zone"))
-            .put("items", JSONArray(normalized)).put("updated_at", now)
+            .put("items", JSONArray(ordered)).put("updated_at", now)
+    }
+
+    fun validateCapacity(items: List<JSONObject>) {
+        val active = items.filter { it.getString("status") !in setOf("cancelled", "declined") }
+        for (a in active) require(active.none { b -> a !== b &&
+            (a.getString("activity") == "sleep" || b.getString("activity") == "sleep") &&
+            a.getLong("start") < b.getLong("end") && b.getLong("start") < a.getLong("end") }) { "睡眠与其他活动不能重叠" }
+        // Count occupied cells, not just simultaneous instants. Disjoint minutes in a
+        // quarter-hour are still two reservations, and completed work still counts.
+        val cells = mutableMapOf<Long, Int>()
+        for (item in active) {
+            val first = Math.floorDiv(item.getLong("start"), GRID_MINUTES * 60_000L)
+            val last = Math.floorDiv(item.getLong("end") - 1, GRID_MINUTES * 60_000L)
+            for (cell in first..last) {
+                val count = (cells[cell] ?: 0) + 1
+                require(count <= GRID_CAPACITY) { "15分钟格子已满，最多两件事；已有安排未覆盖，请另选时间" }
+                cells[cell] = count
+            }
+        }
     }
 
     fun progress(plan: JSONObject, a: JSONObject, record: (JSONObject) -> JSONObject? = { null }, receipt: (String) -> JSONObject?): JSONObject {

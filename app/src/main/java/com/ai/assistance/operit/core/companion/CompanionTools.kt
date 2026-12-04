@@ -131,7 +131,8 @@ object CompanionTools {
                                 else -> error("action 须为 status、schedule 或 pause；AI不能开启开关")
                             }
                             if (action != "status") recordSavedSchedule(context, scheduleActivity, saved, "exploration")
-                            exploration.status(actor, saved)
+                            if (saved.optBoolean("calendar")) saved.put("schedule_scope", "shared_daily_calendar")
+                                .put("enabled", exploration.enabled(actor)) else exploration.status(actor, saved)
                         }
                         "software_awareness" -> if (value(tool, "action") == "gear") {
                             val level = value(tool, "level")
@@ -215,7 +216,7 @@ object CompanionTools {
                                 else SleepWakeDecision(context).choose(role, chatId, requireNotNull(action), value(tool, "minutes")?.toIntOrNull())
                             } else {
                             check(action == "get" || !CompanionRuntime.isExplorationWake(chatId)) { "探索请用 companion_explore 安排继续，主动联系计划保持独立" }
-                            check(store.proactiveEnabled && roleId != null && store.proactiveRole == roleId) { "请开启主动联系并选择这位助手。" }
+                            check(roleId != null && (PrivateTime(context).unified(roleId) || (store.proactiveEnabled && store.proactiveRole == roleId))) { "请启用这位助手的时间表或主动唤醒。" }
                             kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
                                 val target = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context).getChatMetadata(chatId)
                                 check(target != null && target.characterGroupId.isNullOrBlank() && target.characterCardId == roleId) { "主动联系计划只允许该助手在自己的私聊管理。" }

@@ -83,8 +83,9 @@ internal class PrivateTime(private val context: Context) {
                 }))
         })).put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
     }
-    fun savePlan(role: String, a: JSONObject, manual: Boolean = false, source: String = "calendar"): JSONObject {
-        val items = a.getJSONArray("items")
+    fun savePlan(role: String, a: JSONObject, manual: Boolean = false, source: String = "calendar"): JSONObject = synchronized(PrivateTime::class.java) {
+        val request = JSONObject(a.toString())
+        val items = request.getJSONArray("items")
         for (i in 0 until items.length()) {
             val item = items.getJSONObject(i)
             require(!item.has("reservation_source")) { "预约来源由宿主保存" }
@@ -99,15 +100,20 @@ internal class PrivateTime(private val context: Context) {
         }
         val c = requireNotNull(config(role)) { "先free_config定义自己的自由时间" }
         val date = a.getString("date")
+        val day = LocalDate.parse(date)
+        val neighbors = listOf(day.minusDays(1), day.plusDays(1)).flatMap {
+            plan(role, it.toString())?.getJSONArray("items")?.objects().orEmpty()
+        }
         val row = store.activityWrite(role, "private_time_plan", date, "calendar") { old ->
-            PrivateTimePolicy.plan(if (old == null || old.optString("calendar_mode") == "daily")
-                JSONObject(c.toString()).put("start", "00:00").put("end", "00:00") else c, a, old, System.currentTimeMillis())
-                .apply { if (old == null) put("calendar_mode", "daily") }.put("owner", role)
+            val updated = PrivateTimePolicy.plan(JSONObject(c.toString()).put("start", "00:00").put("end", "00:00"), request, old, System.currentTimeMillis())
+                .put("calendar_mode", "daily").put("owner", role)
+            PrivateTimePolicy.validateCapacity(updated.getJSONArray("items").objects() + neighbors)
+            updated
         }
         invalidate(role, date)
         try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
         catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "安排已保存，后台服务刷新失败", failure, role = role) }
-        return row
+        row
     }
     fun progress(role: String, a: JSONObject): JSONObject {
         val date = a.getString("date")
@@ -142,12 +148,15 @@ internal class PrivateTime(private val context: Context) {
     fun reserve(role: String, at: Long, purpose: String, activity: String, id: String = java.util.UUID.randomUUID().toString(), source: String = "calendar"): JSONObject {
         val c = requireNotNull(config(role)) { "请先启用时间表" }
         val date = Instant.ofEpochMilli(at).atZone(ZoneId.of(c.getString("zone"))).toLocalDate()
-        val end = minOf(at + 15 * 60_000L, date.plusDays(1).atStartOfDay(ZoneId.of(c.getString("zone"))).toInstant().toEpochMilli())
         val existing = plan(role, date.toString())
-        if (existing?.getJSONArray("items")?.objects()?.any { it.getString("id") == id } == true) return existing
+        val nextReserved = if (source == "idle") existing?.getJSONArray("items")?.objects().orEmpty()
+            .filter { it.optString("status") !in PrivateTimePolicy.terminal + setOf("paused", "failed") && it.getLong("start") > at }
+            .minOfOrNull { it.getLong("start") } else null
+        val end = minOf(at + 15 * 60_000L, date.plusDays(1).atStartOfDay(ZoneId.of(c.getString("zone"))).toInstant().toEpochMilli(), nextReserved ?: Long.MAX_VALUE)
+        if (existing?.getJSONArray("items")?.objects()?.any { it.getString("id") == id } == true) return JSONObject(existing.toString()).put("calendar", true)
         return savePlan(role, JSONObject().put("date", date.toString()).put("expected_version", plan(role, date.toString())?.optInt("version") ?: 0)
             .put("items", JSONArray().put(JSONObject().put("id", id).put("start", at).put("end", end)
-                .put("activity", activity).put("goal", purpose).put("checks", JSONArray()).put("targets", JSONArray()))), source = source)
+                .put("activity", activity).put("goal", purpose).put("checks", JSONArray()).put("targets", JSONArray()))), source = source).put("calendar", true)
     }
 
     fun cancelReservations(role: String, source: String): JSONObject {

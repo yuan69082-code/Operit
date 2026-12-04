@@ -79,11 +79,12 @@ object CompanionRuntime {
     fun beforeTool(context: Context, chatId: String?, tool: String, action: String? = null): String? {
         if (chatId == null || owned.get()?.chatId != chatId) return null
         val active = owned.get()
+        if (active != null && calendarFailures.containsKey(active.triggerId)) return "本次活动已报错，停止后续工具。已有回执保留，稍后再决定是否重试。"
         if (active != null) {
             val slot = PrivateTime(context).slot(active.role, active.triggerId)?.second
-            if (slot != null && System.currentTimeMillis() >= slot.getLong("end") &&
+            if (slot != null && (System.currentTimeMillis() >= slot.getLong("end") || slot.optString("status") in PrivateTimePolicy.terminal + setOf("paused", "failed")) &&
                 tool !in setOf("companion_life", "companion_internal_state", "companion_bug"))
-                return "时段已结束，停止原活动。仅核对并保存进度，后续需另约，不自动顺延。"
+                return "时段已结束或活动已暂停/结束，停止原活动。仅核对并保存进度，后续需另约，不自动顺延。"
         }
         if (!AutonomousRuntimeControl(context).allowed()) return "自主运行已关闭或暂停，本次工具未执行。停止活动并保留现有进展。"
         resumedExploration?.let { (role, _) ->

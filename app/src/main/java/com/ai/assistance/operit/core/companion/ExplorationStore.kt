@@ -46,6 +46,7 @@ class ExplorationStore(private val context: Context) {
         authorize(role, chat)
         if (PrivateTime(context).unified(role)) {
             val checked = JSONObject(read(role).toString())
+            if (work != null) check(work.role == role && ExplorationPolicy.valid(checked, work.chat, work.revision, work.ticket)) { "旧探索已撤销，不能再安排预约" }
             ExplorationPolicy.schedule(checked, minutes, purpose, System.currentTimeMillis())
             return PrivateTime(context).reserve(role, checked.getLong("at"), purpose, "explore", source = "exploration")
         }
@@ -64,9 +65,8 @@ class ExplorationStore(private val context: Context) {
     fun pause(role: String): JSONObject {
         if (PrivateTime(context).unified(role)) PrivateTime(context).cancelReservations(role, "exploration")
         return store.update(scope(role)) { ExplorationPolicy.selfPause(it) }.also {
-        if (it.optString("chat").isNotBlank()) logSaved(it.getString("chat"), "探索安排", "后续探索预约已暂停")
-    }
-
+            if (it.optString("chat").isNotBlank()) logSaved(it.getString("chat"), "探索安排", "后续探索预约已暂停")
+        }
     }
 
     suspend fun resume(role: String, chat: String): JSONObject {
