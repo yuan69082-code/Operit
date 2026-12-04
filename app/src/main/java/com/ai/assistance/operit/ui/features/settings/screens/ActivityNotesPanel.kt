@@ -67,7 +67,7 @@ internal fun ActivityNotesPanel(role: String, wakingOnly: Boolean = false) {
 }
 
 @Composable
-private fun ActivityNoteCard(role: String, head: JSONObject) {
+internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boolean = true) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var expanded by remember { mutableStateOf(false) }
     var offset by remember { mutableIntStateOf(0) }
@@ -101,7 +101,7 @@ private fun ActivityNoteCard(role: String, head: JSONObject) {
                 "started" -> "已开始 · 尚无结束记录"
                 else -> "结束情况未留存"
             }
-            if (!expanded) {
+            if (!expanded && showPreview) {
                 if (head.optString("note_preview").isNotBlank()) Text(head.getString("note_preview"), maxLines = 5, overflow = TextOverflow.Ellipsis)
                 else Text("未留存可见随记。展开可查看实际留下的片段与操作。", style = MaterialTheme.typography.bodyMedium)
             }
