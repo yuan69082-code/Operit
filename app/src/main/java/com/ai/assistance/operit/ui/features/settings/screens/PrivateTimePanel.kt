@@ -10,6 +10,9 @@ import com.ai.assistance.operit.core.companion.PrivateTime
 import com.ai.assistance.operit.core.companion.CompanionStore
 import kotlinx.coroutines.*
 import org.json.JSONObject
+import org.json.JSONArray
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -20,8 +23,8 @@ internal fun PrivateTimePanel(role: String) {
     val scope = rememberCoroutineScope()
     var snapshot by remember(role) { mutableStateOf<JSONObject?>(null) }
     var essence by remember(role) { mutableStateOf<JSONObject?>(null) }
-    var start by remember(role) { mutableStateOf("") }
-    var end by remember(role) { mutableStateOf("") }
+    var start by remember(role) { mutableStateOf("00:00") }
+    var end by remember(role) { mutableStateOf("00:00") }
     var zone by remember(role) { mutableStateOf(ZoneId.systemDefault().id) }
     var enabled by remember(role) { mutableStateOf(false) }
     var memory by remember(role) { mutableStateOf("") }
@@ -35,9 +38,14 @@ internal fun PrivateTimePanel(role: String) {
     var busy by remember(role) { mutableStateOf(false) }
     var error by remember(role) { mutableStateOf("") }
     var history by remember(role) { mutableStateOf<JSONObject?>(null) }
+    var selectedDate by remember(role) { mutableStateOf(LocalDate.now().toString()) }
+    var eventStart by remember(role) { mutableStateOf("13:00") }
+    var eventEnd by remember(role) { mutableStateOf("13:15") }
+    var wakeMessage by remember(role) { mutableStateOf("") }
+    var showGrid by remember(role) { mutableStateOf(false) }
     var offset by remember(role) { mutableStateOf(0) }
     suspend fun load() {
-        val data = withContext(Dispatchers.IO) { PrivateTime(context).status(role, menu = false) }
+        val data = withContext(Dispatchers.IO) { PrivateTime(context).status(role, selectedDate, menu = false) }
         snapshot = data
         data.optJSONObject("configuration")?.let {
             start = it.getString("start"); end = it.getString("end"); zone = it.getString("zone")
@@ -60,11 +68,11 @@ internal fun PrivateTimePanel(role: String) {
     } }
     LaunchedEffect(role) { try { load() } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message.orEmpty() } }
-    Text("自由时间", style = MaterialTheme.typography.titleLarge)
-    Text("先由助手定义或共同设置自己的时段。提前一小时提供活动菜单，由他安排时间表；可更改、拒绝、留空档。尚未定义时不会自动排夜班。")
+    Text("自由时间与时间表", style = MaterialTheme.typography.titleLarge)
+    Text("默认全天96格，每格15分钟，最多两件事。可自选时长、留空、拒绝或改期；到点未完成保存进度并暂停，不自动顺延。")
     Row { Switch(enabled, { enabled = it }); Text("启用已选择的自由时间与睡觉提醒", Modifier.padding(12.dp)) }
     OutlinedTextField(start, { start = it }, label = { Text("开始 HH:mm") }, enabled = !busy)
-    OutlinedTextField(end, { end = it }, label = { Text("结束 HH:mm，可跨午夜") }, enabled = !busy)
+    OutlinedTextField(end, { end = it }, label = { Text("结束 HH:mm；与开始相同表示全天") }, enabled = !busy)
     OutlinedTextField(zone, { zone = it }, label = { Text("时区，例如 Asia/Shanghai") }, enabled = !busy)
     Text("记忆来源", style = MaterialTheme.typography.titleMedium)
     Text(memory.ifBlank { "尚未选择。点击下方按钮，选择你已经连接的 ob 或其他记忆服务。" })
@@ -101,7 +109,7 @@ internal fun PrivateTimePanel(role: String) {
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     Text("已保存的安排与进度", style = MaterialTheme.typography.titleMedium)
     val p = snapshot?.optJSONObject("plan")
-    if (p == null) Text("当前时段尚无计划。提前一小时提供菜单，主体选择后才会保存预约。")
+    if (p == null) Text("当天暂无安排，可以留言安排一次唤醒；他可以拒绝或保持安静。")
     else {
         Text("${p.getString("date")} · ${p.getString("zone")}")
         val items = p.getJSONArray("items")
@@ -110,10 +118,56 @@ internal fun PrivateTimePanel(role: String) {
             val item = items.getJSONObject(i)
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                 Text("${format.format(Instant.ofEpochMilli(item.getLong("start")))} ～ ${format.format(Instant.ofEpochMilli(item.getLong("end")))}")
-                Text(item.getString("goal")); Text("${item.getString("activity")} · ${item.getString("status")}")
+                Text(item.getString("goal"))
+                if (item.optString("author") == "user") Text("你的留言：${item.optString("message")}")
+                if (item.has("failure")) Text("未完成：${item.getString("failure")}")
+                Text("${item.getString("activity")} · ${item.getString("status")}")
                 Text(item.optString("progress", "尚无进度回执"))
                 if (item.has("review_results")) Text(item.getJSONArray("review_results").toString(2))
             } }
+        }
+    }
+    OutlinedTextField(selectedDate, { selectedDate = it }, label = { Text("查看或安排日期 YYYY-MM-DD") }, enabled = !busy)
+    TextButton(enabled = !busy, onClick = { run { load() } }) { Text("查看这一天") }
+    OutlinedTextField(eventStart, { eventStart = it }, label = { Text("唤醒时间 HH:mm") }, enabled = !busy)
+    OutlinedTextField(eventEnd, { eventEnd = it }, label = { Text("结束时间 HH:mm，默认一刻钟，可调整") }, enabled = !busy)
+    OutlinedTextField(wakeMessage, { wakeMessage = it }, label = { Text("留言：为什么这时叫醒他（必填）") }, enabled = !busy)
+    Button(enabled = !busy && enabled && wakeMessage.isNotBlank(), onClick = { run {
+        val date = LocalDate.parse(selectedDate)
+        val tz = ZoneId.of(zone)
+        val at = date.atTime(LocalTime.parse(eventStart)).atZone(tz).toInstant().toEpochMilli()
+        val until = date.atTime(LocalTime.parse(eventEnd)).atZone(tz).toInstant().toEpochMilli()
+        require(at > System.currentTimeMillis() && until > at) { "请选择未来的开始时间，结束须晚于开始" }
+        val item = JSONObject().put("id", java.util.UUID.randomUUID().toString()).put("start", at).put("end", until)
+            .put("activity", "other").put("goal", wakeMessage).put("message", wakeMessage)
+            .put("checks", JSONArray()).put("targets", JSONArray())
+        withContext(Dispatchers.IO) {
+            val calendar = PrivateTime(context)
+            val latest = calendar.status(role, selectedDate, menu = false)
+            calendar.savePlan(role, JSONObject().put("date", selectedDate)
+                .put("expected_version", latest.optJSONObject("plan")?.optInt("version") ?: 0)
+                .put("items", JSONArray().put(item)), manual = true)
+        }
+        wakeMessage = ""
+        load()
+    } }) { Text("添加唤醒安排") }
+    TextButton(onClick = { showGrid = !showGrid }) { Text(if (showGrid) "收起96格时间表" else "展开96格时间表") }
+    if (showGrid) {
+        val shown = snapshot?.optJSONObject("plan")
+        val dateText = snapshot?.optString("date").orEmpty()
+        val parsedDate = runCatching { LocalDate.parse(dateText) }.getOrNull()
+        val parsedZone = runCatching { ZoneId.of(shown?.optString("zone") ?: zone) }.getOrNull()
+        if (parsedDate != null && parsedZone != null) {
+            val rows = shown?.optJSONArray("items")
+            for (cell in 0 until 96) {
+                val time = LocalTime.MIDNIGHT.plusMinutes(cell * 15L)
+                val at = parsedDate.atTime(time).atZone(parsedZone).toInstant().toEpochMilli()
+                val labels = if (rows == null) emptyList() else (0 until rows.length()).map(rows::getJSONObject)
+                    .filter { it.getLong("start") < at + 900_000L && it.getLong("end") > at }
+                    .map { "${it.getString("goal")} · ${it.getString("status")}" }
+                Text("$time  ${if (labels.isEmpty()) "自由时间" else labels.joinToString(" / ")}")
+                HorizontalDivider()
+            }
         }
     }
     Text("精华角", style = MaterialTheme.typography.titleMedium)

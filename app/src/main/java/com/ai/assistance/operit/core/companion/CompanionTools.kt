@@ -35,7 +35,7 @@ object CompanionTools {
                 param("section", "get 可选 concerns（便签索引/详情）、concern_config（名额配置）、contract（按id查询输入细则）、foundation（id=drive/need/desire/emotion/sentiment/feeling/personality/self_knowledge/value/stance/relation/preference）、legacy_handoff、foundation_history（id=基础类别ID）、inner/inner_pending/inner_family/episode_repair/inner_chunk/inner_record_chunk/episode/episode_category/focus/union/source/action/decision/feedback/activity/waking_note/rest/dream/dream_understanding等；每次按offset分页，私域内容仅本人私聊")
             )),
         ToolPrompt(name = "companion_explore",
-            description = "查询或安排你自己的自主探索。默认关闭，只有用户能在设置里开启。action=status|schedule|pause；schedule 用 minutes（15–10080）和 purpose 安排一次继续，可在自己的私聊中使用，执行时跟随最近活跃私聊；pause 明说要歇、暂停后续预约；启用连续性内部状态的助手没有自动续约，只有明确安排的事项才继续；其他助手保留既有三小时判断规则。独立于主动联系、感知事件和已提交待办。开启不代表每次必须取材、继续旧方向或联系用户，不得通过其他调度工具绕过关闭状态或上限。资料与随记用 companion_library 分别保存，私人念头用 companion_todo 记录。",
+            description = "查询或安排你自己的自主探索。默认关闭，只有用户能在设置里开启。action=status|schedule|pause；schedule 用 minutes（15–10080）和 purpose 安排一次继续，可在自己的私聊中使用，执行时跟随最近活跃私聊；pause 明说要歇、暂停后续预约；启用连续性内部状态的助手没有自动续约，只有明确安排的事项才继续；其他助手保留既有三小时判断规则。启用时间表后schedule增量添加探索活动，不替换已有安排；取消或改期具体活动用companion_life free_progress/free_plan。开启不代表每次必须取材、继续旧方向或联系用户，不得通过其他调度工具绕过关闭状态或上限。资料与随记用 companion_library 分别保存，私人念头用 companion_todo 记录。",
             parametersStructured = listOf(param("action", "操作", true), param("minutes", "下次探索距现在的分钟数"), param("purpose", "接下来想继续的事，最多500字"))),
         ToolPrompt(name = "software_awareness",
             description = "仅用户指定的观察助手在自己私聊中使用。查询软件变更日志和使用记录。action=status|events|usage|models|gear。gear 查看或调整你的关注档位（与 phone_awareness 共用）：level=tight盯紧/normal平常/loose放松，hours可选（到点回平常），reason降档理由。events 按递增序号分页，用 next_after 继续；可按 kind 或 assistant_id 筛选。区分打开聊天页与实际发送，停留不等于注意力，记录他人不等于自己经历；不提供密钥或聊天正文。",
@@ -63,7 +63,7 @@ object CompanionTools {
                 param("minutes", "submit 安排0–43200分钟后处理；thought 时为沉着多少分钟"), param("offset", "list 分页起点，每页20项"),
                 param("choice", "thought 时 now/sink/drop"))),
         ToolPrompt(name = "companion_schedule",
-            description = "安排这位助手下次主动联系判断。action=get|set|cancel|predict|wake|request_extension|extend_sleep。predict仅在用户开启预测开关后使用，request_id填本轮prediction.ticket、minutes填1至30、purpose填预测依据；可安静查看后再预测，不必发消息。睡眠到点询问：wake同意醒来并由系统更新；request_extension选择延长并取得询问时长；extend_sleep用minutes延长1至10080分钟。上述操作无需开启主动联系，不要求额外交rest报告；仅自己的私聊有效。set 用 minutes 指定1至10080分钟后醒来，purpose 写下要留意的事；可以联系或保持安静。学习取材使用独立的 companion_explore 开关与预约。只在软件主动联系开启且这位助手为目标时生效，执行时跟随最近活跃私聊；工具权限与正常聊天相同。启用连续性内部状态时，只有具体后续打算才预约；其他助手沿原机制在醒来后重新安排或取消，不必固定间隔轮询。",
+            description = "安排这位助手下次主动联系判断。action=get|set|cancel|predict|wake|request_extension|extend_sleep。predict仅在用户开启预测开关后使用，request_id填本轮prediction.ticket、minutes填1至30、purpose填预测依据；可安静查看后再预测，不必发消息。睡眠到点询问：wake同意醒来并由系统更新；request_extension选择延长并取得询问时长；extend_sleep用minutes延长1至10080分钟。上述操作无需开启主动联系，不要求额外交rest报告；仅自己的私聊有效。set 用 minutes 指定1至10080分钟后醒来，purpose 写下要留意的事；可以联系或保持安静。启用时间表后set增量加入时间表，默认15分钟；具体时长、取消某项用companion_life free_plan/free_progress。学习沿companion_explore权限与预算加入同一时间表。只在软件主动联系开启且这位助手为目标时生效，执行时跟随最近活跃私聊；工具权限与正常聊天相同。启用连续性内部状态时，只有具体后续打算才预约；其他助手沿原机制在醒来后重新安排或取消，不必固定间隔轮询。",
             parametersStructured = listOf(param("action", "操作", true), param("request_id", "predict时使用本轮prediction.ticket"), param("minutes", "下次唤醒距现在的分钟数"), param("purpose", "下次主动联系判断想留意的事，最多500字；学习或探索计划用 companion_explore"))),
         ToolPrompt(name = "companion_capabilities",
             description = "仅指定的软件观察助手在自己私聊中读取本会话最近请求的模型/工具能力与当前软件开关、麦克风和通知权限。可感知能力变化，但不把列出的能力当作已执行操作；没有健康数据源时不能声明能看到心率。",
@@ -131,7 +131,8 @@ object CompanionTools {
                                 else -> error("action 须为 status、schedule 或 pause；AI不能开启开关")
                             }
                             if (action != "status") recordSavedSchedule(context, scheduleActivity, saved, "exploration")
-                            exploration.status(actor, saved)
+                            if (saved.optBoolean("calendar")) saved.put("schedule_scope", "shared_daily_calendar")
+                                .put("enabled", exploration.enabled(actor)) else exploration.status(actor, saved)
                         }
                         "software_awareness" -> if (value(tool, "action") == "gear") {
                             val level = value(tool, "level")
@@ -215,7 +216,7 @@ object CompanionTools {
                                 else SleepWakeDecision(context).choose(role, chatId, requireNotNull(action), value(tool, "minutes")?.toIntOrNull())
                             } else {
                             check(action == "get" || !CompanionRuntime.isExplorationWake(chatId)) { "探索请用 companion_explore 安排继续，主动联系计划保持独立" }
-                            check(store.proactiveEnabled && roleId != null && store.proactiveRole == roleId) { "请开启主动联系并选择这位助手。" }
+                            check(roleId != null && (PrivateTime(context).unified(roleId) || (store.proactiveEnabled && store.proactiveRole == roleId))) { "请启用这位助手的时间表或主动唤醒。" }
                             kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
                                 val target = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context).getChatMetadata(chatId)
                                 check(target != null && target.characterGroupId.isNullOrBlank() && target.characterCardId == roleId) { "主动联系计划只允许该助手在自己的私聊管理。" }
@@ -227,12 +228,16 @@ object CompanionTools {
                                     val minutes = required(tool, "minutes").toIntOrNull() ?: error("minutes 须为整数")
                                     val purpose = required(tool, "purpose")
                                     require(purpose.length <= 500) { "目的最多500字。" }
-                                    store.update(scheduleKey) { CompanionSchedule.supersede(it); it.put("at", CompanionPolicy.wakeAt(System.currentTimeMillis(), minutes))
+                                    if (PrivateTime(context).unified(requireNotNull(roleId))) {
+                                        val calendar = PrivateTime(context).reserve(roleId, CompanionPolicy.wakeAt(System.currentTimeMillis(), minutes), purpose, "other", source = "contact")
+                                        calendar.put("calendar", true)
+                                    } else store.update(scheduleKey) { CompanionSchedule.supersede(it); it.put("at", CompanionPolicy.wakeAt(System.currentTimeMillis(), minutes))
                                         .put("purpose", purpose).put("owner", "ai").put("paused", false) }.also {
                                         logSavedSchedule(store, chatId, "${minutes}分钟后：$purpose")
                                     }
                                 }
                                 "cancel" -> {
+                                    if (PrivateTime(context).unified(requireNotNull(roleId))) PrivateTime(context).cancelReservations(roleId, "contact")
                                     store.update(scheduleKey) { CompanionSchedule.cancel(it) }.also {
                                         logSavedSchedule(store, chatId, "AI 暂停了下一次唤醒")
                                     }
@@ -244,7 +249,7 @@ object CompanionTools {
                                     recordSavedSchedule(context, scheduleActivity, saved, "contact")
                                 }
                             }
-                            CompanionSchedule.status(saved)
+                            if (saved.optBoolean("calendar")) saved else CompanionSchedule.status(saved)
                             }
                         }
                         "companion_capabilities" -> {

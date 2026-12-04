@@ -927,7 +927,7 @@ class InternalStateStore(private val context: Context) {
         val candidates = mutableListOf(
             candidate("contact", "contact", "联系用户", "判断真实理由后决定开口或安静"),
             candidate("explore", "explore", "自主探索", if (wake && !CompanionRuntime.isExplorationWake(chat))
-                "用 companion_explore schedule 预约独立探索，不绕过轮次预算" else "按已授权活动继续、转向或安排探索", exploration),
+                "用 companion_explore schedule 预约探索活动，启用时间表时加入同一日程，不绕过轮次预算" else "按已授权活动继续、转向或安排探索", exploration),
             candidate("tool", "tool", "使用工具核实或行动", "仅调用当前已授权且真正需要的工具"),
             candidate("reply", "reply", "回复的语气和内容", "按状态影响调整表达，不泄露私密状态"),
             candidate("defer", "defer", "暂缓意向", "可暂停待办、沉下念头或暂停探索"),
@@ -941,7 +941,7 @@ class InternalStateStore(private val context: Context) {
         store.withResearch(actor) { it.researchMaterials("source", data.optLong("material_query_cursor"), input) }.forEach {
             candidates.add(JSONObject(it.toString()).put("action", "explore").put("available", exploration).put("subject_private_material", true)
                 .put("next", if (wake && !CompanionRuntime.isExplorationWake(chat))
-                    "预约独立探索后继续：${it.optString("progress")}" else it.optString("progress")))
+                    "预约探索活动后继续：${it.optString("progress")}" else it.optString("progress")))
         }
         val visibility = capabilities.optJSONObject("tool_visibility")
         InternalStateEngine.definitions(data).filter { it.getBoolean("active") && it.getBoolean("participates") }

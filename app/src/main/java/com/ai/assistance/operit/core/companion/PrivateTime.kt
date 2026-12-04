@@ -54,6 +54,12 @@ internal class PrivateTime(private val context: Context) {
                 .put("at", System.currentTimeMillis())
         }
         invalidate(role)
+        synchronized(PrivateTime::class.java) {
+            val roles = store.preferences.getStringSet("calendar_roles", emptySet()).orEmpty().toSet() + role
+            check(store.preferences.edit().putStringSet("calendar_roles", roles).commit())
+        }
+        try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
+        catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "安排已保存，后台服务刷新失败", failure, role = role) }
         return row
     }
 
@@ -63,6 +69,7 @@ internal class PrivateTime(private val context: Context) {
         return JSONObject().put("configuration", c ?: JSONObject.NULL)
             .put("setup_required", c == null).put("date", selected ?: JSONObject.NULL)
             .put("plan", selected?.let { plan(role, it) } ?: JSONObject.NULL)
+            .put("grid_minutes", 15).put("grid_count", 96).put("grid_capacity", 2)
             .put("now", System.currentTimeMillis()).apply {
                 if (menu) put("menu", PrivateTimePolicy.menu).put("operations", PrivateTimePolicy.help)
             }
@@ -76,14 +83,37 @@ internal class PrivateTime(private val context: Context) {
                 }))
         })).put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
     }
-    fun savePlan(role: String, a: JSONObject): JSONObject {
+    fun savePlan(role: String, a: JSONObject, manual: Boolean = false, source: String = "calendar"): JSONObject = synchronized(PrivateTime::class.java) {
+        val request = JSONObject(a.toString())
+        val items = request.getJSONArray("items")
+        for (i in 0 until items.length()) {
+            val item = items.getJSONObject(i)
+            require(!item.has("reservation_source")) { "预约来源由宿主保存" }
+            item.put("reservation_source", source)
+            if (manual) {
+                require(item.optString("message").isNotBlank()) { "请留言说明为什么在这个时间叫醒他" }
+                item.put("author", "user")
+            } else {
+                require(!item.has("author") && !item.has("message")) { "安排者与用户留言由宿主记录，不可冒写" }
+                item.put("author", "assistant")
+            }
+        }
         val c = requireNotNull(config(role)) { "先free_config定义自己的自由时间" }
         val date = a.getString("date")
+        val day = LocalDate.parse(date)
+        val neighbors = listOf(day.minusDays(1), day.plusDays(1)).flatMap {
+            plan(role, it.toString())?.getJSONArray("items")?.objects().orEmpty()
+        }
         val row = store.activityWrite(role, "private_time_plan", date, "calendar") { old ->
-            PrivateTimePolicy.plan(c, a, old, System.currentTimeMillis()).put("owner", role)
+            val updated = PrivateTimePolicy.plan(JSONObject(c.toString()).put("start", "00:00").put("end", "00:00"), request, old, System.currentTimeMillis())
+                .put("calendar_mode", "daily").put("owner", role)
+            PrivateTimePolicy.validateCapacity(updated.getJSONArray("items").objects() + neighbors)
+            updated
         }
         invalidate(role, date)
-        return row
+        try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
+        catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "安排已保存，后台服务刷新失败", failure, role = role) }
+        row
     }
     fun progress(role: String, a: JSONObject): JSONObject {
         val date = a.getString("date")
@@ -106,7 +136,124 @@ internal class PrivateTime(private val context: Context) {
                 .put("updated_at", System.currentTimeMillis())
         }
         invalidate(role, date)
+        val failureId = "$date:${a.getString("slot_id")}"
+        if (store.activityRead(role, "calendar_failure", failureId) != null)
+            store.activityWrite(role, "calendar_failure", failureId, "acknowledged") { old ->
+                requireNotNull(old).put("parent", "acknowledged")
+            }
+        try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
+        catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "安排已保存，后台服务刷新失败", failure, role = role) }
         return row
+    }
+
+    fun anyEnabled() = store.preferences.getStringSet("calendar_roles", emptySet()).orEmpty().any { unified(it) }
+
+    fun unified(role: String) = config(role)?.optBoolean("enabled") == true
+
+    fun reserve(role: String, at: Long, purpose: String, activity: String, id: String = java.util.UUID.randomUUID().toString(), source: String = "calendar"): JSONObject {
+        val c = requireNotNull(config(role)) { "请先启用时间表" }
+        val date = Instant.ofEpochMilli(at).atZone(ZoneId.of(c.getString("zone"))).toLocalDate()
+        val existing = plan(role, date.toString())
+        val nextReserved = if (source == "idle") existing?.getJSONArray("items")?.objects().orEmpty()
+            .filter { it.optString("status") !in PrivateTimePolicy.terminal + setOf("paused", "failed") && it.getLong("start") > at }
+            .minOfOrNull { it.getLong("start") } else null
+        val end = minOf(at + 15 * 60_000L, date.plusDays(1).atStartOfDay(ZoneId.of(c.getString("zone"))).toInstant().toEpochMilli(), nextReserved ?: Long.MAX_VALUE)
+        if (existing?.getJSONArray("items")?.objects()?.any { it.getString("id") == id } == true) return JSONObject(existing.toString()).put("calendar", true)
+        return savePlan(role, JSONObject().put("date", date.toString()).put("expected_version", plan(role, date.toString())?.optInt("version") ?: 0)
+            .put("items", JSONArray().put(JSONObject().put("id", id).put("start", at).put("end", end)
+                .put("activity", activity).put("goal", purpose).put("checks", JSONArray()).put("targets", JSONArray()))), source = source).put("calendar", true)
+    }
+
+    fun cancelReservations(role: String, source: String): JSONObject {
+        var offset = 0
+        var count = 0
+        while (true) {
+            val page = store.activityPage(role, "private_time_plan", "calendar", offset)
+            if (page.isEmpty()) break
+            for (p in page.take(8)) {
+                val date = p.getString("date")
+                if (p.getJSONArray("items").objects().none { it.optString("reservation_source") == source && it.optString("status") !in PrivateTimePolicy.terminal }) continue
+                store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
+                    requireNotNull(current).getJSONArray("items").objects().filter {
+                        it.optString("reservation_source") == source && it.optString("status") !in PrivateTimePolicy.terminal
+                    }.forEach { it.put("status", "cancelled").put("progress", "明确暂停此来源的后续安排"); count++ }
+                    current
+                }
+                invalidate(role, date)
+            }
+            if (page.size <= 8) break
+            offset += 8
+        }
+        return JSONObject().put("calendar", true).put("cancelled", count).put("source", source)
+    }
+
+    /** A bounded read of today's reservations; no psychological state is manufactured. */
+    fun occupied(role: String, now: Long = System.currentTimeMillis()): Boolean = currentItems(role, now).isNotEmpty()
+
+    fun currentItems(role: String, now: Long): List<JSONObject> {
+        val c = config(role) ?: return emptyList()
+        if (!c.optBoolean("enabled")) return emptyList()
+        val date = Instant.ofEpochMilli(now).atZone(ZoneId.of(c.getString("zone"))).toLocalDate()
+        return listOf(date.minusDays(1), date).flatMap { plan(role, it.toString())?.getJSONArray("items")?.objects().orEmpty() }
+            .filter { now >= it.getLong("start") && now < it.getLong("end") &&
+                it.optString("status") !in PrivateTimePolicy.terminal + setOf("paused", "failed") }
+    }
+
+    fun slot(role: String, trigger: String): Pair<String, JSONObject>? {
+        val actual = if (trigger.startsWith("resume:")) {
+            val id = trigger.removePrefix("resume:").substringBeforeLast(":")
+            store.activityRead(role, "activity", id)?.optString("trigger")?.removePrefix("wake:") ?: return null
+        } else trigger
+        if (!actual.startsWith("free:")) return null
+        val date = actual.removePrefix("free:").substringBefore(":")
+        val item = plan(role, date)?.getJSONArray("items")?.objects()?.sortedByDescending { it.getString("id").length }?.firstOrNull {
+            actual.startsWith("free:$date:${it.getString("id")}:")
+        } ?: return null
+        return date to item
+    }
+
+    fun continueActivity(role: String, activity: String, note: String) {
+        val (date, item) = slot(role, "resume:$activity:0") ?: return
+        val now = System.currentTimeMillis()
+        require(now in item.getLong("start") until item.getLong("end")) { "原时段已结束或尚未开始，先free_plan重新安排，不自动顺延" }
+        require(item.optString("status") !in PrivateTimePolicy.terminal) { "原安排已结束，请另建活动" }
+        progress(role, JSONObject().put("date", date).put("slot_id", item.getString("id"))
+            .put("expected_version", requireNotNull(plan(role, date)).getInt("version")).put("status", "working").put("note", note))
+    }
+
+    fun finishAttempt(role: String, trigger: String, outcome: String, error: String = "") {
+        val (date, selected) = slot(role, trigger) ?: return
+        if (outcome == "completed" && System.currentTimeMillis() < selected.getLong("end")) return
+        val saved = store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
+            requireNotNull(current)
+            val item = current.getJSONArray("items").objects().first { it.getString("id") == selected.getString("id") }
+            if (item.optString("status") !in PrivateTimePolicy.terminal) {
+                item.put("status", if (outcome == "failed") "failed" else "paused")
+                    .put("pause_reason", if (System.currentTimeMillis() >= item.getLong("end")) "time_expired" else outcome)
+                if (outcome == "failed") item.put("failure", error.take(1200)).put("failure_at", System.currentTimeMillis()).put("failure_pending", true)
+            }
+            current
+        }
+        invalidate(role, date)
+        val failed = saved.getJSONArray("items").objects().first { it.getString("id") == selected.getString("id") }
+        if (failed.optBoolean("failure_pending")) {
+            val id = "$date:${failed.getString("id")}"
+            store.activityWrite(role, "calendar_failure", id, "pending") {
+                JSONObject().put("id", id).put("parent", "pending").put("date", date).put("slot_id", failed.getString("id"))
+            }
+        }
+    }
+
+    fun failureReminder(role: String): String {
+        val failed = store.activityPage(role, "calendar_failure", "pending", 0).take(2).mapNotNull { ref ->
+            val date = ref.getString("date")
+            plan(role, date)?.getJSONArray("items")?.objects()?.firstOrNull {
+                it.getString("id") == ref.getString("slot_id") && it.optBoolean("failure_pending")
+            }?.let { date to it }
+        }
+        return failed.joinToString("\n") { (date, item) ->
+            "未完成活动：$date / ${item.getString("id")} ${item.getString("goal").take(160)}；进度：${item.optString("progress").take(240)}；错误：${item.optString("failure").take(500)}。先处理当下活动，之后自行决定重试、改期、放弃或暂不处理；用free_status核对回执，不能重放未知操作。"
+        }
     }
 
     fun sleepChoice(role: String, a: JSONObject): JSONObject {
@@ -121,50 +268,52 @@ internal class PrivateTime(private val context: Context) {
         return row
     }
 
-    fun next(role: String, chat: String, now: Long, claim: (String, String) -> SubjectLife.Work?): SubjectLife.Work? {
+    fun next(role: String, chat: String, now: Long, invitationsOnly: Boolean = false, claim: (String, String) -> SubjectLife.Work?): SubjectLife.Work? {
         val c = config(role) ?: return null
         if (!c.getBoolean("enabled")) return null
         val w = PrivateTimePolicy.upcoming(c, now)
-        if (now >= w.start - 3_600_000 && now < w.end && plan(role, w.date) == null) {
+        if (!invitationsOnly && now >= w.start - 3_600_000 && now < w.end && plan(role, w.date) == null) {
             claim("free-prep:${w.date}", "你的自由时间快到了或已经开始，范围${c.getString("start")}～${c.getString("end")}（${c.getString("zone")}），日期${w.date}。" +
                 "先companion_life free_status读取活动菜单和配置，再自己决定本次做什么，free_plan保存时间表。可以留空、取消，不必把时段填满。主动选checks才有中途续接。" + "可以探索、回顾整理提炼、写日记/书房作品、睡觉做梦、随兴趣逛世界或HY；不是必须学习，也可以随时给园园留言。完整活动范围和操作格式先从free_status读取。")?.let { return it }
         }
+        val pendingKey = if (invitationsOnly) "pending_invitation" else "pending_notice"
         // Include the just-ended window so the last slot gets one wrap-up opportunity.
         val zone = ZoneId.of(c.getString("zone"))
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         for (date in listOf(today.minusDays(1).toString(), today.toString()).distinct()) {
             val p = plan(role, date) ?: continue
             if (now > p.getLong("window_end") + 3_600_000) continue // no stale replay storm
-            var pending = p.optJSONObject("pending_notice")
+            var pending = p.optJSONObject(pendingKey)
             if (pending == null) {
-                if (PrivateTimePolicy.due(JSONObject(p.toString()), now) == null) continue
+                if (PrivateTimePolicy.due(JSONObject(p.toString()), now, invitationsOnly) == null) continue
                 val saved = store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
                     requireNotNull(current)
                     // Recompute from the locked current version; never overwrite a new choice
                     // with the dispatcher snapshot. The notice is a durable outbox.
-                    if (!current.has("pending_notice")) PrivateTimePolicy.due(current, now)?.let { notice ->
+                    if (!current.has(pendingKey)) PrivateTimePolicy.due(current, now, invitationsOnly)?.let { notice ->
                         val slot = current.getJSONArray("items").objects().first { it.getString("id") == notice.slotId }
                         val priorActivities = slot.optJSONArray("activity_ids") ?: JSONArray()
                         val text = notice.text + " 本时段之前的活动索引：$priorActivities。先companion_life activities按id核对原进度，再读activity_part/action真实回执；索引不代表已经执行。"
-                        current.put("pending_notice", JSONObject().put("key", notice.key).put("text", text).put("slot_id", notice.slotId))
+                        current.put(pendingKey, JSONObject().put("key", notice.key).put("text", text).put("slot_id", notice.slotId))
                         priorActivities.put(ActivityNotes.scheduledId(role, "wake:free:${notice.key}"))
                         slot.put("activity_ids", priorActivities)
                     }
                     current
                 }
                 invalidate(role, date)
-                pending = saved.optJSONObject("pending_notice") ?: continue
+                pending = saved.optJSONObject(pendingKey) ?: continue
             }
             val key = pending.getString("key")
-            val work = claim("free:$key", pending.getString("text"))
+            val work = claim("free:$key", (if (invitationsOnly) "你正在休息，这是用户提前安排的叫醒留言。可以拒绝或继续休息；愿意醒来按原rest报告更新，不把送达当作同意。\n" else "") + pending.getString("text"))
             store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
                 requireNotNull(current)
-                if (current.optJSONObject("pending_notice")?.optString("key") == key) current.remove("pending_notice")
+                if (current.optJSONObject(pendingKey)?.optString("key") == key) current.remove(pendingKey)
                 current
             }
             invalidate(role, date)
             if (work != null) return work
         }
+        if (invitationsOnly) return null
         val choice = cached("$role:sleep") { store.activityRead(role, "private_time_sleep", "current") }
         if (choice?.optString("choice") == "defer" && choice.getLong("until") <= now)
             claim("sleep-defer:${choice.getInt("version")}", "你自己延后的睡觉时间到了。现在要睡、拒绝还是再延后？sleep_choice保存选择；睡觉再通过正常rest报告采用。")?.let { return it }

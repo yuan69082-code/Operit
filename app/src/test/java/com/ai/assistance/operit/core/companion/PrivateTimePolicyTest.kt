@@ -65,7 +65,7 @@ class PrivateTimePolicyTest {
         assertEquals("first", PrivateTimePolicy.due(p, boundary)!!.slotId)
         val restarted = JSONObject(p.toString())
         assertEquals("later", PrivateTimePolicy.due(restarted, boundary + 1)!!.slotId)
-        assertEquals("planned", restarted.getJSONArray("items").getJSONObject(0).getString("status"))
+        assertEquals("paused", restarted.getJSONArray("items").getJSONObject(0).getString("status"))
     }
     @Test fun reviewRequiresSelectedAreasAndActualOrganizationOrReasons() {
         expectFailure("targets") { PrivateTimePolicy.plan(config(), JSONObject().put("date", w.date).put("expected_version", 0)
@@ -93,11 +93,66 @@ class PrivateTimePolicyTest {
         val changed = PrivateTimePolicy.plan(config(), JSONObject().put("date", w.date).put("expected_version", 1)
             .put("items", JSONArray().put(item().put("checks", JSONArray()))), old, w.start)
         assertTrue(changed.getJSONArray("items").getJSONObject(0).getString("progress").contains("接下来"))
-        expectFailure("cancelled") { PrivateTimePolicy.plan(config(), JSONObject().put("date", w.date).put("expected_version", 1)
-            .put("items", JSONArray()), old, w.start) }
+        val retained = PrivateTimePolicy.plan(config(), JSONObject().put("date", w.date).put("expected_version", 1)
+            .put("items", JSONArray()), old, w.start)
+        assertEquals("working", retained.getJSONArray("items").getJSONObject(0).getString("status"))
     }
     @Test fun awakeAndDreamSchedulesCannotOverlap() {
         expectFailure("重叠") { PrivateTimePolicy.plan(config(), JSONObject().put("date", w.date).put("expected_version", 0)
             .put("items", JSONArray().put(item()).put(item("sleep").put("activity", "sleep"))), null, w.start - 1) }
     }
+    @Test fun fullDayHas96QuarterHourCells() {
+        val c = config().put("start", "00:00").put("end", "00:00")
+        val day = PrivateTimePolicy.window(c, LocalDate.of(2026, 12, 4))
+        assertEquals(96, ((day.end - day.start) / 900_000).toInt())
+    }
+    @Test fun secondReservationAppendsAndThirdIsRejectedWithoutErasingProgress() {
+        val old = plan()
+        PrivateTimePolicy.progress(old, progress("working")) { null }
+        val second = item("second").put("activity", "other").put("targets", JSONArray())
+        val request = JSONObject().put("date", w.date).put("expected_version", 1).put("items", JSONArray().put(second))
+        val result = PrivateTimePolicy.plan(config(), request, old, w.start)
+        assertEquals(2, result.getJSONArray("items").length())
+        assertTrue(result.getJSONArray("items").objects().any { it.optString("progress").contains("接下来") })
+        expectFailure("最多两件") {
+            PrivateTimePolicy.plan(config(), JSONObject().put("date", w.date).put("expected_version", 1)
+                .put("items", JSONArray().put(item("third"))), result, w.start)
+        }
+        assertEquals(2, result.getJSONArray("items").length())
+    }
+    @Test fun separateMinutesInSameCellStillCountTowardCapacity() {
+        val items = JSONArray()
+        for (i in 0..2) items.put(item("item$i").put("start", w.start + i * 60_000L)
+            .put("end", w.start + (i + 1) * 60_000L).put("checks", JSONArray()))
+        expectFailure("最多两件") { PrivateTimePolicy.plan(config(), JSONObject().put("date", w.date)
+            .put("expected_version", 0).put("items", items), null, w.start - 1) }
+    }
+    @Test fun overlappingReservationsCannotBothBeWorking() {
+        val p = PrivateTimePolicy.plan(config(), JSONObject().put("date", w.date).put("expected_version", 0)
+            .put("items", JSONArray().put(item()).put(item("second"))), null, w.start - 1).put("version", 1)
+        PrivateTimePolicy.progress(p, progress("working")) { null }
+        expectFailure("一次只能") { PrivateTimePolicy.progress(p, progress("working").put("slot_id", "second")) { null } }
+        PrivateTimePolicy.progress(p, progress("paused")) { null }
+        PrivateTimePolicy.progress(p, progress("working").put("slot_id", "second")) { null }
+    }
+    @Test fun userInvitationRetainsAttributionAndCanBeDeclined() {
+        val p = PrivateTimePolicy.plan(config(), JSONObject().put("date", w.date).put("expected_version", 0)
+            .put("items", JSONArray().put(item().put("author", "user").put("message", "想请你看看书房文章"))), null, w.start - 1)
+            .put("version", 1)
+        assertTrue(PrivateTimePolicy.due(p, w.start)!!.text.contains("想请你看看书房文章"))
+        PrivateTimePolicy.progress(p, progress("declined")) { null }
+        assertNull(PrivateTimePolicy.due(p, w.start + 60_000))
+    }
+    @Test fun onlyExplicitUserInvitationsAreDeliveredDuringRest() {
+        val p = PrivateTimePolicy.plan(config(), JSONObject().put("date", w.date).put("expected_version", 0)
+            .put("items", JSONArray().put(item("sleep").put("activity", "sleep"))
+                .put(item("invite").put("author", "user").put("message", "想听你说两句"))), null, w.start - 1)
+        val invitation = requireNotNull(PrivateTimePolicy.due(p, w.start, invitationsOnly = true))
+        assertEquals("invite", invitation.slotId)
+        assertTrue(invitation.text.contains("想听你说两句"))
+        assertNull(PrivateTimePolicy.due(p, w.start + 1, invitationsOnly = true))
+        assertEquals("sleep", PrivateTimePolicy.due(p, w.start + 1)!!.slotId)
+    }
+    private fun JSONArray.objects() = (0 until length()).map(::getJSONObject)
+
 }

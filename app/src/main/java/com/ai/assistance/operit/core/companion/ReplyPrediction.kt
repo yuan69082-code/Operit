@@ -53,11 +53,7 @@ internal class ReplyPrediction(private val context: Context) {
         val before = status(role)
         if (!before.optBoolean("enabled") || before.optLong("at") !in 1..now || before.optString("chat") != chat ||
             !ReplyPredictionPolicy.allowed(before.optString("windows"), now)) return null
-        val free = PrivateTime(context).config(role)
-        if (free?.optBoolean("enabled") == true) {
-            val window = PrivateTimePolicy.upcoming(free, now)
-            if (now in window.start until window.end) return null
-        }
+        if (PrivateTime(context).occupied(role, now)) return null
         var work: SubjectLife.Work? = null
         store.update(key(role)) {
             if (it.optBoolean("enabled") && it.optLong("at") in 1..now && it.optString("chat") == chat &&
@@ -91,7 +87,7 @@ internal class ReplyPrediction(private val context: Context) {
         }
     }
     companion object {
-        const val instructions = "预测回复唤醒已由用户开启：每轮回复和每次自主唤醒结束前，在原有最终<operit_state_report> JSON里附加reply_prediction:{request_id:本轮prediction.ticket,minutes:1至30的整数,purpose:简短预测依据}，与原报告一次提交，宿主会保存预约，不需要额外调用模型。它表示预计用户多久回复或多久后再查看，不是必须主动发消息。安静查看也必须填写下一次；若已用companion_schedule action=predict保存则不用重复填写。用户新消息撤销旧预测；白名单外、睡眠中和自由时间内不执行预测唤醒，等待允许时段，不抢占原活动。此预测与action=set的主动联系计划不同。"
+        const val instructions = "预测回复唤醒已由用户开启：每轮回复和每次自主唤醒结束前，在原有最终<operit_state_report> JSON里附加reply_prediction:{request_id:本轮prediction.ticket,minutes:1至30的整数,purpose:简短预测依据}，与原报告一次提交，宿主会保存预约，不需要额外调用模型。它表示预计用户多久回复或多久后再查看，不是必须主动发消息。安静查看也必须填写下一次；若已用companion_schedule action=predict保存则不用重复填写。用户新消息撤销旧预测；白名单外、睡眠中和已有活动占用时不执行预测唤醒，等待允许时段，不抢占原活动。此预测与action=set的主动联系计划不同。"
     }
 }
 

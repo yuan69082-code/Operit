@@ -20,7 +20,9 @@ internal class SubjectLife(private val context: Context) {
             check(prior.getString("source_chat") == chat && prior.getString("source") == source && prior.getString("text") == text)
             return prior
         }
-        val parent = if (source == "user_wake_request") "user_request" else if (SubjectRestPolicy.admission(rest(role)?.getJSONObject("content"), source, System.currentTimeMillis()) in setOf("judge", "wake")) "interrupt" else "pending"
+        val parent = if (source == "user_wake_request") "user_request"
+            else if (source != "user_message" && PrivateTime(context).occupied(role)) "pending"
+            else if (SubjectRestPolicy.admission(rest(role)?.getJSONObject("content"), source, System.currentTimeMillis()) in setOf("judge", "wake")) "interrupt" else "pending"
         return store.activityWrite(role, "life_event", id, parent) { old ->
             if (old != null) {
                 check(old.getString("source_chat") == chat && old.getString("source") == source && old.getString("text") == text) {
@@ -36,6 +38,10 @@ internal class SubjectLife(private val context: Context) {
     fun defer(role: String, chat: String, id: String, source: String, text: String): Boolean {
         // Pausing automation must not strand newly submitted ordinary messages behind its dispatcher.
         if (source == "user_message" && !AutonomousRuntimeControl(context).allowed()) return false
+        if (source !in setOf("user_message", "user_wake_request") && PrivateTime(context).occupied(role)) {
+            buffer(role, chat, id, source, text)
+            return true
+        }
         val record = rest(role) ?: return false
         val content = record.getJSONObject("content")
         if (content.getString("state") != "resting") return false
@@ -120,6 +126,7 @@ internal class SubjectLife(private val context: Context) {
     fun chooseActivity(role: String, id: String, choice: String, note: String): JSONObject {
         require(choice in setOf("continue", "pause", "end"))
         require(note.isNotBlank())
+        if (choice == "continue") PrivateTime(context).continueActivity(role, id, note)
         return store.activityWrite(role, "life_activity", id, if (choice == "continue") "ready" else if (choice == "pause") "pending" else "ended") { old ->
             requireNotNull(old)
             require(old.getString("phase") !in setOf("completed", "ended"))
@@ -139,6 +146,7 @@ internal class SubjectLife(private val context: Context) {
         val r = rest(role)
         val c = r?.getJSONObject("content")
         if (c?.optString("state") == "resting") {
+            PrivateTime(context).next(role, chat, now, invitationsOnly = true) { id, text -> claim(role, chat, id, text) }?.let { return it }
             val session = c.optString("session_id", "legacy-${r.getInt("version")}")
             if (SubjectRestPolicy.due(c, now)) {
                 val phase = SleepWakeDecision(context).question(role, chat, r, now) ?: return null
@@ -159,9 +167,19 @@ internal class SubjectLife(private val context: Context) {
             claim(role, chat, "wake-dream:${recall.getString("rest_session")}",
                 "你已醒来。本轮若浮现梦的内容，可自然感受它，并自行决定是否影响眼下的选择或更新内在理解。醒来的梦不是新的现实经历。")?.let { return it }
         }
+        val ready = store.activityPage(role, "life_activity", "ready", 0)
+        val calendarResume = ready.firstOrNull { activity ->
+            val slot = PrivateTime(context).slot(role, "resume:${activity.getString("id")}:${activity.getInt("version")}")?.second
+            slot != null && now in slot.getLong("start") until slot.getLong("end") && slot.optString("status") == "working"
+        }
+        if (calendarResume != null) return claim(role, chat, "resume:${calendarResume.getString("id")}:${calendarResume.getInt("version")}",
+            "按刚才明确选择继续原时间表活动，先核对activity_part/action回执，不能重放已完成步骤；原时段结束即暂停。", calendarResume.getString("id"))
         PrivateTime(context).next(role, chat, now) { id, text -> claim(role, chat, id, text) }?.let { return it }
         ReplyPrediction(context).next(role, chat, now)?.let { return it }
-        val resume = store.activityPage(role, "life_activity", "ready", 0).firstOrNull()
+        if (PrivateTime(context).occupied(role, now)) return null
+        val resume = ready.firstOrNull { activity ->
+            PrivateTime(context).slot(role, "resume:${activity.getString("id")}:${activity.getInt("version")}") == null
+        }
         if (resume != null) return claim(role, chat, "resume:${resume.getString("id")}:${resume.getInt("version")}",
             "续接同一活动。已执行的工具与回执必须先核对，未知结果不能盲目重放。原方向与新的决定保存在life_activity原记录；未进入本轮预算时须按ID读取，不假定已读。\n" +
                 "可用companion_internal_state get section=action或activity_part按需读取已保存步骤。活动ID：${resume.getString("id")}；最后已提供的请求：${resume.optString("last_request_part", "尚未取得响应")}。本次先核对原材料、原随记和回执后选择接续点；不是把旧请求从头再执行。", resume.getString("id"))
@@ -185,7 +203,7 @@ internal class SubjectLife(private val context: Context) {
         val alreadyJudged = store.activityRead(role, "life_run", "interrupt:${c.optString("session_id")}:${r.getInt("version")}") != null
         val rows = store.activityPage(role, "life_event", "user_request", 0) + store.activityPage(role, "life_event", "interrupt", 0)
         return rows.firstOrNull { it.getString("source") == "user_wake_request" ||
-            (!alreadyJudged && SubjectRestPolicy.admission(c, it.getString("source"), now) in setOf("judge", "wake")) }
+            (!alreadyJudged && !PrivateTime(context).occupied(role, now) && SubjectRestPolicy.admission(c, it.getString("source"), now) in setOf("judge", "wake")) }
     }
 
     fun shouldPauseDream(role: String, now: Long): Boolean {

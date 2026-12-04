@@ -44,6 +44,12 @@ class ExplorationStore(private val context: Context) {
     suspend fun schedule(role: String, chat: String, minutes: Int, purpose: String): JSONObject {
         val work = CompanionRuntime.currentExplorationWork(chat)
         authorize(role, chat)
+        if (PrivateTime(context).unified(role)) {
+            val checked = JSONObject(read(role).toString())
+            if (work != null) check(work.role == role && ExplorationPolicy.valid(checked, work.chat, work.revision, work.ticket)) { "旧探索已撤销，不能再安排预约" }
+            ExplorationPolicy.schedule(checked, minutes, purpose, System.currentTimeMillis())
+            return PrivateTime(context).reserve(role, checked.getLong("at"), purpose, "explore", source = "exploration")
+        }
         var previous: JSONObject? = null
         val saved = store.update(scope(role)) {
             if (work != null) check(work.role == role && ExplorationPolicy.valid(it, work.chat, work.revision, work.ticket)) { "旧探索已撤销，不能再安排预约" }
@@ -56,8 +62,11 @@ class ExplorationStore(private val context: Context) {
         return JSONObject(saved.toString()).put("schedule_replaced", previous ?: JSONObject.NULL)
     }
 
-    fun pause(role: String): JSONObject = store.update(scope(role)) { ExplorationPolicy.selfPause(it) }.also {
-        if (it.optString("chat").isNotBlank()) logSaved(it.getString("chat"), "探索安排", "后续探索预约已暂停")
+    fun pause(role: String): JSONObject {
+        if (PrivateTime(context).unified(role)) PrivateTime(context).cancelReservations(role, "exploration")
+        return store.update(scope(role)) { ExplorationPolicy.selfPause(it) }.also {
+            if (it.optString("chat").isNotBlank()) logSaved(it.getString("chat"), "探索安排", "后续探索预约已暂停")
+        }
     }
 
     suspend fun resume(role: String, chat: String): JSONObject {
@@ -87,6 +96,13 @@ class ExplorationStore(private val context: Context) {
                 store.update(scope(role)) { ExplorationPolicy.adoptContinuousBoundary(it) }
                 continue
             }
+            if (PrivateTime(context).unified(role) && candidate.has("at") && !candidate.optBoolean("paused", true)) {
+                PrivateTime(context).reserve(role, maxOf(now, candidate.getLong("at")), candidate.optString("purpose"), "explore",
+                    "legacy-explore:${candidate.getLong("at")}", source = "exploration")
+                store.update(scope(role)) { if (it.optLong("at") == candidate.getLong("at")) ExplorationPolicy.pause(it) }
+                continue
+            }
+            if (PrivateTime(context).occupied(role, now)) continue
             if (!ExplorationPolicy.due(candidate, now, day)) continue
             val chat = AssistantWindowRouter.chat(context, role) ?: continue
             try { authorize(role, chat) }
@@ -110,6 +126,21 @@ class ExplorationStore(private val context: Context) {
             if (work != null) return work
         }
         return null
+    }
+
+    suspend fun claimCalendar(role: String, chat: String, purpose: String): Work {
+        authorize(role, chat)
+        var result: Work? = null
+        val now = System.currentTimeMillis()
+        store.update(scope(role)) { data ->
+            check(ExplorationPolicy.enabled(data) && ExplorationPolicy.used(data, ExplorationPolicy.day(now)) < data.optInt("limit", 4)) { "自主探索未开启或今日预算已用完" }
+            check(!data.has("running")) { "已有探索正在进行" }
+            data.put("at", now).put("paused", false).put("purpose", purpose).put("arrangement_origin", "subject")
+            val ticket = UUID.randomUUID().toString()
+            check(ExplorationPolicy.claim(data, now, ExplorationPolicy.day(now), ticket, chat)) { "探索条件已改变" }
+            result = Work(role, chat, ExplorationPolicy.revision(data), ticket, purpose)
+        }
+        return requireNotNull(result)
     }
 
     fun valid(work: Work) = AssistantWindowRouter.chat(context, work.role) == work.chat && ExplorationPolicy.valid(read(work.role), work.chat, work.revision, work.ticket)

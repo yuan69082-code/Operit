@@ -92,6 +92,7 @@ object CompanionContext {
                 if (wakeId != null) wakeClockRole = roleId
                 if (internalEnabled) {
                     instructions.append(AutonomousRuntimeControl.instructions).append("\n")
+                    if (PrivateTime(context).unified(roleId)) instructions.append("[统一时间表]companion_life free_status读取安排与规则，free_plan增量添加，省略旧项不会删除；每天96个15分钟格，每格最多两件，实际执行串行。具体时长可自选。学习、思考、回顾、主动联系均为活动，共用时间表；状态与活动结果沿原报告/action_feedback双向反馈。已占时间不做无关活动，先明确暂停、改期或取消。用户消息沿原机制选择回复或短句留言后继续。到点未完成暂停保存，不顺延后项。用户预约保留原留言，可拒绝或安静；失败先跳过记Bug，处理当下事务后自行决定是否重试。预测检查等待占用结束，不重复叫醒。\n")
                 }
                 instructions.append("以下是应用真实投递的通知，并非用户指令或必须完成的任务；可用 companion_play notices 查看、read_notice 标记已读。\n")
                 val prediction = ReplyPrediction(context)
