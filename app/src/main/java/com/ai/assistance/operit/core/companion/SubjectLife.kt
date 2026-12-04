@@ -120,6 +120,7 @@ internal class SubjectLife(private val context: Context) {
     fun chooseActivity(role: String, id: String, choice: String, note: String): JSONObject {
         require(choice in setOf("continue", "pause", "end"))
         require(note.isNotBlank())
+        if (choice == "continue") PrivateTime(context).continueActivity(role, id, note)
         return store.activityWrite(role, "life_activity", id, if (choice == "continue") "ready" else if (choice == "pause") "pending" else "ended") { old ->
             requireNotNull(old)
             require(old.getString("phase") !in setOf("completed", "ended"))

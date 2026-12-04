@@ -785,7 +785,7 @@ object ToolExecutionManager {
                 }, block)
             }
             observe("唤醒工具日志未保存") {
-                com.ai.assistance.operit.core.companion.CompanionRuntime.afterTool(context, callerChatId, resolveDisplayToolName(invocation.tool), result.success)
+                com.ai.assistance.operit.core.companion.CompanionRuntime.afterTool(context, callerChatId, resolveDisplayToolName(invocation.tool), result.success, result.error.orEmpty())
             }
             observe("工具结果状态索引未保存") {
                 com.ai.assistance.operit.core.companion.InternalStateStore.noteTool(context, callerCardId, callerChatId, resolveToolTarget(invocation.tool).tool, result.success, invocation.hostInvocationId)

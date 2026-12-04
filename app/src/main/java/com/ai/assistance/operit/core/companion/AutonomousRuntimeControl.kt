@@ -12,7 +12,7 @@ class AutonomousRuntimeControl(private val context: Context) {
     fun allowed(now: Long = System.currentTimeMillis()): Boolean = enabled &&
         prefs.getLong("autonomous_pause_until", 0L).let { it == 0L || (it != Long.MAX_VALUE && now >= it) } &&
         store.read(key).optString("phase") != "error"
-    fun needsService() = enabled && (ReplyPrediction(context).anyEnabled() || prefs.getStringSet("autonomous_idle_roles", emptySet()).orEmpty().isNotEmpty() ||
+    fun needsService() = enabled && (ReplyPrediction(context).anyEnabled() || PrivateTime(context).anyEnabled() || prefs.getStringSet("autonomous_idle_roles", emptySet()).orEmpty().isNotEmpty() ||
         prefs.getLong("autonomous_pause_until", 0L) in 1 until Long.MAX_VALUE)
 
     fun enable(value: Boolean) {
@@ -88,6 +88,11 @@ class AutonomousRuntimeControl(private val context: Context) {
     fun waitChoice(role: String, minutes: Int?, note: String): JSONObject {
         require(note.isNotBlank() && note.length <= 1000)
         require(minutes == null || minutes in 1..10080)
+        if (minutes != null && PrivateTime(context).unified(role)) {
+            check(idleConfig(role).optBoolean("enabled")) { "空闲接续尚未由用户开启" }
+            PrivateTime(context).reserve(role, System.currentTimeMillis() + minutes * 60_000L, note, "other")
+            return store.update("autonomous-idle:$role") { it.put("held", true).put("choice_note", note).put("choice_at", System.currentTimeMillis()) }
+        }
         return store.update("autonomous-idle:$role") {
             check(it.optBoolean("enabled")) { "空闲接续尚未由用户开启" }
             it.put("held", minutes == null).put("choice_note", note).put("choice_at", System.currentTimeMillis())

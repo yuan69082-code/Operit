@@ -12,7 +12,9 @@ internal object PrivateTimePolicy {
     val activities = setOf("explore", "review", "diary", "write", "sleep", "wander", "other")
     val targets = setOf("memory", "diary", "reading", "files", "context", "summary", "todos",
         "personality", "relationships", "directions", "internal_state", "dreams", "essence")
-    val terminal = setOf("completed", "cancelled")
+    val terminal = setOf("completed", "cancelled", "declined")
+    const val GRID_MINUTES = 15
+    const val GRID_CAPACITY = 2
     data class Window(val date: String, val start: Long, val end: Long)
     data class Notice(val key: String, val text: String, val slotId: String)
 
@@ -20,7 +22,7 @@ internal object PrivateTimePolicy {
         val zone = ZoneId.of(c.getString("zone"))
         val start = LocalTime.parse(c.getString("start"))
         val end = LocalTime.parse(c.getString("end"))
-        require(start != end) { "自由时间开始和结束不能相同" }
+        // Equal boundaries explicitly represent a full day.
         return Window(date.toString(), date.atTime(start).atZone(zone).toInstant().toEpochMilli(),
             (if (end <= start) date.plusDays(1) else date).atTime(end).atZone(zone).toInstant().toEpochMilli())
     }
@@ -53,7 +55,7 @@ internal object PrivateTimePolicy {
         val normalized = mutableListOf<JSONObject>()
         for (i in 0 until items.length()) {
             val a = items.getJSONObject(i)
-            SubjectContracts.fields(a, setOf("id", "start", "end", "activity", "goal", "targets", "checks"))
+            SubjectContracts.fields(a, setOf("id", "start", "end", "activity", "goal", "targets", "checks", "author", "message"))
             val id = SubjectContracts.text(a, "id", 100)
             require(ids.add(id)) { "items[$i].id重复" }
             require(a.getString("activity") in activities) { "items[$i].activity未知；可用other并说明具体打算" }
@@ -73,7 +75,7 @@ internal object PrivateTimePolicy {
             val result = JSONObject(a.toString()).put("checks", checks).put("targets", selected)
             if (previous != null) {
                 // Decisions and checkpoints survive schedule edits. A new time is not a new task.
-                for (key in listOf("status", "progress", "notice_keys", "started", "review_results", "activity_ids"))
+                for (key in listOf("status", "progress", "notice_keys", "started", "review_results", "activity_ids", "author", "message", "failure", "failure_pending"))
                     if (previous.has(key)) result.put(key, previous.get(key))
                 require(previous.optString("status") !in terminal ||
                     listOf("start", "end", "activity", "goal", "targets").all { result.opt(it)?.toString() == previous.opt(it)?.toString() }) {
@@ -87,11 +89,21 @@ internal object PrivateTimePolicy {
         }
         // Omitted items are not deleted: cancellation is an explicit, reviewable choice.
         old?.optJSONArray("items")?.objects()?.filter { it.getString("id") !in ids }?.forEach {
-            require(it.getString("status") in terminal) { "删去未完成活动前先free_progress明确cancelled" }
+            // Incremental additions never erase omitted activities.
             normalized += it
         }
         val active = normalized.filter { it.getString("status") !in terminal }.sortedBy { it.getLong("start") }
-        active.zipWithNext().forEach { (a, b) -> require(a.getLong("end") <= b.getLong("start")) { "活动时段重叠；睡眠与清醒整理不能同时安排" } }
+        for (a in active) {
+            require(active.none { b -> a !== b && (a.getString("activity") == "sleep" || b.getString("activity") == "sleep") &&
+                a.getLong("start") < b.getLong("end") && b.getLong("start") < a.getLong("end") }) { "睡眠与其他活动不能重叠" }
+        }
+        var cell = w.start
+        while (cell < w.end) {
+            require(active.count { it.getLong("start") < cell + GRID_MINUTES * 60_000L && it.getLong("end") > cell } <= GRID_CAPACITY) {
+                "15分钟格子已满，最多两件事；已有安排未覆盖，请另选时间"
+            }
+            cell += GRID_MINUTES * 60_000L
+        }
         return (old ?: JSONObject().put("id", w.date).put("parent", "calendar"))
             .put("date", w.date).put("window_start", w.start).put("window_end", w.end).put("zone", c.getString("zone"))
             .put("items", JSONArray(normalized)).put("updated_at", now)
@@ -103,8 +115,13 @@ internal object PrivateTimePolicy {
             ?: error("slot_id不存在")
         require(item.getString("status") !in terminal) { "该活动已结束；新安排使用新id" }
         val status = a.getString("status")
-        require(status in setOf("working", "paused", "completed", "cancelled")) { "status: working|paused|completed|cancelled" }
+        require(status in setOf("working", "paused", "completed", "cancelled", "declined")) { "status: working|paused|completed|cancelled|declined" }
         val note = SubjectContracts.text(a, "note")
+        if (status == "working") {
+            require(plan.getJSONArray("items").objects().none { it.getString("id") != item.getString("id") && it.optString("status") == "working" }) {
+                "一次只能推进一件事，请先保存并暂停当前活动"
+            }
+        }
         if (a.has("review_results")) item.put("review_results", a.getJSONArray("review_results"))
         if (status == "completed" && item.getString("activity") == "review") {
             val results = item.optJSONArray("review_results")?.objects().orEmpty()
@@ -137,17 +154,20 @@ internal object PrivateTimePolicy {
                 if (r.getString("refinement") == "formed") SubjectContracts.text(r, "insight")
             }
         }
-        item.put("status", status).put("progress", note)
-        if (status in setOf("paused", "cancelled") && plan.optJSONObject("pending_notice")?.optString("slot_id") == item.getString("id"))
+        item.put("status", status).put("progress", note).put("failure_pending", false)
+        if (status in setOf("paused", "cancelled", "declined", "completed") && plan.optJSONObject("pending_notice")?.optString("slot_id") == item.getString("id"))
             plan.remove("pending_notice")
         return plan
     }
 
     fun due(plan: JSONObject, now: Long): Notice? {
         for (item in plan.getJSONArray("items").objects().sortedBy { it.getLong("start") }) {
-            if (item.getString("status") in terminal || item.getString("status") == "paused") continue
+            if (item.getString("status") in terminal || item.getString("status") in setOf("paused", "failed")) continue
             val start = item.getLong("start"); val end = item.getLong("end")
             if (now < start) continue
+            if (now < end && plan.getJSONArray("items").objects().any { other ->
+                other.getString("id") != item.getString("id") && other.optString("status") == "working" && now < other.getLong("end")
+            }) continue
             val seen = item.getJSONArray("notice_keys")
             val seenKeys = (0 until seen.length()).map(seen::getString).toSet()
             val key = when {
@@ -165,10 +185,11 @@ internal object PrivateTimePolicy {
                     if (times.getLong(i) <= now && "check:${times.getLong(i)}" !in seenKeys) seen.put("check:${times.getLong(i)}") }
             }
             seen.put(key)
-            val phase = when { now >= end -> "时段结束，请核对进度后决定收尾、另约或取消；未完成不能写成已完成。"
-                key == "start" -> "你安排的时段到了。" else -> "这是你自己选定的续接提醒；先核对进度与真实回执，再继续，不能重放已执行操作。" }
+            if (now >= end) item.put("status", "paused").put("pause_reason", "time_expired")
+            val phase = when { now >= end -> "时段结束，系统已暂停并保留进度。不得继续执行原活动或自动顺延后面的安排；处理当下安排后再决定另约、取消或放弃，未完成不能写成已完成。"
+                key == "start" -> "时间表的活动到点了。同一格最多两件，先读计划选择先后，一次只做一件；可以拒绝或保持安静。" else -> "这是你自己选定的续接提醒；先核对进度与真实回执，再继续，不能重放已执行操作。" }
             return Notice("${plan.getString("date")}:${item.getString("id")}:$key", phase +
-                " 活动=${item.getString("activity")}，slot_id=${item.getString("id")}，目标=${item.getString("goal")}；" +
+                " 安排者=${item.optString("author", "assistant")}，叫醒留言=${item.optString("message")}。活动=${item.getString("activity")}，slot_id=${item.getString("id")}，目标=${item.getString("goal")}；" +
                 "用companion_life action=free_status details={date:${plan.getString("date")}}取得最新计划版本和进度。" +
                 if (item.getString("activity") == "sleep") "睡不睡仍由你决定。若现在睡，正常报告采用rest mode=sleep，按当前触发方式使用dream_plan；只安排睡眠，无须预写梦。" else
                 "可以改变安排，也可以在过程中给园园留言。开始/阶段进度/完成请free_progress保存；一次模型回复结束不表示整个活动完成。", item.getString("id"))
@@ -179,7 +200,7 @@ internal object PrivateTimePolicy {
     fun JSONArray.objects(): List<JSONObject> = (0 until length()).map(::getJSONObject)
 
     val menu = """
-        这是你自己安排的自由时间，可单选、多选、留空档、改变或取消；不是每日学习考核。
+        这是统一时间表：默认一天96格，每格15分钟，每格最多两件事，串行处理。可自选具体时长跨格；新增不覆盖旧事。空白时段可以自由安排或什么都不做。用户安排会附原留言，不代表你答应，可declined拒绝。已占时间不得做无关活动；先明确暂停、取消或改期。到点未完成保留进度并暂停，不能自动顺延。预测检查等当前安排结束再处理；用户消息沿原回复/短句留言继续机制。
         explore 探索：学习、查资料、浏览网站、延续书房研究或开新方向；用现有搜索/浏览和companion_reading保存实际来源与进度。
         review 回顾→整理→可能提炼：必须再选targets，可多选。memory本地/外置记忆（先看人工设置的OB位置，未设置先请园园指定，不能猜）；diary日记；reading书房阅读/写作；files资料；context实际上下文；summary摘要；todos待办；personality人格/自我/价值/偏好；relationships关系；directions目的/目标/决心/野心；internal_state驱力/需要/情绪/情感/感受及关联；dreams梦与醒后余韵；essence精华角。
         上下文/摘要只回看本轮实际提供或工具成功取回的部分，未提供不能声称已读；要看原文就按现有入口取回。
@@ -192,9 +213,9 @@ internal object PrivateTimePolicy {
     val help = """
         companion_life 自由时间操作（details为JSON）：
         free_status: {date?:YYYY-MM-DD}读取配置、本日/下一窗口计划及菜单；free_history用offset分页计划索引。
-        free_config: {expected_version,enabled,start:"HH:mm",end:"HH:mm",zone:"Asia/Shanghai",sleep_time?:"HH:mm或空",fatigue_episode?:"实际疲劳事件ID或空",fatigue_threshold?:非负强度}。仅设置自己的安排；OB位置由园园在页面人工设定，不可替填。未设置时先自行定义自由时段，不能把示例当默认。
-        free_plan: {date,expected_version:无计划用0,items:[{id,start:毫秒,end:毫秒,activity:"explore|review|diary|write|sleep|wander|other",goal,targets:[],checks:[毫秒]}]}。替换整份计划，保留已有id与进度；取消先free_progress。睡眠与清醒整理不能重叠，可先整理后睡。
-        free_progress: {date,expected_version,slot_id,status:"working|paused|completed|cancelled",note,review_results?:[{target,reviewed:"实际看了什么",organization:"changed|not_needed",reason,action_ids:[实际整理操作ID],record_refs?:[{kind:"inner|episode|experience|direction|union",id,version}],refinement:"none|formed",insight?:提炼}]}。暂停/取消后不自动恢复，继续须free_progress working；时段外继续另排。changed须成功的写入/整理回执或实际已采用的内部变更，纯读取不算；本轮未采用的报告不能提前冒充已保存，等采用后再续接登记。not_needed说明理由即可，不由程序评判理由是否重要。
+        free_config: {expected_version,enabled,start:"HH:mm",end:"HH:mm",zone:"Asia/Shanghai",sleep_time?:"HH:mm或空",fatigue_episode?:"实际疲劳事件ID或空",fatigue_threshold?:非负强度}。仅设置自己的安排；OB位置由园园在页面人工设定，不可替填。默认全天可安排，start=end=00:00表示全天；旧自选时段保留，可明确改成全天。
+        free_plan: {date,expected_version:无计划用0,items:[{id,start:毫秒,end:毫秒,activity:"explore|review|diary|write|sleep|wander|other",goal,targets:[],checks:[毫秒]}]}。增量添加或按id修改，省略的旧活动完整保留，每15分钟格最多两件。取消先free_progress。睡眠与清醒整理不能重叠，可先整理后睡。
+        free_progress: {date,expected_version,slot_id,status:"working|paused|completed|cancelled|declined",note,review_results?:[{target,reviewed:"实际看了什么",organization:"changed|not_needed",reason,action_ids:[实际整理操作ID],record_refs?:[{kind:"inner|episode|experience|direction|union",id,version}],refinement:"none|formed",insight?:提炼}]}。暂停/取消后不自动恢复，继续须free_progress working；时段外继续另排。changed须成功的写入/整理回执或实际已采用的内部变更，纯读取不算；本轮未采用的报告不能提前冒充已保存，等采用后再续接登记。not_needed说明理由即可，不由程序评判理由是否重要。
         sleep_choice: {choice:"decline|defer|sleep",note,until?:延迟到的毫秒}。不想睡可拒绝，defer只约这一次；sleep仍须正常报告采用rest，不伪造睡眠。
         essence_get用offset按1200字符读草稿/当前精华；essence_save: {expected_version,text,source_actions?:[实际读过来源的操作ID],source_records?:[{kind:"inner|episode|experience|direction|union|dream_understanding",id,version}]}保存可修改草稿（两种来源至少一种，可引用已经形成的理解，不能冒称本轮尚未采用的记录已存在）；essence_confirm:{expected_version,confirmed:true}明确确认精华，进入下一轮统一材料预算。精华全文总预算384 token，过长时保留草稿并提示重新提炼，不能静默截断；空草稿确认可停用当前精华，旧版用companion_internal_state get section=category_versions id=private_time_essence:current分页查。精华不是人格改写入口。
     """.trimIndent()
