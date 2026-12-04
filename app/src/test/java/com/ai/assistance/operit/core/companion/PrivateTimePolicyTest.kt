@@ -143,6 +143,16 @@ class PrivateTimePolicyTest {
         PrivateTimePolicy.progress(p, progress("declined")) { null }
         assertNull(PrivateTimePolicy.due(p, w.start + 60_000))
     }
+    @Test fun onlyExplicitUserInvitationsAreDeliveredDuringRest() {
+        val p = PrivateTimePolicy.plan(config(), JSONObject().put("date", w.date).put("expected_version", 0)
+            .put("items", JSONArray().put(item("sleep").put("activity", "sleep"))
+                .put(item("invite").put("author", "user").put("message", "想听你说两句"))), null, w.start - 1)
+        val invitation = requireNotNull(PrivateTimePolicy.due(p, w.start, invitationsOnly = true))
+        assertEquals("invite", invitation.slotId)
+        assertTrue(invitation.text.contains("想听你说两句"))
+        assertNull(PrivateTimePolicy.due(p, w.start + 1, invitationsOnly = true))
+        assertEquals("sleep", PrivateTimePolicy.due(p, w.start + 1)!!.slotId)
+    }
     private fun JSONArray.objects() = (0 until length()).map(::getJSONObject)
 
 }

@@ -105,6 +105,7 @@ internal object PrivateTimePolicy {
         val active = items.filter { it.getString("status") !in setOf("cancelled", "declined") }
         for (a in active) require(active.none { b -> a !== b &&
             (a.getString("activity") == "sleep" || b.getString("activity") == "sleep") &&
+            a.optString("author") != "user" && b.optString("author") != "user" &&
             a.getLong("start") < b.getLong("end") && b.getLong("start") < a.getLong("end") }) { "睡眠与其他活动不能重叠" }
         // Count occupied cells, not just simultaneous instants. Disjoint minutes in a
         // quarter-hour are still two reservations, and completed work still counts.
@@ -166,17 +167,20 @@ internal object PrivateTimePolicy {
             }
         }
         item.put("status", status).put("progress", note).put("failure_pending", false)
-        if (status in setOf("paused", "cancelled", "declined", "completed") && plan.optJSONObject("pending_notice")?.optString("slot_id") == item.getString("id"))
-            plan.remove("pending_notice")
+        if (status in setOf("paused", "cancelled", "declined", "completed")) {
+            for (key in listOf("pending_notice", "pending_invitation"))
+                if (plan.optJSONObject(key)?.optString("slot_id") == item.getString("id")) plan.remove(key)
+        }
         return plan
     }
 
-    fun due(plan: JSONObject, now: Long): Notice? {
+    fun due(plan: JSONObject, now: Long, invitationsOnly: Boolean = false): Notice? {
         for (item in plan.getJSONArray("items").objects().sortedBy { it.getLong("start") }) {
+            if (invitationsOnly && (item.optString("author") != "user" || now >= item.getLong("end"))) continue
             if (item.getString("status") in terminal || item.getString("status") in setOf("paused", "failed")) continue
             val start = item.getLong("start"); val end = item.getLong("end")
             if (now < start) continue
-            if (now < end && plan.getJSONArray("items").objects().any { other ->
+            if (!invitationsOnly && now < end && plan.getJSONArray("items").objects().any { other ->
                 other.getString("id") != item.getString("id") && other.optString("status") == "working" && now < other.getLong("end")
             }) continue
             val seen = item.getJSONArray("notice_keys")

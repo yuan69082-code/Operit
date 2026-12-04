@@ -140,6 +140,7 @@ internal class SubjectLife(private val context: Context) {
         val r = rest(role)
         val c = r?.getJSONObject("content")
         if (c?.optString("state") == "resting") {
+            PrivateTime(context).next(role, chat, now, invitationsOnly = true) { id, text -> claim(role, chat, id, text) }?.let { return it }
             val session = c.optString("session_id", "legacy-${r.getInt("version")}")
             if (SubjectRestPolicy.due(c, now)) {
                 val phase = SleepWakeDecision(context).question(role, chat, r, now) ?: return null

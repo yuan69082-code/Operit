@@ -253,50 +253,52 @@ internal class PrivateTime(private val context: Context) {
         return row
     }
 
-    fun next(role: String, chat: String, now: Long, claim: (String, String) -> SubjectLife.Work?): SubjectLife.Work? {
+    fun next(role: String, chat: String, now: Long, invitationsOnly: Boolean = false, claim: (String, String) -> SubjectLife.Work?): SubjectLife.Work? {
         val c = config(role) ?: return null
         if (!c.getBoolean("enabled")) return null
         val w = PrivateTimePolicy.upcoming(c, now)
-        if (now >= w.start - 3_600_000 && now < w.end && plan(role, w.date) == null) {
+        if (!invitationsOnly && now >= w.start - 3_600_000 && now < w.end && plan(role, w.date) == null) {
             claim("free-prep:${w.date}", "你的自由时间快到了或已经开始，范围${c.getString("start")}～${c.getString("end")}（${c.getString("zone")}），日期${w.date}。" +
                 "先companion_life free_status读取活动菜单和配置，再自己决定本次做什么，free_plan保存时间表。可以留空、取消，不必把时段填满。主动选checks才有中途续接。" + "可以探索、回顾整理提炼、写日记/书房作品、睡觉做梦、随兴趣逛世界或HY；不是必须学习，也可以随时给园园留言。完整活动范围和操作格式先从free_status读取。")?.let { return it }
         }
+        val pendingKey = if (invitationsOnly) "pending_invitation" else "pending_notice"
         // Include the just-ended window so the last slot gets one wrap-up opportunity.
         val zone = ZoneId.of(c.getString("zone"))
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         for (date in listOf(today.minusDays(1).toString(), today.toString()).distinct()) {
             val p = plan(role, date) ?: continue
             if (now > p.getLong("window_end") + 3_600_000) continue // no stale replay storm
-            var pending = p.optJSONObject("pending_notice")
+            var pending = p.optJSONObject(pendingKey)
             if (pending == null) {
-                if (PrivateTimePolicy.due(JSONObject(p.toString()), now) == null) continue
+                if (PrivateTimePolicy.due(JSONObject(p.toString()), now, invitationsOnly) == null) continue
                 val saved = store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
                     requireNotNull(current)
                     // Recompute from the locked current version; never overwrite a new choice
                     // with the dispatcher snapshot. The notice is a durable outbox.
-                    if (!current.has("pending_notice")) PrivateTimePolicy.due(current, now)?.let { notice ->
+                    if (!current.has(pendingKey)) PrivateTimePolicy.due(current, now, invitationsOnly)?.let { notice ->
                         val slot = current.getJSONArray("items").objects().first { it.getString("id") == notice.slotId }
                         val priorActivities = slot.optJSONArray("activity_ids") ?: JSONArray()
                         val text = notice.text + " 本时段之前的活动索引：$priorActivities。先companion_life activities按id核对原进度，再读activity_part/action真实回执；索引不代表已经执行。"
-                        current.put("pending_notice", JSONObject().put("key", notice.key).put("text", text).put("slot_id", notice.slotId))
+                        current.put(pendingKey, JSONObject().put("key", notice.key).put("text", text).put("slot_id", notice.slotId))
                         priorActivities.put(ActivityNotes.scheduledId(role, "wake:free:${notice.key}"))
                         slot.put("activity_ids", priorActivities)
                     }
                     current
                 }
                 invalidate(role, date)
-                pending = saved.optJSONObject("pending_notice") ?: continue
+                pending = saved.optJSONObject(pendingKey) ?: continue
             }
             val key = pending.getString("key")
-            val work = claim("free:$key", pending.getString("text"))
+            val work = claim("free:$key", (if (invitationsOnly) "你正在休息，这是用户提前安排的叫醒留言。可以拒绝或继续休息；愿意醒来按原rest报告更新，不把送达当作同意。\n" else "") + pending.getString("text"))
             store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
                 requireNotNull(current)
-                if (current.optJSONObject("pending_notice")?.optString("key") == key) current.remove("pending_notice")
+                if (current.optJSONObject(pendingKey)?.optString("key") == key) current.remove(pendingKey)
                 current
             }
             invalidate(role, date)
             if (work != null) return work
         }
+        if (invitationsOnly) return null
         val choice = cached("$role:sleep") { store.activityRead(role, "private_time_sleep", "current") }
         if (choice?.optString("choice") == "defer" && choice.getLong("until") <= now)
             claim("sleep-defer:${choice.getInt("version")}", "你自己延后的睡觉时间到了。现在要睡、拒绝还是再延后？sleep_choice保存选择；睡觉再通过正常rest报告采用。")?.let { return it }
