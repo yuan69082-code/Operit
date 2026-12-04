@@ -83,10 +83,12 @@ internal class PrivateTime(private val context: Context) {
                 }))
         })).put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
     }
-    fun savePlan(role: String, a: JSONObject, manual: Boolean = false): JSONObject {
+    fun savePlan(role: String, a: JSONObject, manual: Boolean = false, source: String = "calendar"): JSONObject {
         val items = a.getJSONArray("items")
         for (i in 0 until items.length()) {
             val item = items.getJSONObject(i)
+            require(!item.has("reservation_source")) { "预约来源由宿主保存" }
+            item.put("reservation_source", source)
             if (manual) {
                 require(item.optString("message").isNotBlank()) { "请留言说明为什么在这个时间叫醒他" }
                 item.put("author", "user")
@@ -98,7 +100,9 @@ internal class PrivateTime(private val context: Context) {
         val c = requireNotNull(config(role)) { "先free_config定义自己的自由时间" }
         val date = a.getString("date")
         val row = store.activityWrite(role, "private_time_plan", date, "calendar") { old ->
-            PrivateTimePolicy.plan(JSONObject(c.toString()).put("start", "00:00").put("end", "00:00"), a, old, System.currentTimeMillis()).put("owner", role)
+            PrivateTimePolicy.plan(if (old == null || old.optString("calendar_mode") == "daily")
+                JSONObject(c.toString()).put("start", "00:00").put("end", "00:00") else c, a, old, System.currentTimeMillis())
+                .apply { if (old == null) put("calendar_mode", "daily") }.put("owner", role)
         }
         invalidate(role, date)
         try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
@@ -135,7 +139,7 @@ internal class PrivateTime(private val context: Context) {
 
     fun unified(role: String) = config(role)?.optBoolean("enabled") == true
 
-    fun reserve(role: String, at: Long, purpose: String, activity: String, id: String = java.util.UUID.randomUUID().toString()): JSONObject {
+    fun reserve(role: String, at: Long, purpose: String, activity: String, id: String = java.util.UUID.randomUUID().toString(), source: String = "calendar"): JSONObject {
         val c = requireNotNull(config(role)) { "请先启用时间表" }
         val date = Instant.ofEpochMilli(at).atZone(ZoneId.of(c.getString("zone"))).toLocalDate()
         val end = minOf(at + 15 * 60_000L, date.plusDays(1).atStartOfDay(ZoneId.of(c.getString("zone"))).toInstant().toEpochMilli())
@@ -143,7 +147,30 @@ internal class PrivateTime(private val context: Context) {
         if (existing?.getJSONArray("items")?.objects()?.any { it.getString("id") == id } == true) return existing
         return savePlan(role, JSONObject().put("date", date.toString()).put("expected_version", plan(role, date.toString())?.optInt("version") ?: 0)
             .put("items", JSONArray().put(JSONObject().put("id", id).put("start", at).put("end", end)
-                .put("activity", activity).put("goal", purpose).put("checks", JSONArray()).put("targets", JSONArray()))))
+                .put("activity", activity).put("goal", purpose).put("checks", JSONArray()).put("targets", JSONArray()))), source = source)
+    }
+
+    fun cancelReservations(role: String, source: String): JSONObject {
+        var offset = 0
+        var count = 0
+        while (true) {
+            val page = store.activityPage(role, "private_time_plan", "calendar", offset)
+            if (page.isEmpty()) break
+            for (p in page.take(8)) {
+                val date = p.getString("date")
+                if (p.getJSONArray("items").objects().none { it.optString("reservation_source") == source && it.optString("status") !in PrivateTimePolicy.terminal }) continue
+                store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
+                    requireNotNull(current).getJSONArray("items").objects().filter {
+                        it.optString("reservation_source") == source && it.optString("status") !in PrivateTimePolicy.terminal
+                    }.forEach { it.put("status", "cancelled").put("progress", "明确暂停此来源的后续安排"); count++ }
+                    current
+                }
+                invalidate(role, date)
+            }
+            if (page.size <= 8) break
+            offset += 8
+        }
+        return JSONObject().put("calendar", true).put("cancelled", count).put("source", source)
     }
 
     /** A bounded read of today's reservations; no psychological state is manufactured. */
@@ -165,7 +192,7 @@ internal class PrivateTime(private val context: Context) {
         } else trigger
         if (!actual.startsWith("free:")) return null
         val date = actual.removePrefix("free:").substringBefore(":")
-        val item = plan(role, date)?.getJSONArray("items")?.objects()?.firstOrNull {
+        val item = plan(role, date)?.getJSONArray("items")?.objects()?.sortedByDescending { it.getString("id").length }?.firstOrNull {
             actual.startsWith("free:$date:${it.getString("id")}:")
         } ?: return null
         return date to item
@@ -201,7 +228,7 @@ internal class PrivateTime(private val context: Context) {
             p.getJSONArray("items").objects().filter { it.optBoolean("failure_pending") }.map { p.getString("date") to it }
         }.take(2)
         return failed.joinToString("\n") { (date, item) ->
-            "未完成活动：$date / ${item.getString("id")} ${item.getString("goal")}；进度：${item.optString("progress")}；错误：${item.optString("failure")}。先处理当下活动，之后自行决定重试、改期、放弃或暂不处理；用free_status核对回执，不能重放未知操作。"
+            "未完成活动：$date / ${item.getString("id")} ${item.getString("goal").take(160)}；进度：${item.optString("progress").take(240)}；错误：${item.optString("failure").take(500)}。先处理当下活动，之后自行决定重试、改期、放弃或暂不处理；用free_status核对回执，不能重放未知操作。"
         }
     }
 

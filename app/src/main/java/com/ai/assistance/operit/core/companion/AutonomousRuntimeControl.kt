@@ -90,9 +90,10 @@ class AutonomousRuntimeControl(private val context: Context) {
         require(minutes == null || minutes in 1..10080)
         if (minutes != null && PrivateTime(context).unified(role)) {
             check(idleConfig(role).optBoolean("enabled")) { "空闲接续尚未由用户开启" }
-            PrivateTime(context).reserve(role, System.currentTimeMillis() + minutes * 60_000L, note, "other")
+            PrivateTime(context).reserve(role, System.currentTimeMillis() + minutes * 60_000L, note, "other", source = "idle")
             return store.update("autonomous-idle:$role") { it.put("held", true).put("choice_note", note).put("choice_at", System.currentTimeMillis()) }
         }
+        if (minutes == null && PrivateTime(context).unified(role)) PrivateTime(context).cancelReservations(role, "idle")
         return store.update("autonomous-idle:$role") {
             check(it.optBoolean("enabled")) { "空闲接续尚未由用户开启" }
             it.put("held", minutes == null).put("choice_note", note).put("choice_at", System.currentTimeMillis())

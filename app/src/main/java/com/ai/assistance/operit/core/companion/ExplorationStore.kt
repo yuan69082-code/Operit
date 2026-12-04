@@ -47,7 +47,7 @@ class ExplorationStore(private val context: Context) {
         if (PrivateTime(context).unified(role)) {
             val checked = JSONObject(read(role).toString())
             ExplorationPolicy.schedule(checked, minutes, purpose, System.currentTimeMillis())
-            return PrivateTime(context).reserve(role, checked.getLong("at"), purpose, "explore")
+            return PrivateTime(context).reserve(role, checked.getLong("at"), purpose, "explore", source = "exploration")
         }
         var previous: JSONObject? = null
         val saved = store.update(scope(role)) {
@@ -61,8 +61,12 @@ class ExplorationStore(private val context: Context) {
         return JSONObject(saved.toString()).put("schedule_replaced", previous ?: JSONObject.NULL)
     }
 
-    fun pause(role: String): JSONObject = store.update(scope(role)) { ExplorationPolicy.selfPause(it) }.also {
+    fun pause(role: String): JSONObject {
+        if (PrivateTime(context).unified(role)) PrivateTime(context).cancelReservations(role, "exploration")
+        return store.update(scope(role)) { ExplorationPolicy.selfPause(it) }.also {
         if (it.optString("chat").isNotBlank()) logSaved(it.getString("chat"), "探索安排", "后续探索预约已暂停")
+    }
+
     }
 
     suspend fun resume(role: String, chat: String): JSONObject {
@@ -94,7 +98,7 @@ class ExplorationStore(private val context: Context) {
             }
             if (PrivateTime(context).unified(role) && candidate.has("at") && !candidate.optBoolean("paused", true)) {
                 PrivateTime(context).reserve(role, maxOf(now, candidate.getLong("at")), candidate.optString("purpose"), "explore",
-                    "legacy-explore:${candidate.getLong("at")}")
+                    "legacy-explore:${candidate.getLong("at")}", source = "exploration")
                 store.update(scope(role)) { if (it.optLong("at") == candidate.getLong("at")) ExplorationPolicy.pause(it) }
                 continue
             }

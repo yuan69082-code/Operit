@@ -55,7 +55,7 @@ internal object PrivateTimePolicy {
         val normalized = mutableListOf<JSONObject>()
         for (i in 0 until items.length()) {
             val a = items.getJSONObject(i)
-            SubjectContracts.fields(a, setOf("id", "start", "end", "activity", "goal", "targets", "checks", "author", "message"))
+            SubjectContracts.fields(a, setOf("id", "start", "end", "activity", "goal", "targets", "checks", "author", "message", "reservation_source"))
             val id = SubjectContracts.text(a, "id", 100)
             require(ids.add(id)) { "items[$i].id重复" }
             require(a.getString("activity") in activities) { "items[$i].activity未知；可用other并说明具体打算" }
@@ -75,7 +75,7 @@ internal object PrivateTimePolicy {
             val result = JSONObject(a.toString()).put("checks", checks).put("targets", selected)
             if (previous != null) {
                 // Decisions and checkpoints survive schedule edits. A new time is not a new task.
-                for (key in listOf("status", "progress", "notice_keys", "started", "review_results", "activity_ids", "author", "message", "failure", "failure_pending"))
+                for (key in listOf("status", "progress", "notice_keys", "started", "review_results", "activity_ids", "author", "message", "failure", "failure_pending", "reservation_source"))
                     if (previous.has(key)) result.put(key, previous.get(key))
                 require(previous.optString("status") !in terminal ||
                     listOf("start", "end", "activity", "goal", "targets").all { result.opt(it)?.toString() == previous.opt(it)?.toString() }) {

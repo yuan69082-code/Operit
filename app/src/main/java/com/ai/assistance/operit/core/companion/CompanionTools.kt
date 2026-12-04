@@ -228,7 +228,7 @@ object CompanionTools {
                                     val purpose = required(tool, "purpose")
                                     require(purpose.length <= 500) { "目的最多500字。" }
                                     if (PrivateTime(context).unified(requireNotNull(roleId))) {
-                                        val calendar = PrivateTime(context).reserve(roleId, CompanionPolicy.wakeAt(System.currentTimeMillis(), minutes), purpose, "other")
+                                        val calendar = PrivateTime(context).reserve(roleId, CompanionPolicy.wakeAt(System.currentTimeMillis(), minutes), purpose, "other", source = "contact")
                                         calendar.put("calendar", true)
                                     } else store.update(scheduleKey) { CompanionSchedule.supersede(it); it.put("at", CompanionPolicy.wakeAt(System.currentTimeMillis(), minutes))
                                         .put("purpose", purpose).put("owner", "ai").put("paused", false) }.also {
@@ -236,6 +236,7 @@ object CompanionTools {
                                     }
                                 }
                                 "cancel" -> {
+                                    if (PrivateTime(context).unified(requireNotNull(roleId))) PrivateTime(context).cancelReservations(roleId, "contact")
                                     store.update(scheduleKey) { CompanionSchedule.cancel(it) }.also {
                                         logSavedSchedule(store, chatId, "AI 暂停了下一次唤醒")
                                     }

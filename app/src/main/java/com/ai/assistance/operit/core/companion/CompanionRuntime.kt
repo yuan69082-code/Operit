@@ -210,6 +210,10 @@ object CompanionRuntime {
                             if (PrivateTime(app).occupied(card.id)) continue
                             val idleChat = AssistantWindowRouter.chat(app, card.id) ?: continue
                             val ticket = control.claimIdle(card.id, System.currentTimeMillis()) ?: continue
+                            if (PrivateTime(app).unified(card.id)) {
+                                PrivateTime(app).reserve(card.id, System.currentTimeMillis(), AutonomousRuntimeControl.idlePrompt, "other", ticket, source = "idle")
+                                continue@dispatch
+                            }
                             val epoch = generation.get()
                             decision = launchEvent(app, epoch, "空闲判断", idleChat, card.id, ticket) {
                                 try {
@@ -550,7 +554,7 @@ object CompanionRuntime {
                     var schedule = store.read(scheduleKey)
                     if (PrivateTime(app).unified(targetRole) && schedule.has("at") && !schedule.optBoolean("paused")) {
                         PrivateTime(app).reserve(targetRole, maxOf(System.currentTimeMillis(), schedule.getLong("at")), schedule.optString("purpose"), "other",
-                            "legacy-contact:${schedule.getLong("at")}")
+                            "legacy-contact:${schedule.getLong("at")}", source = "contact")
                         store.update(scheduleKey) { if (it.optLong("at") == schedule.getLong("at")) CompanionSchedule.cancel(it) }
                         continue
                     }
@@ -853,7 +857,7 @@ object CompanionRuntime {
             taskEvent ->
                 "本次处理已提交的私人事项，先处理事项本身；可按实际需要阅读、探索、整理并记录真实进展。是否联系她由事项的实际需要和你自己的判断决定，不把联系用户当默认收尾。"
             internalEnabled ->
-                "本次是自主注意力判断。结合 Internal State 本轮提供的状态、变化、未解决事项和自己的持续关注，再决定联系、推进私人事项、安排探索、使用必要工具、暂缓、放下或休息。选中和高分都不是行动命令，未注入的状态仍然存续；用户关系只是多个注意力来源之一。可以选择低分候选，在 companion_note 留下实际取舍。探索取材仍须用 companion_explore schedule 进入独立探索轮次，不能借普通唤醒绕过探索开关、间隔和每日预算；待办可按需 submit。联系不是默认收尾。"
+                "本次是自主注意力判断。结合 Internal State 本轮提供的状态、变化、未解决事项和自己的持续关注，再决定联系、推进私人事项、安排探索、使用必要工具、暂缓、放下或休息。选中和高分都不是行动命令，未注入的状态仍然存续；用户关系只是多个注意力来源之一。可以选择低分候选，在 companion_note 留下实际取舍。探索取材用 companion_explore schedule 加入时间表中的探索活动，不能借普通唤醒绕过探索开关、间隔和每日预算；待办可按需 submit。联系不是默认收尾。"
             else ->
                 "本轮只做主动联系判断，不自行启动取材或学习。先问自己此刻是否真的想跟她说话：想就按真实理由联系，不必替她预先决定忙不忙或会不会烦；不想就安静。不要为了完成一次主动联系而制造理由，也不要原样重复上次的话；同一件事仍在意可以换个说法继续。即使旧计划提到学习，也交给独立的自主探索。"
         }
@@ -870,7 +874,7 @@ object CompanionRuntime {
             taskEvent ->
                 "本次由待办提交触发，无需修改主动联系设置；可以更新事项、批注、完成或暂缓。以后确需继续可用 companion_todo submit 安排至少1分钟后的处理；不能把计划当作结果。"
             internalEnabled ->
-                "有下一次具体判断计划时用 companion_schedule action=set 记录时间和目的，明确停止后续可用 action=cancel；没有新安排也可以正常结束。只有工具返回保存成功才算已预约。未开启预测回复唤醒时，连续性主体没有默认闲置判断或自动续约；开启时必须遵循本轮prediction规则，用action=predict续约，不能用action=set替代。休息与梦通过本轮私域状态报告承接，不因设备锁屏或恢复服务而推断休息、做梦或醒来。"
+                "有下一次具体判断计划时用 companion_schedule action=set 记录时间和目的，明确停止后续可用 action=cancel；没有新安排也可以正常结束。只有工具返回保存成功才算已预约。空闲机会仅在用户已开启时沿其配置提供，不替主体承诺继续；开启预测时必须遵循本轮prediction规则，用action=predict续约，不能用action=set替代。休息与梦通过本轮私域状态报告承接，不因设备锁屏或恢复服务而推断休息、做梦或醒来。"
             else ->
                 "结束前用 companion_schedule 安排下次主动联系判断的时间和想留意的事，或主动 cancel 暂停。"
         }

@@ -160,9 +160,18 @@ internal class SubjectLife(private val context: Context) {
             claim(role, chat, "wake-dream:${recall.getString("rest_session")}",
                 "你已醒来。本轮若浮现梦的内容，可自然感受它，并自行决定是否影响眼下的选择或更新内在理解。醒来的梦不是新的现实经历。")?.let { return it }
         }
+        val ready = store.activityPage(role, "life_activity", "ready", 0)
+        val calendarResume = ready.firstOrNull { activity ->
+            val slot = PrivateTime(context).slot(role, "resume:${activity.getString("id")}:${activity.getInt("version")}")?.second
+            slot != null && now in slot.getLong("start") until slot.getLong("end") && slot.optString("status") == "working"
+        }
+        if (calendarResume != null) return claim(role, chat, "resume:${calendarResume.getString("id")}:${calendarResume.getInt("version")}",
+            "按刚才明确选择继续原时间表活动，先核对activity_part/action回执，不能重放已完成步骤；原时段结束即暂停。", calendarResume.getString("id"))
         PrivateTime(context).next(role, chat, now) { id, text -> claim(role, chat, id, text) }?.let { return it }
         ReplyPrediction(context).next(role, chat, now)?.let { return it }
-        val resume = store.activityPage(role, "life_activity", "ready", 0).firstOrNull()
+        val resume = ready.firstOrNull { activity ->
+            PrivateTime(context).slot(role, "resume:${activity.getString("id")}:${activity.getInt("version")}") == null
+        }
         if (resume != null) return claim(role, chat, "resume:${resume.getString("id")}:${resume.getInt("version")}",
             "续接同一活动。已执行的工具与回执必须先核对，未知结果不能盲目重放。原方向与新的决定保存在life_activity原记录；未进入本轮预算时须按ID读取，不假定已读。\n" +
                 "可用companion_internal_state get section=action或activity_part按需读取已保存步骤。活动ID：${resume.getString("id")}；最后已提供的请求：${resume.optString("last_request_part", "尚未取得响应")}。本次先核对原材料、原随记和回执后选择接续点；不是把旧请求从头再执行。", resume.getString("id"))

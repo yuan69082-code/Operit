@@ -680,4 +680,43 @@ class SubjectLifeEntryPointsTest {
         assertFalse(later.text.contains("今晚先读一篇历史文章"))
     }
 
+    @Test fun calendarFailureKeepsProgressAndAllowsTheOtherReservation() = runBlocking {
+        val time = PrivateTime(context)
+        val w = privateWindow()
+        privateLifeTool("free_config", privateConfig().put("start", "00:00").put("end", "00:00"))
+        fun item(id: String) = JSONObject().put("id", id).put("start", w.start).put("end", w.start + 900_000L)
+            .put("activity", "other").put("goal", id).put("checks", JSONArray()).put("targets", JSONArray())
+        val first = time.savePlan(role, JSONObject().put("date", w.date).put("expected_version", 0).put("items", JSONArray().put(item("first"))))
+        val second = time.savePlan(role, JSONObject().put("date", w.date).put("expected_version", first.getInt("version"))
+            .put("items", JSONArray().put(item("second"))))
+        assertEquals(2, second.getJSONArray("items").length())
+        val work = requireNotNull(SubjectLife(context).next(role, chat, w.start))
+        assertTrue(work.id.contains("first"))
+        time.finishAttempt(role, work.id, "failed", "read_file: 文件不存在")
+        SubjectLife(context).finish(work, "failed")
+        val next = requireNotNull(SubjectLife(context).next(role, chat, w.start + 1))
+        assertTrue(next.id.contains("second"))
+        assertTrue(time.failureReminder(role).contains("文件不存在"))
+        assertTrue(time.failureReminder(role).contains("先处理当下"))
+        assertEquals("failed", time.status(role, w.date, false).getJSONObject("plan").getJSONArray("items")
+            .let { rows -> (0 until rows.length()).map(rows::getJSONObject).first { it.getString("id") == "first" } }.getString("status"))
+    }
+
+    @Test fun calendarUserInvitationRequiresAndPreservesOriginalMessage() {
+        val time = PrivateTime(context); val w = privateWindow()
+        time.configure(role, privateConfig().put("start", "00:00").put("end", "00:00"))
+        fun request(message: String?) = JSONObject().put("date", w.date).put("expected_version", 0)
+            .put("items", JSONArray().put(JSONObject().put("id", "invitation").put("start", w.start).put("end", w.start + 900_000L)
+                .put("activity", "other").put("goal", "看看书房").put("targets", JSONArray()).put("checks", JSONArray())
+                .apply { if (message != null) put("message", message) }))
+        try { time.savePlan(role, request(null), manual = true); fail("留言必须提供") }
+        catch (_: IllegalArgumentException) { }
+        val saved = time.savePlan(role, request("想和你讨论这篇文章，你也可以不看"), manual = true)
+        assertEquals("user", saved.getJSONArray("items").getJSONObject(0).getString("author"))
+        val declined = time.progress(role, JSONObject().put("date", w.date).put("expected_version", saved.getInt("version"))
+            .put("slot_id", "invitation").put("status", "declined").put("note", "今天不想读"))
+        assertEquals("declined", declined.getJSONArray("items").getJSONObject(0).getString("status"))
+        assertEquals("想和你讨论这篇文章，你也可以不看", declined.getJSONArray("items").getJSONObject(0).getString("message"))
+    }
+
 }
