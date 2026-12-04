@@ -23,7 +23,7 @@ import org.json.JSONObject
 
 internal enum class AssistantSpacePage(val title: String) {
     OVERVIEW("助手空间"), CONTACT("主动联系"), PLANS("私人打算"),
-    ACTIVITY("唤醒与记录"), PHONE("手机感知"), SOFTWARE("软件感知"), EXPLORATION("自主探索"),
+    ACTIVITY("自主运行"), PHONE("手机感知"), SOFTWARE("软件感知"), EXPLORATION("自主探索"),
     ENGINE("引擎连接")
 }
 
@@ -95,7 +95,7 @@ internal fun CompanionSettingsDialog(
                                 Text("先在助手空间选择一位助手，再查看他的资料与活动。")
                             } else when (page) {
                                 AssistantSpacePage.PLANS -> CompanionTodoPanel(CompanionStore(context), "role:$selected")
-                                AssistantSpacePage.ACTIVITY -> CompanionActivityPanel(CompanionStore(context), selected)
+                                AssistantSpacePage.ACTIVITY -> AutonomyDayPanel(selected)
                                 AssistantSpacePage.EXPLORATION -> ExplorationPanel(selected)
                                 else -> Unit
                             }
@@ -131,6 +131,7 @@ private fun AssistantSpaceOverview(role: String?, navigate: (AssistantSpacePage)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = "概览读取失败：${failure.message}" }
     }
+    if (role != null) AutonomyClockCard(role) { navigate(AssistantSpacePage.ACTIVITY) }
     SpaceSectionTitle("留下来的生活", "按助手分别保存，打开卡片继续查看。")
     SpaceLinkCard("房间", "日记、纪念日和房间布置", Icons.Default.Home,
         counts?.let { "${it[0]} 篇日记" }, enabled = role != null, onClick = { room("房间") })
@@ -140,15 +141,12 @@ private fun AssistantSpaceOverview(role: String?, navigate: (AssistantSpacePage)
         counts?.let { "${it[3]} 件进行中的事" }, enabled = role != null, onClick = { navigate(AssistantSpacePage.PLANS) })
     if (role == null) Text("选择助手后，可打开房间、书房与私人打算。", style = MaterialTheme.typography.bodySmall)
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-    if (role != null) AutonomousRuntimePanel(role)
-    SpaceSectionTitle("自主活动", "联系、探索和唤醒记录各自管理。")
+    SpaceSectionTitle("活动能力", "主动联系与探索的原有设置。")
     SpaceLinkCard("主动联系", "消息、来电与通话中的主动接话", Icons.Default.ChatBubbleOutline,
         if (store.proactiveEnabled) "软件主动联系已开启" else "软件主动联系已关闭",
         onClick = { navigate(AssistantSpacePage.CONTACT) })
     SpaceLinkCard("自主探索", "阅读、旧日记与想继续了解的方向", Icons.Default.Explore,
         enabled = role != null, onClick = { navigate(AssistantSpacePage.EXPLORATION) })
-    SpaceLinkCard("唤醒与记录", "下次安排和实际发生的活动", Icons.Default.History,
-        enabled = role != null, onClick = { navigate(AssistantSpacePage.ACTIVITY) })
     SpaceSectionTitle("感知权限", "每项能力单独选择观察助手与授权范围。")
     SpaceLinkCard("手机感知", "解锁、应用停留与已授权的内容", Icons.Default.PhoneAndroid,
         onClick = { navigate(AssistantSpacePage.PHONE) })

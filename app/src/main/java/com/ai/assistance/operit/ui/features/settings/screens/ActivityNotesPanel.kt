@@ -67,8 +67,10 @@ internal fun ActivityNotesPanel(role: String, wakingOnly: Boolean = false) {
 }
 
 @Composable
-private fun ActivityNoteCard(role: String, head: JSONObject) {
+internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boolean = true, displayZone: java.time.ZoneId? = null) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    fun displayTime(at: Long): String = if (displayZone == null || at <= 0) privateTime(at) else
+        java.time.Instant.ofEpochMilli(at).atZone(displayZone).format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss"))
     var expanded by remember { mutableStateOf(false) }
     var offset by remember { mutableIntStateOf(0) }
     var parts by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
@@ -89,7 +91,7 @@ private fun ActivityNoteCard(role: String, head: JSONObject) {
     }
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(privateTime(head.optLong("at")), style = MaterialTheme.typography.labelMedium)
+            Text(displayTime(head.optLong("at")), style = MaterialTheme.typography.labelMedium)
             val status = when (head.optString("status")) {
                 "quiet" -> "安静 · 未发消息"
                 "message_saved" -> "聊天消息已保存"
@@ -101,7 +103,7 @@ private fun ActivityNoteCard(role: String, head: JSONObject) {
                 "started" -> "已开始 · 尚无结束记录"
                 else -> "结束情况未留存"
             }
-            if (!expanded) {
+            if (!expanded && showPreview) {
                 if (head.optString("note_preview").isNotBlank()) Text(head.getString("note_preview"), maxLines = 5, overflow = TextOverflow.Ellipsis)
                 else Text("未留存可见随记。展开可查看实际留下的片段与操作。", style = MaterialTheme.typography.bodyMedium)
             }
@@ -119,12 +121,12 @@ private fun ActivityNoteCard(role: String, head: JSONObject) {
                             "private_choice" -> Text("这一次，他明确选择不公开随记。", style = MaterialTheme.typography.bodySmall)
                             "report_failure" -> Text("本次内部状态回报未能采用，原状态保留；已保存的表达和操作不会重做。", style = MaterialTheme.typography.bodySmall)
                             "message" -> {
-                                Text("已保存的聊天表达 · ${privateTime(c.getLong("timestamp"))}", style = MaterialTheme.typography.labelMedium)
+                                Text("已保存的聊天表达 · ${displayTime(c.getLong("timestamp"))}", style = MaterialTheme.typography.labelMedium)
                                 SelectionContainer { Text(c.getString("text")) }
                             }
                             "schedule" -> {
                                 val kind = if (c.optString("schedule_kind") == "exploration") "探索" else "主动联系"
-                                Text(if (c.optBoolean("paused")) "已暂停后续${kind}安排" else "已保存的${kind}安排 · ${privateTime(c.optLong("at"))}",
+                                Text(if (c.optBoolean("paused")) "已暂停后续${kind}安排" else "已保存的${kind}安排 · ${displayTime(c.optLong("at"))}",
                                     style = MaterialTheme.typography.labelMedium)
                                 if (!c.optBoolean("paused")) Text(c.optString("purpose"), style = MaterialTheme.typography.bodyMedium)
                             }
