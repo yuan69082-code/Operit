@@ -20,7 +20,9 @@ internal class SubjectLife(private val context: Context) {
             check(prior.getString("source_chat") == chat && prior.getString("source") == source && prior.getString("text") == text)
             return prior
         }
-        val parent = if (source == "user_wake_request") "user_request" else if (SubjectRestPolicy.admission(rest(role)?.getJSONObject("content"), source, System.currentTimeMillis()) in setOf("judge", "wake")) "interrupt" else "pending"
+        val parent = if (source == "user_wake_request") "user_request"
+            else if (source != "user_message" && PrivateTime(context).occupied(role)) "pending"
+            else if (SubjectRestPolicy.admission(rest(role)?.getJSONObject("content"), source, System.currentTimeMillis()) in setOf("judge", "wake")) "interrupt" else "pending"
         return store.activityWrite(role, "life_event", id, parent) { old ->
             if (old != null) {
                 check(old.getString("source_chat") == chat && old.getString("source") == source && old.getString("text") == text) {
@@ -36,6 +38,10 @@ internal class SubjectLife(private val context: Context) {
     fun defer(role: String, chat: String, id: String, source: String, text: String): Boolean {
         // Pausing automation must not strand newly submitted ordinary messages behind its dispatcher.
         if (source == "user_message" && !AutonomousRuntimeControl(context).allowed()) return false
+        if (source !in setOf("user_message", "user_wake_request") && PrivateTime(context).occupied(role)) {
+            buffer(role, chat, id, source, text)
+            return true
+        }
         val record = rest(role) ?: return false
         val content = record.getJSONObject("content")
         if (content.getString("state") != "resting") return false
@@ -197,7 +203,7 @@ internal class SubjectLife(private val context: Context) {
         val alreadyJudged = store.activityRead(role, "life_run", "interrupt:${c.optString("session_id")}:${r.getInt("version")}") != null
         val rows = store.activityPage(role, "life_event", "user_request", 0) + store.activityPage(role, "life_event", "interrupt", 0)
         return rows.firstOrNull { it.getString("source") == "user_wake_request" ||
-            (!alreadyJudged && SubjectRestPolicy.admission(c, it.getString("source"), now) in setOf("judge", "wake")) }
+            (!alreadyJudged && !PrivateTime(context).occupied(role, now) && SubjectRestPolicy.admission(c, it.getString("source"), now) in setOf("judge", "wake")) }
     }
 
     fun shouldPauseDream(role: String, now: Long): Boolean {

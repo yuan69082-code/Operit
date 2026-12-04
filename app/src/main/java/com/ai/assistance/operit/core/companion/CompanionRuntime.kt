@@ -731,7 +731,7 @@ object CompanionRuntime {
         if (triggerId.startsWith("prediction:")) check(ReplyPrediction(context).valid(roleId, triggerId)) { "预测已经取消或被新一轮替代" }
         if (!lifeAdmission && SubjectLife(context).defer(roleId, chatId, triggerId,
                 when { studyEvent -> "study"; phoneRole != null -> "phone"; softwareRole != null -> "software"; explorationWork != null || triggerId.startsWith("schedule:") -> "internal"; taskEvent -> "task"; else -> "notification" }, event)) {
-            store.log(chatId, "已暂存", "休息期间保存了原触发，等待按主体安排续接")
+            store.log(chatId, "已暂存", "休息或已预约时段保存了原触发，等待按主体安排续接")
             throw SubjectLife.Deferred()
         }
         if (!taskEvent && phoneRole == null && softwareRole == null && explorationWork == null)
