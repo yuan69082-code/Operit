@@ -291,8 +291,11 @@ object CompanionRuntime {
                                     SubjectLife.clearFailure(app, work.role)
                                 } catch (timeout: TimeoutCancellationException) {
                                     currentCoroutineContext().ensureActive()
-                                    outcome = "paused"
-                                    attemptError = "本次执行到达时间边界，已保存进度并暂停"
+                                    val expired = PrivateTime(app).slot(work.role, work.id)?.second?.getLong("end")?.let { it <= System.currentTimeMillis() } == true
+                                    outcome = if (expired) "paused" else "failed"
+                                    attemptError = if (expired) "本次执行到达时间边界，已保存进度并暂停" else "模型或工具执行超时，结果未确认；请核对已保存的步骤和回执"
+                                    if (!expired) com.ai.assistance.operit.util.BugNotebook.capture(app, "Calendar", "活动执行超时", timeout,
+                                        role = work.role, chat = work.chat, event = work.id)
                                     store.log(work.chat, "生活续接超时", "保留已完成片段与回执，没有自动重试")
                                 } catch (cancelled: CancellationException) {
                                     outcome = "interrupted"

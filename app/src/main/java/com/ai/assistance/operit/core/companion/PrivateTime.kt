@@ -225,7 +225,7 @@ internal class PrivateTime(private val context: Context) {
             if (item.optString("status") !in PrivateTimePolicy.terminal) {
                 item.put("status", if (outcome == "failed") "failed" else "paused")
                     .put("pause_reason", if (System.currentTimeMillis() >= item.getLong("end")) "time_expired" else outcome)
-                if (outcome == "failed") item.put("failure", error.take(1200)).put("failure_pending", true)
+                if (outcome == "failed") item.put("failure", error.take(1200)).put("failure_at", System.currentTimeMillis()).put("failure_pending", true)
             }
             current
         }
@@ -235,7 +235,7 @@ internal class PrivateTime(private val context: Context) {
     fun failureReminder(role: String): String {
         val failed = store.activityPage(role, "private_time_plan", "calendar", 0).flatMap { p ->
             p.getJSONArray("items").objects().filter { it.optBoolean("failure_pending") }.map { p.getString("date") to it }
-        }.take(2)
+        }.sortedByDescending { it.second.optLong("failure_at") }.take(2)
         return failed.joinToString("\n") { (date, item) ->
             "未完成活动：$date / ${item.getString("id")} ${item.getString("goal").take(160)}；进度：${item.optString("progress").take(240)}；错误：${item.optString("failure").take(500)}。先处理当下活动，之后自行决定重试、改期、放弃或暂不处理；用free_status核对回执，不能重放未知操作。"
         }
