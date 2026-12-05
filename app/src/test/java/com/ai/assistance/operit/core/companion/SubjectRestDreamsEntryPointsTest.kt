@@ -99,6 +99,10 @@ class SubjectRestDreamsEntryPointsTest {
         val dream = item("dream", id).toString()
         val projection = store.readPrivateCategories(role)
         assertEquals(SubjectStateBoundary.revision(before), SubjectStateBoundary.revision(projection))
+        assertEquals(before.optLong("material_query_cursor"), projection.optLong("material_query_cursor"))
+        assertEquals(before.getJSONObject("foundation_state").getInt("schema"), store.foundationSchema(role))
+        assertEquals(SubjectRestDreams.materials(before, "", chat).map { it.toString() },
+            SubjectRestDreams.materials(projection, "", chat).map { it.toString() })
         assertFalse(projection.has("events"))
         assertFalse(projection.has("versions"))
         assertFalse(projection.has("semantic_reports"))

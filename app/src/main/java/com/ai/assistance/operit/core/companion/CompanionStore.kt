@@ -82,7 +82,7 @@ class CompanionStore(context: Context) {
                 checkpoint(scope)
                 write(scope, data)
             }
-            InternalStateDocument(data, historyAccess(scope))
+            InternalStateDocument.takeOwnership(data, historyAccess(scope))
         } else data
     }
 
@@ -100,7 +100,11 @@ class CompanionStore(context: Context) {
                     reader.beginObject()
                     while (reader.hasNext()) {
                         val field = reader.nextName()
-                        if (field == SubjectStateBoundary.FIELD || field == "category_commit")
+                        // Keep the full reader's JSON scalar and optLong semantics, including
+                        // missing/null legacy markers; streaming must not tighten their type.
+                        if (field == "material_query_cursor") data.put(field,
+                            org.json.JSONTokener(com.google.gson.JsonParser.parseReader(reader).toString()).nextValue())
+                        else if (field == SubjectStateBoundary.FIELD || field == "category_commit")
                             data.put(field, JSONObject(com.google.gson.JsonParser.parseReader(reader).toString()))
                         else reader.skipValue()
                     }
@@ -109,7 +113,43 @@ class CompanionStore(context: Context) {
             }
             SubjectStateBoundary.adopt(data, role, "internal-state")
             data.optJSONObject("category_commit")?.let { journal -> history(scope).use { it.applyCategoryJournal(journal) } }
-            InternalStateDocument(data, historyAccess(scope))
+            InternalStateDocument.takeOwnership(data, historyAccess(scope))
+        }
+    }
+
+    /** Checking the handoff marker must not load every retained event before each request. */
+    internal fun foundationSchema(role: String): Int? {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) {
+            val input = file(scope)
+            if (!input.baseFile.exists() && !File(input.baseFile.path + ".bak").exists()) return@synchronized null
+            var schema: Int? = null
+            com.google.gson.stream.JsonReader(input.openRead().bufferedReader(Charsets.UTF_8)).use { reader ->
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    if (reader.nextName() != "foundation_state") {
+                        reader.skipValue()
+                        continue
+                    }
+                    schema = null
+                    if (reader.peek() != com.google.gson.stream.JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue()
+                        continue
+                    }
+                    schema = 0 // optJSONObject(...)? .optInt("schema") for an empty object.
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        if (reader.nextName() == "schema") {
+                            val value = org.json.JSONTokener(com.google.gson.JsonParser.parseReader(reader).toString()).nextValue()
+                            schema = JSONObject().put("schema", value).optInt("schema")
+                        } else reader.skipValue()
+                    }
+                    reader.endObject()
+                }
+                reader.endObject()
+            }
+            schema
         }
     }
 
@@ -146,7 +186,7 @@ class CompanionStore(context: Context) {
     private fun updateDocument(scope: String, source: String?, change: (JSONObject) -> Unit): JSONObject = synchronized(lock(scope)) {
         // A detached bounded document avoids mutable cache aliases and retaining every role in RAM.
         val data = read(scope)
-        val before = source?.let { JSONObject(data.toString()) }
+        val before = source?.let { InternalStateDocument.copyObject(data) }
         change(data)
         if (before != null) SubjectStateBoundary.committed(data, before, requireNotNull(source))
         if (scope.startsWith("internal-state:")) history(scope).use { archive ->

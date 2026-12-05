@@ -183,6 +183,7 @@ internal object SubjectRestDreams {
             SubjectRecall.selected(data, "dream_understanding", input, chat, data.optLong("material_query_cursor") * 2).take(2).map(::material)
 
     val instructions = """
+        梦境计划字段的位置是报告rest.dream_plan，例如rest:{expected_version,state:"resting",mode:"sleep",wake_sources:["user_message"],meaning,evidence,dream_plan:{steps:3,theme_mode:"random"}}；dream_plan不能出现在报告最外层。expected_version必须是本轮读取的休息版本。
         [私域休息、梦与醒后承接]
         休息与设备锁屏、断网、进程停止不同。程序恢复不代表你主动醒来。没有有效触发就安静，不需为了持续存在安排空转；自己的具体预约仍可用原schedule。休息不清除愿望、关系或未确认结果，也不统一拒绝交流。
         本助手私聊或已授权后台轮末报告可选 rest:{expected_version,state:"resting|awake",meaning,evidence:[]}；无旧记录expected_version=0，否则先读当前版本。它是你本轮形成的选择，不冒称后台一直在思考。

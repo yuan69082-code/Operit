@@ -32,9 +32,40 @@ object MediaLinkParser {
         setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
     )
 
+    // Host material contains serialized historical attachment tags. A JSON </link> is
+    // escaped as <\/link>, so matching its opening tag against a later live </link>
+    // consumed the rest of the state (including frame_id) and the user's attachment.
+    // Segment first: filtering matches afterwards would already have swallowed that
+    // live link. Host envelopes are evidence text, never another attachment request.
+    private val HOST_MATERIAL_PATTERN = Regex(
+        """<operit_request_context source="host" scope="current_turn">[\s\S]*?</operit_request_context>|<operit_state>[\s\S]*?</operit_state>"""
+    )
+
+    private fun attachmentRanges(message: String): Sequence<IntRange> = sequence {
+        var start = 0
+        for (host in HOST_MATERIAL_PATTERN.findAll(message)) {
+            if (start < host.range.first) yield(start until host.range.first)
+            start = host.range.last + 1
+        }
+        if (start < message.length) yield(start until message.length)
+    }
+
+    private fun attachmentMatches(message: String): Sequence<MatchResult> =
+        attachmentRanges(message).flatMap { LINK_PATTERN.findAll(message.substring(it)) }
+
+    private fun transformAttachments(message: String, transform: (MatchResult) -> String): String = buildString {
+        var copiedUntil = 0
+        for (range in attachmentRanges(message)) {
+            append(message, copiedUntil, range.first)
+            append(LINK_PATTERN.replace(message.substring(range), transform))
+            copiedUntil = range.last + 1
+        }
+        append(message, copiedUntil, message.length)
+    }
+
     /** Request projections must recognize exactly the same links as provider decoding. */
     fun transformLinkTags(message: String, transform: (type: String, id: String, original: String) -> String): String =
-        LINK_PATTERN.replace(message) { match -> transform(match.groupValues[1].lowercase(), match.groupValues[2], match.value) }
+        transformAttachments(message) { match -> transform(match.groupValues[1].lowercase(), match.groupValues[2], match.value) }
 
     private fun isMediaType(type: String): Boolean =
         type.equals("audio", ignoreCase = true) ||
@@ -42,12 +73,12 @@ object MediaLinkParser {
             type.equals("file", ignoreCase = true)
 
     private fun matchesForType(message: String, type: String): Sequence<MatchResult> =
-        LINK_PATTERN.findAll(message).filter {
+        attachmentMatches(message).filter {
             it.groupValues[1].equals(type, ignoreCase = true)
         }
 
     private fun matchesForMediaType(message: String): Sequence<MatchResult> =
-        LINK_PATTERN.findAll(message).filter { isMediaType(it.groupValues[1]) }
+        attachmentMatches(message).filter { isMediaType(it.groupValues[1]) }
 
     private val FILE_LINK_PATTERN_PLAIN = Regex(
         """<link\s+type\s*=\s*\"file\"\s+id\s*=\s*\"([^\"]+)\"\s+filename\s*=\s*\"([^\"]+)\"\s*>.*?</link>""",
@@ -103,12 +134,12 @@ object MediaLinkParser {
     }
 
     fun removeImageLinks(message: String): String =
-        LINK_PATTERN.replace(message) { match ->
+        transformAttachments(message) { match ->
             if (match.groupValues[1].equals("image", ignoreCase = true)) "" else match.value
         }
 
     fun replaceImageLinks(message: String, replacer: (id: String) -> String): String =
-        LINK_PATTERN.replace(message) { match ->
+        transformAttachments(message) { match ->
             if (!match.groupValues[1].equals("image", ignoreCase = true)) {
                 match.value
             } else {
@@ -165,7 +196,7 @@ object MediaLinkParser {
     }
 
     fun replaceMediaLinks(message: String, replacer: (type: String, id: String) -> String): String =
-        LINK_PATTERN.replace(message) { match ->
+        transformAttachments(message) { match ->
             val type = match.groupValues[1].lowercase()
             val id = match.groupValues[2]
             if (!isMediaType(type)) {
@@ -178,7 +209,7 @@ object MediaLinkParser {
         }
 
     fun removeMediaLinks(message: String): String =
-        LINK_PATTERN.replace(message) { match ->
+        transformAttachments(message) { match ->
             if (isMediaType(match.groupValues[1])) "" else match.value
         }
 

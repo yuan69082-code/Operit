@@ -2264,7 +2264,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                 InternalStateReportDiagnostics.issue(failure, "report_commit")
             }
             AppLogger.e(TAG, "STATE_REPORT_COMMIT_REJECTED subject=${frame.roleId} chat=${frame.chatId} frame=${frame.id} read=${frame.stateVersion} code=${issue.code} stage=${issue.stage} path=${issue.path} type=${failure.javaClass.simpleName}")
-            val repair = StateReportRepair.plan(issue, report)
+            val repair = StateReportRepair.plan(issue, report, frame)
             val model = execution.modelExecutionSnapshot
             var corrected: JSONObject? = null
             while (repair != null && model != null && attempts < 3 && isExecutionContextActive(execution)) {

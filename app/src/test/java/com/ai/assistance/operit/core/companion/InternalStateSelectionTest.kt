@@ -6,6 +6,54 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InternalStateSelectionTest {
+    @Test fun selectionDoesNotSerializeUnrelatedDocumentHistoryOrInstantiateSourceDimensions() {
+        val unrelatedHistory = object : JSONObject() {
+            override fun toString(): String = error("Selection serialized unrelated history")
+        }
+        val data = JSONObject().put("definitions", JSONArray().put(definition("missing")))
+            .put("unrelated_history", unrelatedHistory)
+
+        val selected = InternalStateSelection.select(data, "chat", 100, "", emptyList(), emptyList())
+
+        assertEquals("missing", selected.payload.getJSONArray("state_catalog").getJSONObject(0).getString("id"))
+        assertFalse(data.has("instances"))
+        assertSame(unrelatedHistory, data.getJSONObject("unrelated_history"))
+    }
+
+    @Test fun budgetCountsEscapedDetailsAndReplacedSelectionReasonsExactly() {
+        val oldReasons = listOf<Any?>(null, "旧的\"理由\"\n", JSONObject.NULL,
+            JSONObject().put("nested", "旧值").put("number", -0.0))
+        oldReasons.forEach { prior ->
+            val thought = JSONObject().put("id", "one").put("state", "sink").put("surface_at", 0)
+                .put("updated", 1).put("text", "回顾中文和English，\"引号\"、\\反斜杠与\n换行")
+                .put("numbers", JSONArray().put(-0.0).put(1.0).put(0.1f).put(1e30).put(1e-30))
+            if (prior != null) thought.put("selection_reason", prior)
+            val before = thought.toString()
+            val expected = JSONObject(before).put("selection_reason", "ROTATION").toString().length
+            val selected = InternalStateSelection.select(JSONObject(), "chat", 100, "", emptyList(), listOf(thought),
+                detailCharacters = expected)
+            assertEquals(listOf("thought:one"), selected.selectedIds)
+            assertEquals(expected, selected.payload.getJSONObject("selection").getInt("selected_record_characters"))
+            assertEquals(expected, selected.payload.getJSONArray("thoughts").getJSONObject(0).toString().length)
+            assertEquals(JSONObject(before).toString().length, selected.decisions.getJSONObject(0).getInt("characters"))
+            assertEquals(before, thought.toString())
+            val tooSmall = InternalStateSelection.select(JSONObject(), "chat", 100, "", emptyList(), listOf(thought),
+                detailCharacters = expected - 1)
+            assertTrue(tooSmall.selectedIds.isEmpty())
+        }
+    }
+
+    @Test fun selectedDetailsRemainDetachedFromStoredNestedRecords() {
+        val thought = JSONObject().put("id", "one").put("state", "sink").put("surface_at", 0)
+            .put("updated", 1).put("text", "尚未完成的事情")
+            .put("extra", JSONObject().put("notes", JSONArray().put("原始记录")))
+        val selected = InternalStateSelection.select(JSONObject(), "chat", 100, "", emptyList(), listOf(thought))
+        selected.payload.getJSONArray("thoughts").getJSONObject(0).getJSONObject("extra")
+            .getJSONArray("notes").put("调用方改动")
+        assertEquals(1, thought.getJSONObject("extra").getJSONArray("notes").length())
+        assertFalse(thought.has("selection_reason"))
+    }
+
     @Test fun mappedDriveHasOnePromptAddressWithoutChangingItsRuleOrValue() {
         val mapped = definition("intimacy").put("kind", "drive")
         mapped.put("effects", JSONArray().put(JSONObject().put("action", "explore").put("weight", 2.0).put("cue", "existing interest")))

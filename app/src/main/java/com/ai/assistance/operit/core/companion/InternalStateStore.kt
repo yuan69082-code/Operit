@@ -56,6 +56,16 @@ class InternalStateStore(private val context: Context) {
         store.updateSubject(role, "internal-state", source, change)
     fun enabled(role: String?) = !role.isNullOrBlank() && store.preferences.getBoolean("internal_state:$role", false)
     fun read(role: String) = store.read(key(role))
+    internal fun readRestMaterials(role: String) = store.readPrivateCategories(role)
+
+    private fun memoryCheckpoint(phase: String, data: JSONObject? = null) {
+        val runtime = Runtime.getRuntime()
+        // Counts only: no source text and no forced GC. Compare phases on the phone to
+        // distinguish projection peaks from objects retained after the request finishes.
+        AppLogger.d("SubjectMemory", "phase=$phase heapUsed=${runtime.totalMemory() - runtime.freeMemory()} " +
+            "heapCommitted=${runtime.totalMemory()} heapLimit=${runtime.maxMemory()} " +
+            "events=${data?.optJSONArray("events")?.length()} experiences=${data?.optJSONArray("experiences")?.length()}")
+    }
 
     internal fun concernStatus(role: String, offset: Int = 0): JSONObject {
         val data = read(role)
@@ -103,7 +113,7 @@ class InternalStateStore(private val context: Context) {
      * mapped categories are aliases, and no candidate is automatically adopted. */
     private fun ensureFoundation(role: String) {
         if (!enabled(role)) return
-        if (read(role).optJSONObject("foundation_state")?.optInt("schema") == InnerFoundations.SCHEMA) return
+        if (store.foundationSchema(role) == InnerFoundations.SCHEMA) return
         update(role, "foundation_handoff") { data ->
             InnerFoundations.install(data, System.currentTimeMillis())
         }
@@ -443,6 +453,11 @@ class InternalStateStore(private val context: Context) {
     fun submit(frame: InternalStateFrame, report: JSONObject, currentInnerSources: Map<String, String>? = null): JSONObject {
         require(frame.roleId.isNotBlank() && frame.chatId.isNotBlank())
         requireStateReport(enabled(frame.roleId), InternalStateReportFailure.DISABLED)
+        // Reject malformed envelopes before loading/copying state. The reducer repeats
+        // validation inside the transaction; versions and delivered evidence stay authoritative.
+        InternalStateReportDiagnostics.validate(report)
+        requireStateReport(report.getString("frame_id") == frame.id, InternalStateReportFailure.FRAME)
+        memoryCheckpoint("report_validated")
         if ((report.optJSONArray("decisions")?.length() ?: 0) > 0 ||
             (report.optJSONArray("action_feedback")?.length() ?: 0) > 0 || report.has("life") || report.has("attention_config") || SubjectRestDreams.requested(report)) {
             require(!recipientScope(frame.roleId, frame.chatId)) { "私人决定和理解仅在本助手私聊采用" }
@@ -490,6 +505,7 @@ class InternalStateStore(private val context: Context) {
             AppLogger.e("InternalState", "报告已提交，但诊断状态未更新", failure)
         }
         AppLogger.d("InternalState", "Accepted subject=${frame.roleId} chat=${frame.chatId} frame=${frame.id} read=${frame.stateVersion} saved=${SubjectStateBoundary.revision(saved)} semantic=${InternalStateEngine.semanticRevision(saved)}")
+        memoryCheckpoint("report_saved", saved)
         com.ai.assistance.operit.core.experience.RequestDiagnostics(context).let { trace ->
             trace.append(trace.active(frame.chatId, frame.roleId), "subject_writeback", JSONObject()
                 .put("status", "committed").put("frame_id", frame.id).put("receipt", receipt)
@@ -715,6 +731,7 @@ class InternalStateStore(private val context: Context) {
                 selectionInput: String = currentInput): RuntimeContextSections {
         require(actor.isNotBlank() && chat.isNotBlank())
         check(enabled(actor)) { "内部状态未开启" }
+        memoryCheckpoint("prepare_start")
         ensureFoundation(actor)
         val now = System.currentTimeMillis()
         fun project(data: JSONObject): RuntimeContextSections {
@@ -734,8 +751,10 @@ class InternalStateStore(private val context: Context) {
             } else {
                 InternalStateEngine.advance(data, chat, now)
             }
+            memoryCheckpoint("selection_start", data)
             val selected = InternalStateSelection.select(data, chat, now, selectionInput,
                 candidates(data, actor, chat, wake, capabilities, selectionInput), ThoughtPool.selected(context, actor, data.optLong("material_query_cursor")), inputEventId)
+            memoryCheckpoint("selection_end", data)
             var frame = requestId?.let {
                 InternalStateFrame(id = "state-frame:$it", roleId = actor, chatId = chat,
                     revision = InternalStateEngine.semanticRevision(data), at = now,
@@ -917,6 +936,7 @@ class InternalStateStore(private val context: Context) {
         if (!persist) return project(read(actor))
         lateinit var sections: RuntimeContextSections
         update(actor, "request_input") { data -> sections = project(data) }
+        memoryCheckpoint("prepare_end")
         return sections
     }
 
