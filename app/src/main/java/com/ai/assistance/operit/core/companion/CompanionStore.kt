@@ -100,7 +100,10 @@ class CompanionStore(context: Context) {
                     reader.beginObject()
                     while (reader.hasNext()) {
                         val field = reader.nextName()
-                        if (field == "material_query_cursor") data.put(field, reader.nextLong())
+                        // Keep the full reader's JSON scalar and optLong semantics, including
+                        // missing/null legacy markers; streaming must not tighten their type.
+                        if (field == "material_query_cursor") data.put(field,
+                            org.json.JSONTokener(com.google.gson.JsonParser.parseReader(reader).toString()).nextValue())
                         else if (field == SubjectStateBoundary.FIELD || field == "category_commit")
                             data.put(field, JSONObject(com.google.gson.JsonParser.parseReader(reader).toString()))
                         else reader.skipValue()
@@ -125,13 +128,22 @@ class CompanionStore(context: Context) {
             com.google.gson.stream.JsonReader(input.openRead().bufferedReader(Charsets.UTF_8)).use { reader ->
                 reader.beginObject()
                 while (reader.hasNext()) {
-                    if (reader.nextName() != "foundation_state" || reader.peek() != com.google.gson.stream.JsonToken.BEGIN_OBJECT) {
+                    if (reader.nextName() != "foundation_state") {
                         reader.skipValue()
                         continue
                     }
+                    schema = null
+                    if (reader.peek() != com.google.gson.stream.JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue()
+                        continue
+                    }
+                    schema = 0 // optJSONObject(...)? .optInt("schema") for an empty object.
                     reader.beginObject()
                     while (reader.hasNext()) {
-                        if (reader.nextName() == "schema") schema = reader.nextInt() else reader.skipValue()
+                        if (reader.nextName() == "schema") {
+                            val value = org.json.JSONTokener(com.google.gson.JsonParser.parseReader(reader).toString()).nextValue()
+                            schema = JSONObject().put("schema", value).optInt("schema")
+                        } else reader.skipValue()
                     }
                     reader.endObject()
                 }
