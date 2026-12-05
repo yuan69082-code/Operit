@@ -479,6 +479,62 @@ class SubjectLifeEntryPointsTest {
         assertEquals(17L, CompanionStore(context).activityCount(role, "life_event", "pending"))
     }
 
+    @Test fun selectiveLifeMaterialsKeepBothQueuePagesAndExactReceiptText() {
+        val store = CompanionStore(context)
+        val kinds = listOf("life_event", "life_activity")
+        val rows = kinds.associateWith { kind -> (0..6).map { index ->
+            store.activityWrite(role, kind, "$kind-$index", "pending") {
+                JSONObject().put("id", "$kind-$index").put("parent", "pending").put("owner", role)
+                    .put("at", index + 1L).put("source", "fixture").put("status", "pending")
+                    .put("text", if (index == 4) "long receipt ".repeat(200) else "receipt $index")
+            }
+        } }
+        for ((cursor, indices) in listOf(1L to listOf(3, 4, 5), 2L to listOf(6))) {
+            store.updateSubject(role, "internal-state", "test_material_cursor") { it.put("material_query_cursor", cursor) }
+            val before = InternalStateStore(context).read(role).toString()
+            val actual = SubjectLife(context).materials(role)
+            val expectedRows = kinds.flatMap { kind -> indices.map { kind to rows.getValue(kind)[it] } }
+            assertEquals(expectedRows.map { (kind, row) -> "material:$kind:${row.getString("id")}:${row.getInt("version")}" },
+                actual.map { it.getString("id") })
+            actual.zip(expectedRows).forEach { (card, expected) ->
+                val (kind, row) = expected
+                val text = row.toString()
+                val priorCard = JSONObject().put("id", "material:$kind:${row.getString("id")}:${row.getInt("version")}")
+                    .put("type", kind).put("owner", role).put("author", "fixture").put("at", row.getLong("at"))
+                    .put("text", text.take(1200)).put("excerpt", text.length > 1200).put("status", "retrieved")
+                    .put("not_new_occurrence", true).put("subject_private_material", true)
+                    .put("locator", JSONObject().put("kind", kind).put("id", row.getString("id")).put("version", row.getInt("version")))
+                assertEquals(InnerStructure.hash(priorCard), InnerStructure.hash(card))
+            }
+            assertEquals(before, InternalStateStore(context).read(role).toString())
+            kinds.forEach { assertEquals(7L, store.activityCount(role, it, "pending")) }
+        }
+    }
+
+    @Test fun selectiveDreamMaterialsMatchFullReadRelevanceAndRotation() {
+        val store = CompanionStore(context)
+        repeat(5) { index ->
+            store.activityWrite(role, "dream_process", "projection-dream-$index", "pending") {
+                JSONObject().put("id", "projection-dream-$index").put("parent", "pending").put("owner", role)
+                    .put("at", index + 1L).put("status", "completed")
+                    .put("title", if (index == 4) "harbour" else "forest")
+            }
+        }
+        store.updateSubject(role, "internal-state", "test_material_cursor") { it.put("material_query_cursor", 1L) }
+        val full = InternalStateStore(context).read(role)
+        val before = full.toString()
+        for (input in listOf("", "harbour")) {
+            val expected = SubjectRecall.selected(full, "dream_process", input, chat, full.optLong("material_query_cursor") * 2)
+                .take(2).map { DreamShelf.index(it).toString() }
+            val actual = ParticipatoryDreams.materials(context, role, input, chat)
+            assertEquals(expected, actual.map { it.toString() })
+            assertEquals(if (input.isEmpty()) listOf("projection-dream-2", "projection-dream-3")
+                else listOf("projection-dream-4", "projection-dream-2"),
+                actual.map { it.getJSONObject("locator").getString("id") })
+        }
+        assertEquals(before, InternalStateStore(context).read(role).toString())
+    }
+
     @Test fun resumedActivityKeepsDistinctRequestVersionsAndOriginalNotes() = runBlocking {
         val ref = ActivityNotes.begin(context, role, chat, "same-trigger", "exploration")
         try {
