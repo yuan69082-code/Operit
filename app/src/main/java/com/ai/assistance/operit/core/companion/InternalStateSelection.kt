@@ -27,11 +27,42 @@ object InternalStateSelection {
         val ownAttention: Boolean,
         val rotating: Boolean,
     ) {
-        val characters: Int = value.toString().length
-        fun detail(reason: String): JSONObject = JSONObject(value.toString()).put("selection_reason", reason)
+        private val rawCharacters = value.toString().length
+        private val copiedCharacters = rawCharacters + InternalStateDocument.numberCopyCharacterDelta(value)
+        // rank creates its score after copying; all other rows used to be copied on admission.
+        val characters: Int = if (section == "candidates") rawCharacters else copiedCharacters
+        private val previousReasonCharacters = if (value.has("selection_reason"))
+            JSONObject().put("selection_reason", value.get("selection_reason")).toString().length - 2 +
+                InternalStateDocument.numberCopyCharacterDelta(value.get("selection_reason")) else null
+
+        // Count the exact JSON member delta. Budgeting must not deep-copy every rejected
+        // record again for each lane; only selected output needs an independent copy.
+        fun detailCharacters(reason: String): Int {
+            val member = "\"selection_reason\":".length + JSONObject.quote(reason).length
+            return copiedCharacters + if (previousReasonCharacters != null) member - previousReasonCharacters
+                else member + if (value.length() == 0) 0 else 1
+        }
+        fun detail(reason: String): JSONObject = InternalStateDocument.copyObject(value).put("selection_reason", reason)
     }
 
     private val sections = listOf("states", "important_changes", "experiences", "candidates", "thoughts")
+    private val wordPattern = Regex("[a-z0-9_]+|[\\p{L}&&[^\\p{IsHan}]]+")
+    private val hanPattern = Regex("[\\p{IsHan}]+")
+
+    private fun shallowObject(value: JSONObject): JSONObject = JSONObject().also { copy ->
+        value.keys().forEach { key -> copy.put(key, value.get(key)) }
+    }
+
+    private fun selectionView(data: JSONObject): JSONObject {
+        // snapshot only appends missing instances. Its time/union projections either read
+        // existing rows or make their own reducer copy; history and other records stay read-only.
+        val view = if (data is InternalStateDocument) InternalStateDocument(JSONObject(), data.history) else JSONObject()
+        data.keys().forEach { key -> view.put(key, data.get(key)) }
+        data.optJSONArray("instances")?.let { rows ->
+            view.put("instances", JSONArray((0 until rows.length()).map { rows.getJSONObject(it) }))
+        }
+        return view
+    }
 
     /**
      * The complete short state catalogue is mandatory. Only full detail records compete for the
@@ -50,7 +81,7 @@ object InternalStateSelection {
     ): Result {
         require(detailCharacters >= 0)
         // snapshot can instantiate an untouched dimension; preview/selection must remain pure.
-        val view = InternalStateDocument.copy(data)
+        val view = selectionView(data)
         val allStates = InternalStateEngine.snapshot(view, chat, now)
         val states = allStates.filter {
             InnerFoundations.alias(view, it.getString("id")) == null
@@ -90,11 +121,11 @@ object InternalStateSelection {
                 }
         })
         val query = terms(currentInput)
-        fun relevance(value: JSONObject): Int = terms(searchable(value)).count { it in query }
+        fun relevance(value: JSONObject): Int = if (query.isEmpty()) 0 else terms(searchable(value), query).size
         val items = mutableListOf<Item>()
         states.forEach { state ->
             val semanticAt = state.optLong("experience_at")
-            items += Item("state:${state.getString("id")}", "states", JSONObject(state.toString()),
+            items += Item("state:${state.getString("id")}", "states", state,
                 relevance(state), semanticAt, hasUnresolved(state),
                 state.getBoolean("participates") && (hasText(state, "desire") || hasText(state, "choice") ||
                     abs(state.getDouble("intensity")) > 1e-9), true)
@@ -108,7 +139,7 @@ object InternalStateSelection {
             val eventRelevance = relevance(event)
             if (innerProposal || (event.optString("chat") == chat || changes.isNotEmpty()) &&
                 (changes.isNotEmpty() || eventRelevance > 0)) {
-                val value = JSONObject(event.toString()).put("changes", JSONArray(changes))
+                val value = shallowObject(event).put("changes", JSONArray(changes))
                     .put("disclosure", InternalStateEngine.eventDisclosure(view, event))
                 if (innerProposal) {
                     // The complete edited text remains in get/history. A compact notice must
@@ -133,7 +164,7 @@ object InternalStateSelection {
                 "state_report:${current.getString("report_frame_id")}"
             } else null
             val currentExperience = currentEvent == experienceEvent
-            val value = JSONObject(experience.toString()).put("current_experience", currentExperience)
+            val value = shallowObject(experience).put("current_experience", currentExperience)
                 .put("disclosure", InternalStateEngine.experienceDisclosure(view, experience))
             items += Item("experience:$experienceEvent:${experience.getString("dimension")}",
                 "experiences", value, relevance(experience), experience.getLong("at"),
@@ -152,7 +183,7 @@ object InternalStateSelection {
             // A directly relevant sunken thought may be reconsidered early. Dropped/already
             // spoken thoughts are history, not silently reactivated by the selector.
             if (thought.optString("state") == "sink" && (thought.optLong("surface_at") <= now || related > 0)) {
-                items += Item("thought:${thought.getString("id")}", "thoughts", JSONObject(thought.toString()),
+                items += Item("thought:${thought.getString("id")}", "thoughts", thought,
                     related, thought.optLong("updated"), false, true, true)
             }
         }
@@ -162,7 +193,7 @@ object InternalStateSelection {
         var used = 0
         fun include(item: Item, reason: String): Boolean {
             if (item.key in selected) return false
-            val characters = item.detail(reason).toString().length
+            val characters = item.detailCharacters(reason)
             if (characters > detailCharacters - used) return false
             selected[item.key] = item to reason
             used += characters
@@ -174,7 +205,7 @@ object InternalStateSelection {
         if (rotating.isNotEmpty() && detailCharacters > 0) {
             val start = (cursor % rotating.size).toInt()
             val order = rotating.drop(start) + rotating.take(start)
-            val position = order.indexOfFirst { it.detail("ROTATION").toString().length <= detailCharacters }
+            val position = order.indexOfFirst { it.detailCharacters("ROTATION") <= detailCharacters }
             if (position >= 0) {
                 // One real opportunity is reserved before the relevance/recency queues can
                 // fill the budget. High intensity or a repeated fresh concern cannot own it.
@@ -252,13 +283,19 @@ object InternalStateSelection {
         "object_ref", "unresolved", "desire", "choice", "effects", "reasons", "goal", "conclusion", "latest_note",
     ).filter { value.has(it) && !value.isNull(it) }.joinToString(" ") { value.get(it).toString() }
 
-    private fun terms(text: String): Set<String> {
+    private fun terms(text: String, accepted: Set<String>? = null): Set<String> {
         val lower = text.lowercase(Locale.ROOT)
-        val result = Regex("[a-z0-9_]+|[\\p{L}&&[^\\p{IsHan}]]+").findAll(lower)
-            .map { it.value }.filter { it.length > 1 }.toMutableSet()
-        Regex("[\\p{IsHan}]+").findAll(lower).forEach { match ->
-            if (match.value.length == 1) result += match.value
-            else match.value.windowed(2).forEach { result += it }
+        val result = mutableSetOf<String>()
+        // Relevance needs only the intersection, not a second vocabulary for every history row.
+        fun add(term: String) { if (accepted == null || term in accepted) result += term }
+        wordPattern.findAll(lower).forEach { match ->
+            val term = match.value
+            if (term.length > 1) add(term)
+        }
+        hanPattern.findAll(lower).forEach { match ->
+            val value = match.value
+            if (value.length == 1) add(value)
+            else for (index in 0 until value.length - 1) add(value.substring(index, index + 2))
         }
         return result
     }

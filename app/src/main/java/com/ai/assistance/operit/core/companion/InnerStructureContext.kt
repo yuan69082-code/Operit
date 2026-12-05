@@ -41,7 +41,7 @@ internal object InnerStructureContext {
                 CharacterCardManager.getInstance(context).getAllCharacterCards().map { it.id }.toSet() + "user",
                 hostMaterials, retrievedMaterials + SubjectActions.materials(context, role, chat) +
                     (if (group) emptyList() else SubjectMaterials.read(context, role, selectionInput) +
-                        store.read(role).let { data ->
+                        store.readRestMaterials(role).let { data ->
                             SubjectRestDreams.materials(data, selectionInput, chat) +
                                 (if (persist) listOfNotNull(DreamRecall(context).pending(role, CategoryEvents.row(data, "rest", "current")))
                                  else emptyList())

@@ -27,8 +27,11 @@ internal object InternalStateReportDiagnostics {
     /** Validate only the shared structural protocol. Domain-specific rules remain authoritative. */
     fun validate(report: JSONObject) {
         SubjectContracts.jsonSize(report)
-        val unknown = report.keys().asSequence().any { it !in sections }
-        if (unknown) throw InternalStateReportIssue("root", "$", "UNKNOWN_FIELD")
+        val unknown = report.keys().asSequence().filter { it !in sections }.toList()
+        // Name only this known contract field; arbitrary model-authored keys stay private.
+        if (unknown == listOf("dream_plan")) throw InternalStateReportIssue("root", "dream_plan", "UNKNOWN_FIELD",
+            "dream_plan须写在rest.dream_plan内，保留原休息与梦境计划，不放在报告最外层。")
+        if (unknown.isNotEmpty()) throw InternalStateReportIssue("root", "$", "UNKNOWN_FIELD")
         string(report, "frame_id", "frame_id")
         for (field in arrays) if (field in setOf("updates", "create") || report.has(field)) validateReportArray(report, field)
         for (field in objects) if (report.has(field)) objectField(report, field, field)

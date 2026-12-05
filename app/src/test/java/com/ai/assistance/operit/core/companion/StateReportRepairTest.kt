@@ -1,0 +1,112 @@
+package com.ai.assistance.operit.core.companion
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Synthetic report failures; corrections must not rewrite valid meaning or bypass provenance. */
+class StateReportRepairTest {
+    private val frame = InternalStateFrame("state-frame:current", "owner", "chat", 0, 1,
+        setOf("input:current"), emptyMap(), 1)
+    private fun report() = JSONObject().put("frame_id", frame.id).put("updates", JSONArray()).put("create", JSONArray())
+    private fun output(patch: JSONObject) = "<operit_state_report>$patch</operit_state_report>"
+    private fun issue(rule: String, path: String) = InternalStateReportIssue("schema", path, rule)
+
+    @Test fun frameCorrectionRequiresHostValueAndPreservesAllOtherFields() {
+        for (wrong in listOf("", "1796440889028", "prediction-ticket")) {
+            val original = report().put("frame_id", wrong)
+                .put("decisions", JSONArray().put(JSONObject().put("id", "decision").put("meaning", "unchanged")))
+            val before = original.toString()
+            val repair = requireNotNull(StateReportRepair.plan(issue(if (wrong.isBlank()) "REQUIRED_STRING" else "FRAME", "frame_id"), original, frame))
+            assertThrows(IllegalArgumentException::class.java) {
+                repair.apply(original, output(JSONObject().put("frame_id", "state-frame:someone-else")))
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                repair.apply(original, output(JSONObject().put("frame_id", frame.id).put("decisions", JSONArray())))
+            }
+            val corrected = repair.apply(original, output(JSONObject().put("frame_id", frame.id)))
+            assertEquals(frame.id, corrected.getString("frame_id"))
+            assertEquals(original.getJSONArray("decisions").toString(), corrected.getJSONArray("decisions").toString())
+            assertEquals(before, original.toString())
+        }
+        assertNull(StateReportRepair.plan(issue("FRAME", "frame"), report(), frame))
+        assertNull(StateReportRepair.plan(issue("FRAME", "frame"), report().put("frame_id", "wrong")))
+    }
+
+    @Test fun knownMisplacedDreamPlanGetsPreciseDiagnosticAndLosslessMove() {
+        val rest = JSONObject().put("expected_version", 3).put("state", "resting").put("mode", "sleep")
+            .put("meaning", "original meaning").put("evidence", JSONArray().put("input:current"))
+        val dream = JSONObject().put("steps", 3).put("theme_mode", "random")
+        val original = report().put("rest", rest).put("dream_plan", dream)
+        val before = original.toString()
+        val failure = assertThrows(InternalStateReportIssue::class.java) { InternalStateReportDiagnostics.validate(original) }
+        assertEquals("dream_plan", failure.path)
+        val repair = requireNotNull(StateReportRepair.plan(failure, original, frame))
+        val expected = JSONObject(rest.toString()).put("dream_plan", dream)
+        val corrected = repair.apply(original, output(JSONObject().put("rest", expected)))
+        assertFalse(corrected.has("dream_plan"))
+        assertEquals(InnerStructure.hash(expected), InnerStructure.hash(corrected.getJSONObject("rest")))
+        assertEquals(before, original.toString())
+        assertThrows(IllegalArgumentException::class.java) {
+            repair.apply(original, output(JSONObject().put("rest", JSONObject(expected.toString()).put("meaning", "changed"))))
+        }
+        original.getJSONObject("rest").put("dream_plan", JSONObject().put("steps", 1))
+        assertNull(StateReportRepair.plan(failure, original, frame))
+    }
+
+    @Test fun unknownRootFieldIsNotExposedOrAutomaticallyDropped() {
+        val original = report().put("private-user-text", "private")
+        val failure = assertThrows(InternalStateReportIssue::class.java) { InternalStateReportDiagnostics.validate(original) }
+        assertEquals("$", failure.path)
+        assertFalse(failure.message.orEmpty().contains("private"))
+        assertNull(StateReportRepair.plan(failure, original, frame))
+    }
+
+    @Test fun versionCorrectionCannotRewriteDecisionMeaningOrEvidence() {
+        val decision = JSONObject().put("id", "decision").put("meaning", "keep this choice")
+            .put("status", "chosen").put("evidence", JSONArray().put("input:current"))
+        val original = report().put("decisions", JSONArray().put(decision))
+        val repair = requireNotNull(StateReportRepair.plan(issue("VERSION_NUMBER", "decisions[0].expected_version"), original, frame))
+        val correctedDecision = JSONObject(decision.toString()).put("expected_version", 0)
+        val corrected = repair.apply(original, output(JSONObject().put("decisions", JSONArray().put(correctedDecision))))
+        InternalStateReportDiagnostics.validate(corrected)
+        assertEquals(0, corrected.getJSONArray("decisions").getJSONObject(0).getInt("expected_version"))
+        assertThrows(IllegalArgumentException::class.java) {
+            repair.apply(original, output(JSONObject().put("decisions", JSONArray()
+                .put(JSONObject(correctedDecision.toString()).put("evidence", JSONArray().put("made-up-source"))))))
+        }
+        assertFalse(decision.has("expected_version"))
+    }
+
+    @Test fun sourceAndStaleVersionFailuresAreNeverGuessedAway() {
+        val original = report().put("action_feedback", JSONArray()).put("decisions", JSONArray())
+        assertNull(StateReportRepair.plan(issue("SOURCE_NOT_DELIVERED", "action_feedback[0].evidence[1]"), original, frame))
+        assertNull(StateReportRepair.plan(issue("VERSION_CHANGED", "decisions[0].expected_version"), original, frame))
+    }
+
+    @Test fun sourceCorrectionChangesOnlyOneReferenceAndRequiresDeliveredId() {
+        val materialId = "material:action:real:3"
+        val source = JSONObject().put("id", materialId).put("type", "actual_operation")
+            .put("text", "actual result").put("locator", JSONObject().put("action_id", "real"))
+        val bound = frame.copy(materialSources = mapOf(materialId to source.toString()))
+        val feedback = JSONObject().put("id", "feedback").put("expected_version", 0).put("action_id", "real")
+            .put("result_source", materialId).put("meaning", "original interpretation")
+            .put("evidence", JSONArray().put("input:current").put("material:action:spliced:3"))
+        val original = report().put("action_feedback", JSONArray().put(feedback))
+        val before = original.toString()
+        val failure = issue("SOURCE_NOT_DELIVERED", "action_feedback[0].evidence[1]")
+        val repair = requireNotNull(StateReportRepair.plan(failure, original, bound))
+        assertThrows(IllegalArgumentException::class.java) {
+            repair.apply(original, output(JSONObject().put("source_ref", "material:action:unread:3")))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            repair.apply(original, output(JSONObject().put("source_ref", materialId).put("meaning", "rewritten")))
+        }
+        val corrected = repair.apply(original, output(JSONObject().put("source_ref", materialId)))
+        val expected = JSONObject(before)
+        expected.getJSONArray("action_feedback").getJSONObject(0).getJSONArray("evidence").put(1, materialId)
+        assertEquals(InnerStructure.hash(expected), InnerStructure.hash(corrected))
+        assertEquals(before, original.toString())
+    }
+}
