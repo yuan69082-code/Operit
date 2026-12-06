@@ -20,7 +20,7 @@ import java.time.*
 import java.time.format.DateTimeFormatter
 
 @Composable
-internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId) {
+internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onReservationChanged: () -> Unit) {
     val context = LocalContext.current
     val ids = item.optJSONArray("activity_ids")?.let { a -> (0 until a.length()).map(a::getString).distinct() }.orEmpty()
     var heads by remember(role, item.getString("id")) { mutableStateOf<List<JSONObject>>(emptyList()) }
@@ -49,6 +49,7 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId) {
             val format = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(zone)
             Text("${format.format(Instant.ofEpochMilli(item.getLong("start")))} — ${format.format(Instant.ofEpochMilli(item.getLong("end")))}", style = MaterialTheme.typography.bodySmall)
             if (user && item.optString("message") != item.getString("goal")) SelectionContainer { Text(item.optString("message")) }
+            AutonomyReservationActions(role, item, zone, onReservationChanged)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("碎碎念", style = MaterialTheme.typography.titleMedium)
             val notes = heads.filter { it.optString("note_preview").isNotBlank() }
