@@ -22,6 +22,38 @@ import org.robolectric.annotation.Config
 @Config(sdk = [28], application = Application::class)
 class CategoryEventsEntryPointsTest {
 
+    @Test fun rejectedReportReachesNextUserAttachmentAndCanBeRepairedUsingTheNewFrame(): Unit = runBlocking {
+        val f = frame()
+        val bad = report(f).put("episodes", JSONObject().put("appraise", "rejected draft"))
+        val issue = try { submit(f, bad); error("must reject") }
+            catch (failure: InternalStateReportIssue) { failure }
+        states.noteReportFailure(f, issue, bad)
+        val next = CompanionContext.compose(context, chat, role, JSONObject(), true, "继续")
+        val batch = requireNotNull(next.failureFeedback)
+        assertTrue(batch.text.contains("ISR_EXPECTED_ARRAY"))
+        assertTrue(batch.text.contains("episodes"))
+        assertFalse(batch.text.contains("rejected draft"))
+        val detail = com.ai.assistance.operit.util.BugNotebook(context).get(batch.receipts.single().id, role, chat)!!
+        assertEquals(bad.toString(), detail.getString("repair_context"))
+        val retry = requireNotNull(next.internalStateFrame)
+        assertNotEquals(f.id, retry.id)
+        submit(retry, report(retry, listOf(appraisal(retry, "repaired-notice", category = "foundation:emotion:sadness"))))
+        assertEquals(1, episode("repaired-notice").getInt("version"))
+        com.ai.assistance.operit.util.FailureFeedback.delivered(context, batch)
+        assertNull(CompanionContext.compose(context, chat, role, JSONObject(), false, "预览").failureFeedback)
+    }
+
+    @Test fun sameTurnCorrectionRemovesObsoleteNoticeWithoutChangingSuccessfulState(): Unit = runBlocking {
+        val f = frame()
+        val bad = report(f).put("episodes", JSONObject())
+        val issue = try { submit(f, bad); error("must reject") }
+            catch (failure: InternalStateReportIssue) { failure }
+        states.noteReportFailure(f, issue, bad)
+        submit(f, report(f, listOf(appraisal(f, "same-turn-correction", category = "foundation:emotion:sadness"))))
+        assertNull(com.ai.assistance.operit.util.FailureFeedback.prepare(context, role, chat))
+        assertEquals(1, episode("same-turn-correction").getInt("version"))
+    }
+
     @Test fun groupedAppraisalsGiveArrayInstructionsAndAnArrayCanBeSaved(): Unit = runBlocking {
         val f = frame()
         val event = appraisal(f, "new-event", category = "foundation:emotion:sadness")

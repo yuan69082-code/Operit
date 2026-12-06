@@ -453,6 +453,7 @@ class EnhancedAIService private constructor(private val context: Context) {
         val eventChannel: MutableSharedStream<TextStreamEvent>,
         var modelExecutionSnapshot: ModelExecutionSnapshot? = null,
         var internalStateFrame: InternalStateFrame? = null,
+        var failureFeedback: com.ai.assistance.operit.util.FailureFeedback.Batch? = null,
         val activity: ActivityNotes.Ref? = null,
         var activityRound: Int = 0,
         var pendingStateReport: JSONObject? = null,
@@ -1139,6 +1140,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                     execContext.conversationHistory.clear()
                     execContext.conversationHistory.addAll(preparedHistory)
                     execContext.internalStateFrame = CurrentRequestContext.internalStateFrame(preparedHistory)
+                    execContext.failureFeedback = CurrentRequestContext.failureFeedback(preparedHistory)
 
                     // Update UI state to connecting
                     if (!isSubTask) {
@@ -1228,7 +1230,11 @@ class EnhancedAIService private constructor(private val context: Context) {
                             previous.kind == PromptTurnKind.USER &&
                                 current.kind == PromptTurnKind.USER &&
                                 previous.toolName == current.toolName
-                        }.let { CurrentRequestContext.finalizeBoundRequest(it, finalProcessedInput, execContext.internalStateFrame) }
+                        }.let { CurrentRequestContext.finalizeBoundRequest(it, finalProcessedInput, execContext.internalStateFrame, execContext.failureFeedback) }
+                    // Hooks may remove visible text, but must never acknowledge unseen notices.
+                    execContext.failureFeedback = execContext.failureFeedback?.takeIf { batch ->
+                        requestHistory.any { it.content.contains(batch.text) }
+                    }
                     execContext.conversationHistory.clear()
                     execContext.conversationHistory.addAll(requestHistory)
                     val fullInputEstimate = estimatePreparedRequestWindow(
@@ -2221,6 +2227,16 @@ class EnhancedAIService private constructor(private val context: Context) {
         failure: InternalStateReportStream.ProtocolException
     ) {
         val frame = execution.internalStateFrame
+        if (frame != null && !execution.stateReportParsingRejected) {
+            val issue = com.ai.assistance.operit.core.companion.InternalStateReportIssue(
+                "stream", "operit_state_report", failure.code.name)
+            withContext(Dispatchers.IO) {
+                com.ai.assistance.operit.util.BugNotebook.capture(context, "state_report_stream",
+                    "内部状态报告解析失败", detail = issue.summary, role = frame.roleId, chat = frame.chatId,
+                    event = frame.id, disposition = "状态报告未采用；已成功的独立操作保留",
+                    guidance = issue.nextTurnCorrection)
+            }
+        }
         AppLogger.e(TAG, "STATE_REPORT_PARSE_REJECTED subject=${frame?.roleId} frame=${frame?.id} read=${frame?.stateVersion} code=${failure.code}; prior state and execution receipts retained")
         execution.activity?.let { ref ->
             try {
@@ -2334,6 +2350,18 @@ class EnhancedAIService private constructor(private val context: Context) {
         val timingReport = context.pendingStateReport
         // Timing is host scheduling metadata, never adopted as a psychological change.
         val report = timingReport?.let { JSONObject(it.toString()).apply { remove("reply_prediction") } }
+        if (commitStateReport && report == null && !context.stateReportParsingRejected && !isSubTask) {
+            context.internalStateFrame?.let { frame ->
+                val issue = com.ai.assistance.operit.core.companion.InternalStateReportIssue(
+                    "final_response", "operit_state_report", "MISSING_REPORT")
+                withContext(Dispatchers.IO) {
+                    com.ai.assistance.operit.util.BugNotebook.capture(this@EnhancedAIService.context, "internal_state_report",
+                        "本轮未收到内部状态报告", detail = issue.summary, role = frame.roleId, chat = frame.chatId,
+                        event = frame.id, disposition = "没有收到状态报告，原状态保留；不另发模型请求",
+                        guidance = issue.nextTurnCorrection)
+                }
+            }
+        }
         if (commitStateReport && report != null && !context.stateReportCommitted && context.isConversationActive.get()) {
             val frame = context.internalStateFrame
             if (frame == null) {
@@ -2351,9 +2379,28 @@ class EnhancedAIService private constructor(private val context: Context) {
                     com.ai.assistance.operit.core.companion.ReplyPrediction(this@EnhancedAIService.context)
                         .complete(frame.roleId, frame.chatId, if (commitStateReport) timingReport else null)
                 }
-                if (notice != null) onNonFatalError(notice)
+                if (notice != null) {
+                    withContext(Dispatchers.IO) {
+                        com.ai.assistance.operit.util.BugNotebook.capture(this@EnhancedAIService.context, "reply_prediction",
+                            "回复预测未保存", detail = notice, role = frame.roleId, chat = frame.chatId, event = frame.id,
+                            guidance = "先读取本轮prediction.ticket及开关和白名单，使用本轮request_id提交1至30分钟预测；不要复用过期预约。")
+                    }
+                    onNonFatalError(notice)
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { onNonFatalError("预测未保存：${failure.message.orEmpty()}") }
+            catch (failure: Exception) {
+                withContext(Dispatchers.IO) {
+                    com.ai.assistance.operit.util.BugNotebook.capture(this@EnhancedAIService.context, "reply_prediction",
+                        "回复预测保存失败", failure, role = frame.roleId, chat = frame.chatId, event = frame.id)
+                }
+                onNonFatalError("预测未保存：${failure.message.orEmpty()}")
+            }
+        }
+        if (commitStateReport && !isSubTask && context.isConversationActive.get()) {
+            context.failureFeedback?.let { batch ->
+                withContext(Dispatchers.IO) { com.ai.assistance.operit.util.FailureFeedback.delivered(this@EnhancedAIService.context, batch) }
+                context.failureFeedback = null
+            }
         }
         // Mark conversation as complete
         context.isConversationActive.set(false)

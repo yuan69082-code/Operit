@@ -15,13 +15,19 @@ import org.json.JSONObject
 /** Diagnostic records are independent of chat history and psychological state. */
 class BugNotebook(context: Context) {
     private val app = context.applicationContext
-    private class Database(context: Context) : SQLiteOpenHelper(context, "bug-notebook.db", null, 1) {
+    private class Database(context: Context) : SQLiteOpenHelper(context, "bug-notebook.db", null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL("CREATE TABLE bugs (id TEXT PRIMARY KEY, role TEXT NOT NULL, chat TEXT NOT NULL, updated INTEGER NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE bugs (id TEXT PRIMARY KEY, role TEXT NOT NULL, chat TEXT NOT NULL, updated INTEGER NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL, feedback INTEGER NOT NULL DEFAULT 0)")
             db.execSQL("CREATE INDEX bugs_updated ON bugs(updated DESC, id)")
             db.execSQL("CREATE INDEX bugs_owner ON bugs(role, chat, updated DESC)")
+            db.execSQL("CREATE INDEX bugs_feedback ON bugs(role, chat, feedback, updated)")
         }
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                db.execSQL("ALTER TABLE bugs ADD COLUMN feedback INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX bugs_feedback ON bugs(role, chat, feedback, updated)")
+            }
+        }
     }
 
     private fun <T> database(block: (SQLiteDatabase) -> T): T = synchronized(lock) {
@@ -34,7 +40,8 @@ class BugNotebook(context: Context) {
     fun report(source: String, title: String, detail: String, role: String = "", chat: String = "",
         event: String = "", stack: String = "", expected: String = "", steps: String = "",
         disposition: String = "已记录，执行结果以原事件回执为准", version: String = BuildConfig.VERSION_NAME,
-        now: Long = System.currentTimeMillis()): JSONObject {
+        now: Long = System.currentTimeMillis(), feedback: Boolean = false,
+        guidance: String = "", repairContext: String = ""): JSONObject {
         require(title.isNotBlank() && detail.isNotBlank()) { "请填写实际问题标题与现象" }
         val safeTitle = redact(title, 240)
         val safeDetail = redact(detail, 8000)
@@ -55,6 +62,12 @@ class BugNotebook(context: Context) {
                     .put("disposition", disposition).put("version", version).put("status", "open")
                     .put("first_at", old?.optLong("first_at") ?: now).put("last_at", now)
                     .put("count", (old?.optLong("count") ?: 0) + 1)
+                    .put("feedback_pending", old?.optLong("feedback_pending") ?: 0)
+                    .put("guidance", redact(guidance, 2000))
+                    .put("repair_context", redact(repairContext, 18000))
+                // Unowned process diagnostics must not leak into an arbitrary assistant's chat.
+                if (feedback && (role.isNotBlank() || chat.isNotBlank()))
+                    row.put("feedback_pending", row.getLong("count"))
                 if (old?.has("resolved_at") == true) row.put("resolved_at", old.getLong("resolved_at"))
                 save(db, row)
                 db.setTransactionSuccessful()
@@ -87,8 +100,54 @@ class BugNotebook(context: Context) {
     fun resolve(id: String, resolved: Boolean) = database { db ->
         val row = requireNotNull(read(db, id)) { "问题记录不存在" }
         row.put("status", if (resolved) "resolved" else "open")
-        if (resolved) row.put("resolved_at", System.currentTimeMillis())
+        if (resolved) row.put("resolved_at", System.currentTimeMillis()).put("feedback_pending", 0)
         save(db, row)
+    }
+
+    /** Read a bounded page only. Preparing/estimating a request never consumes notifications. */
+    internal fun pendingFeedback(role: String, chat: String, includeRoleWide: Boolean): List<JSONObject> {
+        require(chat.isNotBlank())
+        return database { db ->
+            val scope = if (includeRoleWide && role.isNotBlank()) "(chat = ? OR chat = '')" else "chat = ?"
+            db.query("bugs", arrayOf("data"), "role = ? AND $scope AND feedback > 0 AND status = 'open'",
+                arrayOf(role, chat), null, null, "updated ASC, id", "5").use { cursor ->
+                buildList { while (cursor.moveToNext()) add(JSONObject(cursor.getString(0))) }
+            }
+        }
+    }
+
+    internal fun acknowledgeFeedback(items: List<FailureFeedback.Receipt>) = database { db ->
+        db.beginTransaction()
+        try {
+            for (item in items) {
+                val row = read(db, item.id) ?: continue
+                // A new occurrence while the model was replying belongs to the next turn.
+                if (row.optLong("feedback_pending") <= item.revision) {
+                    row.put("feedback_pending", 0)
+                    save(db, row)
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    internal fun dismissStateFeedback(role: String, chat: String, event: String) = database { db ->
+        db.query("bugs", arrayOf("data"), "role = ? AND chat = ? AND feedback > 0",
+            arrayOf(role, chat), null, null, null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val row = JSONObject(cursor.getString(0))
+                if (row.optString("event") == event && row.optString("source") in setOf("internal_state_report", "state_report_stream")) {
+                    row.put("feedback_pending", 0)
+                    save(db, row)
+                }
+            }
+        }
+    }
+
+    /** Role-wide failures can be inspected only in that assistant's own private window. */
+    internal fun feedbackDetail(id: String, role: String, chat: String, includeRoleWide: Boolean): JSONObject? = database { db ->
+        read(db, id)?.takeIf { it.optString("role") == role &&
+            (it.optString("chat") == chat || includeRoleWide && role.isNotBlank() && it.optString("chat").isBlank()) }
     }
 
     fun export(writer: Writer) = database { db ->
@@ -112,6 +171,7 @@ class BugNotebook(context: Context) {
         val values = ContentValues().apply {
             put("id", row.getString("id")); put("role", row.getString("role")); put("chat", row.getString("chat"))
             put("updated", row.getLong("last_at")); put("status", row.getString("status")); put("data", row.toString())
+            put("feedback", row.optLong("feedback_pending"))
         }
         check(db.insertWithOnConflict("bugs", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L) { "Bug 本写入失败" }
     }
@@ -131,11 +191,13 @@ class BugNotebook(context: Context) {
         /** Error recording must never throw another application error, or recurse into AppLogger. */
         fun capture(context: Context, source: String, title: String, failure: Throwable? = null,
             detail: String = failure?.message ?: title, role: String = "", chat: String = "", event: String = "",
-            disposition: String = "当前事件失败，其他独立事件可继续"): String? {
+            disposition: String = "当前事件失败，其他独立事件可继续",
+            guidance: String = "", repairContext: String = "", feedback: Boolean = true): String? {
             if (failure is CancellationException && failure !is TimeoutCancellationException) return null
             return try {
                 BugNotebook(context).report(source, title, detail.ifBlank { failure?.javaClass?.name ?: title }, role, chat,
-                    event, failure?.let { ThrowableTextFormatter.format(it) }.orEmpty(), disposition = disposition).getString("id")
+                    event, failure?.let { ThrowableTextFormatter.format(it) }.orEmpty(), disposition = disposition,
+                    feedback = feedback, guidance = guidance, repairContext = repairContext).getString("id")
             } catch (save: Exception) {
                 Log.e("BugNotebook", "Could not save diagnostic record", save)
                 null

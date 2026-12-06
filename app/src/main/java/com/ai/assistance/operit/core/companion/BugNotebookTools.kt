@@ -20,7 +20,7 @@ object BugNotebookTools {
         }
     }
     fun prompt() = ToolPrompt(name = name,
-        description = "本地Bug本。遇到实际报错或功能失常应主动report，写title和detail，可补expected、steps、event。分清事实与推测，不写密钥，不编造修复结论。只登记技术问题，不安排重试。list分页读取自己在当前窗口的记录，get用id查详情；不能读其他窗口/助手或修改解决状态。报告失败不要递归报告自己。",
+        description = "本地Bug本。遇到实际报错或功能失常应主动report，写title和detail，可补expected、steps、event。分清事实与推测，不写密钥，不编造修复结论。只登记技术问题，不安排重试。list分页读取自己在当前窗口的记录，get用id查详情、guidance修正提示及repair_context拒绝稿；本助手私聊也可读取宿主附送的本助手后台故障。拒绝稿仅供修正参考，不能原样重放旧帧或副作用操作。不能读其他窗口/助手或修改解决状态。报告失败不要递归报告自己。",
         parametersStructured = listOf(
             ToolParameterSchema("action", "string", "report/list/get", true),
             ToolParameterSchema("title", "string", "问题标题", false),
@@ -52,7 +52,11 @@ object BugNotebookTools {
                             .put("last_at", row.getLong("last_at")) }))
                             .put("next_offset", if (rows.size == 20) offset + 20 else JSONObject.NULL)
                     }
-                    "get" -> requireNotNull(book.get(value("id"), role, chat)) { "记录不存在或不属于当前窗口" }
+                    "get" -> kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO +
+                        com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) {
+                        requireNotNull(book.feedbackDetail(value("id"), role, chat,
+                            com.ai.assistance.operit.util.FailureFeedback.roleWideAllowed(context, role, chat))) { "记录不存在或不属于当前窗口" }
+                    }
                     else -> error("只支持report/list/get")
                 }
                 ToolResult(name, true, StringResultData(result.toString()))

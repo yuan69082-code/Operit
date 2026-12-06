@@ -51,6 +51,7 @@ object CompanionContext {
         // Changing snapshots belong at the request tail; host instructions retain SYSTEM priority.
         // Compose each source once so observing the state does not acknowledge events twice.
         val instructions = StringBuilder("\n[软件状态解读规则，仅作为内部上下文，不复述或朗读字段名]\n")
+        instructions.append(com.ai.assistance.operit.util.FailureFeedback.instructions)
         if (capabilities.optBoolean("tools_enabled") && capabilities.optJSONObject("tool_visibility")?.optBoolean("companion_bug", true) != false)
             instructions.append(com.ai.assistance.operit.util.BugNotebook.instructions).append('\n')
         instructions.append(com.ai.assistance.operit.util.MessageReferences.instructions).append('\n')
@@ -237,8 +238,12 @@ object CompanionContext {
         }
         // Mandatory scheduling identity must not be dropped by historical-material ranking.
         predictionControl?.let { state.insert(STATE_START.length, "prediction=$it\n") }
+        // Failures must survive historical-material selection, even with internal state disabled.
+        // Reading a preview is harmless: delivery is acknowledged only by a successful real turn.
+        val feedback = com.ai.assistance.operit.util.FailureFeedback.prepare(context, roleId.orEmpty(), chatId)
+        feedback?.let { state.append(it.text) }
         state.append("\n</operit_state>\n")
-        RuntimeContextSections(instructions.toString(), state.toString(), internalStateFrame)
+        RuntimeContextSections(instructions.toString(), state.toString(), internalStateFrame, feedback)
     }
 
     fun related(context: Context, chatId: String, roleId: String?, query: String): String {

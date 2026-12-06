@@ -242,7 +242,11 @@ object AppLogger {
         fileLogExecutor.execute {
             BugNotebook.capture(context, tag, message, failure, role = role, chat = runtime?.callerChatId.orEmpty(),
                 event = runtime?.hostInvocationId.orEmpty(),
-                disposition = "系统已记录；处理结果请核对原事件回执")
+                disposition = "系统已记录；处理结果请核对原事件回执",
+                // These have frame-scoped structured feedback which can be dismissed after
+                // same-turn correction. A second role-wide notice would falsely report failure.
+                feedback = !message.startsWith("STATE_REPORT_COMMIT_REJECTED") &&
+                    !message.startsWith("STATE_REPORT_PARSE_REJECTED"))
         }
     }
 

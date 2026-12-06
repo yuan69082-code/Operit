@@ -577,6 +577,10 @@ object ToolExecutionManager {
           catch (failure: Exception) {
             // Invalid metadata or a failed pre-execution write must not rerun the business turn.
             AppLogger.e(TAG, "操作登记或来源校验失败，当前操作未执行", failure)
+            com.ai.assistance.operit.util.BugNotebook.capture(context, "tool_registration", "操作登记失败：${resolveDisplayToolName(invocation.tool)}", failure,
+                role = callerCardId.orEmpty(), chat = callerChatId.orEmpty(), event = invocation.hostInvocationId,
+                disposition = "当前操作未执行，其他操作的成功回执保留",
+                guidance = "按原错误检查参数、操作关联和真实来源，读取当前记录后修正；不要重放本批已成功的工具。")
             orderedResults.complete(index, ToolResult(resolveDisplayToolName(invocation.tool), false,
                 StringResultData(""), "当前操作未执行：${failure.message}", executionStatus = "denied"))
           }
@@ -586,7 +590,13 @@ object ToolExecutionManager {
                 resolveToolTarget(invocations[index].tool).tool.name != "companion_bug") {
                 com.ai.assistance.operit.util.BugNotebook.capture(context, "tool", "工具失败：${resolveDisplayToolName(invocations[index].tool)}",
                     detail = result.error ?: "工具返回失败，未提供原因", role = callerCardId.orEmpty(), chat = callerChatId.orEmpty(),
-                    event = invocations[index].hostInvocationId, disposition = "失败回执已返回；不自动重放，其他独立工具继续")
+                    event = actionIds[index] ?: invocations[index].hostInvocationId,
+                    disposition = "执行状态：${result.executionStatus ?: "failed"}。失败回执已返回；可能有部分步骤成功，先查实际结果。",
+                    guidance = "查看原错误及该工具的参数说明，修正失败部分。若结果未知或有外部副作用，先读取记录核实再决定补做，禁止重放成功部分；权限或服务问题需如实说明。",
+                    repairContext = org.json.JSONObject().put("tool", resolveDisplayToolName(invocations[index].tool))
+                        .put("parameter_names", org.json.JSONArray(invocations[index].tool.parameters
+                            .filterNot { it.name.startsWith("__operit_") }.map { it.name }))
+                        .put("execution_status", result.executionStatus ?: "failed").toString())
             }
             val saved = if (actions == null) result else try {
                 withContext(kotlinx.coroutines.NonCancellable) {
@@ -597,6 +607,10 @@ object ToolExecutionManager {
                 // Execution already happened. Keep the pending durable request and expose uncertainty;
                 // never throw a storage failure into the generation retry loop.
                 AppLogger.e(TAG, "操作回执保存失败；禁止自动重跑", failure)
+                com.ai.assistance.operit.util.BugNotebook.capture(context, "tool_receipt", "操作执行后回执未保存", failure,
+                    role = callerCardId.orEmpty(), chat = callerChatId.orEmpty(), event = actionIds[index].orEmpty(),
+                    disposition = "工具已经执行，回执保存失败；执行结果须核实，不能据此判定没有执行",
+                    guidance = "先查询目标应用或已有操作记录，核实是否已成功；禁止直接重放。存储问题需保留原错误，不假称补写成功。")
                 result.copy(success = false, error = "回执未可靠保存，执行结果未知；不得自动重试。",
                     subjectActionId = actionIds[index], executionStatus = "unknown")
             }
@@ -613,6 +627,9 @@ object ToolExecutionManager {
                 // A start-record failure must not escape into a whole-turn retry after
                 // other tools in this batch may already have produced side effects.
                 AppLogger.e(TAG, "开始执行记录未保存，当前操作未执行", failure)
+                com.ai.assistance.operit.util.BugNotebook.capture(context, "tool_registration", "开始执行记录未保存", failure,
+                    role = callerCardId.orEmpty(), chat = callerChatId.orEmpty(), event = invocation.hostInvocationId,
+                    disposition = "当前工具未执行；其他工具的成功结果保留")
                 return ToolResult(resolveDisplayToolName(invocation.tool), false, StringResultData(""),
                     "开始执行记录未保存，当前操作未执行。", executionStatus = "denied")
             }
