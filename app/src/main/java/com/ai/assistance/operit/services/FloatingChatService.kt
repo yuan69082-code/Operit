@@ -109,6 +109,7 @@ class FloatingChatService : Service(), FloatingWindowCallback {
         const val EXTRA_WAKE_LAUNCHED = "WAKE_LAUNCHED"
         const val EXTRA_AUTO_EXIT_AFTER_MS = "AUTO_EXIT_AFTER_MS"
         const val EXTRA_KEEP_IF_EXISTS = "KEEP_IF_EXISTS"
+        const val EXTRA_TARGET_CHAT_ID = "TARGET_CHAT_ID"
 
         fun getInstance(): FloatingChatService? = instance
     }
@@ -262,7 +263,7 @@ class FloatingChatService : Service(), FloatingWindowCallback {
             serviceScope.launch {
                 combine(
                     chatCore.currentChatId,
-                    chatCore.inputProcessingStateByChatId
+                    ChatRuntimeHolder.getInstance(applicationContext).inputProcessingStateByChatId
                 ) { chatId, stateMap ->
                     if (chatId == null) InputProcessingState.Idle
                     else stateMap[chatId] ?: InputProcessingState.Idle
@@ -397,6 +398,7 @@ class FloatingChatService : Service(), FloatingWindowCallback {
             acquireWakeLock()
 
             val keepIfExists = intent?.getBooleanExtra(EXTRA_KEEP_IF_EXISTS, false) == true
+            intent?.getStringExtra(EXTRA_TARGET_CHAT_ID)?.takeIf { it.isNotBlank() }?.let { chatCore.switchChatLocal(it) }
             val isFirstStart = !hasHandledStartCommand
             if (keepIfExists && instance != null && !isFirstStart) {
                 AppLogger.d(TAG, "Service already running; keep_if_exists=true, skip mode change")
@@ -621,11 +623,6 @@ class FloatingChatService : Service(), FloatingWindowCallback {
             }
 
             try {
-                chatCore.cancelCurrentMessage()
-            } catch (_: Exception) {
-            }
-
-            try {
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
                         try {
@@ -685,7 +682,6 @@ class FloatingChatService : Service(), FloatingWindowCallback {
                 applicationContext,
                 false
             )
-            chatCore.cancelCurrentMessage()
         } catch (_: Exception) {
         }
         try {
@@ -721,19 +717,16 @@ class FloatingChatService : Service(), FloatingWindowCallback {
     override fun onSendMessage(message: String, promptType: PromptFunctionType) {
         AppLogger.d(TAG, "onSendMessage: $message, promptType: $promptType")
         
-        // 直接使用 chatCore 发送消息，不再通过 SharedFlow
-        serviceScope.launch {
-            try {
-                // 发送消息（包含总结逻辑）
-                chatCore.sendUserMessage(
-                    promptFunctionType = promptType,
-                    messageTextOverride = message
-                )
-                
-                AppLogger.d(TAG, "消息已通过 chatCore 发送")
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "发送消息时出错", e)
-            }
+        // Hand off synchronously to the application-owned runtime before the window can close.
+        // Closing the overlay only detaches its UI; the explicit stop button still cancels.
+        try {
+            chatCore.sendUserMessage(promptFunctionType = promptType, messageTextOverride = message,
+                chatIdOverride = chatCore.currentChatId.value)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            com.ai.assistance.operit.util.BugNotebook.capture(applicationContext, "FloatingChat", "小窗消息发送失败", failure,
+                chat = chatCore.currentChatId.value.orEmpty(), repairContext = message)
+            android.widget.Toast.makeText(this, "消息未发出：${failure.message}", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -741,7 +734,7 @@ class FloatingChatService : Service(), FloatingWindowCallback {
         AppLogger.d(TAG, "onCancelMessage")
         
         // 直接使用 chatCore 取消消息，不再通过 SharedFlow
-        chatCore.cancelCurrentMessage()
+        chatCore.currentChatId.value?.let { ChatRuntimeHolder.getInstance(applicationContext).cancelMessage(it) }
     }
 
     override fun onAttachmentRequest(request: String) {

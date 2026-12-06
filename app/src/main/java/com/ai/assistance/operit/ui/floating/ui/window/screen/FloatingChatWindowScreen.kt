@@ -529,6 +529,9 @@ private fun TitleBar(
                                     ).apply {
                                         flags =
                                             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                                        action = com.ai.assistance.operit.api.chat.ChatNotificationActions.OPEN
+                                        putExtra(com.ai.assistance.operit.api.chat.ChatNotificationActions.CHAT_ID,
+                                            context.getChatCore().currentChatId.value)
                                     }
                                     context.startActivity(intent)
                                 }

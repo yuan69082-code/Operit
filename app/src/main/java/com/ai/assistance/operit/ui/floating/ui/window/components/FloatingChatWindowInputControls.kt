@@ -96,8 +96,10 @@ private fun BottomInputBar(
     val hasContent = floatContext.userMessage.isNotBlank()
     var isInputFocused by remember { mutableStateOf(false) }
     
-    // 检测 AI 是否正在处理消息 - 使用 chatService 的 isLoading 状态
-    val isProcessing = floatContext.chatService?.getChatCore()?.isLoading?.collectAsState()?.value ?: false
+    val runtime = remember(context) { com.ai.assistance.operit.api.chat.ChatRuntimeHolder.getInstance(context) }
+    val activeChats by runtime.activeStreamingChatIds.collectAsState()
+    val selectedChat = floatContext.chatService?.getChatCore()?.currentChatId?.collectAsState()?.value
+    val isProcessing = selectedChat != null && selectedChat in activeChats
     
     // 监听焦点状态变化，通知服务更新窗口焦点
     LaunchedEffect(isInputFocused) {

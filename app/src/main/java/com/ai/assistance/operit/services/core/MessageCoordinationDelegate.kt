@@ -370,8 +370,8 @@ class MessageCoordinationDelegate(
                 !com.ai.assistance.operit.core.engine.EngineWindow.associated(context, targetRole) &&
                 com.ai.assistance.operit.core.companion.InternalStateStore(context).enabled(targetRole)) {
                 val captured = messageTextOverride ?: messageProcessingDelegate.userMessage.value.text
-                val capturedAttachments = attachmentDelegate.attachments.value.toList()
-                val capturedReply = uiBridge.getReplyToMessage()?.copy()
+                val capturedAttachments = if (turnOptions.notificationReply) emptyList() else attachmentDelegate.attachments.value.toList()
+                val capturedReply = if (turnOptions.notificationReply) null else uiBridge.getReplyToMessage()?.copy()
                 if (captured.isBlank() && capturedAttachments.isEmpty()) return
                 val inputId = java.util.UUID.randomUUID().toString()
                 coroutineScope.launch {
@@ -384,6 +384,7 @@ class MessageCoordinationDelegate(
                         }
                         val accepted = turnOptions.copy(subjectInboxId = inputId, subjectDispatch = true, subjectInputTimestamp = row.getLong("timestamp"),
                             acceptedAttachments = capturedAttachments, acceptedReplyTo = capturedReply)
+                        if (turnOptions.notificationReply) turnOptions.onUserMessagePersisted?.invoke()
                         if (messageTextOverride == null && messageProcessingDelegate.userMessage.value.text == captured) {
                             messageProcessingDelegate.clearUserMessageDraft(targetChat)
                             attachmentDelegate.clearAttachments()
@@ -401,6 +402,7 @@ class MessageCoordinationDelegate(
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (failure: Exception) {
                         AppLogger.e(TAG, "Accepted input dispatch failed", failure)
+                        turnOptions.onUserMessageRejected?.invoke(failure.message ?: "发送失败")
                         uiStateDelegate.showErrorMessage("消息接收或发送失败，已保存的输入可在首页重试。${failure.javaClass.simpleName}")
                     }
                 }
@@ -637,7 +639,7 @@ class MessageCoordinationDelegate(
         val isBackgroundSend =
             !chatIdOverride.isNullOrBlank() && chatIdOverride != chatHistoryDelegate.currentChatId.value
         // 自动续聊由总结消息中的续接指令驱动，不能消费用户尚未提交的编辑器状态。
-        val shouldReadComposerState = turnOptions.subjectInboxId == null && turnOptions.voiceMessageTimestamp == null && !isGroupOrchestrationTurn && !isBackgroundSend && !isAutoContinuation && !turnOptions.voiceCall && !turnOptions.voiceCallEnded && !turnOptions.proactiveWake
+        val shouldReadComposerState = !turnOptions.notificationReply && turnOptions.subjectInboxId == null && turnOptions.voiceMessageTimestamp == null && !isGroupOrchestrationTurn && !isBackgroundSend && !isAutoContinuation && !turnOptions.voiceCall && !turnOptions.voiceCallEnded && !turnOptions.proactiveWake
         val effectiveMessageTextOverride = if (isAutoContinuation) "" else messageTextOverride
         // 获取当前聊天ID和工作区路径
         val chatId = chatIdOverride ?: chatHistoryDelegate.currentChatId.value
@@ -666,10 +668,18 @@ class MessageCoordinationDelegate(
                 roleCardIdOverride = roleCardIdOverride,
                 proxySenderNameOverride = proxySenderNameOverride,
                 messageTextOverride = messageTextOverride,
-                chatIdOverride = chatIdOverride
+                chatIdOverride = chatIdOverride,
+                notificationReply = turnOptions.notificationReply
             )
         ) {
-            launchGroup(chatId) { orchestrateGroupConversation(chatId, promptFunctionType, turnOptions) }
+            launchGroup(chatId) {
+                try { orchestrateGroupConversation(chatId, promptFunctionType, turnOptions, messageTextOverride) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) {
+                    turnOptions.onUserMessageRejected?.invoke(failure.message ?: "群聊回复失败")
+                    throw failure
+                }
+            }
 
             return
         }
@@ -708,6 +718,7 @@ class MessageCoordinationDelegate(
                 }
             }
             turnOptions.onCompanionFailure?.invoke(e)
+            turnOptions.onUserMessageRejected?.invoke(e.message ?: "无法确定聊天所属助手")
             uiStateDelegate.showErrorMessage(e.message ?: "无法确定聊天所属助手")
             return
         }
@@ -755,6 +766,7 @@ class MessageCoordinationDelegate(
             }
         } catch (e: Exception) {
             AppLogger.e(TAG, "解析角色卡对话模型绑定失败", e)
+            turnOptions.onUserMessageRejected?.invoke(e.message ?: "无法读取模型配置")
             uiStateDelegate.showErrorMessage(
                 e.message ?: context.getString(R.string.role_card_chat_model_binding_parse_failed)
             )
@@ -891,7 +903,7 @@ class MessageCoordinationDelegate(
         }
 
         // 只有在非续写（即用户主动发送）时才清空附件和UI状态
-        if (turnOptions.voiceMessageTimestamp == null && !isBackgroundSend && !isContinuation && !turnOptions.voiceCall && !turnOptions.voiceCallEnded) {
+        if (!turnOptions.notificationReply && turnOptions.voiceMessageTimestamp == null && !isBackgroundSend && !isContinuation && !turnOptions.voiceCall && !turnOptions.voiceCallEnded) {
             if (currentAttachments.isNotEmpty()) {
                 attachmentDelegate.clearAttachments()
             }
@@ -908,15 +920,16 @@ class MessageCoordinationDelegate(
         roleCardIdOverride: String?,
         proxySenderNameOverride: String?,
         messageTextOverride: String?,
-        chatIdOverride: String?
+        chatIdOverride: String?,
+        notificationReply: Boolean = false
     ): Boolean {
         if (promptFunctionType != PromptFunctionType.CHAT) return false
         if (isContinuation || isAutoContinuation || skipSummaryCheck) return false
         if (!roleCardIdOverride.isNullOrBlank()) return false
         if (!proxySenderNameOverride.isNullOrBlank()) return false
-        if (!messageTextOverride.isNullOrBlank()) return false
-        if (!chatIdOverride.isNullOrBlank()) return false
-        val chatId = chatHistoryDelegate.currentChatId.value ?: return false
+        if (!notificationReply && !messageTextOverride.isNullOrBlank()) return false
+        if (!notificationReply && !chatIdOverride.isNullOrBlank()) return false
+        val chatId = chatIdOverride ?: chatHistoryDelegate.currentChatId.value ?: return false
         return runBlocking {
             !com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context)
                 .getChatMetadata(chatId)?.characterGroupId.isNullOrBlank()
@@ -926,7 +939,8 @@ class MessageCoordinationDelegate(
     private suspend fun orchestrateGroupConversation(
         chatId: String,
         promptFunctionType: PromptFunctionType,
-        turnOptions: ChatTurnOptions
+        turnOptions: ChatTurnOptions,
+        messageTextOverride: String? = null
     ): Boolean {
         val group = resolveTargetGroupForChat(chatId) ?: return false
 
@@ -950,9 +964,11 @@ class MessageCoordinationDelegate(
         check(existingBinding == group.id) { "群聊归属不一致，请重新打开群聊" }
 
         val thoughtAccess = com.ai.assistance.operit.core.companion.HumanThoughtAccess(context)
-        val originalUserText = thoughtAccess.submit(messageProcessingDelegate.userMessage.value.text.trim(),
+        val submittedText = if (turnOptions.notificationReply) requireNotNull(messageTextOverride) else messageProcessingDelegate.userMessage.value.text
+        val originalUserText = thoughtAccess.submit(submittedText.trim(),
             orderedMembers.any { thoughtAccess.enabled(it.characterCardId) })
-        val hasAttachments = attachmentDelegate.attachments.value.isNotEmpty()
+        val attachments = if (turnOptions.notificationReply) emptyList() else attachmentDelegate.attachments.value
+        val hasAttachments = attachments.isNotEmpty()
         val hasEngineMember = orderedMembers.any {
             com.ai.assistance.operit.core.engine.EngineWindow.associated(context, it.characterCardId)
         }
@@ -965,7 +981,7 @@ class MessageCoordinationDelegate(
             AppLogger.d(TAG, "群组编排终止: 输入为空且无附件")
             return false
         }
-        if (originalUserText.isNotBlank()) {
+        if (originalUserText.isNotBlank() && !turnOptions.notificationReply) {
             messageProcessingDelegate.updateUserMessage("")
         }
 
@@ -982,8 +998,7 @@ class MessageCoordinationDelegate(
         val currentChat = chatHistoryDelegate.chatHistories.value.firstOrNull { it.id == chatId }
         val workspacePath = currentChat?.workspace
         val workspaceEnv = currentChat?.workspaceEnv
-        val attachments = attachmentDelegate.attachments.value
-        val replyToMessage = uiBridge.getReplyToMessage()
+        val replyToMessage = if (turnOptions.notificationReply) null else uiBridge.getReplyToMessage()
 
         val isFirstMessage = !chatHistoryDelegate.hasUserMessage(chatId)
         val titleFallback = if (isFirstMessage) {
@@ -1034,9 +1049,11 @@ class MessageCoordinationDelegate(
         val selected = com.ai.assistance.operit.core.group.GroupPolicy.targets(
             orderedMembers.map { it.characterCardId }, addressed)
         groupStore.update(chatId) { it.put("addressed", JSONArray(addressed)).remove("mentions") }
-        attachmentDelegate.clearAttachments()
-        uiBridge.resetAttachmentPanelState()
-        uiBridge.clearReplyToMessage()
+        if (!turnOptions.notificationReply) {
+            attachmentDelegate.clearAttachments()
+            uiBridge.resetAttachmentPanelState()
+            uiBridge.clearReplyToMessage()
+        }
         runGroupQueue(chatId, selected, originalUserText, finalUserMessageContent, turnOptions)
         return true
     }

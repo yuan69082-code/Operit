@@ -32,7 +32,8 @@ data class ChatTurnOptions(
     val onVoiceCallComplete: ((String) -> Unit)? = null,
     val proactiveWake: Boolean = false,
     val onCompanionComplete: ((String) -> Unit)? = null,
-    val onCompanionFailure: ((Throwable) -> Unit)? = null
+    val onCompanionFailure: ((Throwable) -> Unit)? = null,
+    val notificationReply: Boolean = false
 ) {
     val voiceCallEnded: Boolean get() = voiceCallOutcome != null
 }

@@ -53,9 +53,28 @@ class ChatHistoryDelegate(
     private val activePromptManager = ActivePromptManager.getInstance(context)
     private val isInitialized = AtomicBoolean(false)
     private val historyUpdateMutex = Mutex()
+    private val externalDisplayMutex = Mutex()
     private val allowAddMessage = AtomicBoolean(true) // 控制是否允许添加消息，切换对话时设为false
     private var beforeDestructiveHistoryMutation: (suspend (String) -> Unit)? = null
     private var afterDestructiveHistoryMutation: (suspend (String) -> Unit)? = null
+    internal var onMessagePersisted: ((String, ChatMessage) -> Unit)? = null
+    internal var liveMessage: ((String, Long) -> ChatMessage?)? = null
+
+    /** Display a peer session's saved message without writing it again or repeating hooks. */
+    internal suspend fun displayPersistedMessage(chatId: String, message: ChatMessage) = externalDisplayMutex.withLock display@{
+        while (true) {
+            val finished = historyUpdateMutex.withLock {
+                if (_currentChatId.value != chatId) return@withLock true
+                // Selection may still be loading an older DB snapshot. Apply after it finishes.
+                if (!allowAddMessage.get()) return@withLock false
+                upsertCurrentChatMessageInMemory(message)
+                refreshCurrentChatDisplayFlags(chatId)
+                true
+            }
+            if (finished) return@display
+            delay(10)
+        }
+    }
 
     private var pendingPersistChatOrderJob: Job? = null
 
@@ -109,7 +128,8 @@ class ChatHistoryDelegate(
         chatId: String,
         messages: List<ChatMessage> = _chatHistory.value,
     ) {
-        val loadResult = buildCurrentChatLoadResult(chatId, messages)
+        val loadResult = buildCurrentChatLoadResult(chatId, messages.map { liveMessage?.invoke(chatId, it.timestamp) ?: it })
+        if (_currentChatId.value != chatId) return
         setCurrentChatMessagesInMemory(
             messages = loadResult.messages,
             hasOlderPersistedHistory = loadResult.hasOlderPersistedHistory,
@@ -140,7 +160,8 @@ class ChatHistoryDelegate(
         chatId: String,
         messages: List<ChatMessage>,
     ): List<ChatMessage> {
-        val loadResult = buildCurrentChatLoadResult(chatId, messages)
+        val loadResult = buildCurrentChatLoadResult(chatId, messages.map { liveMessage?.invoke(chatId, it.timestamp) ?: it })
+        if (_currentChatId.value != chatId) return emptyList()
         currentChatWindow.applyLoadResult(loadResult, _chatHistory)
         if (loadResult.messages.isEmpty()) {
             latestDisplayPageCountByChatId.remove(chatId)
@@ -605,6 +626,7 @@ class ChatHistoryDelegate(
                     }
 
                     AppLogger.d(TAG, "本地会话初始化 currentChatId: $initialChatId")
+                    if (_currentChatId.value != null) return@launch // A notification may have already selected its conversation.
                     _currentChatId.value = initialChatId
                     loadChatMessages(initialChatId)
                 }
@@ -656,6 +678,7 @@ class ChatHistoryDelegate(
     suspend fun reloadChatMessagesSmart(chatId: String) {
         try {
             historyUpdateMutex.withLock {
+                if (_currentChatId.value != chatId) return@withLock
                 try {
                     val reloadedMessages = reloadCurrentChatDisplayHistory(chatId)
                     AppLogger.d(TAG, "智能重新加载聊天 $chatId 完成: ${reloadedMessages.size} 条消息")
@@ -1395,6 +1418,7 @@ class ChatHistoryDelegate(
                 chatHistoryManager.updateMessage(targetChatId, message)
                 ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
                 com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, targetChatId, message)
+                onMessagePersisted?.invoke(targetChatId, message)
                 return@withLock
             }
 
@@ -1403,6 +1427,7 @@ class ChatHistoryDelegate(
                 chatHistoryManager.updateMessage(targetChatId, message)
                 ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
                 com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, targetChatId, message)
+                onMessagePersisted?.invoke(targetChatId, message)
                 return@withLock
             }
 
@@ -1429,6 +1454,7 @@ class ChatHistoryDelegate(
                 }
             }
             com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, targetChatId, message)
+            onMessagePersisted?.invoke(targetChatId, message)
         }
     }
 
@@ -1445,6 +1471,7 @@ class ChatHistoryDelegate(
                 ToolPkgChatMessageHookBridge.dispatchMessagePersisted(chatId, saved)
                 com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, chatId, saved)
             }
+            onMessagePersisted?.invoke(chatId, saved)
             receipt
         }
 
