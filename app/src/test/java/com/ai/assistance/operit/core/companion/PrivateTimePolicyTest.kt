@@ -19,6 +19,23 @@ class PrivateTimePolicyTest {
     private fun expectFailure(part: String, block: () -> Unit) {
         try { block(); fail("应拒绝：$part") } catch (e: IllegalArgumentException) { assertTrue(e.message.orEmpty(), e.message.orEmpty().contains(part)) }
     }
+    @Test fun appointmentEditShiftsChecksAndPreservesAssistantOwnershipAndSource() {
+        val p = plan()
+        p.getJSONArray("items").getJSONObject(0).put("author", "assistant").put("reservation_source", "exploration")
+        val start = w.start + 300_000
+        val moved = PrivateTimePolicy.editAppointment(config(), p, "review", 1, start, start + 90_000, w.start - 1)
+            .getJSONArray("items").getJSONObject(0)
+        assertEquals("assistant", moved.getString("author"))
+        assertEquals("exploration", moved.getString("reservation_source"))
+        assertFalse(moved.has("message"))
+        assertEquals("[\"diary\",\"files\"]", moved.getJSONArray("targets").toString())
+        assertEquals(1, moved.getJSONArray("checks").length())
+        assertEquals(start + 60_000, moved.getJSONArray("checks").getLong(0))
+        assertFalse(PrivateTimePolicy.editableAppointment(moved, start))
+        assertTrue(PrivateTimePolicy.editableAppointment(moved, start - 1))
+        moved.put("activity_ids", JSONArray().put("already-delivered"))
+        assertFalse(PrivateTimePolicy.editableAppointment(moved, start - 1))
+    }
     @Test fun crossMidnightUsesTheSameWindowAndZone() {
         assertEquals(8 * 3_600_000L, w.end - w.start)
         assertEquals(w, PrivateTimePolicy.upcoming(config(), w.start + 3 * 3_600_000))
