@@ -69,7 +69,9 @@ private fun rememberClockDay(role: String, selected: LocalDate?, revision: Int =
                     val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
                     // Preserve existing cross-midnight plans; no copying or migration of records.
                     val items = listOf(date.minusDays(1), date).flatMap { d ->
-                        jsonRows(time.status(role, d.toString(), menu = false).optJSONObject("plan")?.optJSONArray("items"))
+                        val plan = time.status(role, d.toString(), menu = false).optJSONObject("plan")
+                        jsonRows(plan?.optJSONArray("items")).map { item -> JSONObject(item.toString())
+                            .put("_calendar_date", d.toString()).put("_calendar_version", requireNotNull(plan).getInt("version")) }
                     }.filter { it.getLong("start") < end && it.getLong("end") > start }.sortedBy { it.getLong("start") }
                     ClockDay(zone, date, items)
                 }
@@ -92,7 +94,8 @@ internal fun AutonomyClockCard(role: String, onOpen: () -> Unit) {
             Text("自主运行", style = MaterialTheme.typography.headlineSmall)
             Text("时间安排 · 自由时间 · 唤醒记录", style = MaterialTheme.typography.bodySmall)
             if (day == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else {
-                AutonomyClock(day, now, Modifier.sizeIn(maxWidth = 270.dp).fillMaxWidth().align(Alignment.CenterHorizontally))
+                AutonomyClock(day.copy(items = day.items.filter { it.optString("status") != "cancelled" }), now,
+                    Modifier.sizeIn(maxWidth = 270.dp).fillMaxWidth().align(Alignment.CenterHorizontally))
                 Text("今天 · ${day.date.format(clockDate)}", style = MaterialTheme.typography.titleMedium)
                 val current = day.items.filter { now.toEpochMilli() in it.getLong("start") until it.getLong("end") &&
                     it.optString("status") !in setOf("cancelled", "declined", "completed") }
@@ -116,6 +119,7 @@ internal fun AutonomyDayPanel(role: String) {
     var picked by remember(role, selected) { mutableStateOf<String?>(null) }
     var settings by remember(role) { mutableStateOf(false) }
     var records by remember(role) { mutableStateOf(false) }
+    var showCancelled by remember(role) { mutableStateOf(false) }
     if (day == null) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (error.isNotBlank()) {
         Text(error, color = MaterialTheme.colorScheme.error)
@@ -132,11 +136,15 @@ internal fun AutonomyDayPanel(role: String) {
             Text("${shown.date.format(clockDate)} · ${listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")[shown.date.dayOfWeek.value - 1]}", style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = { selected = shown.date.plusDays(1) }) { Text("›") }
         }
-        AutonomyClock(shown, now, Modifier.fillMaxWidth()) { minute -> cell = minute / 15; picked = null }
+        val displayed = if (showCancelled) shown.items else shown.items.filter { it.optString("status") != "cancelled" }
+        AutonomyClock(shown.copy(items = displayed), now, Modifier.fillMaxWidth()) { minute -> cell = minute / 15; picked = null }
         Text("一圈24小时 · 色带是已安排的时间 · 点色带打开便签", style = MaterialTheme.typography.bodySmall)
-        if (shown.items.isEmpty()) Text("这一天还没有安排，可以留白。", style = MaterialTheme.typography.bodyLarge)
+        if (displayed.isEmpty()) Text("这一天没有待显示的安排，可以留白。", style = MaterialTheme.typography.bodyLarge)
+        if (shown.items.any { it.optString("status") == "cancelled" }) TextButton(onClick = { showCancelled = !showCancelled }) {
+            Text(if (showCancelled) "收起已取消安排" else "查看已取消安排")
+        }
         // Text entries are also touch/accessibility targets for very short reservations.
-        shown.items.forEach { item ->
+        displayed.forEach { item ->
             Surface(Modifier.fillMaxWidth().clickable { picked = clockItemKey(item); cell = null },
                 shape = RoundedCornerShape(16.dp), color = eventColor(item).copy(alpha = .15f).compositeOver(MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -148,7 +156,7 @@ internal fun AutonomyDayPanel(role: String) {
         FilledTonalButton(onClick = { settings = true }, modifier = Modifier.fillMaxWidth()) { Text("＋ 留言安排 / 自由时间设置") }
         TextButton(onClick = { records = !records }) { Text(if (records) "收起当天唤醒记录" else "查看当天唤醒记录") }
         if (records) key(shown.date, shown.zone) { AutonomyDateRecords(role, shown.date, shown.zone) }
-        val chosen = shown.items.filter { item -> picked == clockItemKey(item) || cell?.let { quarter ->
+        val chosen = displayed.filter { item -> picked == clockItemKey(item) || cell?.let { quarter ->
             val start = wallMinute(item.getLong("start"), shown.date, shown.zone)
             val end = wallMinute(item.getLong("end"), shown.date, shown.zone)
             start < (quarter + 1) * 15 && end > quarter * 15
@@ -156,7 +164,9 @@ internal fun AutonomyDayPanel(role: String) {
         if (picked != null || cell != null) AutonomySheet("${shown.date.format(clockDate)} · ${cell?.let { LocalTime.MIDNIGHT.plusMinutes(it * 15L).format(clockTime) } ?: "事件便签"}",
             onClose = { picked = null; cell = null }) {
             if (chosen.isEmpty()) Text("这一刻没有安排。")
-            chosen.forEach { item -> key(clockItemKey(item)) { AutonomyEventNote(role, item, shown.zone) } }
+            chosen.forEach { item -> key(clockItemKey(item)) { AutonomyEventNote(role, item, shown.zone) {
+                picked = null; cell = null; revision++
+            } } }
         }
     }
     if (day == null) TextButton(onClick = { settings = true }) { Text("自主运行设置") }
