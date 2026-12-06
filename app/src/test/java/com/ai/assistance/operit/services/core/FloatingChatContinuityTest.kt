@@ -60,7 +60,10 @@ class FloatingChatContinuityTest {
         Unit
     }
 
-    @After fun cleanup() { host.cancel(); Dispatchers.resetMain() }
+    @After fun cleanup() = runBlocking {
+        if (::host.isInitialized) host.coroutineContext[Job]?.cancelAndJoin()
+        Dispatchers.resetMain()
+    }
 
     @Test fun detachedUiKeepsOneSavedInputAndTheOriginalStreamThenTheCompletedReply() = runBlocking {
         val view = CoroutineScope(SupervisorJob() + Dispatchers.Default)

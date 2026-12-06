@@ -1133,7 +1133,7 @@ class AIForegroundService : Service() {
             val text = androidx.core.app.RemoteInput.getResultsFromIntent(intent)
                 ?.getCharSequence(ChatNotificationActions.REPLY_TEXT)?.toString()
             if (!text.isNullOrBlank()) chatRuntimeHolder.replyFromNotification(intent, text)
-            return START_NOT_STICKY
+            return if (isExternalHttpEnabledNow()) START_STICKY else START_NOT_STICKY
         }
         if (intent?.action == ACTION_EXIT_APP) {
             isRunning.set(false)
