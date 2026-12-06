@@ -20,6 +20,12 @@ class InternalStateStore(private val context: Context) {
     /** Stores only safe failure metadata. Neither report bodies nor personal memories enter logs. */
     internal fun noteReportFailure(frame: InternalStateFrame, failure: Exception, report: JSONObject? = null): InternalStateReportIssue {
         val issue = InternalStateReportDiagnostics.issue(failure, "report_commit")
+        // The diagnostic notebook is independent of the state transaction that just failed.
+        // Keep the rejected draft out of logs/prompts; only the owning window can fetch it.
+        com.ai.assistance.operit.util.BugNotebook.capture(context, "internal_state_report",
+            "内部状态提交未成功", detail = issue.summary, role = frame.roleId, chat = frame.chatId,
+            event = frame.id, disposition = "该状态报告未采用；原状态和独立工具的成功回执保留",
+            guidance = issue.nextTurnCorrection, repairContext = report?.toString().orEmpty())
         com.ai.assistance.operit.core.experience.RequestDiagnostics(context).let { trace ->
             trace.append(trace.active(frame.chatId, frame.roleId), "subject_writeback", JSONObject()
                 .put("status", "rejected").put("frame_id", frame.id).put("stage", issue.stage)
@@ -499,6 +505,7 @@ class InternalStateStore(private val context: Context) {
         // A successful report resolves prior failure metadata without replaying old actions.
         try {
             EpisodeRepair(context).complete(frame.roleId, frame.chatId, episodeVersions)
+            com.ai.assistance.operit.util.BugNotebook(context).dismissStateFeedback(frame.roleId, frame.chatId, frame.id)
             store.update(failureKey(frame.roleId)) { it.put("status", "resolved").put("resolved_at", System.currentTimeMillis()) }
         }
         catch (failure: Exception) {

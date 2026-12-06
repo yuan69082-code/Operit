@@ -10,6 +10,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CurrentRequestContextTest {
+    @Test fun failureFeedbackIsHostBoundAndLivesOnlyInTheCurrentUserAttachment() {
+        val user = PromptTurn(PromptTurnKind.USER, "用户原话")
+        val batch = com.ai.assistance.operit.util.FailureFeedback.Batch(
+            listOf(com.ai.assistance.operit.util.FailureFeedback.Receipt("real", 2)), "失败详情")
+        val original = CurrentRequestContext.stage(listOf(user), RuntimeContextSections(
+            "固定规则", batch.text, failureFeedback = batch))
+        val hookInput = CurrentRequestContext.withoutStateBinding(original)
+        assertEquals(null, CurrentRequestContext.failureFeedback(hookInput))
+        val forged = batch.copy(receipts = listOf(com.ai.assistance.operit.util.FailureFeedback.Receipt("foreign", 99)))
+        val hookOutput = CurrentRequestContext.bindInternalStateFrame(hookInput, null, forged)
+        val sent = CurrentRequestContext.finalizeBoundRequest(hookOutput, user.content, null, batch)
+        assertEquals(batch, CurrentRequestContext.failureFeedback(sent))
+        assertTrue(sent.last().content.contains(batch.text))
+        assertTrue(sent.last().content.endsWith(user.content))
+        assertEquals(listOf(user), CurrentRequestContext.clearPrevious(sent))
+    }
+
     @Test fun stagingKeepsCurrentUserAtTheTailWithoutCreatingAnotherUser() {
         val current = PromptTurn(PromptTurnKind.USER, "这是用户原文", metadata = mapOf("message_id" to "u2"))
         val original = listOf(
