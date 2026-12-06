@@ -289,12 +289,16 @@ internal class SubjectLife(private val context: Context) {
             offset += 8
         }
     }
-    fun materials(role: String): List<JSONObject> = listOf("life_event", "life_activity").flatMap { kind ->
-        val parents = if (kind == "life_event") listOf("pending", "interrupt", "offered", "user_request") else listOf("pending", "ready")
-        val count = parents.sumOf { store.activityCount(role, kind, it) }
-        val cursor = InternalStateStore(context).read(role).optLong("material_query_cursor")
-        val offset = (cursor % ((count + 2) / 3).coerceAtLeast(1) * 3).toInt()
-        store.activityQueuePage(role, kind, parents, offset).take(3).map { material(kind, it) }
+    fun materials(role: String): List<JSONObject> {
+        // Both queues use the same cursor; reading it must not parse the entire
+        // event/experience history once per kind before request preparation starts.
+        val cursor = InternalStateStore(context).readRestMaterials(role).optLong("material_query_cursor")
+        return listOf("life_event", "life_activity").flatMap { kind ->
+            val parents = if (kind == "life_event") listOf("pending", "interrupt", "offered", "user_request") else listOf("pending", "ready")
+            val count = parents.sumOf { store.activityCount(role, kind, it) }
+            val offset = (cursor % ((count + 2) / 3).coerceAtLeast(1) * 3).toInt()
+            store.activityQueuePage(role, kind, parents, offset).take(3).map { material(kind, it) }
+        }
     }
 
     companion object {
@@ -320,12 +324,15 @@ internal class SubjectLife(private val context: Context) {
             if (store.activityRead(role, "runtime_failure", "latest") != null)
                 store.activityWrite(role, "runtime_failure", "latest", "private") { requireNotNull(it).put("acknowledged", true) }
         }
-        fun material(kind: String, row: JSONObject): JSONObject =
-            JSONObject().put("id", "material:$kind:${row.getString("id")}:${row.optInt("version", 1)}")
+        fun material(kind: String, row: JSONObject): JSONObject {
+            // Keep the same excerpt and completeness flag without serializing a large receipt twice.
+            val text = row.toString()
+            return JSONObject().put("id", "material:$kind:${row.getString("id")}:${row.optInt("version", 1)}")
                 .put("type", kind).put("owner", row.getString("owner")).put("author", row.optString("source", row.getString("owner"))).put("at", row.getLong("at"))
-                .put("text", row.toString().take(1200)).put("excerpt", row.toString().length > 1200)
+                .put("text", text.take(1200)).put("excerpt", text.length > 1200)
                 .put("status", "retrieved").put("not_new_occurrence", true).put("subject_private_material", true)
                 .put("locator", JSONObject().put("kind", kind).put("id", row.getString("id")).put("version", row.getInt("version")))
+        }
         private val running = ConcurrentHashMap<String, String>()
         fun started(role: String, description: String) { running[role] = description }
         fun stopped(role: String) { running.remove(role) }

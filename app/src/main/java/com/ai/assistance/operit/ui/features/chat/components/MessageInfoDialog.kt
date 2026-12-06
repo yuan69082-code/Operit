@@ -15,12 +15,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.data.model.ChatMessage
+import com.ai.assistance.operit.util.AppLogger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -33,12 +39,27 @@ fun MessageInfoDialog(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val author = chatId?.let { com.ai.assistance.operit.core.group.GroupProvenance.author(context, it, message) }
-    val recall = remember(chatId, message.sentAt) {
-        chatId?.let { com.ai.assistance.operit.core.experience.RecallEvidence(context).read(it, message.sentAt, author) }
+    val evidence = remember(chatId, message.sentAt, author) {
+        mutableStateOf<Pair<String?, String?>>(null to null)
     }
-    val diagnostics = remember(chatId, message.sentAt) {
-        chatId?.let { com.ai.assistance.operit.core.experience.RequestDiagnostics(context).read(it, message.sentAt) }
+    val evidenceFailed = remember(chatId, message.sentAt, author) { mutableStateOf(false) }
+    LaunchedEffect(chatId, message.sentAt, author) {
+        // Opening an old message can be the first receipt access after upgrade.
+        // Keep disk reads and legacy migration off the UI thread, with the same cards/content.
+        try {
+            evidence.value = withContext(Dispatchers.IO) {
+                val recall = chatId?.let { com.ai.assistance.operit.core.experience.RecallEvidence(context).read(it, message.sentAt, author) }
+                val diagnostics = chatId?.let { com.ai.assistance.operit.core.experience.RequestDiagnostics(context).read(it, message.sentAt) }
+                recall to diagnostics
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            AppLogger.e("MessageInfoDialog", "Cannot read request evidence", failure)
+            evidenceFailed.value = true
+        }
     }
+    val (recall, diagnostics) = evidence.value
     val unavailable = stringResource(R.string.message_info_unavailable)
     val dateFormatter = remember {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
@@ -78,6 +99,9 @@ fun MessageInfoDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (evidenceFailed.value) MessageInfoCard {
+                    Text("本轮证据读取失败，原记录仍保留。", style = MaterialTheme.typography.bodySmall)
+                }
                 if (!diagnostics.isNullOrBlank()) MessageInfoCard {
                     Text("本轮工具链与记忆返回", style = MaterialTheme.typography.titleSmall)
                     Text(diagnostics, style = MaterialTheme.typography.bodySmall)

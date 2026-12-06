@@ -179,7 +179,9 @@ internal class ParticipatoryDreams(private val context: Context) {
 
     companion object {
         fun materials(context: Context, role: String, input: String = "", chat: String = ""): List<JSONObject> {
-            val data = InternalStateStore(context).read(role)
+            // Selection only needs the committed archive and rotation cursor, not
+            // another copy of unrelated state history before the main request read.
+            val data = InternalStateStore(context).readRestMaterials(role)
             return SubjectRecall.selected(data, "dream_process", input, chat, data.optLong("material_query_cursor") * 2)
                 .take(2).map { DreamShelf.index(it) }
         }
