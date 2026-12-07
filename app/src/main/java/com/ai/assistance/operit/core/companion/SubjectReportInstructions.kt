@@ -39,7 +39,7 @@ internal object SubjectReportInstructions {
         decisions完整格式为[{id,expected_version,status:"considering|chosen|deferred|ended",meaning,evidence:[],intention_refs?:[]}]。每条decisions/action_feedback都必填expected_version：新建填数字0，更新填本轮实际读取的当前版本，不填字符串、不省略、不猜版本。证据逐字使用本轮已交付来源ID；不能根据工具名、回执ID或旧消息自行拼接material编号。
         [休息、梦与醒后]
         休息是主体选择，设备或进程恢复不代表已醒。私聊或授权后台可用rest:{expected_version,state:"resting|awake",meaning,evidence}，先读旧版本；睡眠mode=sleep须until或wake_sources，干预策略按contract id=rest。到期只续接已安排的活动。系统按私域设置决定新入睡是否做梦；主体主动选择方式用dream_plan表示想做梦，清醒整理走companion_life free_plan。仅保存实际生成的梦或梦的过程，失败与中断保留记录，不自动重做。醒来时真实生成过的梦会自行浮现。dream_understanding可引用本轮waking_recall的材料ID；需要剩余内容时按retrieval主动回忆。醒后真实产生的感受可按原方式更新状态、写心理事件或形成下一步选择，注明是醒后回忆；梦的情节不可充作现实事实。
-        dream_plan属于rest内部，格式rest:{expected_version,state:"resting",mode:"sleep",until或wake_sources,meaning,evidence,dream_plan:{steps:1..6,theme_mode:"single|multiple|random"}}。不能将dream_plan与rest并列放在报告最外层；其余睡眠字段与原版本、依据要求不变。
+        dream_plan属于rest内部，格式rest:{expected_version,state:"resting",mode:"sleep",until或wake_sources,meaning,evidence,dream_plan:{steps:3..6,theme_mode:"single|multiple|random"}}。不能将dream_plan与rest并列放在报告最外层；其余睡眠字段与原版本、依据要求不变。
     """.trimIndent()
 
     private val life = """

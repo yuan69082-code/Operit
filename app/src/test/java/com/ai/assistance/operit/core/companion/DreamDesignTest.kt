@@ -37,11 +37,42 @@ class DreamDesignTest {
             val pace = d.getJSONArray("pace")
             assertEquals(d.getInt("interactions"), pace.length())
             for (i in 0 until pace.length()) paces += pace.getString(i)
-            assertTrue(d.getInt("interactions") in 1..6)
+            assertTrue(d.getInt("interactions") in 3..6)
             assertTrue(d.getBoolean("not_a_sequence"))
         }
-        assertEquals(setOf(2, 4, 6), lengths)
+        assertEquals(setOf(3, 4, 6), lengths)
         assertEquals(setOf("linger", "flow", "jump"), paces)
+    }
+    @Test fun intensityIsDrawnWithLengthAndLegacySmallBudgetsStillAllowThreeTurns() {
+        val degrees = mutableSetOf<String>()
+        repeat(150) { seed ->
+            for (steps in 1..6) {
+                val draw = DreamDesign.draw(JSONObject().put("steps", steps), Random(seed))
+                assertTrue(draw.getInt("interactions") in 3..6)
+                degrees += draw.getString("intensity")
+            }
+        }
+        assertEquals(setOf("normal", "heavy"), degrees)
+    }
+    @Test fun aConfiguredLongMainDreamKeepsItsMaterialAndLengthWithInterludesOnlyInTheMiddle() {
+        val anchor = JSONObject().put("material", "雨夜的旧书店，书页有木头的气味。")
+            .put("theme", "日常").put("intensity", "heavy").put("rhythm", "long")
+        val original = anchor.toString()
+        repeat(30) { seed ->
+            val draw = DreamDesign.draw(JSONObject().put("steps", 1).put("theme_mode", "multiple").put("theme_count", 4), Random(seed), anchor)
+            assertEquals(6, draw.getInt("interactions"))
+            assertEquals("long", draw.getString("rhythm"))
+            assertEquals("heavy", draw.getString("intensity"))
+            assertEquals(original, draw.getJSONObject("anchor").toString())
+            assertEquals("日常", draw.getJSONArray("themes").getString(0))
+            val side = draw.getJSONArray("interludes")
+            assertEquals(0, side.getJSONArray(0).length())
+            assertEquals(0, side.getJSONArray(5).length())
+            assertEquals(3, (0 until side.length()).sumOf { side.getJSONArray(it).length() })
+        }
+        val single = DreamDesign.draw(JSONObject().put("theme_mode", "single"), Random(7), anchor)
+        assertEquals(1, single.getJSONArray("themes").length())
+        assertEquals(original, anchor.toString())
     }
     @Test fun materialsAreBoundedShuffledAndDoNotMutateTheirOrigins() {
         val source = JSONObject().put("states", JSONArray((0..15).map { JSONObject().put("id", "state$it").put("value", it)

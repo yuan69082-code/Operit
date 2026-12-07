@@ -38,7 +38,7 @@ enum class DreamTrigger(val label: String, val instruction: String) {
             STIMULUS -> stimulus != null
         }
         rest.put("dream_trigger", name)
-        if (admitted) rest.put("dream_plan", plan ?: JSONObject().put("steps", 3).put("theme_mode", "random"))
+        if (admitted) rest.put("dream_plan", plan ?: JSONObject().put("steps", 6).put("theme_mode", "random"))
         else rest.remove("dream_plan")
         stimulus?.let {
             val content = it.getJSONObject("content")

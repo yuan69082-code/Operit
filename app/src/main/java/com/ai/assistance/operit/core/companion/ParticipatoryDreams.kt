@@ -37,6 +37,7 @@ internal class ParticipatoryDreams(private val context: Context) {
         fun saveProcess(status: String, next: Int, reason: String? = null) = store.activityWrite(role, "dream_process", work.id, "pending") { old ->
             (old ?: JSONObject().put("id", work.id).put("owner", role).put("source_chat", work.chat)
                 .put("at", System.currentTimeMillis()).put("plan", plan).put("rest_version", rest.getInt("version"))
+                .put("design_version", 3)
                 .put("rest_session", rest.getJSONObject("content").optString("session_id"))
                 .put("reality", "DREAM_NOT_REALITY")).put("status", status).put("next_step", next)
                 .put("parent", "pending").apply { if (reason != null) put("end_reason", reason) }
@@ -74,7 +75,8 @@ internal class ParticipatoryDreams(private val context: Context) {
             var session = requireNotNull(store.activityRead(role, "dream_process", work.id))
             // Persist each draw before gathering material. A crash cannot secretly reroll it.
             if (!session.has("design")) {
-                val design = if (previous == null) DreamDesign.draw(plan, random) else JSONObject()
+                val design = if (session.optInt("design_version") >= 3) DreamDesign.draw(plan, random,
+                    DreamNightPreset(context).claim(role, work.id, rest.getJSONObject("content").getLong("started_at"))) else JSONObject()
                     .put("version", 0).put("legacy_continuation", true).put("basis", "inner_state")
                     .put("themes", org.json.JSONArray(listOf(plan.optString("theme"), plan.optString("tone")).filter { it.isNotBlank() }))
                     .put("may_change_during_dream", true).put("not_a_sequence", true)
@@ -82,7 +84,7 @@ internal class ParticipatoryDreams(private val context: Context) {
             }
             val design = session.getJSONObject("design")
             val interactions = design.optInt("interactions", steps)
-            require(interactions in 1..steps)
+            require(interactions in 1..6)
             if (!session.has("ingredients")) {
                 val sections = InnerStructureContext.prepare(context, role, work.chat, false, true, input = "梦境当前状态")
                 val seed = JSONObject(sections.state.substringAfter("\n[Internal State 本轮名录与选择]\n"))
@@ -111,16 +113,21 @@ internal class ParticipatoryDreams(private val context: Context) {
                     val isEnvironment = cursor % 2 == 0
                     val actor = if (isEnvironment) "environment" else "subject"
                     val input = JSONObject().put("dream_design", design).put("previous_fragment", last)
+                        .put("turn", cursor / 2 + 1).put("total_turns", interactions)
                     design.optJSONArray("pace")?.let { input.put("pace", it.getString(cursor / 2)) }
+                    design.optJSONArray("interludes")?.let { input.put("interlude_themes", it.getJSONArray(cursor / 2)) }
                     if (cursor >= 2) input.put("previous_own_fragment",
                         requireNotNull(store.activityRead(role, "dream_step", "${work.id}:${cursor - 2}")).getString("text"))
-                    // Shared budget: previous fragments and both material lanes count together.
-                    val available = budget - SubjectMaterialBudget.estimate(input.toString()).toInt() - 96
-                    require(available > 0) { "梦境片段已占满材料预算，保留原文等待明确续接" }
+                    // Detailed live scenes need their own bounded narrative allowance;
+                    // source selection still shares the existing material budget. The
+                    // actual provider window/output reservation is checked before sending.
+                    val contextBudget = budget + 8192
+                    val available = minOf(budget, contextBudget - SubjectMaterialBudget.estimate(input.toString()).toInt() - 96)
+                    require(available > 0) { "梦境片段已占满上下文预算，保留原文等待明确续接" }
                     val selected = DreamDesign.fit(ingredients, available)
                     input.put(if (isEnvironment) "dream_ingredients" else "subject_material", selected)
                     if (!isEnvironment) input.put("subject_name", card.name)
-                    check(SubjectMaterialBudget.estimate(input.toString()) <= budget) { "梦境材料超出共享预算，原文保留，未发送" }
+                    check(SubjectMaterialBudget.estimate(input.toString()) <= contextBudget) { "梦境超出上下文预算，原文保留，未发送" }
                     val stepId = "${work.id}:$cursor"
                     val oldStep = store.activityRead(role, "dream_step", stepId)
                     check(oldStep == null || oldStep.optString("status") == "retry_authorized") { "此步骤结果未确认，须先明确续接选择" }
@@ -162,7 +169,11 @@ internal class ParticipatoryDreams(private val context: Context) {
                     cursor++
                     saveProcess("running", cursor)
                     last = response.text
-                    if (response.outcome == "end") { endReason = "${actor}_ended"; break }
+                    // The environment ends a scene, not the participant's whole dream.
+                    // Preserve old in-progress semantics and the subject's explicit exit.
+                    if (response.outcome == "end" && (!isEnvironment || design.optInt("version") < 3)) {
+                        endReason = "${actor}_ended"; break
+                    }
                 }
             }
             saveProcess("completed", cursor, endReason)
