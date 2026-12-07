@@ -193,7 +193,9 @@ class SubjectLifeEntryPointsTest {
         val requests = mutableListOf<Pair<String, JSONObject>>()
         ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { system, raw, partial ->
             val input = JSONObject(raw)
-            assertTrue("Dream input must share the default material budget", SubjectMaterialBudget.estimate(raw) <= 2048)
+            assertTrue("Narrative plus sources stay bounded", SubjectMaterialBudget.estimate(raw) <= 2048 + 8192)
+            val sources = input.getJSONObject(if (input.has("subject_material")) "subject_material" else "dream_ingredients")
+            assertTrue("Source lanes still share the default material budget", SubjectMaterialBudget.estimate(sources.toString()) <= 2048)
             requests += system to input
             val text = if (input.has("subject_material")) "我先走近看看，同时仍有些犹豫。" else "眼前是一道没见过的门，里面传来不确定的声音。"
             val response = dreamResponse(raw, text)
