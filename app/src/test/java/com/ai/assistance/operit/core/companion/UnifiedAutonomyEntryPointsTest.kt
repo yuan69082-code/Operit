@@ -77,7 +77,7 @@ class UnifiedAutonomyEntryPointsTest {
 
     @Test fun disablingPredictionRemovesRequirementInvalidatesTicketAndKeepsOtherAppointments(): Unit = runBlocking {
         time.reserve(role, System.currentTimeMillis() + 3_600_000, "读完这一页", "explore", id = "keep")
-        val calendarBefore = time.status(role, null, false).toString()
+        val calendarBefore = time.status(role, null, false).apply { remove("now") }.toString()
         val prediction = ReplyPrediction(context)
         prediction.configure(role, true, "")
         val ticket = prediction.requestControl(role, chat, true)!!.getString("ticket")
@@ -96,12 +96,29 @@ class UnifiedAutonomyEntryPointsTest {
         assertNull(prediction.complete(role, chat, JSONObject().put("reply_prediction", JSONObject()
             .put("request_id", pending).put("minutes", 1).put("purpose", "迟到的旧报告"))))
         assertEquals(0L, prediction.status(role).getLong("at"))
-        assertEquals(calendarBefore, time.status(role, null, false).toString())
+        assertEquals(calendarBefore, time.status(role, null, false).apply { remove("now") }.toString())
         prediction.configure(role, true, "")
         val fresh = prediction.requestControl(role, chat, true)!!.getString("ticket")
         assertNotEquals(pending, fresh)
         try { prediction.predict(role, chat, pending, 1, "旧回复"); fail("旧ticket不可在重新开启后复活") }
         catch (expected: IllegalStateException) { assertTrue(expected.message!!.contains("过期")) }
+    }
+
+    @Test fun notificationWakeUsesUnifiedAssistantAndStillHonorsCategoryPreference() {
+        val options = CompanionStore(context)
+        options.preferences.edit().putBoolean("proactive_enabled", false).remove("target_role").commit()
+        val play = CompanionPlayStore(context)
+        play.setPreference(role, "coupon_gift", "next")
+        val coupon = play.createCoupon(role, "一起看星星", "找一天一起看看夜空", 1)
+        play.giftCoupon(role, coupon.getString("id"))
+        assertNull(play.claimWake())
+        play.setPreference(role, "coupon_gift", "wake")
+        val wake = requireNotNull(play.claimWake())
+        assertEquals(role, wake.role)
+        assertEquals(chat, wake.chat)
+        assertEquals(1, wake.ids.size)
+        play.finishWake(wake, "handled")
+        assertNull(play.claimWake())
     }
 
     @Test fun ordinaryToolFailureKeepsTurnAliveAllowsClosingAndMarksOnlyThisAppointmentFailed() {
