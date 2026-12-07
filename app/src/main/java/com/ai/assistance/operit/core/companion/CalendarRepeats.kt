@@ -37,20 +37,24 @@ internal class CalendarRepeats(private val context: Context) {
         val time = PrivateTime(context)
         val config = requireNotNull(time.config(role)) { "先设置时间表" }
         require(rule.getString("zone") == config.getString("zone")) { "重复安排时区须与时间表相同" }
-        val oldSource = prior?.let { "repeat:${it.getString("id")}:${it.getInt("revision")}" }
-        fun retained(item: JSONObject) = item.optString("reservation_source") != oldSource || !PrivateTimePolicy.editableAppointment(item, now)
-        val current = time.status(role, next.toString(), false).optJSONObject("plan")?.let { p ->
-            JSONObject(p.toString()).put("items", JSONArray(p.getJSONArray("items").objects().filter(::retained)))
+        if (prior != null) {
+            // A rejected edit must not cancel the existing generation. New rules keep the
+            // established behavior: retain the rule and report a blocked occurrence in prepare().
+            val oldSource = "repeat:${prior.getString("id")}:${prior.getInt("revision")}"
+            fun retained(item: JSONObject) = item.optString("reservation_source") != oldSource || !PrivateTimePolicy.editableAppointment(item, now)
+            val current = time.status(role, next.toString(), false).optJSONObject("plan")?.let { p ->
+                JSONObject(p.toString()).put("items", JSONArray(p.getJSONArray("items").objects().filter(::retained)))
+            }
+            val candidate = CalendarRepeatPolicy.item(rule, next).put("author", rule.getString("author"))
+            if (rule.getString("author") != "user") candidate.remove("message")
+            val preview = PrivateTimePolicy.plan(JSONObject(config.toString()).put("start", "00:00").put("end", "00:00"),
+                JSONObject().put("date", next.toString()).put("expected_version", current?.getInt("version") ?: 0)
+                    .put("items", JSONArray().put(candidate)), current, now)
+            val neighbors = listOf(next.minusDays(1), next.plusDays(1)).flatMap { date ->
+                time.status(role, date.toString(), false).optJSONObject("plan")?.getJSONArray("items")?.objects().orEmpty().filter(::retained)
+            }
+            PrivateTimePolicy.validateCapacity(preview.getJSONArray("items").objects() + neighbors)
         }
-        val candidate = CalendarRepeatPolicy.item(rule, next).put("author", rule.getString("author"))
-        if (rule.getString("author") != "user") candidate.remove("message")
-        val preview = PrivateTimePolicy.plan(JSONObject(config.toString()).put("start", "00:00").put("end", "00:00"),
-            JSONObject().put("date", next.toString()).put("expected_version", current?.getInt("version") ?: 0)
-                .put("items", JSONArray().put(candidate)), current, now)
-        val neighbors = listOf(next.minusDays(1), next.plusDays(1)).flatMap { date ->
-            time.status(role, date.toString(), false).optJSONObject("plan")?.getJSONArray("items")?.objects().orEmpty().filter(::retained)
-        }
-        PrivateTimePolicy.validateCapacity(preview.getJSONArray("items").objects() + neighbors)
         val result = store.activityWrite(role, "calendar_repeats", "current", "settings") { current ->
             require((current?.getInt("version") ?: 0) == expected) { "重复安排已变化，请刷新" }
             JSONObject().put("id", "current").put("parent", "settings")
