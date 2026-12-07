@@ -2,13 +2,19 @@ package com.ai.assistance.operit.core.companion
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.app.Application
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 
+// Enablement now also reads the calendar's Android clock and SQLite archive.
+@RunWith(OperitStorageTestRunner::class)
+@Config(sdk = [28], application = Application::class)
 class ExplorationStoreTest {
     @get:Rule val temporary = TemporaryFolder()
 

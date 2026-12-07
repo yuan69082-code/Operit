@@ -190,9 +190,11 @@ internal fun AutonomyDayPanel(role: String) {
     }
     if (day == null) TextButton(onClick = { settings = true }) { Text("自主运行设置") }
     if (settings) AutonomySheet("自主运行 · 设置", onClose = { settings = false; revision++ }) {
+        ReplyPredictionPanel(CompanionStore(LocalContext.current), role)
         PrivateTimePanel(role, day?.date?.toString())
         PrivateFold("后台运行与空闲设置") { AutonomousRuntimePanel(role) }
-        PrivateFold("预测回复、原有唤醒设置与记录") { CompanionActivityPanel(CompanionStore(LocalContext.current), role) }
+        PrivateFold("通话中的主动接话") { CompanionCallSilencePanel() }
+        PrivateFold("唤醒与活动记录") { CompanionActivityPanel(CompanionStore(LocalContext.current), role) }
         PrivateFold("运行诊断") { AutonomousJournalPanel(role) }
     }
 }

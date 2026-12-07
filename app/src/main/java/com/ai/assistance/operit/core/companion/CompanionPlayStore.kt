@@ -221,12 +221,20 @@ class CompanionPlayStore(context: Context) {
     /** Idle polling uses reads only; writes a lease only if a wake is really needed. */
     fun claimWake(): Wake? = synchronized(lock) {
         val options = CompanionStore(app)
-        if (!options.proactiveEnabled) return@synchronized null
-        val role = options.proactiveRole ?: return@synchronized null
-        val chat = AssistantWindowRouter.chat(app, role) ?: return@synchronized null
+        val roles = options.preferences.getStringSet("calendar_roles", emptySet()).orEmpty()
+            .filter { PrivateTime(app).unified(it) }.toMutableSet()
+        if (options.proactiveEnabled) options.proactiveRole?.let(roles::add)
+        for (role in roles.sortedBy { meta(helper.readableDatabase, it, "wake_last")?.toLongOrNull() ?: 0L }) {
+            claimWake(role)?.let { return@synchronized it }
+        }
+        null
+    }
+
+    private fun claimWake(role: String): Wake? {
+        val chat = AssistantWindowRouter.chat(app, role) ?: return null
         val db = helper.writableDatabase
         if (now() - (meta(db, role, "wake_last")?.toLongOrNull() ?: 0L) < 30_000)
-            return@synchronized null
+            return null
         val ids = mutableListOf<Long>()
         db.rawQuery(
             "SELECT n.id FROM notices n LEFT JOIN preferences p ON p.role=n.role AND p.category=n.category " +
@@ -235,7 +243,7 @@ class CompanionPlayStore(context: Context) {
                 "ORDER BY n.id DESC LIMIT 3",
             arrayOf(role)
         ).use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
-        if (ids.isEmpty()) return@synchronized null
+        if (ids.isEmpty()) return null
         db.beginTransaction()
         try {
             ids.forEach { key -> db.execSQL("UPDATE notices SET wake_state='running' WHERE id=? AND wake_state='pending'",
@@ -244,7 +252,7 @@ class CompanionPlayStore(context: Context) {
                 arrayOf(role, "wake_last", now().toString()))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        Wake(role, chat, ids)
+        return Wake(role, chat, ids)
     }
 
     fun finishWake(work: Wake, outcome: String) = synchronized(lock) {
@@ -297,9 +305,11 @@ class CompanionPlayStore(context: Context) {
         }
 
     private fun wake(role: String, category: String) {
-        // Reuse the existing serialized wake pipeline. A user-disabled proactive channel stays off.
+        // Category preferences remain the notification authority. A calendar-enabled
+        // assistant must not depend on a removed global contact switch or target.
         val options = CompanionStore(app)
-        if (mode(role, category) == "wake" && options.proactiveEnabled && options.proactiveRole == role)
+        if (mode(role, category) == "wake" && (PrivateTime(app).unified(role) ||
+                options.proactiveEnabled && options.proactiveRole == role))
             CompanionRuntime.signalPlayroomEvent()
     }
 
