@@ -22,6 +22,17 @@ internal fun ThemeSettingsInterfaceTab(
     cardColors: CardColors,
     sharedAppearance: Boolean = false,
 ) {
+    if (sharedAppearance) {
+        androidx.compose.material3.TextButton(onClick = {
+            shared.editorSession.update { it
+                .withBoolean("use_system_theme", false)
+                .withString("theme_mode", "light")
+                .withBoolean("use_custom_colors", false)
+                .withBoolean("use_background_image", false)
+                .withBoolean("status_bar_transparent", true)
+            }
+        }) { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(com.ai.assistance.operit.R.string.theme_warm_island_preset)) }
+    }
     ThemeSettingsInterfaceColorPanel(
         shared = shared,
         cardColors = cardColors,

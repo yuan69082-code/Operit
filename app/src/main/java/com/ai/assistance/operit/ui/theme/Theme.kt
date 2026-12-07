@@ -178,10 +178,12 @@ fun OperitTheme(
 
     // Dynamic color is available on Android 12+
     val dynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val warmIsland = usingSharedAppearance && conversationSnapshot == null && !darkTheme && !useCustomColors
 
     // 基础主题色调
     var colorScheme =
             when {
+                warmIsland -> WarmIslandColors
                 dynamicColor -> {
                     if (darkTheme) dynamicDarkColorScheme(context)
                     else dynamicLightColorScheme(context)
@@ -227,6 +229,7 @@ fun OperitTheme(
                 
                 // 状态栏颜色和图标颜色控制
                 val statusBarColor = when {
+                    warmIsland && !useCustomStatusBarColor -> Color.Transparent.toArgb()
                     statusBarTransparent -> Color.Transparent.toArgb()
                     useBackgroundImage && backgroundImageUri != null -> Color.Transparent.toArgb()  // 有背景时透明
                     useCustomStatusBarColor && customStatusBarColorValue != null -> customStatusBarColorValue!!.toInt()
@@ -237,12 +240,12 @@ fun OperitTheme(
                 // 根据状态栏背景色动态设置状态栏图标颜色
                 // isAppearanceLightStatusBars = true 表示图标为深色（适用于浅色背景）
                 // isAppearanceLightStatusBars = false 表示图标为浅色（适用于深色背景）
-                insetsController?.isAppearanceLightStatusBars = !isColorLight(Color(statusBarColor))
+                insetsController?.isAppearanceLightStatusBars = if (warmIsland) true else !isColorLight(Color(statusBarColor))
             }
             
             // 设置导航栏颜色（底部小白条所在的区域）
             // 在有背景图片时，让导航栏透明
-            if (useBackgroundImage && backgroundImageUri != null) {
+            if (warmIsland || (useBackgroundImage && backgroundImageUri != null)) {
                 // 关键：禁用导航栏对比度强制模式（Android 10+）
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     window.isNavigationBarContrastEnforced = false
@@ -367,6 +370,7 @@ fun OperitTheme(
             LocalAppThemeScope provides if (sharedOutsideChat) appearanceScope else null,
             LocalLiquidGlassBackdrop provides liquidGlassBackdrop,
             LocalWaterGlassState provides waterGlassState,
+            LocalWarmIslandAppearance provides warmIsland,
         ) {
             Box(
                 modifier = Modifier.fillMaxSize().inspectRender("app_background", if (darkTheme) Color.Black else Color.White, details = "backgroundMedia=" + backgroundImageUri + "; enabled=" + useBackgroundImage).layerBackdrop(liquidGlassBackdrop)
@@ -384,6 +388,8 @@ fun OperitTheme(
                                 },
                             )
                 )
+
+                if (warmIsland && !useBackgroundImage) WarmIslandBackground()
 
                 if (useBackgroundImage && backgroundImageUri != null) {
                     val uri = Uri.parse(backgroundImageUri)

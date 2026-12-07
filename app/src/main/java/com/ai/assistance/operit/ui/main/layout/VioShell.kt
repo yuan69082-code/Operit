@@ -7,10 +7,8 @@ import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -19,11 +17,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -39,20 +34,8 @@ import com.ai.assistance.operit.ui.main.navigation.NavigationEntrySpec
 import com.ai.assistance.operit.ui.main.screens.Screen
 import com.ai.assistance.operit.ui.main.screens.ScreenRouteRegistry
 import com.ai.assistance.operit.ui.theme.LocalAppThemeScope
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 
 internal enum class VioTab { HOME, CHAT, SPACE, TOOLS, LIFE, PRIVATE, MINE, DETAIL }
-private data class BarItem(val tab: VioTab, val label: String, val icon: ImageVector)
-private val barItems = listOf(
-    BarItem(VioTab.HOME, "首页", Icons.Default.Home),
-    BarItem(VioTab.CHAT, "聊天", Icons.Default.ChatBubbleOutline),
-    BarItem(VioTab.SPACE, "空间", Icons.Default.AutoAwesome),
-    BarItem(VioTab.TOOLS, "工具", Icons.Default.GridView),
-    BarItem(VioTab.LIFE, "生活", Icons.Default.WbSunny),
-    BarItem(VioTab.PRIVATE, "私域", Icons.Default.Lock),
-    BarItem(VioTab.MINE, "我的", Icons.Default.PersonOutline),
-)
 private val toolItems = setOf(NavItem.Packages, NavItem.Toolbox, NavItem.ShizukuCommands, NavItem.Workflow, NavItem.Terminal, NavItem.ToolPermissions)
 
 /** All host destinations and plugin routes remain real routes; root pages share one appearance. */
@@ -129,10 +112,7 @@ internal fun VioShell(
                     content(back)
                 }
                 when (tab) {
-                    VioTab.HOME -> HomePage(
-                        onChat = { root(VioTab.CHAT) }, onSpace = { root(VioTab.SPACE) },
-                        onTools = { root(VioTab.TOOLS) }, onLife = { root(VioTab.LIFE) },
-                    )
+                    VioTab.HOME -> HomePage()
                     VioTab.SPACE -> CompanionSettingsDialog(embedded = true) { root(VioTab.HOME) }
                     VioTab.TOOLS -> DestinationPage("工具", "把需要的能力放在手边",
                         (navItems.filter { it in toolItems } + listOf(NavItem.Terminal, NavItem.ToolPermissions)).distinct(), pluginEntries, ::openDestination,
@@ -149,20 +129,14 @@ internal fun VioShell(
                     VioTab.CHAT, VioTab.DETAIL -> Unit
                 }
             }
-            if (!conversation) NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                val selected = if (tab == VioTab.DETAIL) origin else tab
-                barItems.forEach { item ->
-                    NavigationBarItem(selected = selected == item.tab, onClick = { root(item.tab) },
-                        icon = { Icon(item.icon, null) }, label = { Text(item.label) })
-                }
-            }
+            if (!conversation) WarmIslandNavigation(if (tab == VioTab.DETAIL) origin else tab, ::root)
         }
     }
 }
 
 @Composable
 private fun PageFrame(title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(Modifier.fillMaxSize(), color = if (com.ai.assistance.operit.ui.theme.LocalThemePreferenceSnapshot.current.useBackgroundImage) Color.Transparent else MaterialTheme.colorScheme.background) {
+    Surface(Modifier.fillMaxSize(), color = com.ai.assistance.operit.ui.theme.rootPageColor()) {
         Column(Modifier.statusBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(title, style = MaterialTheme.typography.headlineLarge)
@@ -175,29 +149,29 @@ private fun PageFrame(title: String, subtitle: String, content: @Composable Colu
 }
 
 @Composable
-private fun HomePage(onChat: () -> Unit, onSpace: () -> Unit, onTools: () -> Unit, onLife: () -> Unit) {
+private fun HomePage() {
     val context = LocalContext.current
     var role by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { role = (ActivePromptManager.getInstance(context).getActivePrompt() as? ActivePrompt.CharacterCard)?.id }
-    val date = LocalDate.now().format(DateTimeFormatter.ofPattern("M 月 d 日 · EEEE", java.util.Locale.CHINA))
-    PageFrame("此刻", date) {
-        AssistantTargetPicker(role, true) { role = it }
-        role?.let { com.ai.assistance.operit.ui.features.settings.screens.SubjectLifePanel(it) }
-        Card(shape = RoundedCornerShape(30.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent)) {
-            Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(
-                MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.tertiaryContainer)))
-                .padding(26.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                Icon(Icons.Default.WbSunny, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(32.dp))
-                Text("今天，从这里开始。", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                Text("找一位朋友聊聊，或去看看留下来的生活。", color = MaterialTheme.colorScheme.onPrimaryContainer)
-                Button(onClick = onChat) { Icon(Icons.Default.ChatBubbleOutline, null); Spacer(Modifier.width(8.dp)); Text("打开聊天") }
+    LaunchedEffect(context) {
+        ActivePromptManager.getInstance(context).activePromptFlow.collect { active ->
+            role = (active as? ActivePrompt.CharacterCard)?.id
+        }
+    }
+    var clockOpen by rememberSaveable { mutableStateOf(false) }
+    Surface(Modifier.fillMaxSize(), color = com.ai.assistance.operit.ui.theme.rootPageColor()) {
+        Column(Modifier.statusBarsPadding().verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 28.dp)) {
+            com.ai.assistance.operit.ui.features.settings.screens.AutonomyHomePanel(role, onOpen = { clockOpen = true }) {
+                AssistantTargetPicker(role, true, showExplanation = false, compact = true) { role = it }
+                role?.let { com.ai.assistance.operit.ui.features.settings.screens.SubjectLifePanel(it, compact = true) }
             }
         }
-        Spacer(Modifier.height(4.dp))
-        Text("日常入口", style = MaterialTheme.typography.titleMedium)
-        SpaceLinkCard("助手空间", "房间、书房、私人打算与自主活动", Icons.Default.AutoAwesome, onClick = onSpace)
-        SpaceLinkCard("工具与创作", "插件、工作流和手机能力", Icons.Default.Widgets, onClick = onTools)
-        SpaceLinkCard("生活", "天气、日历、闹钟与记忆", Icons.Default.WbSunny, onClick = onLife)
+    }
+    role?.let { selected ->
+        if (clockOpen) com.ai.assistance.operit.ui.features.settings.screens.AutonomySheet("自主运行", onClose = { clockOpen = false }) {
+            AssistantTargetPicker(selected, true, showExplanation = false) { role = it }
+            com.ai.assistance.operit.ui.features.settings.screens.AutonomyDayPanel(selected)
+        }
     }
 }
 

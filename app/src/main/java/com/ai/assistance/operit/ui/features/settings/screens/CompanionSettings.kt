@@ -23,7 +23,7 @@ import org.json.JSONObject
 
 internal enum class AssistantSpacePage(val title: String) {
     OVERVIEW("助手空间"), CONTACT("主动联系"), PLANS("私人打算"),
-    ACTIVITY("自主运行"), PHONE("手机感知"), SOFTWARE("软件感知"), EXPLORATION("自主探索"),
+    PHONE("手机感知"), SOFTWARE("软件感知"), EXPLORATION("自主探索"),
     ENGINE("引擎连接")
 }
 
@@ -67,13 +67,13 @@ internal fun CompanionSettingsDialog(
     fun back() { if (page == AssistantSpacePage.OVERVIEW) onDismiss() else page = AssistantSpacePage.OVERVIEW }
     val body: @Composable () -> Unit = {
         BackHandler { back() }
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Surface(Modifier.fillMaxSize(), color = if (embedded) com.ai.assistance.operit.ui.theme.rootPageColor() else MaterialTheme.colorScheme.background) {
             Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
                 SpaceHeader(page.title, { back() }, onDismiss)
                 if (page == AssistantSpacePage.OVERVIEW) {
                     AssistantTargetPicker(role, true, showExplanation = false) { role = it; error = "" }
                 }
-                if (page in setOf(AssistantSpacePage.PLANS, AssistantSpacePage.ACTIVITY, AssistantSpacePage.EXPLORATION, AssistantSpacePage.ENGINE)) {
+                if (page in setOf(AssistantSpacePage.PLANS, AssistantSpacePage.EXPLORATION, AssistantSpacePage.ENGINE)) {
                     Text(roleName, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 }
                 key(role, page, overviewRevision) {
@@ -95,7 +95,6 @@ internal fun CompanionSettingsDialog(
                                 Text("先在助手空间选择一位助手，再查看他的资料与活动。")
                             } else when (page) {
                                 AssistantSpacePage.PLANS -> CompanionTodoPanel(CompanionStore(context), "role:$selected")
-                                AssistantSpacePage.ACTIVITY -> AutonomyDayPanel(selected)
                                 AssistantSpacePage.EXPLORATION -> ExplorationPanel(selected)
                                 else -> Unit
                             }
@@ -131,7 +130,6 @@ private fun AssistantSpaceOverview(role: String?, navigate: (AssistantSpacePage)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = "概览读取失败：${failure.message}" }
     }
-    if (role != null) AutonomyClockCard(role) { navigate(AssistantSpacePage.ACTIVITY) }
     SpaceSectionTitle("留下来的生活", "按助手分别保存，打开卡片继续查看。")
     SpaceLinkCard("房间", "日记、纪念日和房间布置", Icons.Default.Home,
         counts?.let { "${it[0]} 篇日记" }, enabled = role != null, onClick = { room("房间") })

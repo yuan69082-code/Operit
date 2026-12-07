@@ -26,14 +26,17 @@ internal fun SpaceLinkCard(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    OutlinedCard(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-        Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically,
+    Card(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(26.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp, pressedElevation = 0.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = .82f))) {
+        Row(Modifier.background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(
+            MaterialTheme.colorScheme.surface.copy(alpha = .35f), androidx.compose.ui.graphics.Color.Transparent)))
+            .padding(horizontal = 20.dp, vertical = 22.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Box(Modifier.size(46.dp).background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(15.dp)),
+            Box(Modifier.size(42.dp),
                 contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
