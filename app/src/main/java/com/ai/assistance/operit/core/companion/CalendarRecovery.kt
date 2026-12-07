@@ -42,7 +42,7 @@ internal class CalendarRecovery(private val context: Context) {
         if (store.activityRead(role, "calendar_recovery", id) != null) return
         // Offline recurring days coalesce, but work already begun is never discarded.
         for (old in rows(role, "calendar_recovery", "pending")) {
-            if (old.optString("source") == source && old.optInt("attempts") == 0)
+            if (old.optString("source") == source && old.optInt("attempts") == 0 && !old.getJSONObject("item").optBoolean("started"))
                 write(role, old.put("reason", "同一规则较早的漏做已合并到最近一次"), "done")
         }
         write(role, JSONObject().put("id", id).put("date", date).put("slot_id", item.getString("id"))
@@ -74,9 +74,9 @@ internal class CalendarRecovery(private val context: Context) {
         if (prior?.optString("parent") in setOf("blocked", "done")) return
         val row = prior ?: JSONObject().put("id", root).put("date", date).put("slot_id", item.getString("id"))
             .put("item", JSONObject(item.toString())).put("source", item.optString("reservation_source")).put("attempts", 0)
-        if (prior == null && row.optString("source").startsWith("repeat:")) {
+        if (prior == null && !item.optBoolean("started") && row.optString("source").startsWith("repeat:")) {
             val older = rows(role, "calendar_recovery", "pending").filter {
-                it.optString("source") == row.getString("source") && it.optInt("attempts") == 0
+                it.optString("source") == row.getString("source") && it.optInt("attempts") == 0 && !it.getJSONObject("item").optBoolean("started")
             }
             if (older.any { it.getJSONObject("item").getLong("end") > item.getLong("end") }) {
                 write(role, row.put("reason", "较早遗漏已合并到最近一次"), "done"); return
@@ -197,7 +197,7 @@ internal class CalendarRecovery(private val context: Context) {
                 "本轮真正执行工具前仍检查时间，到期保存进度让出后续安排。可以明确paused/declined停止自动续接。原因：${row.optString("last_error")}。"
             write(role, row.put("attempts", attempt).put("window_attempts", if (within) row.optInt("window_attempts") + 1 else 0)
                 .put("active_date", slotDate).put("active_id", slotId), "running")
-            time.recoveryNotice(role, slotDate, slotId, attempt, text)
+            time.recoveryNotice(role, slotDate, slotId, attempt, text, row.optInt("cycle"))
             return true
         }
         false

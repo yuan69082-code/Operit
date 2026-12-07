@@ -189,6 +189,31 @@ class CalendarAutomationTest {
         assertEquals("blocked", CalendarRecovery(context).status(role).single().getString("parent"))
     }
 
+    @Test fun missedDaysDoNotDiscardAnOlderTaskThatAlreadyMadeProgress() {
+        CalendarRepeats(context).save(role, 0, rule(), at - minute)
+        val first = requireNotNull(next(at))
+        progress(time.slot(role, first.id)!!.second.getString("id"), "working")
+        time.finishAttempt(role, first.id, "interrupted", now = at + 10 * minute)
+        val later = at + 3 * 86_400_000L + 16 * minute
+        CalendarRepeats(context).prepare(role, later)
+        CalendarRecovery(context).sweep(role, later)
+        val pending = CalendarRecovery(context).status(role)
+        assertEquals(2, pending.size)
+        assertTrue(pending.any { it.getString("date") == date && it.getJSONObject("item").getBoolean("started") })
+    }
+
+    @Test fun manualRetryInsideSameWindowHasANewDeliveryIdentity() {
+        save(item("A"))
+        val first = requireNotNull(next(at))
+        time.finishAttempt(role, first.id, "failed", "offline", at + minute)
+        val retry = requireNotNull(next(at + 8 * minute))
+        time.finishAttempt(role, retry.id, "failed", "offline", at + 9 * minute)
+        CalendarRecovery(context).retry(role, CalendarRecovery(context).status(role).single().getString("id"))
+        val manual = requireNotNull(next(at + 10 * minute))
+        assertNotEquals(retry.id, manual.id)
+        assertEquals("A", time.slot(role, manual.id)!!.second.getString("id"))
+    }
+
     @Test fun capacityConflictKeepsOriginalPlansAndShowsTheRuleError() {
         save(item("one"), item("two"))
         val before = plan().toString()
