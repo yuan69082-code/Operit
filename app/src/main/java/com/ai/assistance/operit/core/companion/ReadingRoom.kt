@@ -214,6 +214,9 @@ class ReadingRoom(private val context: Context, private val role: String) {
         else sources().filter { it.optBoolean("enabled") && it.optLong("checked") + it.getInt("hours") * 3_600_000L <= System.currentTimeMillis() }
 
     private fun authorizeNetwork(ai: Boolean, chat: String) {
+        // Calendar activities already use the normal tool permission pipeline. The old
+        // exploration category switch must not veto an admitted appointment.
+        if (PrivateTime(context).unified(role)) return
         if (!ai || !CompanionRuntime.isExplorationWake(chat)) return
         val exploration = ExplorationStore(context).read(role)
         check(ExplorationPolicy.enabled(exploration) && "web" in ExplorationPolicy.choices(exploration)) { "本轮探索未授权上网" }

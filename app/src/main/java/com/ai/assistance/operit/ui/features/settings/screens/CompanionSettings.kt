@@ -22,8 +22,8 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 
 internal enum class AssistantSpacePage(val title: String) {
-    OVERVIEW("助手空间"), CONTACT("主动联系"), PLANS("私人打算"),
-    PHONE("手机感知"), SOFTWARE("软件感知"), EXPLORATION("自主探索"),
+    OVERVIEW("助手空间"), PLANS("私人打算"),
+    PHONE("手机感知"), SOFTWARE("软件感知"),
     ENGINE("引擎连接")
 }
 
@@ -73,7 +73,7 @@ internal fun CompanionSettingsDialog(
                 if (page == AssistantSpacePage.OVERVIEW) {
                     AssistantTargetPicker(role, true, showExplanation = false) { role = it; error = "" }
                 }
-                if (page in setOf(AssistantSpacePage.PLANS, AssistantSpacePage.EXPLORATION, AssistantSpacePage.ENGINE)) {
+                if (page in setOf(AssistantSpacePage.PLANS, AssistantSpacePage.ENGINE)) {
                     Text(roleName, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 }
                 key(role, page, overviewRevision) {
@@ -83,7 +83,6 @@ internal fun CompanionSettingsDialog(
                         when (page) {
                             AssistantSpacePage.OVERVIEW -> AssistantSpaceOverview(selected,
                                 navigate = { page = it }, room = { roomTab = it })
-                            AssistantSpacePage.CONTACT -> CompanionContactPanel()
                             AssistantSpacePage.PHONE -> PhoneAwarenessPanel()
                             AssistantSpacePage.SOFTWARE -> SoftwareAwarenessPanel()
                             AssistantSpacePage.ENGINE -> if (selected == null) {
@@ -95,7 +94,6 @@ internal fun CompanionSettingsDialog(
                                 Text("先在助手空间选择一位助手，再查看他的资料与活动。")
                             } else when (page) {
                                 AssistantSpacePage.PLANS -> CompanionTodoPanel(CompanionStore(context), "role:$selected")
-                                AssistantSpacePage.EXPLORATION -> ExplorationPanel(selected)
                                 else -> Unit
                             }
                         }
@@ -139,12 +137,6 @@ private fun AssistantSpaceOverview(role: String?, navigate: (AssistantSpacePage)
         counts?.let { "${it[3]} 件进行中的事" }, enabled = role != null, onClick = { navigate(AssistantSpacePage.PLANS) })
     if (role == null) Text("选择助手后，可打开房间、书房与私人打算。", style = MaterialTheme.typography.bodySmall)
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-    SpaceSectionTitle("活动能力", "主动联系与探索的原有设置。")
-    SpaceLinkCard("主动联系", "消息、来电与通话中的主动接话", Icons.Default.ChatBubbleOutline,
-        if (store.proactiveEnabled) "软件主动联系已开启" else "软件主动联系已关闭",
-        onClick = { navigate(AssistantSpacePage.CONTACT) })
-    SpaceLinkCard("自主探索", "阅读、旧日记与想继续了解的方向", Icons.Default.Explore,
-        enabled = role != null, onClick = { navigate(AssistantSpacePage.EXPLORATION) })
     SpaceSectionTitle("感知权限", "每项能力单独选择观察助手与授权范围。")
     SpaceLinkCard("手机感知", "解锁、应用停留与已授权的内容", Icons.Default.PhoneAndroid,
         onClick = { navigate(AssistantSpacePage.PHONE) })
@@ -156,38 +148,24 @@ private fun AssistantSpaceOverview(role: String?, navigate: (AssistantSpacePage)
 }
 
 @Composable
-private fun CompanionContactPanel() {
+internal fun CompanionCallSilencePanel() {
     val context = LocalContext.current
     val store = remember { CompanionStore(context) }
-    var proactive by remember { mutableStateOf(store.proactiveEnabled) }
     var silence by remember { mutableStateOf(store.silenceEnabled) }
     var seconds by remember { mutableStateOf(store.silenceSeconds.toString()) }
-    var minutes by remember { mutableStateOf(store.proactiveMinutes.toString()) }
-    var target by remember { mutableStateOf(store.proactiveRole) }
     var feedback by remember { mutableStateOf("") }
-    SpaceSectionTitle("主动联系", "由助手决定发消息、来电或保持安静。")
-    RoomSwitch("开启软件主动联系", proactive) {
-        proactive = it
-        store.preferences.edit().putBoolean("proactive_enabled", it).apply()
-        com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context)
-    }
-    AssistantTargetPicker(target, true) { target = it; store.preferences.edit().putString("target_role", it).apply() }
-    OutlinedTextField(minutes, { minutes = it }, label = { Text("首次等待，分钟（1–240）") },
-        singleLine = true, modifier = Modifier.fillMaxWidth())
-    Text("首次唤醒后由助手安排下次时间。需要软件后台服务运行；系统强制停止后无法继续。", style = MaterialTheme.typography.bodySmall)
     SpaceSectionTitle("通话里的留白")
     RoomSwitch("沉默时允许主动接话", silence) { silence = it; store.preferences.edit().putBoolean("silence_enabled", it).apply() }
     OutlinedTextField(seconds, { seconds = it }, label = { Text("静默秒数（5–120）") },
         singleLine = true, modifier = Modifier.fillMaxWidth())
     Button(onClick = {
-        val s = seconds.toIntOrNull(); val m = minutes.toIntOrNull()
-        if (s == null || s !in 5..120 || m == null || m !in 1..240) feedback = "请填写范围内的整数"
+        val s = seconds.toIntOrNull()
+        if (s == null || s !in 5..120) feedback = "请填写范围内的整数"
         else {
-            store.preferences.edit().putInt("silence_seconds", s).putInt("proactive_minutes", m).apply()
+            store.preferences.edit().putInt("silence_seconds", s).apply()
             feedback = "间隔已保存"
         }
     }) { Icon(Icons.Default.Check, null); Spacer(Modifier.width(8.dp)); Text("保存间隔") }
     if (feedback.isNotBlank()) Text(feedback)
-    Text("额外判断会使用模型额度。手机事件唤醒在“手机感知”单独设置；群聊不作为主动联系目标。", style = MaterialTheme.typography.bodySmall)
-    Text(store.preferences.getString("last_status", "尚无主动判断记录").orEmpty(), style = MaterialTheme.typography.bodySmall)
+    Text("此设置用于正在进行的通话，额外接话会使用模型额度。", style = MaterialTheme.typography.bodySmall)
 }

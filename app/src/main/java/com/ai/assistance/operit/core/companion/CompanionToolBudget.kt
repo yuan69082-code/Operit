@@ -11,8 +11,8 @@ internal class CompanionToolBudget(private val limit: Int = 12) {
 
     fun admit(tool: String, action: String?): Boolean {
         if (tool == "companion_bug" && action == "report") return true
-        // Exploration must use its own scheduling switch and interval policy.
-        // It cannot be forced to use companion_schedule just because its work quota ran out.
+        // Keep explicit scheduling/closing available after the ordinary tool quota.
+        // Contact and exploration adapters both write to the unified calendar.
         if (tool == "companion_life" && action == "runtime_wait" || tool == "companion_schedule" || tool == "companion_explore" && action in setOf("schedule", "pause")) return true
         while (true) {
             val current = count.get()

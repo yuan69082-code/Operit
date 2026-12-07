@@ -14,7 +14,7 @@ internal class ReplyPrediction(private val context: Context) {
     fun status(role: String) = store.read(key(role))
     fun anyEnabled() = store.preferences.getStringSet("prediction_roles", emptySet()).orEmpty().any { status(it).optBoolean("enabled") }
     suspend fun configure(role: String, enabled: Boolean, windows: String): JSONObject {
-        ReplyPredictionPolicy.validate(windows)
+        if (enabled) ReplyPredictionPolicy.validate(windows)
         if (enabled) com.ai.assistance.operit.data.preferences.CharacterCardManager.getInstance(context)
             .setToolSelected(role, "builtin", "companion_schedule", true)
         synchronized(ReplyPrediction::class.java) {
@@ -39,6 +39,14 @@ internal class ReplyPrediction(private val context: Context) {
         if (it.optBoolean("enabled")) {
             it.put("ticket", UUID.randomUUID().toString()).put("at", 0L).put("chat", chat).put("status", "awaiting_prediction")
         }
+    }
+    /** Read enablement and the ticket from the same persisted snapshot. Disabling
+     * prediction must omit its requirement, not just suppress the resulting timer. */
+    fun requestControl(role: String, chat: String, recordSnapshot: Boolean): JSONObject? {
+        val setting = if (recordSnapshot) begin(role, chat) else status(role)
+        if (!setting.optBoolean("enabled")) return null
+        return JSONObject().put("ticket", setting.optString("ticket"))
+            .put("windows", setting.optString("windows")).put("max_minutes", 30)
     }
     fun predict(role: String, chat: String, ticket: String, minutes: Int, purpose: String): JSONObject {
         require(minutes in 1..30) { "预测间隔须为1至30分钟" }

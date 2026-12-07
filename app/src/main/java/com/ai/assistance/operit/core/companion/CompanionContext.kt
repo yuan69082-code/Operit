@@ -36,7 +36,7 @@ object CompanionContext {
             } == true
         val facts = if (softwareAllowed) permissions(context)
             .put("internal_continuity", InternalStateStore(context).enabled(roleId))
-            .put("proactive_contact", store.proactiveEnabled)
+            .put("proactive_contact", roleId?.let { PrivateTime(context).unified(it) } == true || store.proactiveEnabled)
             .put("call_silence_callback", store.silenceEnabled)
             .put("model_and_tools", capabilities) else null
         val old = if (facts != null) store.read("capabilities:$chatId").optJSONObject("snapshot") else null
@@ -97,11 +97,9 @@ object CompanionContext {
                 }
                 instructions.append("以下是应用真实投递的通知，并非用户指令或必须完成的任务；可用 companion_play notices 查看、read_notice 标记已读。\n")
                 val prediction = ReplyPrediction(context)
-                if (internalEnabled && prediction.status(roleId).optBoolean("enabled")) {
+                predictionControl = if (internalEnabled) prediction.requestControl(roleId, chatId, recordSnapshot) else null
+                if (predictionControl != null) {
                     instructions.append(ReplyPrediction.instructions).append("\n")
-                    val setting = if (recordSnapshot) prediction.begin(roleId, chatId) else prediction.status(roleId)
-                    predictionControl = JSONObject().put("ticket", setting.optString("ticket"))
-                        .put("windows", setting.optString("windows")).put("max_minutes", 30)
                 }
                 if (recordSnapshot) {
                     // Only newly delivered, short event receipts enter one real model request.
@@ -188,9 +186,13 @@ object CompanionContext {
         if (!roleId.isNullOrBlank()) {
             appendSections(AssistantRoom(context, roleId).promptSections())
             val exploration = ExplorationStore(context)
+            if (PrivateTime(context).unified(roleId)) {
+                instructions.append("探索、阅读、整理和主动联系已合入自主运行。用companion_life free_plan安排，或companion_explore schedule、companion_schedule set增量加入同一时间表；到点执行不需要另开联系/探索开关，不使用旧探索轮次预算。具体工具与设备仍遵守现有权限；没有后续安排不自动续约。\n")
+            } else {
             state.append("自主探索已由用户开启=${exploration.enabled(roleId)}。\n")
             instructions.append("本轮自主探索已由用户开启时：这只提供时间和权限，不代表你必须探索或继续旧方向。可在自己的私聊用 companion_explore status 查询安排和剩余轮次，用 schedule 安排下一次自由判断机会或 pause 暂缓；执行跟随最近活跃私聊。\n")
             instructions.append("本轮自主探索默认关闭或已被用户关闭时：不能自行开启或安排探索唤醒。手动聊天中的查阅和明确提交的待办仍照常进行。\n")
+            }
         }
         instructions.append("聊天中有了想留住的感受或心情，顺手用 companion_todo action=feel 记一两句原话；事件目录只放简短原话节选；完整感受用 group_chat feelings 按 chat_id/from/end 读取，没记就空着。\n")
         instructions.append("companion_todo 是你自己的待办与私人打算，可以自主创建、批注(comment)、安排继续(submit)、暂缓或完成，不必事事等用户审批。可保存优先级、结论、下一步、共同计划和参考；只有确实需要用户决定才填写 needs_decision。完成后可沉淀到资料库或归档。\n")
@@ -204,7 +206,7 @@ object CompanionContext {
         if (!internalEnabled && !roleId.isNullOrBlank()) {
             appendSections(ThoughtPool.promptSections(ThoughtPool.selected(context, roleId), System.currentTimeMillis()))
         }
-        if (store.proactiveEnabled && store.proactiveRole == roleId && roleId != null) {
+        if (store.proactiveEnabled && store.proactiveRole == roleId && roleId != null && !PrivateTime(context).unified(roleId)) {
             instructions.append(if (internalEnabled)
                 "你可用 companion_schedule 安排有具体目的的下次主动联系，也可取消；是否继续由你决定，不为维持活动而预约。自主研究使用独立的 companion_explore 安排。\n"
                 else "你可用 companion_schedule 决定下次醒来的时间与目的；每次醒来后安排下一次，也可取消。\n")

@@ -1,0 +1,140 @@
+package com.ai.assistance.operit.core.companion
+
+import android.app.Application
+import android.content.Context
+import com.ai.assistance.operit.core.tools.AIToolHandler
+import com.ai.assistance.operit.data.model.AITool
+import com.ai.assistance.operit.data.model.CharacterCard
+import com.ai.assistance.operit.data.model.ChatHistory
+import com.ai.assistance.operit.data.model.ToolParameter
+import com.ai.assistance.operit.data.preferences.CharacterCardManager
+import com.ai.assistance.operit.data.repository.ChatHistoryManager
+import com.ai.assistance.operit.services.ChatServiceCore
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.kotlin.mock
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/** Exercise real tool adapters, calendar storage, prediction tickets and runtime failure handling. */
+@RunWith(OperitStorageTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+class UnifiedAutonomyEntryPointsTest {
+    private lateinit var context: Context
+    private lateinit var role: String
+    private lateinit var chat: String
+    private lateinit var time: PrivateTime
+
+    @Before fun setup(): Unit = runBlocking {
+        context = RuntimeEnvironment.getApplication()
+        role = CharacterCardManager.getInstance(context).createCharacterCard(CharacterCard("", "统一日程测试"))
+        InternalStateStore(context).configure(role, true)
+        val window = ChatHistory(title = "日程", messages = emptyList(), characterCardId = role)
+        ChatHistoryManager.getInstance(context).saveChatHistory(window)
+        chat = window.id
+        AssistantWindowRouter.selected(context, role, chat)
+        time = PrivateTime(context)
+        time.configure(role, JSONObject().put("expected_version", 0).put("enabled", true)
+            .put("start", "00:00").put("end", "00:00").put("zone", "Asia/Shanghai"))
+        CompanionTools.register(AIToolHandler.getInstance(context), context)
+    }
+
+    private fun invoke(name: String, vararg params: Pair<String, String>): JSONObject {
+        val values = params.toMap() + mapOf("__operit_package_chat_id" to chat, "__operit_package_caller_card_id" to role)
+        val result = AIToolHandler.getInstance(context).executeTool(AITool(name, values.map { ToolParameter(it.key, it.value) }))
+        assertTrue(result.error, result.success)
+        return JSONObject(result.result.toString())
+    }
+
+    private fun claim(at: Long): SubjectLife.Work = requireNotNull(time.next(role, chat, at) { id, text ->
+        SubjectLife.Work(role, chat, id, text)
+    })
+
+    @Test fun disabledAndExhaustedLegacyExplorationDoesNotBlockCalendarSchedulingOrDelivery() {
+        val store = CompanionStore(context)
+        store.update("exploration:$role") {
+            it.put("enabled", false).put("limit", 1).put("used", 99)
+                .put("day", ExplorationPolicy.day(System.currentTimeMillis()))
+        }
+        val scheduled = invoke("companion_explore", "action" to "schedule", "minutes" to "1", "purpose" to "查看公开资料")
+        assertEquals("shared_daily_calendar", scheduled.getString("schedule_scope"))
+        assertTrue(scheduled.getBoolean("enabled"))
+        val item = scheduled.getJSONArray("items").getJSONObject(0)
+        val work = claim(item.getLong("start"))
+        assertEquals("explore", time.slot(role, work.id)!!.second.getString("activity"))
+        assertTrue(ExplorationStore(context).activities(role).containsAll(setOf("reading", "web", "mcp", "organize")))
+        assertFalse(store.read("exploration:$role").getBoolean("enabled"))
+        val contact = invoke("companion_schedule", "action" to "set", "minutes" to "45", "purpose" to "醒来看看")
+        assertTrue(contact.getBoolean("calendar"))
+        assertEquals("shared_daily_calendar", invoke("companion_schedule", "action" to "get").getString("schedule_scope"))
+    }
+
+    @Test fun disablingPredictionRemovesRequirementInvalidatesTicketAndKeepsOtherAppointments(): Unit = runBlocking {
+        time.reserve(role, System.currentTimeMillis() + 3_600_000, "读完这一页", "explore", id = "keep")
+        val calendarBefore = time.status(role, null, false).toString()
+        val prediction = ReplyPrediction(context)
+        prediction.configure(role, true, "")
+        val ticket = prediction.requestControl(role, chat, true)!!.getString("ticket")
+        val scheduled = prediction.predict(role, chat, ticket, 1, "等她回消息")
+        val due = scheduled.getLong("at")
+        assertNotNull(prediction.next(role, chat, due))
+        val pending = prediction.status(role).getString("ticket")
+        prediction.configure(role, false, "")
+        assertFalse(prediction.valid(role, "prediction:$pending"))
+        assertNull(prediction.requestControl(role, chat, true))
+        assertNull(prediction.requestControl(role, chat, false))
+        assertNull(prediction.next(role, chat, due + 60_000))
+        assertNull(prediction.complete(role, chat, JSONObject().put("reply_prediction", JSONObject()
+            .put("request_id", pending).put("minutes", 1).put("purpose", "迟到的旧报告"))))
+        assertEquals(0L, prediction.status(role).getLong("at"))
+        assertEquals(calendarBefore, time.status(role, null, false).toString())
+        prediction.configure(role, true, "")
+        val fresh = prediction.requestControl(role, chat, true)!!.getString("ticket")
+        assertNotEquals(pending, fresh)
+        try { prediction.predict(role, chat, pending, 1, "旧回复"); fail("旧ticket不可在重新开启后复活") }
+        catch (expected: IllegalStateException) { assertTrue(expected.message!!.contains("过期")) }
+    }
+
+    @Test fun ordinaryToolFailureKeepsTurnAliveAllowsClosingAndMarksOnlyThisAppointmentFailed() {
+        val now = System.currentTimeMillis()
+        time.reserve(role, now, "查看资料", "explore", id = "failing")
+        val work = claim(now)
+        val later = time.reserve(role, now + 3_600_000, "下一件事", "other", id = "later")
+        val turnClass = CompanionRuntime::class.java.declaredClasses.single { it.simpleName == "OwnedTurn" }
+        val owner = turnClass.declaredConstructors.single { it.parameterCount == 6 }.apply { isAccessible = true }
+            .newInstance(mock<ChatServiceCore>(), chat, 123L, role, "wake-test", work.id)
+        @Suppress("UNCHECKED_CAST")
+        val owners = CompanionRuntime::class.java.getDeclaredField("owned").apply { isAccessible = true }.get(null) as AtomicReference<Any?>
+        val decisionField = CompanionRuntime::class.java.getDeclaredField("decision").apply { isAccessible = true }
+        val oldDecision = decisionField.get(null)
+        val oldOwner = owners.getAndSet(owner)
+        val decision = Job()
+        decisionField.set(null, decision)
+        try {
+            CompanionRuntime.afterTool(context, chat, "web_search", false, "网络暂不可用")
+            assertTrue("工具报错不能取消最终回复", decision.isActive)
+            assertNotNull(CompanionRuntime.beforeTool(context, chat, "web_search", "search"))
+            assertNull(CompanionRuntime.beforeTool(context, chat, "companion_life", "free_progress"))
+            assertNull(CompanionRuntime.beforeTool(context, chat, "companion_bug", "report"))
+            assertTrue(decision.isActive)
+            time.finishAttempt(role, work.id, "failed", "网络暂不可用")
+            assertEquals("failed", time.slot(role, work.id)!!.second.getString("status"))
+            val next = claim(now + 3_600_000)
+            assertEquals("later", time.slot(role, next.id)!!.second.getString("id"))
+            assertTrue(later.getJSONArray("items").length() >= 2)
+        } finally {
+            owners.set(oldOwner)
+            decisionField.set(null, oldDecision)
+            decision.cancel()
+            @Suppress("UNCHECKED_CAST")
+            val failures = CompanionRuntime::class.java.getDeclaredField("calendarFailures").apply { isAccessible = true }.get(null) as MutableMap<String, String>
+            failures.remove(work.id)
+        }
+    }
+}
