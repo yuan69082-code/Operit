@@ -11,7 +11,6 @@ import com.ai.assistance.operit.util.stream.emptyStream
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -37,7 +36,10 @@ class FloatingChatContinuityTest {
     private val peerWrites = AtomicInteger()
 
     @Before fun setup() = runBlocking {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        // These integration tests use runBlocking and real database I/O. A test
+        // dispatcher's virtual delay never advances here, leaving a peer's
+        // display update asleep after selection finishes (CI timed out at line 85).
+        Dispatchers.setMain(Dispatchers.Unconfined)
         context = RuntimeEnvironment.getApplication()
         CharacterCardManager::class.java.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
         ChatHistoryManager::class.java.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
