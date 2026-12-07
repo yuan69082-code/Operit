@@ -183,7 +183,7 @@ class SubjectLifeEntryPointsTest {
         .put("outcome", outcome).put("text", text).toString()
 
     private fun fullLength(plan: JSONObject): kotlin.random.Random = kotlin.random.Random((0..1000).first {
-        DreamDesign.draw(plan, kotlin.random.Random(it)).getInt("interactions") == plan.getInt("steps")
+        DreamDesign.draw(plan, kotlin.random.Random(it)).getInt("interactions") == plan.getInt("steps").coerceAtLeast(3)
     })
 
     @Test fun dreamAlternatesEnvironmentAndSubjectWithoutRealToolsAndReachesLaterRequest() = runBlocking {
@@ -200,7 +200,7 @@ class SubjectLifeEntryPointsTest {
             partial(response)
             response
         }, random = fullLength(JSONObject(work.text)))
-        assertEquals(4, requests.size)
+        assertEquals(6, requests.size)
         assertEquals("眼前是一道没见过的门，里面传来不确定的声音。", requests[2].second.getString("previous_own_fragment"))
         assertEquals("我先走近看看，同时仍有些犹豫。", requests[2].second.getString("previous_fragment"))
         assertEquals("我先走近看看，同时仍有些犹豫。", requests[3].second.getString("previous_own_fragment"))
@@ -214,6 +214,55 @@ class SubjectLifeEntryPointsTest {
         val later = InnerStructureContext.prepare(context, role, chat, true, input = "醒来后想接上之前的事")
         assertTrue(later.state.contains("dream_index"))
         assertEquals(0, InternalStateStore(context).inspectCategory(role, chat, "action", null, 0).getJSONArray("items").length())
+    }
+
+    @Test fun shortDreamGivesThreeSubjectTurnsEvenWhenEachEnvironmentSceneEnds() = runBlocking {
+        adopt(rest(JSONObject().put("steps", 1).put("theme_mode", "single")))
+        val work = SubjectLife(context).next(role, chat, System.currentTimeMillis())!!
+        var subjectTurns = 0
+        ParticipatoryDreams(context).run(work, model = ParticipatoryDreams.Model { _, raw, _ ->
+            val input = JSONObject(raw)
+            if (input.has("subject_material")) {
+                subjectTurns++
+                assertEquals(subjectTurns, input.getInt("turn"))
+                dreamResponse(raw, "我听着雨声，走到窗边，伸手触到木窗框。")
+            } else dreamResponse(raw, "雨声停了，窗外亮起一盏灯。", "end")
+        })
+        assertEquals(3, subjectTurns)
+        val archived = DreamArchive(context).detail(role, "dream_process", work.id)!!
+        assertEquals(6, archived.getJSONArray("segments").length())
+        assertEquals(3, archived.getInt("subject_turns"))
+    }
+
+    @Test fun configuredLongDreamKeepsAllTurnsAndNeverAddsUserConfigurationMetadataToCalls() = runBlocking {
+        val now = System.currentTimeMillis()
+        val local = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault())
+        val night = if (local.hour < 12) local.toLocalDate().minusDays(1) else local.toLocalDate()
+        val settings = DreamNightPreset(context)
+        val material = "雨夜旧书店，窗沿一杯温茶，书页带着木头的气味。"
+        settings.save(role, night, material, "日常", "heavy", "long", now)
+        adopt(rest(JSONObject().put("steps", 1).put("theme_mode", "multiple").put("theme_count", 3)))
+        val work = SubjectLife(context).next(role, chat, System.currentTimeMillis())!!
+        var subjectTurns = 0
+        ParticipatoryDreams(context).run(work, model = ParticipatoryDreams.Model { system, raw, _ ->
+            val input = JSONObject(raw)
+            val design = input.getJSONObject("dream_design")
+            assertEquals(6, input.getInt("total_turns"))
+            assertEquals(material, design.getJSONObject("anchor").getString("material"))
+            assertEquals("long", design.getString("rhythm"))
+            assertEquals("heavy", design.getString("intensity"))
+            assertFalse((system + raw).contains("预定"))
+            assertFalse(raw.contains("saved_at"))
+            if (input.has("subject_material")) subjectTurns++
+            dreamResponse(raw, "灯光映着潮湿窗框，茶香飘过来，我听见翻书的声音。")
+        })
+        assertEquals(6, subjectTurns)
+        assertEquals("used", settings.read(role)!!.getString("status"))
+        val archived = DreamArchive(context).detail(role, "dream_process", work.id)!!
+        assertEquals(12, archived.getJSONArray("segments").length())
+        assertEquals("heavy", archived.getJSONObject("design").getString("intensity"))
+        assertNull(settings.claim(role, "another-process", now, now))
+        assertNull(SubjectLife(context).next(role, chat, now))
     }
     @Test fun refusalIsNotCompletedAndExplicitRetryRetainsTheDrawAndIngredients() = runBlocking {
         adopt(rest(JSONObject().put("steps", 2).put("theme_mode", "multiple").put("theme_count", 2)))
@@ -252,8 +301,8 @@ class SubjectLifeEntryPointsTest {
         assertEquals(draw, ended.getJSONObject("design").toString())
         assertEquals(ingredients, ended.getJSONObject("ingredients").toString())
         assertEquals("completed", ended.getString("status"))
-        assertEquals(4, ended.getInt("next_step"))
-        assertEquals(1, nextScenes.size)
+        assertEquals(6, ended.getInt("next_step"))
+        assertEquals(2, nextScenes.size)
         val index = InternalStateStore(context).inspectCategory(role, chat, "dream", null, 0)
         val brief = index.getJSONObject("participatory_processes").getJSONArray("items").getJSONObject(0)
         assertEquals(work.id, brief.getString("id"))

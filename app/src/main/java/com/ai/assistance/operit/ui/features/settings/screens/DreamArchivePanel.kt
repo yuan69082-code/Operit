@@ -63,6 +63,11 @@ internal fun DreamArchivePanel(role: String) {
             text = {
                 val segments = record?.getJSONArray("segments")
                 LazyColumn(Modifier.heightIn(max = 440.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    record?.optJSONObject("design")?.let { design ->
+                        val length = when (design.optString("rhythm")) { "short" -> "短梦"; "medium" -> "中梦"; "long" -> "长梦"; else -> "原安排" }
+                        val intensity = when (design.optString("intensity")) { "heavy" -> "重度"; "normal" -> "正常"; else -> "程度未记录" }
+                        item { Text("$length · $intensity · 主体已参与 ${record!!.optInt("subject_turns")} 次", style = MaterialTheme.typography.labelLarge) }
+                    }
                     if (detailError.isNotBlank()) item { Text(detailError, color = MaterialTheme.colorScheme.error) }
                     else if (segments == null) item { Text("正在读取…") }
                     else if (segments.length() == 0) item { Text("这次梦没有完成的片段。") }

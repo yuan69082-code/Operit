@@ -43,6 +43,8 @@ internal class DreamArchive(context: Context) {
         val original = row.optJSONObject("content")
         return JSONObject().put("id", row.getString("id")).put("kind", kind)
             .put("at", row.getLong("at")).put("status", row.optString("status", "saved"))
+            .put("design", row.optJSONObject("design"))
+            .put("subject_turns", row.optInt("next_step") / 2)
             .put("content", JSONObject().put("title", original?.getString("title") ?: "参与式梦"))
     }
 }
