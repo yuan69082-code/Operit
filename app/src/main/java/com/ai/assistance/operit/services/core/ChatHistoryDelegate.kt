@@ -127,13 +127,17 @@ class ChatHistoryDelegate(
     private suspend fun refreshCurrentChatDisplayFlags(
         chatId: String,
         messages: List<ChatMessage> = _chatHistory.value,
+        followLatest: Boolean = !currentChatWindow.hasPersistedNewerHistoryNow(),
     ) {
         val loadResult = buildCurrentChatLoadResult(chatId, messages.map { liveMessage?.invoke(chatId, it.timestamp) ?: it })
         if (_currentChatId.value != chatId) return
         setCurrentChatMessagesInMemory(
             messages = loadResult.messages,
             hasOlderPersistedHistory = loadResult.hasOlderPersistedHistory,
-            hasNewerPersistedHistory = loadResult.hasNewerPersistedHistory,
+            // A peer may have saved its next message before this callback is
+            // displayed. That backlog is not the user navigating to old history:
+            // marking it as such prevents the next queued reply from being added.
+            hasNewerPersistedHistory = !followLatest && loadResult.hasNewerPersistedHistory,
         )
     }
 
@@ -159,13 +163,17 @@ class ChatHistoryDelegate(
     private suspend fun applyCurrentChatDisplayWindow(
         chatId: String,
         messages: List<ChatMessage>,
+        followLatest: Boolean = false,
     ): List<ChatMessage> {
         val loadResult = buildCurrentChatLoadResult(chatId, messages.map { liveMessage?.invoke(chatId, it.timestamp) ?: it })
         if (_currentChatId.value != chatId) return emptyList()
-        currentChatWindow.applyLoadResult(loadResult, _chatHistory)
+        currentChatWindow.applyLoadResult(
+            if (followLatest) loadResult.copy(hasNewerPersistedHistory = false) else loadResult,
+            _chatHistory,
+        )
         if (loadResult.messages.isEmpty()) {
             latestDisplayPageCountByChatId.remove(chatId)
-        } else if (!loadResult.hasNewerPersistedHistory) {
+        } else if (followLatest || !loadResult.hasNewerPersistedHistory) {
             latestDisplayPageCountByChatId[chatId] =
                 countDisplayPages(loadResult.messages).coerceIn(1, MAX_DISPLAY_PAGE_COUNT)
         }
@@ -292,6 +300,7 @@ class ChatHistoryDelegate(
         return applyCurrentChatDisplayWindow(
             chatId = chatId,
             messages = collectNewestDisplayPages(chatId, pageCount.coerceIn(1, MAX_DISPLAY_PAGE_COUNT)),
+            followLatest = true,
         )
     }
 
@@ -302,8 +311,9 @@ class ChatHistoryDelegate(
         }
 
         val currentPageCount = currentDisplayPageCount()
+        val followLatest = !currentChatWindow.hasPersistedNewerHistoryNow()
         val reloadedMessages =
-            if (currentChatWindow.hasPersistedNewerHistoryNow()) {
+            if (!followLatest) {
                 val displayEndTimestamp = currentChatWindow.currentDisplayEndTimestamp()
                 if (displayEndTimestamp == null) {
                     collectNewestDisplayPages(chatId, currentPageCount)
@@ -318,7 +328,7 @@ class ChatHistoryDelegate(
                 collectNewestDisplayPages(chatId, currentPageCount)
             }
 
-        return applyCurrentChatDisplayWindow(chatId, reloadedMessages)
+        return applyCurrentChatDisplayWindow(chatId, reloadedMessages, followLatest)
     }
 
     private suspend fun runDestructiveHistoryMutation(

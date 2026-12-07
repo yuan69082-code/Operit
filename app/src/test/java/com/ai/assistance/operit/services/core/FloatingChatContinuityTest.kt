@@ -36,9 +36,7 @@ class FloatingChatContinuityTest {
     private val peerWrites = AtomicInteger()
 
     @Before fun setup() = runBlocking {
-        // These integration tests use runBlocking and real database I/O. A test
-        // dispatcher's virtual delay never advances here, leaving a peer's
-        // display update asleep after selection finishes (CI timed out at line 85).
+        // runBlocking and real storage use wall time, including display waits.
         Dispatchers.setMain(Dispatchers.Unconfined)
         context = RuntimeEnvironment.getApplication()
         CharacterCardManager::class.java.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
@@ -47,9 +45,12 @@ class FloatingChatContinuityTest {
         ChatHistoryManager.getInstance(context).saveChatHistory(history)
         chat = history.id
         host = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        fun delegate() = ChatHistoryDelegate(context, host, ChatSelectionMode.LOCAL_ONLY,
-            onTokenStatisticsLoaded = { _, _, _, _ -> }, getEnhancedAiService = { null })
-        main = delegate(); floating = delegate()
+        val mainSelected = CompletableDeferred<Unit>()
+        val floatingSelected = CompletableDeferred<Unit>()
+        fun delegate(selected: CompletableDeferred<Unit>) = ChatHistoryDelegate(context, host, ChatSelectionMode.LOCAL_ONLY,
+            onTokenStatisticsLoaded = { _, _, _, _ -> }, getEnhancedAiService = { null },
+            onScrollToBottom = { selected.complete(Unit) })
+        main = delegate(mainSelected); floating = delegate(floatingSelected)
         main.liveMessage = { id, timestamp -> live[id to timestamp] }
         main.onMessagePersisted = { _, _ -> peerWrites.incrementAndGet() }
         floating.onMessagePersisted = { id, message ->
@@ -58,7 +59,7 @@ class FloatingChatContinuityTest {
         }
         main.switchChat(chat, syncToGlobal = false)
         floating.switchChat(chat, syncToGlobal = false)
-        withTimeout(5_000) { main.currentChatId.first { it == chat }; floating.currentChatId.first { it == chat } }
+        withTimeout(5_000) { mainSelected.await(); floatingSelected.await() }
         Unit
     }
 
@@ -110,5 +111,40 @@ class FloatingChatContinuityTest {
         main.reloadChatMessagesSmart(chat)
         assertEquals(other.id, main.currentChatId.value)
         assertEquals(listOf(200L), main.chatHistory.value.map { it.timestamp })
+    }
+
+    @Test fun queuedPeerReplyDoesNotMakeTheLatestWindowLookLikeOldHistory() = runBlocking {
+        val manager = ChatHistoryManager.getInstance(context)
+        val user = ChatMessage(sender = "user", content = "先落盘，稍后同步", timestamp = 300L)
+        val reply = ChatMessage(sender = "ai", content = "", timestamp = 301L, contentStream = emptyStream())
+        // Reproduce the exact interleaving without sleeps: both messages have
+        // reached storage when the first UI notification is handled.
+        manager.addMessage(chat, user)
+        manager.addMessage(chat, reply)
+        live[chat to reply.timestamp] = reply
+        main.displayPersistedMessage(chat, user)
+        assertFalse("A queued reply must not switch the UI to historical browsing", main.hasNewerDisplayHistory.value)
+        main.displayPersistedMessage(chat, reply)
+        assertEquals(listOf(300L, 301L), main.chatHistory.value.map { it.timestamp })
+        assertSame(reply.contentStream, main.chatHistory.value.last().contentStream)
+        assertEquals(0, peerWrites.get())
+        assertEquals(2, manager.loadChatMessages(chat).size)
+    }
+
+    @Test fun incomingPeerMessagePreservesExplicitHistoricalBrowsingUntilReturnToLatest() = runBlocking {
+        val manager = ChatHistoryManager.getInstance(context)
+        repeat(20) { i -> manager.addMessage(chat, ChatMessage(sender = "user", content = "历史 $i", timestamp = 400L + i)) }
+        main.reloadChatMessagesSmart(chat)
+        assertTrue(main.revealMessageForCurrentChat(400L))
+        assertTrue(main.hasNewerDisplayHistory.value)
+        val reading = main.chatHistory.value.map { it.timestamp }
+        val incoming = ChatMessage(sender = "ai", content = "此时收到新回复", timestamp = 420L)
+        manager.addMessage(chat, incoming)
+        main.displayPersistedMessage(chat, incoming)
+        assertEquals(reading, main.chatHistory.value.map { it.timestamp })
+        assertTrue(main.hasNewerDisplayHistory.value)
+        assertTrue(main.showLatestMessagesForCurrentChat())
+        assertEquals(420L, main.chatHistory.value.last().timestamp)
+        assertFalse(main.hasNewerDisplayHistory.value)
     }
 }
