@@ -6,6 +6,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.ai.assistance.operit.core.companion.CalendarRepeats
+import com.ai.assistance.operit.core.companion.CalendarRecovery
+import com.ai.assistance.operit.core.companion.PrivateTimePolicy.objects
 import com.ai.assistance.operit.core.companion.PrivateTime
 import com.ai.assistance.operit.core.companion.CompanionStore
 import kotlinx.coroutines.*
@@ -42,10 +45,21 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
     var eventStart by remember(role) { mutableStateOf("13:00") }
     var eventEnd by remember(role) { mutableStateOf("13:15") }
     var wakeMessage by remember(role) { mutableStateOf("") }
+    var frequency by remember(role) { mutableStateOf("once") }
+    var every by remember(role) { mutableStateOf("2") }
+    var weekDays by remember(role) { mutableStateOf(setOf(1)) }
+    var repeatUntil by remember(role) { mutableStateOf("") }
+    var editingRule by remember(role) { mutableStateOf<String?>(null) }
+    var rules by remember(role) { mutableStateOf(JSONObject().put("version", 0).put("rules", JSONArray())) }
+    var repeatErrors by remember(role) { mutableStateOf(emptyList<String>()) }
+    var recovery by remember(role) { mutableStateOf(emptyList<JSONObject>()) }
     var offset by remember(role) { mutableStateOf(0) }
     suspend fun load() {
         val data = withContext(Dispatchers.IO) { PrivateTime(context).status(role, selectedDate, menu = false) }
         snapshot = data
+        rules = withContext(Dispatchers.IO) { CalendarRepeats(context).read(role) }
+        repeatErrors = withContext(Dispatchers.IO) { CalendarRepeats(context).errors(role) }
+        recovery = withContext(Dispatchers.IO) { CalendarRecovery(context).status(role) }
         data.optJSONObject("configuration")?.let {
             start = it.getString("start"); end = it.getString("end"); zone = it.getString("zone")
             enabled = it.getBoolean("enabled"); memory = it.optString("memory_location")
@@ -74,25 +88,84 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
     OutlinedTextField(eventStart, { eventStart = it }, label = { Text("唤醒时间 HH:mm") }, enabled = !busy)
     OutlinedTextField(eventEnd, { eventEnd = it }, label = { Text("结束时间 HH:mm，默认一刻钟，可调整") }, enabled = !busy)
     OutlinedTextField(wakeMessage, { wakeMessage = it }, label = { Text("留言：为什么这时叫醒他（必填）") }, enabled = !busy)
+    Text(if (editingRule == null) "重复" else "正在修改后续重复安排", style = MaterialTheme.typography.titleMedium)
+    listOf("once" to "仅这一次", "daily" to "每天", "weekly" to "每周", "interval" to "每隔几天").chunked(2).forEach { pair ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            pair.forEach { (value, label) -> FilterChip(selected = frequency == value, enabled = !busy && (editingRule == null || value != "once"),
+                onClick = { frequency = value }, label = { Text(label) }) }
+        }
+    }
+    if (frequency == "weekly") {
+        (1..7).toList().chunked(4).forEach { days -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            days.forEach { day -> FilterChip(selected = day in weekDays, enabled = !busy,
+                onClick = { weekDays = if (day in weekDays) weekDays - day else weekDays + day },
+                label = { Text(listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")[day - 1]) }) }
+        } }
+    }
+    if (frequency == "interval") OutlinedTextField(every, { every = it }, enabled = !busy, label = { Text("每隔几天（从开始日期计算）") })
+    if (frequency != "once") {
+        OutlinedTextField(repeatUntil, { repeatUntil = it }, enabled = !busy, label = { Text("结束日期 YYYY-MM-DD，留空为持续重复") })
+        Text("恢复后补最近漏掉的一次，更早的遗漏合并。已开始的活动保留；新安排逐次显示在钟表上。", style = MaterialTheme.typography.bodySmall)
+    }
     Button(enabled = !busy && enabled && wakeMessage.isNotBlank(), onClick = { run {
         val date = LocalDate.parse(selectedDate)
         val tz = ZoneId.of(zone)
         val at = date.atTime(LocalTime.parse(eventStart)).atZone(tz).toInstant().toEpochMilli()
         val until = date.atTime(LocalTime.parse(eventEnd)).atZone(tz).toInstant().toEpochMilli()
-        require(at > System.currentTimeMillis() && until > at) { "请选择未来的开始时间，结束须晚于开始" }
+        require((frequency != "once" || at > System.currentTimeMillis()) && until > at) { "请选择未来的开始时间，结束须晚于开始" }
         val item = JSONObject().put("id", java.util.UUID.randomUUID().toString()).put("start", at).put("end", until)
             .put("activity", "other").put("goal", wakeMessage).put("message", wakeMessage)
             .put("checks", JSONArray()).put("targets", JSONArray())
         withContext(Dispatchers.IO) {
             val calendar = PrivateTime(context)
             val latest = calendar.status(role, selectedDate, menu = false)
-            calendar.savePlan(role, JSONObject().put("date", selectedDate)
+            if (frequency == "once") calendar.savePlan(role, JSONObject().put("date", selectedDate)
                 .put("expected_version", latest.optJSONObject("plan")?.optInt("version") ?: 0)
                 .put("items", JSONArray().put(item)), manual = true)
+            else CalendarRepeats(context).save(role, rules.getInt("version"), JSONObject()
+                .apply { editingRule?.let { put("id", it) } }.put("from", selectedDate).put("until", repeatUntil)
+                .put("start", eventStart).put("end", eventEnd).put("zone", zone).put("frequency", frequency)
+                .put("every", if (frequency == "interval") every.toInt() else 1).put("days", JSONArray(weekDays.sorted()))
+                .put("message", wakeMessage))
         }
-        wakeMessage = ""
+        wakeMessage = ""; editingRule = null; frequency = "once"
         load()
-    } }) { Text("添加唤醒安排") }
+    } }) { Text(if (editingRule != null) "保存后续重复安排" else "添加唤醒安排") }
+    if (editingRule != null) TextButton(enabled = !busy, onClick = { editingRule = null; frequency = "once"; wakeMessage = "" }) { Text("取消修改") }
+    PrivateFold("重复安排与待补做") {
+        Text("便签里的修改/删除只影响当次。这里修改或删除整条规则，只影响尚未开始的后续安排。", style = MaterialTheme.typography.bodySmall)
+        for (rule in rules.getJSONArray("rules").objects()) {
+            Text(rule.getString("message"), style = MaterialTheme.typography.titleMedium)
+            val repeatLabel = when (rule.getString("frequency")) {
+                "daily" -> "每天"
+                "weekly" -> "每周 " + rule.getJSONArray("days").let { a -> (0 until a.length()).joinToString("、") { listOf("一", "二", "三", "四", "五", "六", "日")[a.getInt(it) - 1] } }
+                else -> "每隔 "+rule.getInt("every")+" 天"
+            }
+            Text(repeatLabel + " · " + rule.getString("start") + "—" + rule.getString("end"), style = MaterialTheme.typography.bodySmall)
+            Row {
+                TextButton(enabled = !busy, onClick = {
+                    editingRule = rule.getString("id"); selectedDate = rule.getString("from")
+                    eventStart = rule.getString("start"); eventEnd = rule.getString("end"); zone = rule.getString("zone")
+                    frequency = rule.getString("frequency"); every = rule.getInt("every").toString()
+                    weekDays = rule.getJSONArray("days").let { a -> (0 until a.length()).map(a::getInt).toSet() }
+                    repeatUntil = rule.optString("until"); wakeMessage = rule.getString("message")
+                }) { Text("修改后续") }
+                TextButton(enabled = !busy, onClick = { run {
+                    withContext(Dispatchers.IO) { CalendarRepeats(context).remove(role, rules.getInt("version"), rule.getString("id")) }; load()
+                } }) { Text("删除后续") }
+            }
+        }
+        repeatErrors.forEach { Text(it, color = MaterialTheme.colorScheme.error) }
+        Text("中断后按活动长短最多续接1～3次；临近下一件事就等空档。同一错误再次出现会停止自动重试。明确暂停或取消的任务不会被反复叫醒。", style = MaterialTheme.typography.bodySmall)
+        for (pending in recovery) {
+            Text(pending.getJSONObject("item").getString("goal"), style = MaterialTheme.typography.titleMedium)
+            Text(pending.optString("reason"), style = MaterialTheme.typography.bodySmall)
+            if (pending.getString("parent") == "blocked") TextButton(enabled = !busy, onClick = { run {
+                withContext(Dispatchers.IO) { CalendarRecovery(context).retry(role, pending.getString("id")) }; load()
+            } }) { Text("重新尝试补做") }
+        }
+        TextButton(enabled = !busy, onClick = { run { load() } }) { Text("刷新安排状态") }
+    }
     if (!enabled) Text("请先在下方自由时间设置中启用并保存。", style = MaterialTheme.typography.bodySmall)
     PrivateFold("自由时间设置") {
         Text("自由时间设置", style = MaterialTheme.typography.titleLarge)

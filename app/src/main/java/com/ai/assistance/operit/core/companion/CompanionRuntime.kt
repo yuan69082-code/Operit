@@ -76,6 +76,17 @@ object CompanionRuntime {
         cancellationBarrier
     }
 
+    /** Rechecked after permission/package waits, without spending the tool budget twice. */
+    fun toolTimeDenial(context: Context, chatId: String?, tool: String, now: Long = System.currentTimeMillis()): String? {
+        val active = owned.get()?.takeIf { it.chatId == chatId } ?: return null
+        val slot = PrivateTime(context).slot(active.role, active.triggerId)?.second ?: return null
+        if ((now >= slot.getLong("end") ||
+                slot.optString("status") in PrivateTimePolicy.terminal + setOf("paused", "failed")) &&
+            tool !in setOf("companion_life", "companion_internal_state", "companion_bug"))
+            return "原时段已结束或暂停，本次工具未执行。保存进度后等待空档补做，不能占用后续安排。"
+        return null
+    }
+
     fun beforeTool(context: Context, chatId: String?, tool: String, action: String? = null): String? {
         if (chatId == null || owned.get()?.chatId != chatId) return null
         val active = owned.get()
