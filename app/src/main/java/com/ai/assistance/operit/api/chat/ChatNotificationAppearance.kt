@@ -37,7 +37,9 @@ internal object ChatNotificationAppearance {
             .setStyle(NotificationCompat.DecoratedCustomViewStyle())
             .setCustomContentView(card(R.layout.chat_notification_cream_compact))
             .setCustomBigContentView(card(R.layout.chat_notification_cream))
-            .setCustomHeadsUpContentView(card(R.layout.chat_notification_cream))
+            // Heads-up content can be limited to 88dp. The expanded four-line card exceeds
+            // that budget; use the same 48dp content as the collapsed notification instead.
+            .setCustomHeadsUpContentView(card(R.layout.chat_notification_cream_compact))
     }
 
     private fun roundAvatar(source: Bitmap): Bitmap {

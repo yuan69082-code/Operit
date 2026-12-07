@@ -104,7 +104,8 @@
             android:exported="false" android:windowSoftInputMode="adjustResize" />
 
         <activity android:name=".api.chat.ChatNotificationWindowActivity" android:exported="false"
-            android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:taskAffinity="" android:excludeFromRecents="true"
+            android:theme="@style/Theme.Operit.NotificationWindow" />
         <receiver android:name=".api.chat.ChatNotificationDismissReceiver" android:exported="false" />
 
         <!-- OpenCL 库权限声明 (Android 10+ 命名空间隔离解决方案) -->

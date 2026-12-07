@@ -65,6 +65,43 @@ class DreamNightPresetTest {
         }
     }
 
+    @Test fun undatedReservationsSurviveManyNightsAndAreConsumedOnlyOnce() {
+        val settings = DreamNightPreset(context)
+        settings.save("dream-owner", null, "贯穿全梦的原文", "冒险", "normal", "long", evening, zone)
+        val later = evening + 40 * 86_400_000L
+        val reopened = DreamNightPreset(context)
+        assertEquals("pending", reopened.read("dream-owner")!!.getString("status"))
+        assertFalse(reopened.requiresDream("dream-owner", later, later))
+        val chosen = reopened.claim("dream-owner", "next-actual-dream", later, later)!!
+        assertEquals("贯穿全梦的原文", chosen.getString("material"))
+        assertNull(reopened.claim("dream-owner", "another-dream", later, later))
+        assertEquals(chosen.toString(), reopened.claim("dream-owner", "next-actual-dream", later, later + 1).toString())
+    }
+
+    @Test fun forcedDreamWaitsForANewSleepAndCancellationOrClaimDisablesAdmission() {
+        val settings = DreamNightPreset(context)
+        val preset = settings.save("dream-owner", null, "", "日常", "normal", "short", evening, zone,
+            forceDream = true, sourceKinds = setOf("todo"))
+        assertFalse(settings.requiresDream("dream-owner", evening - 1, evening + 1))
+        assertTrue(settings.requiresDream("dream-owner", evening + 1, evening + 2))
+        settings.cancel("dream-owner", preset.getString("id"))
+        assertFalse(settings.requiresDream("dream-owner", evening + 1, evening + 2))
+        settings.save("dream-owner", null, "", "日常", "normal", "short", evening, zone, forceDream = true)
+        assertNotNull(settings.claim("dream-owner", "forced-dream", evening + 1, evening + 2))
+        assertFalse(settings.requiresDream("dream-owner", evening + 1, evening + 2))
+    }
+
+    @Test fun staleEditorCannotOverwriteAConsumedPresetAndSnapshotsKeepOriginalText() {
+        val settings = DreamNightPreset(context)
+        val first = settings.save("dream-owner", null, "主线", "日常", "normal", "short", evening, zone)
+        settings.claim("dream-owner", "running", evening, evening)
+        assertThrows(IllegalStateException::class.java) {
+            settings.save("dream-owner", null, "旧编辑页面", "日常", "normal", "short", evening, zone,
+                expectedId = first.getString("id"))
+        }
+        assertEquals("主线", settings.claim("dream-owner", "running", evening, evening)!!.getString("material"))
+    }
+
     @Test fun afterMidnightBelongsToThePreviousNightAndExpiredNightsCannotBeSaved() {
         assertEquals(date, DreamNightPreset.tonight(date.plusDays(1).atTime(2, 0).atZone(zone).toInstant().toEpochMilli(), zone))
         assertThrows(IllegalArgumentException::class.java) {

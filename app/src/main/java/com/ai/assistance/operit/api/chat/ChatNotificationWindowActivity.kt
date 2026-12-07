@@ -28,19 +28,19 @@ class ChatNotificationWindowActivity : ComponentActivity() {
         super.onResume()
         if (waitingForPermission) {
             waitingForPermission = false
-            if (Settings.canDrawOverlays(this)) openWindow() else finish()
+            if (Settings.canDrawOverlays(this)) openWindow() else finishAndRemoveTask()
         }
     }
 
     private fun openWindow() {
         val chat = intent.getStringExtra(ChatNotificationActions.CHAT_ID)
-        if (intent.action != ChatNotificationActions.OPEN_FLOATING || chat.isNullOrBlank()) { finish(); return }
+        if (intent.action != ChatNotificationActions.OPEN_FLOATING || chat.isNullOrBlank()) { finishAndRemoveTask(); return }
         if (!Settings.canDrawOverlays(this)) {
             AlertDialog.Builder(this).setMessage("打开聊天小窗需要允许 Operit 显示在其他应用上层。")
                 .setPositiveButton("去设置") { _, _ ->
                     waitingForPermission = true
                     startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                }.setNegativeButton("取消") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
+                }.setNegativeButton("取消") { _, _ -> finishAndRemoveTask() }.setOnCancelListener { finishAndRemoveTask() }.show()
             return
         }
         lifecycleScope.launch {
@@ -55,7 +55,11 @@ class ChatNotificationWindowActivity : ComponentActivity() {
             catch (failure: Exception) {
                 BugNotebook.capture(applicationContext, "Notification", "通知小窗打开失败", failure, chat = chat)
                 Toast.makeText(this@ChatNotificationWindowActivity, "小窗未打开：${failure.message}", Toast.LENGTH_LONG).show()
-            } finally { finish() }
+            } finally {
+                // This bridge has its own task, so removing it reveals the previous external
+                // app and leaves both MainActivity and the application-owned reply task alone.
+                finishAndRemoveTask()
+            }
         }
     }
 }

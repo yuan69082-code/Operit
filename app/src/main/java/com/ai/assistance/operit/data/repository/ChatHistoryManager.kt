@@ -1039,6 +1039,21 @@ class ChatHistoryManager private constructor(private val context: Context) {
         chatContentDao.recentAssistantActivity(role)
     }
 
+    suspend fun dreamMaterialPage(role: String, summary: Boolean, query: String, from: Long, until: Long, offset: Int, limit: Int = 12) = withContext(Dispatchers.IO) {
+        com.ai.assistance.operit.core.companion.SubjectStateBoundary.authorize(role,
+            com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        require(offset >= 0 && limit in 1..12)
+        chatContentDao.dreamCount(role, summary, query, from, until) to
+            chatContentDao.dreamPage(role, summary, query, from, until, offset, limit)
+    }
+
+    suspend fun dreamMaterialFragment(role: String, summary: Boolean, id: Long, start: Int) = withContext(Dispatchers.IO) {
+        com.ai.assistance.operit.core.companion.SubjectStateBoundary.authorize(role,
+            com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        require(start >= 0)
+        requireNotNull(chatContentDao.dreamFragment(role, summary, "", 0L, Long.MAX_VALUE, id, start)) { "原文已删除或不属于此助手" }
+    }
+
     suspend fun recallAssistantActivity(role: String, input: String) = withContext(Dispatchers.IO) {
         com.ai.assistance.operit.core.companion.SubjectStateBoundary.authorize(role,
             com.ai.assistance.operit.data.preferences.AssistantScope.callerId())

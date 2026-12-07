@@ -78,9 +78,33 @@ data class AssistantActivityRow(val chatId: String, val messageId: Long, val tim
 
 data class AssistantActivityDetail(@Embedded val message: AssistantActivityRow, val totalChars: Int)
 
+data class DreamChatFragment(val id: Long, val chat: String, val title: String, val at: Long,
+    val text: String, val totalChars: Int)
+
+private const val DREAM_PROSE = "CASE WHEN messages.selectedVariantIndex=0 THEN messages.content ELSE selectedVariant.content END"
+private const val DREAM_FROM = " FROM messages JOIN chats ON chats.id=messages.chatId LEFT JOIN message_variants AS selectedVariant " +
+    "ON selectedVariant.chatId=messages.chatId AND selectedVariant.messageTimestamp=messages.timestamp AND selectedVariant.variantIndex=messages.selectedVariantIndex "
+private const val DREAM_WHERE = " WHERE chats.characterCardId=:role AND (chats.characterGroupId IS NULL OR chats.characterGroupId='') " +
+    "AND messages.displayMode='NORMAL' AND ((:summary=1 AND messages.sender='summary') OR (:summary=0 AND messages.sender IN ('user','ai','assistant'))) " +
+    "AND messages.timestamp>=:from AND messages.timestamp<:until AND LENGTH(" + DREAM_PROSE + ")>0 " +
+    "AND (:query='' OR instr(lower(" + DREAM_PROSE + "),lower(:query))>0 OR instr(lower(chats.title),lower(:query))>0)"
+
 /** Reads message text in bounded rows so a single large message cannot overflow CursorWindow. */
 @Dao
 abstract class ChatContentDao {
+    @Query("SELECT COUNT(*)" + DREAM_FROM + DREAM_WHERE)
+    abstract suspend fun dreamCount(role: String, summary: Boolean, query: String, from: Long, until: Long): Long
+
+    @Query("SELECT messages.messageId AS id,messages.chatId AS chat,chats.title AS title,messages.timestamp AS at," +
+        "SUBSTR(" + DREAM_PROSE + ",1,180) AS text,LENGTH(" + DREAM_PROSE + ") AS totalChars" + DREAM_FROM + DREAM_WHERE +
+        " ORDER BY messages.timestamp DESC,messages.messageId LIMIT :limit OFFSET :offset")
+    abstract suspend fun dreamPage(role: String, summary: Boolean, query: String, from: Long, until: Long, offset: Int, limit: Int): List<DreamChatFragment>
+
+    @Query("SELECT messages.messageId AS id,messages.chatId AS chat,chats.title AS title,messages.timestamp AS at," +
+        "SUBSTR(" + DREAM_PROSE + ",:start+1,600) AS text,LENGTH(" + DREAM_PROSE + ") AS totalChars" + DREAM_FROM + DREAM_WHERE +
+        " AND messages.messageId=:id LIMIT 1")
+    abstract suspend fun dreamFragment(role: String, summary: Boolean, query: String, from: Long, until: Long, id: Long, start: Int): DreamChatFragment?
+
     @Query("SELECT messages.chatId, messages.messageId, messages.timestamp, messages.sender, " +
         "SUBSTR(CASE WHEN messages.selectedVariantIndex=0 THEN messages.content ELSE selectedVariant.content END,1,1200) AS content, " +
         "CASE WHEN messages.selectedVariantIndex=0 THEN messages.completedAt ELSE selectedVariant.completedAt END AS completedAt " +

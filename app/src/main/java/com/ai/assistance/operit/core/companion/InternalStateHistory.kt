@@ -244,6 +244,24 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         return JSONObject().put("items", rows).put("total", total).put("next_offset", if (offset + rows.length() < total) offset + rows.length() else JSONObject.NULL)
     }
 
+    /** All retained tasks/reading, including completed and archived records. No recency/priority cutoff. */
+    internal fun dreamResearchPage(kind: String, query: String, from: Long, until: Long, offset: Int, limit: Int): JSONObject {
+        require(kind in setOf("task", "entry") && offset >= 0 && limit in 1..12)
+        val where = "scope=? AND kind=? AND updated>=? AND updated<? AND (?='' OR instr(lower(payload),lower(?))>0)"
+        val args = arrayOf(scope, kind, from.toString(), until.toString(), query, query)
+        val total = db().rawQuery("SELECT COUNT(*) FROM research_current WHERE $where", args).use { it.moveToFirst(); it.getLong(0) }
+        val rows = db().rawQuery("SELECT id,brief FROM research_current WHERE $where ORDER BY updated DESC,id LIMIT ? OFFSET ?",
+            args + arrayOf(limit.toString(), offset.toString())).use { c -> JSONArray().apply {
+                while (c.moveToNext()) {
+                    val brief = JSONObject(c.getString(1))
+                    put(JSONObject().put("id", c.getString(0)).put("title", brief.optString("title"))
+                        .put("at", brief.optLong("updated", brief.optLong("added"))).put("preview", brief.optString("detail").take(180)))
+                }
+            } }
+        return JSONObject().put("items", rows).put("total", total)
+            .put("next_offset", if (offset.toLong() + rows.length() < total) offset + rows.length() else JSONObject.NULL)
+    }
+
     internal fun researchHistory(kind: String, id: String, offset: Int): JSONObject {
         require(offset >= 0)
         val type = if (kind == "task") "research_notes" else "research_versions"
