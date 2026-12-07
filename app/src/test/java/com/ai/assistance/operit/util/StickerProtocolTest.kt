@@ -73,11 +73,31 @@ class StickerProtocolTest {
     }
 
     @Test fun oversizedAndEmptyImportsAreRejected() {
-        listOf(ByteArray(0), ByteArray(StickerProtocol.MAX_BYTES.toInt() + 1)).forEach { bytes ->
+        // Exercise the real byte limit without retaining two oversized arrays in the
+        // same Robolectric worker as the UI tests. Production imports stream to disk.
+        listOf(0L, StickerProtocol.MAX_BYTES + 1).forEach { size ->
+            var remaining = size
+            val input = object : java.io.InputStream() {
+                override fun read(): Int = if (remaining == 0L) -1 else { remaining--; 0 }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (length == 0) return 0
+                    if (remaining == 0L) return -1
+                    val count = minOf(remaining, length.toLong()).toInt()
+                    java.util.Arrays.fill(buffer, offset, offset + count, 0.toByte())
+                    remaining -= count
+                    return count
+                }
+            }
+            var written = 0L
+            val output = object : java.io.OutputStream() {
+                override fun write(value: Int) { written++ }
+                override fun write(buffer: ByteArray, offset: Int, length: Int) { written += length }
+            }
             try {
-                StickerProtocol.copyBounded(ByteArrayInputStream(bytes), ByteArrayOutputStream())
+                StickerProtocol.copyBounded(input, output)
                 fail("invalid import accepted")
             } catch (_: IllegalArgumentException) {}
+            assertTrue(written <= StickerProtocol.MAX_BYTES)
         }
     }
 

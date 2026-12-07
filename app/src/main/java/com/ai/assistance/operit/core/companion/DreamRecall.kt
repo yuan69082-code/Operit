@@ -37,11 +37,15 @@ internal class DreamRecall(private val context: Context) {
         val full = JSONArray(segments.map { it.json() }).toString()
         if (digest.first().digitToInt(16) % 2 == 0 && SubjectMaterialBudget.estimate(full) <= 300) {
             return material.put("recall_mode", "full").put("text", full)
+                .put("source_regions", JSONArray(segments.flatMap { it.regions }.distinct()))
+                .put("source_notice", "只提示取材区块，可自行搜索；梦中情节不是现实记录或待办完成凭据")
         }
         val chosen = segments[digest.takeLast(4).toInt(16) % segments.size]
         val length = minOf(160, chosen.text.length)
         val end = if (length > 0 && Character.isHighSurrogate(chosen.text[length - 1])) length - 1 else length
         return material.put("recall_mode", "fragment").put("text", chosen.text.take(end))
+            .put("source_regions", JSONArray(chosen.regions))
+            .put("source_notice", "本段使用过这些取材区块，可自行搜索；不表示每一句都有现实原型，梦境原创素材不是历史记录")
     }
 
     fun delivered(frame: InternalStateFrame) {

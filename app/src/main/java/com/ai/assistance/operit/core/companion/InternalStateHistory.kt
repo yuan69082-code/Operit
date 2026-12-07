@@ -244,6 +244,24 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         return JSONObject().put("items", rows).put("total", total).put("next_offset", if (offset + rows.length() < total) offset + rows.length() else JSONObject.NULL)
     }
 
+    /** All retained tasks/reading, including completed and archived records. No recency/priority cutoff. */
+    internal fun dreamResearchPage(kind: String, query: String, from: Long, until: Long, offset: Int, limit: Int): JSONObject {
+        require(kind in setOf("task", "entry") && offset >= 0 && limit in 1..12)
+        val where = "scope=? AND kind=? AND updated>=? AND updated<? AND (?='' OR instr(lower(payload),lower(?))>0)"
+        val args = arrayOf(scope, kind, from.toString(), until.toString(), query, query)
+        val total = db().rawQuery("SELECT COUNT(*) FROM research_current WHERE $where", args).use { it.moveToFirst(); it.getLong(0) }
+        val rows = db().rawQuery("SELECT id,brief FROM research_current WHERE $where ORDER BY updated DESC,id LIMIT ? OFFSET ?",
+            args + arrayOf(limit.toString(), offset.toString())).use { c -> JSONArray().apply {
+                while (c.moveToNext()) {
+                    val brief = JSONObject(c.getString(1))
+                    put(JSONObject().put("id", c.getString(0)).put("title", brief.optString("title"))
+                        .put("at", brief.optLong("updated", brief.optLong("added"))).put("preview", brief.optString("detail").take(180)))
+                }
+            } }
+        return JSONObject().put("items", rows).put("total", total)
+            .put("next_offset", if (offset.toLong() + rows.length() < total) offset + rows.length() else JSONObject.NULL)
+    }
+
     internal fun researchHistory(kind: String, id: String, offset: Int): JSONObject {
         require(offset >= 0)
         val type = if (kind == "task") "research_notes" else "research_versions"
@@ -349,14 +367,14 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     /** Activity facts reuse the archive. They are not psychological state changes. */
     fun activityWrite(kind: String, id: String, parent: String, change: (JSONObject?) -> JSONObject): JSONObject {
         require(kind in setOf("activity", "activity_part", "activity_contact", "waking_note", "inner_read", "thought", "thought_meta",
-            "life_event", "life_activity", "life_run", "runtime_run", "runtime_failure", "calendar_failure", "episode_repair", "dream_process", "dream_step", "message_inbox", "private_time_config", "private_time_plan", "private_time_sleep", "private_time_essence"))
+            "life_event", "life_activity", "life_run", "runtime_run", "runtime_failure", "calendar_failure", "calendar_repeats", "calendar_repeat_cursor", "calendar_recovery", "calendar_open_day", "episode_repair", "dream_process", "dream_step", "message_inbox", "private_time_config", "private_time_plan", "private_time_sleep", "private_time_essence"))
         val db = db()
         if (!writing) { db.beginTransaction(); writing = true }
         val old = categoryRow(kind, id)
         val before = old?.toString()
         val oldVersion = old?.getInt("version") ?: 0
         val row = change(old)
-        if (kind.startsWith("private_time_") || kind in setOf("life_event", "message_inbox", "life_activity", "dream_process", "dream_step", "life_run", "runtime_run", "runtime_failure", "calendar_failure", "episode_repair")) {
+        if (kind.startsWith("private_time_") || kind in setOf("life_event", "message_inbox", "life_activity", "dream_process", "dream_step", "life_run", "runtime_run", "runtime_failure", "calendar_failure", "calendar_repeats", "calendar_repeat_cursor", "calendar_recovery", "calendar_open_day", "episode_repair")) {
             // The archive's version lookup uses kind:id. Bind the host-owned kind here,
             // so technical receipts cannot lose their history identity at any entry point.
             require(!row.has("storage_kind") || row.getString("storage_kind") == kind)
@@ -375,7 +393,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             }.toString()
             val calendarDeliveryOnly = kind == "private_time_plan" && before != null &&
                 calendarMeaning(before) == calendarMeaning(row.toString())
-            val checkpoint = kind == "runtime_run" || calendarDeliveryOnly || (kind == "dream_step" && row.optString("status") in setOf("requested", "partial")) ||
+            val checkpoint = kind in setOf("runtime_run", "calendar_repeat_cursor", "calendar_open_day") || calendarDeliveryOnly || (kind == "dream_step" && row.optString("status") in setOf("requested", "partial")) ||
                 (kind == "dream_process" && row.optString("status") == "running")
             if (!checkpoint) put("category_versions", row)
             if (old != null && (kind.startsWith("private_time_") || kind in setOf("life_event", "message_inbox", "life_activity", "dream_process", "dream_step", "life_run"))) {

@@ -14,6 +14,7 @@ import com.ai.assistance.operit.data.model.ToolResult
 import com.ai.assistance.operit.core.tools.packTool.PackageManager
 import com.ai.assistance.operit.util.stream.StreamCollector
 import com.ai.assistance.operit.data.preferences.CharacterCardToolAccessResolver
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.async
@@ -633,7 +634,7 @@ object ToolExecutionManager {
                 return ToolResult(resolveDisplayToolName(invocation.tool), false, StringResultData(""),
                     "开始执行记录未保存，当前操作未执行。", executionStatus = "denied")
             }
-            return try { executeTool(invocation, toolHandler, packageManager, runtime) }
+            return try { executeTool(context, invocation, toolHandler, packageManager, runtime) }
             catch (failure: Exception) {
                 com.ai.assistance.operit.util.BugNotebook.capture(context, "tool", "工具执行异常：${resolveDisplayToolName(invocation.tool)}", failure,
                     role = callerCardId.orEmpty(), chat = callerChatId.orEmpty(), event = invocation.hostInvocationId)
@@ -842,6 +843,7 @@ object ToolExecutionManager {
      * 聚合单个调用的最终结果。发布由原始调用位置统一控制，避免保存分段结果而模型收到聚合结果。
      */
     private suspend fun executeTool(
+        context: Context,
         invocation: ToolInvocation,
         toolHandler: AIToolHandler,
         packageManager: PackageManager,
@@ -870,6 +872,14 @@ object ToolExecutionManager {
                     return@withContext notAvailableResult
                 }
 
+                // Permissions and package activation can outlive the original calendar slot.
+                // Cancellation and the deadline are checked at the actual side-effect boundary.
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val target = resolveToolTarget(invocation.tool).tool
+                val lateDenial = com.ai.assistance.operit.core.companion.CompanionRuntime.toolTimeDenial(
+                    context, runtimeContext.callerChatId, target.name)
+                if (lateDenial != null) return@withContext ToolResult(displayToolName, false, StringResultData(""),
+                    lateDenial, executionStatus = "denied")
                 toolHandler.notifyToolExecutionStarted(invocation.tool)
 
                 val finalResult = aggregateToolResults(

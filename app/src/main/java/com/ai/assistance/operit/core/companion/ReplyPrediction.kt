@@ -14,7 +14,7 @@ internal class ReplyPrediction(private val context: Context) {
     fun status(role: String) = store.read(key(role))
     fun anyEnabled() = store.preferences.getStringSet("prediction_roles", emptySet()).orEmpty().any { status(it).optBoolean("enabled") }
     suspend fun configure(role: String, enabled: Boolean, windows: String): JSONObject {
-        ReplyPredictionPolicy.validate(windows)
+        if (enabled) ReplyPredictionPolicy.validate(windows)
         if (enabled) com.ai.assistance.operit.data.preferences.CharacterCardManager.getInstance(context)
             .setToolSelected(role, "builtin", "companion_schedule", true)
         synchronized(ReplyPrediction::class.java) {
@@ -40,14 +40,30 @@ internal class ReplyPrediction(private val context: Context) {
             it.put("ticket", UUID.randomUUID().toString()).put("at", 0L).put("chat", chat).put("status", "awaiting_prediction")
         }
     }
+    /** Read enablement and the ticket from the same persisted snapshot. Disabling
+     * prediction must omit its requirement, not just suppress the resulting timer. */
+    fun requestControl(role: String, chat: String, recordSnapshot: Boolean): JSONObject? {
+        val before = status(role)
+        if (!before.optBoolean("enabled")) return null
+        val setting = if (recordSnapshot) begin(role, chat) else before
+        if (!setting.optBoolean("enabled")) return null
+        return JSONObject().put("ticket", setting.optString("ticket"))
+            .put("windows", setting.optString("windows")).put("max_minutes", 30)
+    }
     fun predict(role: String, chat: String, ticket: String, minutes: Int, purpose: String): JSONObject {
-        require(minutes in 1..30) { "预测间隔须为1至30分钟" }
-        require(purpose.isNotBlank() && purpose.length <= 500) { "请简短说明预测依据" }
-        return store.update(key(role)) {
-            check(it.optBoolean("enabled")) { "用户未开启预测唤醒" }
+        var accepted = false
+        val saved = store.update(key(role)) {
+            // A user can turn prediction off while a normal/calendar turn is still
+            // finishing. Its late tool result is obsolete, not a failed calendar action.
+            if (!it.optBoolean("enabled")) return@update
+            require(minutes in 1..30) { "预测间隔须为1至30分钟" }
+            require(purpose.isNotBlank() && purpose.length <= 500) { "请简短说明预测依据" }
             check(it.optString("ticket") == ticket && it.optString("chat") == chat) { "预测已过期，请使用本轮prediction.ticket" }
             it.put("at", System.currentTimeMillis() + minutes * 60_000L).put("purpose", purpose).put("status", "scheduled")
+            accepted = true
         }
+        return JSONObject(saved.toString()).put("prediction_accepted", accepted)
+            .put("message", if (accepted) "本轮预测已保存" else "用户已关闭预测，本次结果作废；其他日程和本轮回复继续，无需重试预测。")
     }
     fun next(role: String, chat: String, now: Long): SubjectLife.Work? {
         val before = status(role)

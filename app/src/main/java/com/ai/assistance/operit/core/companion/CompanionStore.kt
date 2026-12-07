@@ -520,6 +520,25 @@ class CompanionStore(context: Context) {
         return (0 until entries.length()).map { entries.getJSONObject(it) }
     }
 
+    /** Read-only legacy material scan, retaining one row at a time, not the entire library. */
+    internal fun visitDreamRows(scope: String, field: String, visit: (JSONObject) -> Unit) = synchronized(lock(scope)) {
+        SubjectStateBoundary.owner(scope)?.let { SubjectStateBoundary.authorize(it,
+            com.ai.assistance.operit.data.preferences.AssistantScope.callerId()) }
+        val source = file(scope)
+        if (source.baseFile.exists() || File(source.baseFile.path + ".bak").exists()) {
+            com.google.gson.stream.JsonReader(source.openRead().bufferedReader(Charsets.UTF_8)).use { reader ->
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    if (reader.nextName() != field) { reader.skipValue(); continue }
+                    reader.beginArray()
+                    while (reader.hasNext()) visit(JSONObject(com.google.gson.JsonParser.parseReader(reader).toString()))
+                    reader.endArray()
+                }
+                reader.endObject()
+            }
+        }
+    }
+
     fun saveEntry(scope: String, id: String?, title: String, category: String,
                   kind: String, content: String, source: String?, tags: List<String>? = null): JSONObject {
         require(title.isNotBlank() && title.length <= 160) { "标题须为 1 到 160 字。" }

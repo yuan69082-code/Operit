@@ -88,7 +88,10 @@ internal class ParticipatoryDreams(private val context: Context) {
             if (!session.has("ingredients")) {
                 val sections = InnerStructureContext.prepare(context, role, work.chat, false, true, input = "梦境当前状态")
                 val seed = JSONObject(sections.state.substringAfter("\n[Internal State 本轮名录与选择]\n"))
-                val materials = DreamMaterials.sample(context, role, work.chat, random)
+                val materials = DreamMaterials.sample(context, role, work.chat, random,
+                    design.optJSONObject("anchor")?.optJSONArray("source_kinds")?.let { a ->
+                        (0 until a.length()).map { a.getString(it) }.toSet()
+                    } ?: DreamMaterialCatalog.kinds.keys)
                 val restContent = rest.getJSONObject("content")
                 val actions = SubjectActions.materials(context, role, work.chat).filter { it.optLong("at") <= restContent.optLong("started_at", Long.MAX_VALUE) }
                     .take(2).map { row ->
@@ -112,31 +115,49 @@ internal class ParticipatoryDreams(private val context: Context) {
                         throw CancellationException("已到休息结束条件或有约定的打扰；在梦境步骤边界保存并暂停")
                     val isEnvironment = cursor % 2 == 0
                     val actor = if (isEnvironment) "environment" else "subject"
-                    val input = JSONObject().put("dream_design", design).put("previous_fragment", last)
+                    val input = JSONObject().put("dream_design", DreamProjection.design(design)).put("previous_fragment", last)
                         .put("turn", cursor / 2 + 1).put("total_turns", interactions)
                     design.optJSONArray("pace")?.let { input.put("pace", it.getString(cursor / 2)) }
                     design.optJSONArray("interludes")?.let { input.put("interlude_themes", it.getJSONArray(cursor / 2)) }
                     if (cursor >= 2) input.put("previous_own_fragment",
                         requireNotNull(store.activityRead(role, "dream_step", "${work.id}:${cursor - 2}")).getString("text"))
+                    val progress = org.json.JSONArray()
+                    for (index in 0 until cursor) {
+                        val completed = store.activityRead(role, "dream_step", "${work.id}:$index") ?: continue
+                        if (completed.optString("status") != "completed") continue
+                        // Original excerpts also support already-published three-field responses.
+                        val note = JSONObject().put("actual_excerpt", completed.getString("text").takeLast(120))
+                        completed.optJSONObject("continuity")?.let { ledger ->
+                            note.put("happened", ledger.getString("happened").take(120))
+                            if (index >= cursor - 2) note.put("unresolved", ledger.getString("unresolved"))
+                                .put("next", ledger.getString("next"))
+                        }
+                        progress.put(JSONObject().put("step", index).put("actor", completed.getString("actor")).put("progress", note))
+                    }
+                    input.put("story_so_far", progress)
                     // Detailed live scenes need their own bounded narrative allowance;
                     // source selection still shares the existing material budget. The
                     // actual provider window/output reservation is checked before sending.
-                    val contextBudget = budget + 8192
+                    // Fixed excerpts and the bounded plot ledger have their own allowance;
+                    // they must not be silently dropped by the random-material lane.
+                    val contextBudget = budget + 8192 + SubjectMaterialBudget.estimate(input.getJSONObject("dream_design").toString()).toInt() +
+                        SubjectMaterialBudget.estimate(progress.toString()).toInt()
                     val available = minOf(budget, contextBudget - SubjectMaterialBudget.estimate(input.toString()).toInt() - 96)
                     require(available > 0) { "梦境片段已占满上下文预算，保留原文等待明确续接" }
                     val selected = DreamDesign.fit(ingredients, available)
-                    input.put(if (isEnvironment) "dream_ingredients" else "subject_material", selected)
+                    input.put(if (isEnvironment) "dream_ingredients" else "subject_material", DreamProjection.ingredients(selected))
                     if (!isEnvironment) input.put("subject_name", card.name)
                     check(SubjectMaterialBudget.estimate(input.toString()) <= contextBudget) { "梦境超出上下文预算，原文保留，未发送" }
                     val stepId = "${work.id}:$cursor"
                     val oldStep = store.activityRead(role, "dream_step", stepId)
                     check(oldStep == null || oldStep.optString("status") == "retry_authorized") { "此步骤结果未确认，须先明确续接选择" }
-                    fun saveStep(text: String, status: String, raw: String? = null) = store.activityWrite(role, "dream_step", stepId, work.id) { old ->
+                    fun saveStep(text: String, status: String, raw: String? = null, continuity: JSONObject? = null) = store.activityWrite(role, "dream_step", stepId, work.id) { old ->
                         (old ?: JSONObject().put("id", stepId).put("parent", work.id).put("owner", role)
                             .put("at", System.currentTimeMillis()).put("actor", actor).put("step", cursor)
                             .put("reality", "DREAM_NOT_REALITY")).put("input_hash", InnerStructure.hash(input)).put("input", input)
                             .put("protocol_version", 1).put("model_binding", (if (isEnvironment) environmentBinding else subjectBinding).json())
-                            .put("text", text).put("status", status).apply {
+                            .put("text", text).put("status", status).put("source_regions", DreamProjection.regions(design, selected)).apply {
+                                if (continuity != null) put("continuity", continuity)
                                 if (raw != null) put("raw_response", raw) else if (status == "requested") remove("raw_response")
                             }
                     }
@@ -162,7 +183,7 @@ internal class ParticipatoryDreams(private val context: Context) {
                         failureStatus = "refused"; saveStep("", failureStatus, visible)
                         throw IllegalStateException("梦境模型未参与本步；原始说明已保存，未计作梦境完成")
                     }
-                    saveStep(response.text, "completed", visible)
+                    saveStep(response.text, "completed", visible, response.continuity)
                     store.activityWrite(role, "dream_process", work.id, "pending") {
                         requireNotNull(it).put("index_text", response.text.take(120))
                     }

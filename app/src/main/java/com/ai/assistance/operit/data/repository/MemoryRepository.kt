@@ -1320,6 +1320,15 @@ class MemoryRepository(private val context: Context, profileId: String) {
 
     // --- Complex Queries ---
 
+    /** Dream browsing has no importance cutoff and never materializes the whole graph. */
+    suspend fun dreamMaterialPage(text: String, from: Long, until: Long, offset: Int, limit: Int = 12): Pair<Long, List<Memory>> = withContext(Dispatchers.IO) {
+        require(offset >= 0 && limit in 1..12)
+        var condition = Memory_.updatedAt.greaterOrEqual(from).and(Memory_.updatedAt.less(until))
+        if (text.isNotBlank()) condition = condition.and(Memory_.title.contains(text, QueryBuilder.StringOrder.CASE_INSENSITIVE)
+            .or(Memory_.content.contains(text, QueryBuilder.StringOrder.CASE_INSENSITIVE)))
+        memoryBox.query(condition).order(Memory_.id).build().use { it.count() to it.find(offset.toLong(), limit.toLong()) }
+    }
+
     /** Bounded lexical material query for an already resolved assistant-owned memory space.
      * No embedding/model call and no loading the entire graph before taking a few results.
      * Includes a rotating independent sample so current feelings cannot exclude all other views.

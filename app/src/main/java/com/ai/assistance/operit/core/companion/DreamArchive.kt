@@ -8,8 +8,8 @@ import org.json.JSONObject
 internal class DreamArchive(context: Context) {
     private val store = CompanionStore(context)
 
-    data class Segment(val actor: String, val text: String) {
-        fun json() = JSONObject().put("actor", actor).put("text", text)
+    data class Segment(val actor: String, val text: String, val regions: List<String> = emptyList()) {
+        fun json() = JSONObject().put("actor", actor).put("text", text).apply { if (regions.isNotEmpty()) put("source_regions", JSONArray(regions)) }
     }
 
     fun segments(role: String, dream: JSONObject): List<Segment> {
@@ -19,7 +19,9 @@ internal class DreamArchive(context: Context) {
         val id = dream.getString("id")
         val rows = (0 until 12).mapNotNull { store.activityRead(role, "dream_step", "$id:$it") }
         return rows.filter { it.optString("status") == "completed" }
-            .map { Segment(it.getString("actor"), it.getString("text")) }
+            .map { row -> Segment(row.getString("actor"), row.getString("text"), row.optJSONArray("source_regions")?.let { a ->
+                (0 until a.length()).map { a.getString(it) }
+            }.orEmpty()) }
     }
 
     fun page(role: String, offset: Int): JSONObject {

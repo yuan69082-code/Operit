@@ -3,6 +3,7 @@ package com.ai.assistance.operit.core.companion
 import android.content.Context
 import com.ai.assistance.operit.data.preferences.AssistantScope
 import org.json.JSONObject
+import org.json.JSONArray
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -21,21 +22,37 @@ internal class DreamNightPreset(context: Context) {
         return store.read(scope(role)).optJSONObject("preset")
     }
 
-    fun save(role: String, date: LocalDate, material: String, theme: String, intensity: String, rhythm: String,
-             now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): JSONObject {
+    fun save(role: String, date: LocalDate?, material: String, theme: String, intensity: String, rhythm: String,
+             now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault(),
+             forceDream: Boolean = false, selected: List<JSONObject> = emptyList(),
+             sourceKinds: Set<String> = DreamMaterialCatalog.kinds.keys, expectedId: String? = null): JSONObject {
         require(AssistantScope.callerId() == null) { "梦境预定仅供用户设置" }
-        require(material.isNotBlank() && material.length <= 1200) { "梦境素材请填写 1～1200 字，原文会完整保留" }
+        require(material.length <= 1200) { "主线最多1200字，原文会完整保留" }
+        require(sourceKinds.all { it in DreamMaterialCatalog.kinds })
+        require(material.isNotBlank() || selected.isNotEmpty() || sourceKinds.isNotEmpty()) { "请选择素材来源、原文片段或填写主线" }
+        require(selected.size <= 4 && selected.sumOf { it.optString("text").length } <= 3200) { "固定素材最多4段、合计3200字" }
+        selected.forEach {
+            require(it.getString("owner") == role && it.getString("kind") in DreamMaterialCatalog.kinds)
+            require(it.getString("text").isNotBlank() && it.getString("text").length <= 1200)
+            require(it.has("locator") && it.has("source_hash"))
+        }
         require(theme in DreamDesign.themes && intensity in DreamDesign.intensities && rhythm in DreamDesign.rhythms)
-        val from = date.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
-        val until = date.plusDays(1).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
-        require(until > now) { "这个夜晚已结束，请选择新的日期" }
-        val preset = JSONObject().put("id", UUID.randomUUID().toString()).put("night_date", date.toString())
-            .put("valid_from", from).put("expires_at", until).put("saved_at", now).put("status", "pending")
+        val from = date?.atTime(12, 0)?.atZone(zone)?.toInstant()?.toEpochMilli()
+        val until = date?.plusDays(1)?.atTime(12, 0)?.atZone(zone)?.toInstant()?.toEpochMilli()
+        require(until == null || until > now) { "这个夜晚已结束，请选择新的日期" }
+        val preset = JSONObject().put("id", UUID.randomUUID().toString()).put("timing", if (date == null) "next" else "date")
+            .put("night_date", date?.toString() ?: JSONObject.NULL).put("force_dream", forceDream)
+            .put("saved_at", now).put("status", "pending")
             .put("selection", JSONObject().put("material", material).put("theme", theme)
-                .put("intensity", intensity).put("rhythm", rhythm))
+                .put("intensity", intensity).put("rhythm", rhythm).put("selected", JSONArray(selected))
+                .put("source_kinds", JSONArray(sourceKinds.toList())))
+        if (from != null) preset.put("valid_from", from).put("expires_at", until)
         store.update(scope(role)) { data ->
             val current = data.optJSONObject("preset")
-            check(current == null || current.optString("status") != "used" || current.optString("night_date") != date.toString()) {
+            if (expectedId != null) check(current != null && current.optString("id") == expectedId && current.optString("status") == "pending") {
+                "预定已更新或已取用，请刷新后再保存"
+            }
+            check(date == null || current == null || current.optString("status") != "used" || current.optString("night_date") != date.toString()) {
                 "这一晚的预定已经取用，不能改写正在进行或已保存的梦；可预定其他日期"
             }
             data.put("preset", preset)
@@ -63,13 +80,26 @@ internal class DreamNightPreset(context: Context) {
                 return@update
             }
             val row = data.optJSONObject("preset") ?: return@update
-            if (row.optString("status") != "pending" || now < row.getLong("valid_from") ||
-                now >= row.getLong("expires_at") || sleepStartedAt < row.getLong("valid_from")) return@update
+            if (!eligible(row, sleepStartedAt, now)) return@update
             selected = JSONObject(row.getJSONObject("selection").toString())
             row.put("status", "used").put("used_at", now).put("process", process)
             data.put("receipt", JSONObject().put("process", process).put("selection", selected))
         }
         return selected
+    }
+
+    /** Admission only: no extra wake or retry, and never modifies a sleep already underway. */
+    fun requiresDream(role: String, sleepStartedAt: Long, now: Long): Boolean {
+        SubjectStateBoundary.authorize(role, AssistantScope.callerId())
+        val row = store.read(scope(role)).optJSONObject("preset") ?: return false
+        return row.optBoolean("force_dream") && sleepStartedAt >= row.optLong("saved_at") && eligible(row, sleepStartedAt, now)
+    }
+
+    private fun eligible(row: JSONObject, sleepStartedAt: Long, now: Long): Boolean {
+        if (row.optString("status") != "pending") return false
+        if (row.optString("timing") == "next") return now >= row.getLong("saved_at")
+        // Published date-bound reservations keep their original noon-to-noon validity.
+        return now >= row.getLong("valid_from") && now < row.getLong("expires_at") && sleepStartedAt >= row.getLong("valid_from")
     }
 
     companion object {

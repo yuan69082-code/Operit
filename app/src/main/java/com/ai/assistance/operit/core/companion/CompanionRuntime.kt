@@ -76,10 +76,23 @@ object CompanionRuntime {
         cancellationBarrier
     }
 
+    /** Rechecked after permission/package waits, without spending the tool budget twice. */
+    fun toolTimeDenial(context: Context, chatId: String?, tool: String, now: Long = System.currentTimeMillis()): String? {
+        val active = owned.get()?.takeIf { it.chatId == chatId } ?: return null
+        val slot = PrivateTime(context).slot(active.role, active.triggerId)?.second ?: return null
+        if ((now >= slot.getLong("end") ||
+                slot.optString("status") in PrivateTimePolicy.terminal + setOf("paused", "failed")) &&
+            tool !in setOf("companion_life", "companion_internal_state", "companion_bug"))
+            return "原时段已结束或暂停，本次工具未执行。保存进度后等待空档补做，不能占用后续安排。"
+        return null
+    }
+
     fun beforeTool(context: Context, chatId: String?, tool: String, action: String? = null): String? {
         if (chatId == null || owned.get()?.chatId != chatId) return null
         val active = owned.get()
-        if (active != null && calendarFailures.containsKey(active.triggerId)) return "本次活动已报错，停止后续工具。已有回执保留，稍后再决定是否重试。"
+        val failedActivity = active != null && calendarFailures.containsKey(active.triggerId)
+        if (failedActivity && tool !in setOf("companion_life", "companion_internal_state", "companion_bug", "companion_note"))
+            return "本次活动已报错，停止继续执行原操作。可保存进度、记录错误并用最后的正文说明结果；本轮回复不会被取消，稍后再决定是否重试。"
         if (active != null) {
             val slot = PrivateTime(context).slot(active.role, active.triggerId)?.second
             if (slot != null && (System.currentTimeMillis() >= slot.getLong("end") || slot.optString("status") in PrivateTimePolicy.terminal + setOf("paused", "failed")) &&
@@ -95,7 +108,7 @@ object CompanionRuntime {
         }
         // Return an ordinary tool denial. Throwing here escapes the execution coroutine
         // before its tool error handling and reaches Android's application crash handler.
-        if (!toolBudget.admit(tool, action)) return "本次主动活动已用完12次普通工具调用，此工具未执行。不要重试普通工具，请用最后的正文结束本轮。" + when {
+        if (!failedActivity && !toolBudget.admit(tool, action)) return "本次主动活动已用完12次普通工具调用，此工具未执行。不要重试普通工具，请用最后的正文结束本轮。" + when {
             explorationDecision != null -> "如需继续，可用 companion_explore schedule 安排下次探索，或用 pause 暂缓。"
             phoneDecision || softwareDecision -> "本次是事件唤醒，无需修改下一次主动联系安排。"
             else -> "遵循本轮原有的安排要求；companion_schedule 的收尾入口仍可用，不要为绕过额度新建任务。"
@@ -111,11 +124,12 @@ object CompanionRuntime {
         val active = owned.get()?.takeIf { it.chatId == chatId && PrivateTime(context).slot(it.role, it.triggerId) != null }
         if (!success && active != null) {
             val detail = "$tool：$error"
-            calendarFailures[active.triggerId] = detail
+            if (calendarFailures.putIfAbsent(active.triggerId, detail) != null) return
             com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "活动工具失败", IllegalStateException(detail),
                 role = active.role, chat = active.chatId, event = active.triggerId,
                 disposition = "跳过本次活动，保留实际回执，下次醒来说明；是否重试由主体决定")
-            decision?.cancel(CancellationException("时间表活动工具失败，停止本次执行"))
+            // A failed operation is a receipt, not cancellation of the model turn. Keep
+            // final text/state reporting alive; the dispatcher marks this attempt failed.
         }
         if (chatId != null && owned.get()?.chatId == chatId)
             CompanionStore(context).log(chatId, "工具结果", tool + if (success) "：成功" else "：失败")
@@ -257,7 +271,6 @@ object CompanionRuntime {
                             decision = launchEvent(app, epoch, "生活活动", work.chat, work.role, work.id) {
                                 var outcome = "failed"
                                 var attemptError = ""
-                                var calendarWork: ExplorationStore.Work? = null
                                 try {
                                     val end = PrivateTime(app).slot(work.role, work.id)?.second?.getLong("end")
                                     val budget = if (end != null && end > System.currentTimeMillis())
@@ -278,13 +291,10 @@ object CompanionRuntime {
                                         else {
                                             if (work.id.startsWith("wake:")) CharacterCardManager.getInstance(app)
                                                 .setToolSelected(work.role, "builtin", "companion_schedule", true)
-                                            val slot = PrivateTime(app).slot(work.role, work.id)?.second
-                                            if (slot?.optString("activity") == "explore" && slot.getLong("end") > System.currentTimeMillis()) {
-                                                calendarWork = ExplorationStore(app).claimCalendar(work.role, work.chat, slot.getString("goal"))
-                                                explorationDecision = calendarWork
-                                            }
+                                            // The calendar has already admitted this work. Do not acquire a
+                                            // second legacy exploration lease (switch, interval or daily quota).
                                             evaluate(app, work.chat, work.text, epoch, taskEvent = true,
-                                                explorationWork = calendarWork, triggerId = work.id, lifeAdmission = true, resumeActivity = work.activity)
+                                                triggerId = work.id, lifeAdmission = true, resumeActivity = work.activity)
                                         }
                                     }
                                     outcome = "completed"
@@ -309,7 +319,6 @@ object CompanionRuntime {
                                     withContext(NonCancellable) {
                                         try {
                                             calendarFailures.remove(work.id)?.let { outcome = "failed"; attemptError = it }
-                                            calendarWork?.let { ExplorationStore(app).finish(it, outcome) }
                                             explorationDecision = null
                                             PrivateTime(app).finishAttempt(work.role, work.id, outcome, attemptError)
                                             life.finish(work, outcome)
@@ -549,7 +558,6 @@ object CompanionRuntime {
                         }
                     }
                     if (source != 4) continue
-                    if (!store.proactiveEnabled) continue
                     val targetRole = store.proactiveRole ?: continue
                     val target = AssistantWindowRouter.chat(app, targetRole) ?: continue
                     if (PrivateTime(app).occupied(targetRole)) continue
@@ -562,6 +570,7 @@ object CompanionRuntime {
                         store.update(scheduleKey) { if (it.optLong("at") == schedule.getLong("at")) CompanionSchedule.cancel(it) }
                         continue
                     }
+                    if (PrivateTime(app).unified(targetRole) || !store.proactiveEnabled) continue
                     if (recoveredSchedules.add(scheduleKey) && schedule.has("running_ticket")) {
                         schedule = store.update(scheduleKey) {
                             if (it.has("running_ticket")) CompanionSchedule.finish(it, it.getString("running_ticket"), false, System.currentTimeMillis(), continuous)
@@ -770,7 +779,8 @@ object CompanionRuntime {
         val contactWake = explorationWork == null && !taskEvent
         val internalState = InternalStateStore(context)
         val internalEnabled = internalState.enabled(roleId)
-        val resumingExploration = SubjectLife(context).isExploration(roleId, resumeActivity)
+        val calendarExploration = PrivateTime(context).slot(roleId, triggerId)?.second?.optString("activity") == "explore"
+        val resumingExploration = calendarExploration || SubjectLife(context).isExploration(roleId, resumeActivity)
         if (resumingExploration) {
             check(ExplorationStore(context).enabled(roleId)) { "自主探索已关闭，不能通过活动续接绕过" }
             resumedExploration = roleId to chatId
@@ -800,7 +810,7 @@ object CompanionRuntime {
         }
         val contactContext = if (ledgerText.isBlank()) "" else "\n【联系上下文，只用于判断是否联系她】\n$ledgerText"
 
-        val activities = if (explorationWork != null || resumingExploration) ExplorationPolicy.choices(ExplorationStore(context).read(roleId))
+        val activities = if (explorationWork != null || resumingExploration) ExplorationStore(context).activities(roleId)
             .mapNotNull { ExplorationPolicy.activities[it] }.joinToString("、") else ""
         // The enabled internal-state selector supplies todo/source materials within its budget. Repeating
         // a newest-five list here would bypass that choice and also bias its current-input query.
@@ -835,7 +845,6 @@ object CompanionRuntime {
         }
 
         // 枝芽只提供一个可能的兴趣来源，不把最近聊天升级成默认方向。
-        val calendarExploration = PrivateTime(context).slot(roleId, triggerId)?.second?.optString("activity") == "explore"
         val sprout = if (explorationWork == null && !resumingExploration && !calendarExploration) "" else if (internalEnabled) {
             "\n【枝芽】本轮已提供的聊天与主体材料也可以引出新的问题，不额外复制聊天摘录。只根据实际读到的材料判断；未保留的兴趣不是任务，已经安排须以真实预约回执为准。公开搜索仍须去除私人信息；可用 companion_reading save_source kind=topic 保留自己选择的题目及真实 parent 来源。\n"
         } else {
@@ -861,13 +870,15 @@ object CompanionRuntime {
             taskEvent ->
                 "本次处理已提交的私人事项，先处理事项本身；可按实际需要阅读、探索、整理并记录真实进展。是否联系她由事项的实际需要和你自己的判断决定，不把联系用户当默认收尾。"
             internalEnabled ->
-                "本次是自主注意力判断。结合 Internal State 本轮提供的状态、变化、未解决事项和自己的持续关注，再决定联系、推进私人事项、安排探索、使用必要工具、暂缓、放下或休息。选中和高分都不是行动命令，未注入的状态仍然存续；用户关系只是多个注意力来源之一。可以选择低分候选，在 companion_note 留下实际取舍。探索取材用 companion_explore schedule 加入时间表中的探索活动，不能借普通唤醒绕过探索开关、间隔和每日预算；待办可按需 submit。联系不是默认收尾。"
+                "本次是自主注意力判断。结合 Internal State 本轮提供的状态、变化、未解决事项和自己的持续关注，再决定联系、推进私人事项、安排探索、使用必要工具、暂缓、放下或休息。选中和高分都不是行动命令，未注入的状态仍然存续；用户关系只是多个注意力来源之一。可以选择低分候选，在 companion_note 留下实际取舍。探索取材用 companion_explore schedule 加入时间表中的探索活动，按已授权工具推进；待办可按需 submit。联系不是默认收尾。"
             else ->
                 "本轮只做主动联系判断，不自行启动取材或学习。先问自己此刻是否真的想跟她说话：想就按真实理由联系，不必替她预先决定忙不忙或会不会烦；不想就安静。不要为了完成一次主动联系而制造理由，也不要原样重复上次的话；同一件事仍在意可以换个说法继续。即使旧计划提到学习，也交给独立的自主探索。"
         }
         val scheduleInstruction = when {
+            calendarExploration -> "本次探索来自统一时间表，进度用companion_life free_progress保存，后续用free_plan增量安排；到点保存进度，不自动延长。无需另开探索或联系开关，不受旧探索轮次限制；工具和设备仍遵守现有权限。"
             triggerId.startsWith("idle:") -> "下一次空闲机会用companion_life runtime_wait选择；无需更改主动联系安排。"
             studyEvent -> "书房事件无需更改主动联系设置。记录实际阅读进度；有明确后续章节时可用 companion_study schedule，或结束。"
+            resumingExploration && PrivateTime(context).unified(roleId) -> "需要继续时用companion_life free_plan加入统一时间表，或companion_explore schedule预约；没有后续安排即可结束，不自动续约。"
             (explorationWork != null || resumingExploration) && internalEnabled ->
                 "需要继续时用 companion_explore action=schedule 记录下一次的时间和目的；决定休息可用 action=pause。没有新安排也可以正常结束，软件不会自动三小时续约；只有工具返回保存成功才算已预约。不能借其他调度工具绕过探索开关、间隔或每日上限。"
             explorationWork != null ->

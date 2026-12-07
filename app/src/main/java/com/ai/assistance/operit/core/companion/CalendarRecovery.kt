@@ -1,0 +1,216 @@
+package com.ai.assistance.operit.core.companion
+
+import android.content.Context
+import com.ai.assistance.operit.core.companion.PrivateTimePolicy.objects
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.UUID
+
+/** Runs only when the existing dispatcher is idle. It never owns a model or a timer. */
+internal class CalendarRecovery(private val context: Context) {
+    private val store = CompanionStore(context)
+    private val time get() = PrivateTime(context)
+    private fun deliberatePause(item: JSONObject): Boolean = item.optString("pause_reason") == "explicit" ||
+        (item.optString("status") == "paused" && item.optString("pause_reason").isBlank()) // Preserve pre-upgrade explicit pauses.
+
+    fun track(role: String, date: String) {
+        if (store.activityRead(role, "calendar_open_day", date)?.optString("parent") != "open")
+            store.activityWrite(role, "calendar_open_day", date, "open") {
+                JSONObject().put("id", date).put("parent", "open")
+            }
+    }
+
+    private fun rows(role: String, kind: String, parent: String): List<JSONObject> {
+        val result = mutableListOf<JSONObject>()
+        var offset = 0
+        do {
+            val page = store.activityPage(role, kind, parent, offset)
+            result += page.take(8); offset += 8
+        } while (page.size > 8)
+        return result
+    }
+
+    private fun write(role: String, row: JSONObject, state: String) = store.activityWrite(role, "calendar_recovery", row.getString("id"), state) {
+        row.put("parent", state)
+    }
+
+    fun missed(role: String, date: String, item: JSONObject, source: String) {
+        val id = "$date:${item.getString("id")}"
+        if (store.activityRead(role, "calendar_recovery", id) != null) return
+        // Offline recurring days coalesce, but work already begun is never discarded.
+        for (old in rows(role, "calendar_recovery", "pending")) {
+            if (old.optString("source") == source && old.optInt("attempts") == 0 && !old.getJSONObject("item").optBoolean("started"))
+                write(role, old.put("reason", "同一规则较早的漏做已合并到最近一次"), "done")
+        }
+        write(role, JSONObject().put("id", id).put("date", date).put("slot_id", item.getString("id"))
+            .put("item", JSONObject(item.toString()).put("author", "user")).put("source", source)
+            .put("attempts", 0).put("ready_at", item.getLong("end")).put("reason", "离线期间漏做，等待空档"), "pending")
+    }
+
+    /** Called after the actual turn, including cancellation; completed text is not completed work. */
+    fun finished(role: String, date: String, item: JSONObject, now: Long): Unit = synchronized(PrivateTime::class.java) {
+        if (item.getString("activity") == "sleep") return // Rest/wake decisions own sleep; a completed sleep must not be replayed.
+        val root = item.optString("recovery_root").ifBlank { "$date:${item.getString("id")}" }
+        val prior = store.activityRead(role, "calendar_recovery", root)
+        val explicit = deliberatePause(item)
+        if (item.optString("status") in PrivateTimePolicy.terminal || explicit) {
+            if (prior != null) {
+                write(role, prior.put("reason", item.optString("progress")), "done")
+                if (item.optString("status") == "completed" && item.has("recovery_root")) {
+                    time.updateItem(role, prior.getString("date"), prior.getString("slot_id")) { original ->
+                        if (original.optString("status") !in PrivateTimePolicy.terminal && !deliberatePause(original)) {
+                            original.put("status", "completed").put("failure_pending", false).put("progress", "补做完成：" + item.optString("progress"))
+                                .put("recovered_by", JSONObject().put("date", date).put("id", item.getString("id")))
+                            item.optJSONArray("review_results")?.let { original.put("review_results", it) }
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if (prior?.optString("parent") in setOf("blocked", "done")) return
+        val row = prior ?: JSONObject().put("id", root).put("date", date).put("slot_id", item.getString("id"))
+            .put("item", JSONObject(item.toString())).put("source", item.optString("reservation_source")).put("attempts", 0)
+        if (prior == null && !item.optBoolean("started") && row.optString("source").startsWith("repeat:")) {
+            val older = rows(role, "calendar_recovery", "pending").filter {
+                it.optString("source") == row.getString("source") && it.optInt("attempts") == 0 && !it.getJSONObject("item").optBoolean("started")
+            }
+            if (older.any { it.getJSONObject("item").getLong("end") > item.getLong("end") }) {
+                write(role, row.put("reason", "较早遗漏已合并到最近一次"), "done"); return
+            }
+            older.forEach { write(role, it.put("reason", "较早遗漏已合并到最近一次"), "done") }
+        }
+        val original = row.getJSONObject("item")
+        val duration = original.getLong("end") - original.getLong("start")
+        val checks = CalendarRepeatPolicy.recoveryLimit(duration)
+        val limit = 3
+        row.put("attempts", maxOf(row.optInt("attempts"), item.optInt("recovery_attempt")))
+        val failure = item.optString("failure")
+        val repeatedError = failure.isNotBlank() && row.optString("last_error") == failure && row.optInt("attempts") > 0
+        val reason = when {
+            repeatedError -> "同一错误再次出现，停止自动补做：$failure"
+            row.optInt("attempts") >= limit -> "已用完本次活动的 $limit 次自动续接，保留进度，可手动重试"
+            else -> "未完成，等待原时段内续接或空档补做"
+        }
+        row.put("active_date", date).put("active_id", item.getString("id"))
+            .put("last_error", failure).put("reason", reason)
+            .put("ready_at", maxOf(now + 30_000, original.getLong("start") + duration * (row.optInt("attempts") + 1) / (checks + 1)))
+        write(role, row, if (repeatedError || row.optInt("attempts") >= limit) "blocked" else "pending")
+    }
+
+    /** Retire expired slots locally, not by buying an extra model turn before the next task. */
+    fun sweep(role: String, now: Long): Unit = synchronized(PrivateTime::class.java) {
+        val config = time.config(role) ?: return
+        val today = Instant.ofEpochMilli(now).atZone(ZoneId.of(config.getString("zone"))).toLocalDate()
+        val oldDay = rows(role, "calendar_open_day", "open").map { it.getString("id") }
+            .filter { it < today.minusDays(1).toString() }.minOrNull()
+        val dates = (listOf(today.toString(), today.minusDays(1).toString()) + listOfNotNull(oldDay)).distinct()
+        for (date in dates) {
+            val items = time.status(role, date, false).optJSONObject("plan")?.getJSONArray("items")?.objects().orEmpty()
+            for (item in items) {
+                if (item.optString("status") in PrivateTimePolicy.terminal || deliberatePause(item)) continue
+                val root = item.optString("recovery_root").ifBlank { "$date:${item.getString("id")}" }
+                if (item.getLong("end") <= now) {
+                    if (item.optString("pause_reason") != "time_expired") time.updateItem(role, date, item.getString("id")) {
+                        it.put("status", "paused").put("pause_reason", "time_expired")
+                    }
+                    if (store.activityRead(role, "calendar_recovery", root) == null) finished(role, date, item, now - 30_000)
+                } else if (item.optBoolean("started") && store.activityRead(role, "calendar_recovery", root) == null) {
+                    // Dispatcher is idle: a dead process or a turn ending without progress must not
+                    // leave an eternal "working" label. Waiting network turns never reach this path.
+                    finished(role, date, item, now - 30_000)
+                }
+            }
+            if (store.activityRead(role, "calendar_open_day", date)?.optString("parent") == "open" && items.all { it.getLong("end") <= now || it.optString("status") in PrivateTimePolicy.terminal || deliberatePause(it) })
+                store.activityWrite(role, "calendar_open_day", date, "closed") { JSONObject().put("id", date).put("parent", "closed") }
+        }
+        for (row in rows(role, "calendar_recovery", "running")) {
+            val date = row.getString("active_date")
+            val plan = time.status(role, date, false).optJSONObject("plan")
+            if (plan?.optJSONObject("pending_notice")?.optString("slot_id") == row.getString("active_id")) continue
+            time.planItem(role, date, row.getString("active_id"))?.let { finished(role, date, it, now) }
+        }
+    }
+
+    /** Called after due normal appointments. Returns true only when a real calendar slot is ready. */
+    fun prepare(role: String, now: Long): Boolean = synchronized(PrivateTime::class.java) {
+        val config = time.config(role) ?: return false
+        val zone = ZoneId.of(config.getString("zone"))
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val reservations = listOf(today.minusDays(1), today, today.plusDays(1)).flatMap {
+            time.status(role, it.toString(), false).optJSONObject("plan")?.getJSONArray("items")?.objects().orEmpty()
+        }.filter { it.optString("status") !in setOf("cancelled", "declined") }
+        for (row in rows(role, "calendar_recovery", "pending").sortedBy { it.optLong("ready_at") }) {
+            if (row.optLong("ready_at") > now) continue
+            val date = row.getString("date")
+            val original = time.planItem(role, date, row.getString("slot_id"))
+            if (original != null && (original.optString("status") in PrivateTimePolicy.terminal || deliberatePause(original))) {
+                write(role, row.put("reason", "原活动已结束或明确暂停"), "done"); continue
+            }
+            val activeDate = row.optString("active_date", date)
+            val active = time.planItem(role, activeDate, row.optString("active_id", row.getString("slot_id")))
+            if (active != null && (active.optString("status") in PrivateTimePolicy.terminal || deliberatePause(active))) {
+                finished(role, activeDate, active, now); continue
+            }
+            val attempt = row.getInt("attempts") + 1
+            val within = active != null && now < active.getLong("end")
+            if (within && (!CalendarRepeatPolicy.canRecover(now, active!!.getLong("end")) ||
+                    row.optInt("window_attempts") >= CalendarRepeatPolicy.recoveryLimit(active.getLong("end") - active.getLong("start")))) continue
+            if (reservations.any { it.getLong("start") <= now && it.getLong("end") > now &&
+                    !(within && it.getString("id") == active!!.getString("id")) }) continue
+            val slotDate: String
+            val slotId: String
+            if (within) {
+                slotDate = activeDate; slotId = active!!.getString("id")
+            } else {
+                val next = reservations.filter { it.getLong("start") > now }.minOfOrNull { it.getLong("start") }
+                val duration = row.getJSONObject("item").let { it.getLong("end") - it.getLong("start") }
+                val end = minOf(now + duration, today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+                    next?.minus(CalendarRepeatPolicy.GUARD_MS) ?: Long.MAX_VALUE)
+                if (end - now < CalendarRepeatPolicy.MIN_GAP_MS) continue
+                slotDate = today.toString()
+                slotId = "c-" + UUID.nameUUIDFromBytes("${row.getString("id")}:${row.optInt("cycle")}:$attempt".toByteArray()).toString()
+                if (time.planItem(role, slotDate, slotId) == null) {
+                    val source = row.getJSONObject("item")
+                    val item = JSONObject().put("id", slotId).put("start", now).put("end", end)
+                        .put("activity", source.getString("activity")).put("goal", "补做：" + source.getString("goal"))
+                        .put("targets", source.optJSONArray("targets") ?: JSONArray()).put("checks", JSONArray())
+                    if (source.optString("author") == "user") item.put("message", source.getString("message"))
+                    try {
+                        time.savePlan(role, JSONObject().put("date", slotDate)
+                            .put("expected_version", time.status(role, slotDate, false).optJSONObject("plan")?.optInt("version") ?: 0)
+                            .put("items", JSONArray().put(item)), manual = item.has("message"), source = "catchup",
+                            hostMetadata = mapOf(slotId to JSONObject().put("recovery_root", row.getString("id")).put("recovery_attempt", attempt)
+                                .put("recovery_previous", JSONObject().put("date", activeDate).put("id", row.optString("active_id", row.getString("slot_id"))))))
+                    } catch (conflict: IllegalArgumentException) {
+                        val reason = "空档暂不能安排：" + conflict.message.orEmpty()
+                        if (row.optString("reason") != reason) write(role, row.put("reason", reason), "pending")
+                        continue // A full grid is not a free gap.
+                    }
+                }
+            }
+            val text = "这是未完成活动的第 $attempt 次有限续接。原安排 $date / ${row.getString("slot_id")}，当前安排 $slotDate / $slotId。" +
+                "上次续接索引 $activeDate / ${row.optString("active_id", row.getString("slot_id"))}。先free_status读取原安排、上次续接与当前安排的进度、recovery_previous及activity_ids，沿链接核对activity_part/action真实回执，仅补未完成部分；结果未知的操作先查询核实，不能重复发送或保存。" +
+                "本轮真正执行工具前仍检查时间，到期保存进度让出后续安排。可以明确paused/declined停止自动续接。原因：${row.optString("last_error")}。"
+            write(role, row.put("attempts", attempt).put("window_attempts", if (within) row.optInt("window_attempts") + 1 else 0)
+                .put("active_date", slotDate).put("active_id", slotId), "running")
+            time.recoveryNotice(role, slotDate, slotId, attempt, text, row.optInt("cycle"))
+            return true
+        }
+        false
+    }
+
+    fun status(role: String): List<JSONObject> = (rows(role, "calendar_recovery", "pending") + rows(role, "calendar_recovery", "blocked"))
+        .sortedBy { it.optLong("ready_at") }.take(8)
+
+    fun retry(role: String, id: String): Unit = synchronized(PrivateTime::class.java) {
+        check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null)
+        val row = requireNotNull(store.activityRead(role, "calendar_recovery", id))
+        require(row.getString("parent") == "blocked") { "请刷新后重试" }
+        write(role, row.put("cycle", row.optInt("cycle") + 1).put("attempts", 0).put("window_attempts", 0).put("last_error", "").put("ready_at", System.currentTimeMillis())
+            .put("reason", "用户要求再次补做"), "pending")
+    }
+}
