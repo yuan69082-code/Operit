@@ -38,7 +38,9 @@ internal fun WeatherCard() {
             }
         } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) { error = failure.message ?: "天气读取失败" } finally { loading = false }
     }
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(26.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = .82f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.WbSunny, null, tint = MaterialTheme.colorScheme.primary)

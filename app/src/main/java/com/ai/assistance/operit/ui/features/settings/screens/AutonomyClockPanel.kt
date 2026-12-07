@@ -14,20 +14,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ai.assistance.operit.core.companion.*
 import com.ai.assistance.operit.util.AppLogger
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.time.*
@@ -37,7 +43,7 @@ import kotlin.math.*
 private val clockPalette = listOf(Color(0xFF8C9F78), Color(0xFFD99F80), Color(0xFFA38CB9), Color(0xFF7FABB2))
 private val clockTime = DateTimeFormatter.ofPattern("HH:mm")
 private val clockDate = DateTimeFormatter.ofPattern("M月d日")
-private fun clockItemKey(item: JSONObject) = "${item.getLong("start")}:${item.getString("id")}"
+internal fun clockItemKey(item: JSONObject) = "${item.getLong("start")}:${item.getString("id")}"
 private fun eventColor(item: JSONObject) = clockPalette[Math.floorMod(item.getString("id").hashCode(), clockPalette.size)]
 internal fun autonomyEventStatus(item: JSONObject): String = when (item.optString("status")) {
     "planned" -> "已安排"; "working" -> "进行中"; "paused" -> "已暂停"; "completed" -> "已完成"
@@ -46,8 +52,13 @@ internal fun autonomyEventStatus(item: JSONObject): String = when (item.optStrin
 
 /** Presentation only: refreshing a clock never schedules a wake or calls a model. */
 @Composable
-private fun rememberClockInstant(): State<Instant> = produceState(Instant.now()) {
-    while (isActive) { value = Instant.now(); delay(1000) }
+private fun rememberClockInstant(): State<Instant> {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    return produceState(Instant.now(), lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) { value = Instant.now(); delay(1000 - System.currentTimeMillis() % 1000) }
+        }
+    }
 }
 
 private data class ClockDay(val zone: ZoneId, val date: LocalDate, val items: List<JSONObject>)
@@ -55,10 +66,11 @@ private data class ClockDay(val zone: ZoneId, val date: LocalDate, val items: Li
 @Composable
 private fun rememberClockDay(role: String, selected: LocalDate?, revision: Int = 0): Pair<ClockDay?, String> {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var day by remember(role, selected) { mutableStateOf<ClockDay?>(null) }
     var error by remember(role, selected) { mutableStateOf("") }
-    LaunchedEffect(role, selected, revision) {
-        while (isActive) {
+    LaunchedEffect(role, selected, revision, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { while (isActive) {
             try {
                 day = withContext(Dispatchers.IO) {
                     val time = PrivateTime(context)
@@ -79,32 +91,38 @@ private fun rememberClockDay(role: String, selected: LocalDate?, revision: Int =
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { AppLogger.e("AutonomyClock", "读取日程失败", failure); error = "日程暂时未能读取，请刷新重试。" }
             delay(10_000)
-        }
+        } }
     }
     return day to error
 }
 
 @Composable
-internal fun AutonomyClockCard(role: String, onOpen: () -> Unit) {
+internal fun AutonomyHomePanel(role: String?, onOpen: () -> Unit, identity: @Composable ColumnScope.() -> Unit) {
     val now by rememberClockInstant()
-    val (day, error) = rememberClockDay(role, null)
-    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen), shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("自主运行", style = MaterialTheme.typography.headlineSmall)
-            Text("时间安排 · 自由时间 · 唤醒记录", style = MaterialTheme.typography.bodySmall)
-            if (day == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else {
-                AutonomyClock(day.copy(items = day.items.filter { it.optString("status") != "cancelled" }), now,
-                    Modifier.sizeIn(maxWidth = 270.dp).fillMaxWidth().align(Alignment.CenterHorizontally))
-                Text("今天 · ${day.date.format(clockDate)}", style = MaterialTheme.typography.titleMedium)
-                val current = day.items.filter { now.toEpochMilli() in it.getLong("start") until it.getLong("end") &&
-                    it.optString("status") !in setOf("cancelled", "declined", "completed") }
-                if (current.isEmpty()) Text("此刻没有日程安排", style = MaterialTheme.typography.bodyMedium)
-                current.take(2).forEach { Text("${autonomyEventStatus(it)} · ${it.getString("goal")}", maxLines = 2) }
-                Text("点开时钟，看看这一天  ›", color = MaterialTheme.colorScheme.primary)
+    val result = if (role != null) rememberClockDay(role, null) else null
+    val day = result?.first
+    val date = when {
+        day != null -> now.atZone(day.zone).toLocalDate()
+        role == null -> now.atZone(ZoneId.systemDefault()).toLocalDate()
+        else -> null
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text(date?.format(DateTimeFormatter.ofPattern("M月d日 · EEEE", java.util.Locale.CHINA)) ?: "正在读取日期",
+            style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val diameter = (maxWidth * .44f).coerceAtMost(176.dp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f), content = identity)
+                if (role != null) Box(Modifier.size(diameter).clickable(onClickLabel = "打开自主运行", onClick = onOpen),
+                    contentAlignment = Alignment.Center) {
+                    if (day != null) AutonomyClock(day.copy(items = day.items.filter { it.optString("status") != "cancelled" }),
+                        now, Modifier.fillMaxSize(), compact = true)
+                    else CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                }
             }
-            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         }
+        result?.second?.takeIf { it.isNotBlank() }?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
@@ -138,7 +156,8 @@ internal fun AutonomyDayPanel(role: String) {
         }
         val displayed = if (showCancelled) shown.items else shown.items.filter { it.optString("status") != "cancelled" }
         AutonomyClock(shown.copy(items = displayed), now, Modifier.fillMaxWidth()) { minute -> cell = minute / 15; picked = null }
-        Text("一圈24小时 · 色带是已安排的时间 · 点色带打开便签", style = MaterialTheme.typography.bodySmall)
+        Text("一圈24小时 · 点一下色块，看看他的安排", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (displayed.isEmpty()) Text("这一天没有待显示的安排，可以留白。", style = MaterialTheme.typography.bodyLarge)
         if (shown.items.any { it.optString("status") == "cancelled" }) TextButton(onClick = { showCancelled = !showCancelled }) {
             Text(if (showCancelled) "收起已取消安排" else "查看已取消安排")
@@ -161,12 +180,12 @@ internal fun AutonomyDayPanel(role: String) {
             val end = wallMinute(item.getLong("end"), shown.date, shown.zone)
             start < (quarter + 1) * 15 && end > quarter * 15
         } == true }
-        if (picked != null || cell != null) AutonomySheet("${shown.date.format(clockDate)} · ${cell?.let { LocalTime.MIDNIGHT.plusMinutes(it * 15L).format(clockTime) } ?: "事件便签"}",
-            onClose = { picked = null; cell = null }) {
-            if (chosen.isEmpty()) Text("这一刻没有安排。")
-            chosen.forEach { item -> key(clockItemKey(item)) { AutonomyEventNote(role, item, shown.zone) {
-                picked = null; cell = null; revision++
-            } } }
+        if (picked != null || cell != null) {
+            // A list entry starts the day's notebook there; a dial cell shows that cell's events.
+            val pages = if (picked != null) displayed else chosen
+            AutonomyNoteBook(role, pages, picked, shown.zone, shown.date,
+                onClose = { picked = null; cell = null },
+                onReservationChanged = { picked = null; cell = null; revision++ })
         }
     }
     if (day == null) TextButton(onClick = { settings = true }) { Text("自主运行设置") }
@@ -188,19 +207,21 @@ private fun wallMinute(at: Long, date: LocalDate, zone: ZoneId): Float {
 }
 
 @Composable
-private fun AutonomyClock(day: ClockDay, now: Instant, modifier: Modifier, onMinute: ((Int) -> Unit)? = null) {
+private fun AutonomyClock(day: ClockDay, now: Instant, modifier: Modifier, compact: Boolean = false, onMinute: ((Int) -> Unit)? = null) {
     val ink = MaterialTheme.colorScheme.onSurface
     val quiet = MaterialTheme.colorScheme.outlineVariant
     val accent = MaterialTheme.colorScheme.primary
+    val face = MaterialTheme.colorScheme.surface
+    val shade = MaterialTheme.colorScheme.surfaceContainerHighest
     val current = now.atZone(day.zone)
     val today = current.toLocalDate() == day.date
     val faceLabel = if (today) current.format(clockTime) else day.date.format(clockDate)
-    Box(modifier.aspectRatio(1f).semantics { contentDescription = "24小时时钟，${day.date}，${day.items.size}件安排，$faceLabel" }, contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier.aspectRatio(1f).semantics { contentDescription = "24小时时钟，${day.date}，${day.items.size}件安排，$faceLabel" }, contentAlignment = Alignment.Center) {
         val touch = if (onMinute == null) Modifier else Modifier.pointerInput(day.date, day.items.toString()) {
             detectTapGestures { point ->
                 val dx = point.x - size.width / 2f; val dy = point.y - size.height / 2f
-                val radius = min(size.width, size.height) * .38f
-                if (hypot(dx, dy) in radius * .72f..radius * 1.13f) {
+                val radius = min(size.width, size.height) * .46f
+                if (hypot(dx, dy) in radius * .48f..radius) {
                     val angle = (Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())) + 450) % 360
                     onMinute((angle * 4).toInt().coerceIn(0, 1439))
                 }
@@ -208,23 +229,28 @@ private fun AutonomyClock(day: ClockDay, now: Instant, modifier: Modifier, onMin
         }
         Canvas(Modifier.fillMaxSize().then(touch)) {
             val center = Offset(size.width / 2, size.height / 2)
-            val radius = size.minDimension * .38f
+            val radius = size.minDimension * .46f
             fun point(minute: Float, r: Float): Offset {
                 val angle = (minute / 1440 * 2 * PI - PI / 2)
                 return center + Offset((cos(angle) * r).toFloat(), (sin(angle) * r).toFloat())
             }
-            drawCircle(quiet.copy(alpha = .5f), radius, center, style = Stroke(1.dp.toPx()))
-            repeat(96) { tick ->
-                drawLine(if (tick % 4 == 0) ink.copy(alpha = .5f) else quiet, point(tick * 15f, radius),
-                    point(tick * 15f, radius - if (tick % 4 == 0) 7.dp.toPx() else 3.dp.toPx()), strokeWidth = 1.dp.toPx())
+            drawCircle(Brush.radialGradient(listOf(ink.copy(alpha = .13f), Color.Transparent),
+                center + Offset(0f, radius * .07f), radius * 1.09f), radius * 1.09f, center + Offset(0f, radius * .07f))
+            drawCircle(Brush.linearGradient(listOf(face, shade, face),
+                center - Offset(radius, radius), center + Offset(radius, radius)), radius, center)
+            drawCircle(Brush.radialGradient(listOf(face, face, shade.copy(alpha = .8f)), center, radius * .96f), radius * .96f, center)
+            drawCircle(face.copy(alpha = .8f), radius * .99f, center - Offset(.5.dp.toPx(), .7.dp.toPx()), style = Stroke(1.5.dp.toPx()))
+            if (!compact) repeat(96) { tick ->
+                drawLine(if (tick % 4 == 0) ink.copy(alpha = .48f) else quiet, point(tick * 15f, radius * .94f),
+                    point(tick * 15f, radius * (if (tick % 4 == 0) .90f else .92f)), strokeWidth = .8.dp.toPx())
             }
             val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.argb((ink.alpha * 255).toInt(), (ink.red * 255).toInt(), (ink.green * 255).toInt(), (ink.blue * 255).toInt())
+                color = ink.toArgb()
                 textAlign = android.graphics.Paint.Align.CENTER
-                textSize = size.minDimension * .045f
+                textSize = size.minDimension * (if (compact) .074f else .035f)
             }
-            for (hour in 0 until 24 step 2) {
-                val p = point(hour * 60f, radius + 17.dp.toPx())
+            for (hour in 0 until 24 step (if (compact) 6 else 1)) {
+                val p = point(hour * 60f, radius * .82f)
                 drawContext.canvas.nativeCanvas.drawText("%02d".format(hour), p.x, p.y - (paint.ascent() + paint.descent()) / 2, paint)
             }
             val ends = floatArrayOf(-1f, -1f)
@@ -234,22 +260,31 @@ private fun AutonomyClock(day: ClockDay, now: Instant, modifier: Modifier, onMin
                 if (end > start) {
                     val lane = if (start >= ends[0]) 0 else 1
                     ends[lane] = end
-                    val r = radius - (14 + lane * 10).dp.toPx()
+                    val r = radius * (.67f - lane * .12f)
                     val faded = item.optString("status") in setOf("cancelled", "declined")
-                    drawArc(eventColor(item).copy(alpha = if (faded) .3f else .9f), start / 4 - 90, (end - start) / 4,
-                        false, Offset(center.x - r, center.y - r), Size(r * 2, r * 2), style = Stroke(5.dp.toPx(), cap = StrokeCap.Round))
+                    val stroke = radius * .075f
+                    val alpha = if (faded) .3f else .85f
+                    // Round ceramic blocks, with a shallow lower shadow and light along the top.
+                    drawArc(ink.copy(alpha = .12f * alpha), start / 4 - 90, (end - start) / 4,
+                        false, Offset(center.x - r, center.y - r + 2.dp.toPx()), Size(r * 2, r * 2), style = Stroke(stroke, cap = StrokeCap.Round))
+                    drawArc(eventColor(item).copy(alpha = alpha), start / 4 - 90, (end - start) / 4,
+                        false, Offset(center.x - r, center.y - r), Size(r * 2, r * 2), style = Stroke(stroke, cap = StrokeCap.Round))
+                    drawArc(face.copy(alpha = .26f * alpha), start / 4 - 90, (end - start) / 4,
+                        false, Offset(center.x - r, center.y - r - .8.dp.toPx()), Size(r * 2, r * 2), style = Stroke(stroke * .24f, cap = StrokeCap.Round))
                 }
             }
             if (today) {
                 val minute = current.hour * 60f + current.minute + current.second / 60f
-                // A short radial pointer leaves the center text readable.
-                drawLine(accent, point(minute, radius * .46f), point(minute, radius - 7.dp.toPx()), 1.5.dp.toPx(), StrokeCap.Round)
-                drawCircle(accent, 3.5.dp.toPx(), point(minute, radius - 7.dp.toPx()))
+                drawLine(ink, center, point(minute, radius * .38f), if (compact) 2.dp.toPx() else 3.dp.toPx(), StrokeCap.Round)
+                drawLine(ink.copy(alpha = .8f), center, point((current.minute + current.second / 60f) * 24, radius * .57f), 1.5.dp.toPx(), StrokeCap.Round)
+                drawLine(accent.copy(alpha = .8f), center, point(current.second * 24f, radius * .75f), .8.dp.toPx(), StrokeCap.Round)
+                drawCircle(shade, if (compact) 3.dp.toPx() else 5.dp.toPx(), center + Offset(0f, 1.dp.toPx()))
+                drawCircle(accent, if (compact) 2.dp.toPx() else 3.5.dp.toPx(), center)
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(faceLabel, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Light)
-            Text(if (today) "今天" else if (day.date < current.toLocalDate()) "当天记录" else "未来安排", style = MaterialTheme.typography.labelMedium)
+        Column(Modifier.offset(y = maxWidth * .16f), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(faceLabel, style = MaterialTheme.typography.headlineMedium, fontSize = if (compact) 14.sp else 28.sp, fontWeight = FontWeight.Light)
+            if (!compact) Text(if (today) "今天" else if (day.date < current.toLocalDate()) "当天记录" else "未来安排", style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -286,15 +321,20 @@ private fun AutonomyCalendar(selected: LocalDate, onSelect: (LocalDate) -> Unit)
 }
 
 @Composable
-private fun AutonomySheet(title: String, onClose: () -> Unit, body: @Composable ColumnScope.() -> Unit) {
+internal fun AutonomySheet(title: String, onClose: () -> Unit, scrollKey: Any? = null, body: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 20.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onClose) { Text("‹ 返回") }
-                    Text(title, style = MaterialTheme.typography.titleMedium)
+            Box {
+                if (com.ai.assistance.operit.ui.theme.LocalWarmIslandAppearance.current) com.ai.assistance.operit.ui.theme.WarmIslandBackground()
+                Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 20.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onClose) { Text("‹ 返回") }
+                        Text(title, style = MaterialTheme.typography.titleMedium)
+                    }
+                    val scroll = rememberScrollState()
+                    LaunchedEffect(scrollKey) { scroll.scrollTo(0) }
+                    Column(Modifier.weight(1f).verticalScroll(scroll).padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = body)
                 }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = body)
             }
         }
     }

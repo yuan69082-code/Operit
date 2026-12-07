@@ -17,7 +17,7 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 
 @Composable
-internal fun SubjectLifePanel(role: String) {
+internal fun SubjectLifePanel(role: String, compact: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember(role) { mutableStateOf("读取中") }
@@ -27,6 +27,7 @@ internal fun SubjectLifePanel(role: String) {
     var error by remember(role) { mutableStateOf("") }
     var notice by remember(role) { mutableStateOf("") }
     var detail by remember(role) { mutableStateOf(false) }
+    var statusOpen by remember(role) { mutableStateOf(false) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(role, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { while (isActive) {
@@ -60,6 +61,15 @@ internal fun SubjectLifePanel(role: String) {
             catch (failure: Exception) { error = "待发送消息读取失败：${failure.javaClass.simpleName}" }
             delay(2_000)
         } }
+    }
+    if (compact) {
+        TextButton(onClick = { statusOpen = true }, contentPadding = PaddingValues(0.dp)) {
+            Text(if (error.isBlank()) "· $status" else "· 状态待查看",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (error.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+        }
+        if (statusOpen) AutonomySheet("当前状态", onClose = { statusOpen = false }) { SubjectLifePanel(role) }
+        return
     }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

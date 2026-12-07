@@ -64,7 +64,7 @@ fun ContactDirectory(
         else -> cards
     }.filter { it.name.contains(query, true) }
     val foundGroups = groups.filter { it.name.contains(query, true) }
-    Surface(Modifier.fillMaxSize(), color = if (com.ai.assistance.operit.ui.theme.LocalThemePreferenceSnapshot.current.useBackgroundImage) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.background) {
+    Surface(Modifier.fillMaxSize(), color = com.ai.assistance.operit.ui.theme.rootPageColor()) {
         Column(Modifier.statusBarsPadding().padding(horizontal = 20.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

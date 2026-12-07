@@ -8538,4 +8538,5 @@
     <string name="functional_dream_model_moved">辅助模型已移至设置 · 功能模型设置</string>
     <string name="functional_embedding_model_moved">向量模型已移至设置 · 功能模型设置</string>
     <string name="functional_reset_standard_models">重置上方通用功能模型</string>
+    <string name="theme_warm_island_preset">暖屿 · 奶油晨光</string>
 </resources>

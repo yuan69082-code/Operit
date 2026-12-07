@@ -6,10 +6,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.ai.assistance.operit.core.companion.ActivityNotes
 import com.ai.assistance.operit.core.companion.AutonomousJournal
 import com.ai.assistance.operit.core.companion.PrivateStateView
@@ -22,13 +24,14 @@ import java.time.format.DateTimeFormatter
 @Composable
 internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onReservationChanged: () -> Unit) {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val ids = item.optJSONArray("activity_ids")?.let { a -> (0 until a.length()).map(a::getString).distinct() }.orEmpty()
     var heads by remember(role, item.getString("id")) { mutableStateOf<List<JSONObject>>(emptyList()) }
     var error by remember(role, item.getString("id")) { mutableStateOf("") }
     var loading by remember(role, item.getString("id")) { mutableStateOf(true) }
     var expanded by remember(role, item.getString("id")) { mutableStateOf(false) }
-    LaunchedEffect(role, ids) {
-        while (isActive) {
+    LaunchedEffect(role, ids, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { while (isActive) {
             try {
                 heads = withContext(Dispatchers.IO) { ids.mapNotNull { id ->
                     PrivateStateView.project(ActivityNotes.page(context, role, "activity", id, 0)).optJSONObject("item")
@@ -38,19 +41,25 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onR
             catch (failure: Exception) { AppLogger.e("AutonomyNote", "读取事件随记失败", failure); error = "随记暂时未能读取，原记录保留。" }
             finally { loading = false }
             delay(10_000)
-        }
+        } }
     }
     val user = item.optString("author") == "user"
-    val paper = (if (user) Color(0xFFE6B49A) else Color(0xFFA3B38C)).copy(alpha = .18f).compositeOver(MaterialTheme.colorScheme.surface)
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = paper)) {
-        Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text((if (user) "你的留言" else "自己安排的") + " · " + autonomyEventStatus(item), style = MaterialTheme.typography.labelLarge)
-            SelectionContainer { Text(item.getString("goal"), style = MaterialTheme.typography.headlineSmall) }
+    AutonomyPaper {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(if (user) "你的留言" else "自己安排的", style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .6f)) {
+                    Text(autonomyEventStatus(item), Modifier.padding(horizontal = 10.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium)
+                }
+            }
             val format = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(zone)
-            Text("${format.format(Instant.ofEpochMilli(item.getLong("start")))} — ${format.format(Instant.ofEpochMilli(item.getLong("end")))}", style = MaterialTheme.typography.bodySmall)
+            Text("${format.format(Instant.ofEpochMilli(item.getLong("start")))} — ${format.format(Instant.ofEpochMilli(item.getLong("end")))}", style = MaterialTheme.typography.titleMedium)
+            Text("安排", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+            SelectionContainer { Text(item.getString("goal"), style = MaterialTheme.typography.bodyLarge, lineHeight = 29.sp) }
             if (user && item.optString("message") != item.getString("goal")) SelectionContainer { Text(item.optString("message")) }
             AutonomyReservationActions(role, item, zone, onReservationChanged)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
             Text("碎碎念", style = MaterialTheme.typography.titleMedium)
             val notes = heads.filter { it.optString("note_preview").isNotBlank() }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -65,7 +74,6 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onR
                 heads.forEach { head -> key(head.getString("id")) { ActivityNoteCard(role, head, showPreview = false, displayZone = zone) } }
                 if (heads.isEmpty()) Text("尚无关联的活动记录。没有记录不表示已经完成。", style = MaterialTheme.typography.bodySmall)
             }
-        }
     }
 }
 

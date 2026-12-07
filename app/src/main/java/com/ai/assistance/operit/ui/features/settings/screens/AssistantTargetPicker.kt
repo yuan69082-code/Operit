@@ -1,16 +1,18 @@
 package com.ai.assistance.operit.ui.features.settings.screens
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.data.model.CharacterCard
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import kotlinx.coroutines.CancellationException
 
 /** Module configuration selects an identity; its current conversation is resolved at dispatch. */
 @Composable
-internal fun AssistantTargetPicker(selected: String?, enabled: Boolean, showExplanation: Boolean = true, onSelected: (String) -> Unit) {
+internal fun AssistantTargetPicker(selected: String?, enabled: Boolean, showExplanation: Boolean = true, compact: Boolean = false, onSelected: (String) -> Unit) {
     val context = LocalContext.current
     var cards by remember { mutableStateOf<List<CharacterCard>>(emptyList()) }
     var expanded by remember { mutableStateOf(false) }
@@ -21,9 +23,11 @@ internal fun AssistantTargetPicker(selected: String?, enabled: Boolean, showExpl
         catch (failure: Exception) { error = "助手列表读取失败：${failure.message}" }
     }
     Box {
-        OutlinedButton(enabled = enabled, onClick = { expanded = true }) {
-            Text(cards.firstOrNull { it.id == selected }?.name ?: if (selected == null) "选择助手" else "助手已删除，请重新选择")
-        }
+        val name = cards.firstOrNull { it.id == selected }?.name ?: if (selected == null) "选择助手" else "助手已删除，请重新选择"
+        if (compact) TextButton(enabled = enabled, onClick = { expanded = true },
+            contentPadding = PaddingValues(horizontal = 0.dp)) {
+            Text("$name ▾", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+        } else OutlinedButton(enabled = enabled, onClick = { expanded = true }) { Text(name) }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             cards.forEach { card -> DropdownMenuItem(text = { Text(card.name) }, onClick = {
                 expanded = false
