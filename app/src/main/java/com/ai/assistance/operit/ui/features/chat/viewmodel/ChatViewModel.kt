@@ -264,11 +264,11 @@ class ChatViewModel(private val context: Context) : ViewModel() {
     val isLoading: StateFlow<Boolean> by lazy { messageProcessingDelegate.isLoading }
 
     // 会话隔离：仅当“当前聊天ID == 正在流式的聊天ID”时，才显示处理中/停止按钮
-    val activeStreamingChatIds: StateFlow<Set<String>> by lazy { messageProcessingDelegate.activeStreamingChatIds }
+    val activeStreamingChatIds: StateFlow<Set<String>> by lazy { chatRuntimeHolder.activeStreamingChatIds }
     val currentChatIsLoading: StateFlow<Boolean> by lazy {
         kotlinx.coroutines.flow.combine(
             chatHistoryDelegate.currentChatId,
-            messageProcessingDelegate.activeStreamingChatIds
+            chatRuntimeHolder.activeStreamingChatIds
         ) { currentId, activeIds ->
             currentId != null && activeIds.contains(currentId)
         }.stateIn(
@@ -280,7 +280,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
     val currentChatInputProcessingState: StateFlow<InputProcessingState> by lazy {
         kotlinx.coroutines.flow.combine(
             chatHistoryDelegate.currentChatId,
-            messageProcessingDelegate.inputProcessingStateByChatId
+            chatRuntimeHolder.inputProcessingStateByChatId
         ) { currentId, stateMap ->
             if (currentId == null) return@combine InputProcessingState.Idle
             stateMap[currentId] ?: InputProcessingState.Idle
@@ -1869,7 +1869,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
         if (::messageCoordinationDelegate.isInitialized) {
             messageCoordinationDelegate.cancelSummaryForChat(chatId)
         }
-        messageProcessingDelegate.cancelMessage(chatId)
+        chatRuntimeHolder.cancelMessage(chatId)
     }
 
     // UI状态相关方法

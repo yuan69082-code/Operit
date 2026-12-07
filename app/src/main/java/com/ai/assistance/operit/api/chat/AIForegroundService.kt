@@ -336,7 +336,8 @@ class AIForegroundService : Service() {
                 val replyOpenIntent = if (activeCall != null && activeCall.isRunning && activeCall.chatId == chatId) {
                     com.ai.assistance.operit.ui.features.chat.voice.VoiceCallService.windowPendingIntent(appContext, activeCall.chatId)
                 } else {
-                    createMainActivityPendingIntent(appContext)
+                    if (chatId.isNullOrBlank()) createMainActivityPendingIntent(appContext)
+                    else ChatNotificationActions.open(appContext, chatId)
                 }
                 var notificationDefaults = NotificationCompat.DEFAULT_LIGHTS
                 if (enableReplyNotificationSound) {
@@ -361,32 +362,28 @@ class AIForegroundService : Service() {
                         )
                         .setPriority(NotificationCompat.PRIORITY_HIGH)
                         .setDefaults(notificationDefaults)
-                        .setCategory(NotificationCompat.CATEGORY_STATUS)
+                        .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                         .setContentIntent(replyOpenIntent)
                         .setAutoCancel(true)
 
-                if (cleanedReplyContent.isNotEmpty()) {
-                    notificationBuilder.setStyle(
-                        NotificationCompat.BigTextStyle()
-                            .bigText(cleanedReplyContent)
-                            .setBigContentTitle(
-                                characterName
-                                    ?: appContext.getString(R.string.notification_ai_reply_title)
-                            )
-                    )
-                }
-
-                if (!avatarUri.isNullOrEmpty()) {
-                    val bitmap = loadBitmapFromUri(appContext, avatarUri)
-                    if (bitmap != null) {
-                        notificationBuilder.setLargeIcon(bitmap)
-                    }
-                }
+                val avatarBitmap = if (avatarUri.isNullOrEmpty()) null else loadBitmapFromUri(appContext, avatarUri)
+                avatarBitmap?.let(notificationBuilder::setLargeIcon)
 
                 val manager =
                     appContext.getSystemService(Context.NOTIFICATION_SERVICE)
                         as NotificationManager
                 val tag = buildReplyNotificationTag(chatId)
+                val cardActions = if (chatId.isNullOrBlank()) null else
+                    ChatNotificationActions.attach(notificationBuilder, appContext, chatId, tag, REPLY_NOTIFICATION_ID)
+                ChatNotificationAppearance.apply(
+                    notificationBuilder, appContext,
+                    characterName ?: appContext.getString(R.string.notification_ai_reply_title),
+                    cleanedReplyContent, avatarBitmap,
+                    // A live call must keep its original call-window entry point.
+                    open = if (activeCall != null && activeCall.isRunning && activeCall.chatId == chatId)
+                        replyOpenIntent else cardActions?.openFloating ?: replyOpenIntent,
+                    dismiss = cardActions?.dismiss,
+                )
                 activeReplyNotificationTags.add(tag)
                 manager.notify(tag, REPLY_NOTIFICATION_ID, notificationBuilder.build())
                 AppLogger.d(TAG, "AI回复通知已发送: chatId=$chatId, tag=$tag")
@@ -1127,11 +1124,19 @@ class AIForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ChatNotificationActions.REPLY) {
+            val text = androidx.core.app.RemoteInput.getResultsFromIntent(intent)
+                ?.getCharSequence(ChatNotificationActions.REPLY_TEXT)?.toString()
+            if (!text.isNullOrBlank()) chatRuntimeHolder.replyFromNotification(intent, text)
+            return if (isExternalHttpEnabledNow()) START_STICKY else START_NOT_STICKY
+        }
         if (intent?.action == ACTION_EXIT_APP) {
             isRunning.set(false)
             updateAiBusyState(false)
 
             try {
+                // Explicit app exit still stops work; destroying an overlay alone no longer does.
+                chatRuntimeHolder.activeStreamingChatIds.value.forEach(chatRuntimeHolder::cancelMessage)
                 AIMessageManager.cancelCurrentOperation()
             } catch (e: Exception) {
                 AppLogger.e(TAG, "退出时取消当前AI任务失败: ${e.message}", e)

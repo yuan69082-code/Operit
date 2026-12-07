@@ -42,6 +42,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -57,10 +58,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import com.ai.assistance.operit.ui.features.chat.components.AttachmentChip
-import com.ai.assistance.operit.ui.features.chat.components.ChatMessageHeightMemory
 import com.ai.assistance.operit.ui.features.chat.components.ScrollToBottomButton
 import com.ai.assistance.operit.ui.features.chat.components.rememberChatMessageHeightMemory
-import com.ai.assistance.operit.ui.features.chat.components.style.cursor.CursorStyleChatMessage
 import com.ai.assistance.operit.ui.floating.ui.window.components.*
 import com.ai.assistance.operit.ui.floating.ui.window.models.*
 import com.ai.assistance.operit.ui.floating.ui.window.viewmodel.*
@@ -82,6 +81,7 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.rememberAsyncImagePainter
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.data.preferences.UserPreferencesManager
+import com.ai.assistance.operit.ui.theme.LocalThemePreferenceSnapshot
 import com.ai.assistance.operit.plugins.chatview.ChatViewEvent
 import com.ai.assistance.operit.plugins.chatview.ChatViewHookParams
 import com.ai.assistance.operit.plugins.chatview.ChatViewHookPluginRegistry
@@ -161,26 +161,27 @@ private fun FloatingChatWindowContent(
     viewModel: FloatingChatWindowModeViewModel
 ) {
     val density = LocalDensity.current
-    val cornerRadius = 12.dp
-    val borderThickness = 3.dp
-    val edgeHighlightColor = MaterialTheme.colorScheme.primary
-    val backgroundColor = MaterialTheme.colorScheme.background
+    val cornerRadius = 28.dp
+    val borderThickness = 1.dp
 
     var showRecentChatSelector by remember { mutableStateOf(false) }
 
     Layout(
         content = {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize().shadow(12.dp, RoundedCornerShape(cornerRadius))
+                .clip(RoundedCornerShape(cornerRadius))) {
+              FloatingConversationTheme(floatContext) {
                 MainWindowBox(
                     floatContext = floatContext,
                     viewModel = viewModel,
                     cornerRadius = cornerRadius,
                     borderThickness = borderThickness,
-                    edgeHighlightColor = edgeHighlightColor,
-                    backgroundColor = backgroundColor,
+                    edgeHighlightColor = MaterialTheme.colorScheme.primary,
+                    backgroundColor = Color.Transparent,
                     showRecentChatSelector = showRecentChatSelector,
                     onToggleRecentChatSelector = { showRecentChatSelector = !showRecentChatSelector }
                 )
+              }
             }
         },
         modifier = Modifier.graphicsLayer { alpha = floatContext.animatedAlpha.value }
@@ -435,20 +436,22 @@ private fun TitleBar(
     viewModel: FloatingChatWindowModeViewModel,
     onToggleRecentChatSelector: () -> Unit
 ) {
-    val primaryColor = MaterialTheme.colorScheme.primary
+    val theme = LocalThemePreferenceSnapshot.current
+    val title = theme.customChatTitle?.takeIf { it.isNotBlank() }
+    val core = floatContext.chatService?.getChatCore()
+    val chats = core?.chatHistories?.collectAsState()?.value.orEmpty()
+    val chatId = core?.currentChatId?.collectAsState()?.value
+    val chat = chats.firstOrNull { it.id == chatId }
+    val primaryColor = Color(0xFF9B6850)
     val errorColor = MaterialTheme.colorScheme.error
-    val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val onSurfaceVariantColor = Color(0xFF73533F)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .background(
-                MaterialTheme.colorScheme.surfaceVariant.copy(
-                    alpha = if (viewModel.titleBarHover) 0.3f else 0.2f
-                )
-            )
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .height(64.dp)
+            .background(Brush.verticalGradient(listOf(Color(0xFFFFFAF2), Color(0xFFF8EBDD))))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -458,6 +461,8 @@ private fun TitleBar(
                 }
             }
     ) {
+        Box(Modifier.align(Alignment.TopCenter).width(28.dp).height(3.dp)
+            .background(Color(0xFFD5BAA6), RoundedCornerShape(2.dp)))
         if (floatContext.contentVisible) {
             Row(
                 modifier = Modifier.fillMaxSize(),
@@ -465,21 +470,19 @@ private fun TitleBar(
             ) {
                 // 左侧按钮组
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TitleBarButton(
-                        icon = Icons.Default.History,
-                        description = stringResource(R.string.chat_history),
-                        onClick = onToggleRecentChatSelector
-                    )
-                    TitleBarButton(
-                        icon = Icons.Default.Fullscreen,
-                        description = stringResource(R.string.floating_fullscreen),
-                        onClick = { floatContext.onModeChange(FloatingMode.FULLSCREEN) }
-                    )
-                    MinimizeButton(viewModel, primaryColor) {
-                        floatContext.onModeChange(FloatingMode.BALL)
+                    IconButton(onClick = onToggleRecentChatSelector, modifier = Modifier.size(40.dp)) {
+                        val avatar = theme.customAiAvatarUri
+                        if (!avatar.isNullOrBlank()) {
+                            Image(rememberAsyncImagePainter(avatar), stringResource(R.string.chat_history),
+                                Modifier.size(34.dp).clip(if (theme.avatarShape == UserPreferencesManager.AVATAR_SHAPE_SQUARE)
+                                    RoundedCornerShape(theme.avatarCornerRadius.dp) else CircleShape),
+                                contentScale = ContentScale.Crop)
+                        } else {
+                            Icon(Icons.Default.History, stringResource(R.string.chat_history), tint = onSurfaceVariantColor)
+                        }
                     }
                 }
 
@@ -501,13 +504,21 @@ private fun TitleBar(
                                 }
                             )
                         }
-                )
+                ) {
+                    Text(title ?: chat?.characterCardName ?: chat?.title.orEmpty(), modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp),
+                        style = MaterialTheme.typography.titleSmall, color = onSurfaceVariantColor,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
 
                 // 右侧按钮组
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    TitleBarButton(Icons.Default.Fullscreen, stringResource(R.string.floating_fullscreen)) {
+                        floatContext.onModeChange(FloatingMode.FULLSCREEN)
+                    }
+                    MinimizeButton(viewModel, primaryColor) { floatContext.onModeChange(FloatingMode.BALL) }
                     // 返回主应用按钮
                     TitleBarButton(
                         icon = Icons.Default.Home,
@@ -529,6 +540,9 @@ private fun TitleBar(
                                     ).apply {
                                         flags =
                                             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                                        action = com.ai.assistance.operit.api.chat.ChatNotificationActions.OPEN
+                                        putExtra(com.ai.assistance.operit.api.chat.ChatNotificationActions.CHAT_ID,
+                                            context.getChatCore().currentChatId.value)
                                     }
                                     context.startActivity(intent)
                                 }
@@ -567,7 +581,7 @@ private fun TitleBarButton(
         Icon(
             imageVector = icon,
             contentDescription = description,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = Color(0xFF73533F),
             modifier = Modifier.size(20.dp)
         )
     }
@@ -600,7 +614,7 @@ private fun MinimizeButton(
         Icon(
             imageVector = Icons.Default.KeyboardArrowDown,
             contentDescription = stringResource(R.string.floating_minimize),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = Color(0xFF73533F),
             modifier = Modifier.size(20.dp)
         )
     }
@@ -705,14 +719,6 @@ private fun ChatMessagesView(
     val messageHeightMemory = rememberChatMessageHeightMemory(displayMessages)
     val coroutineScope = rememberCoroutineScope()
     val lastMessage = floatContext.messages.lastOrNull()
-    val userMessageColor = MaterialTheme.colorScheme.primaryContainer
-    val aiMessageColor = MaterialTheme.colorScheme.surface
-    val userTextColor = MaterialTheme.colorScheme.onPrimaryContainer
-    val aiTextColor = MaterialTheme.colorScheme.onSurface
-    val systemMessageColor = MaterialTheme.colorScheme.surfaceVariant
-    val systemTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val thinkingBackgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-    val thinkingTextColor = MaterialTheme.colorScheme.onSurfaceVariant
 
     // 滚动状态
     var autoScrollToBottom by remember { mutableStateOf(true) }
@@ -779,7 +785,7 @@ private fun ChatMessagesView(
                         else -> item.hashCode()
                     }
                 },
-            ) { renderIndex, item ->
+            ) { _, item ->
                 when (item) {
                     FloatingLoadOlderItem -> {
                         Text(
@@ -826,26 +832,7 @@ private fun ChatMessagesView(
                     }
 
                     is ChatMessage -> {
-                        val messageListOffset =
-                            (if (hasNewerDisplayHistory) 1 else 0) +
-                                (if (showLoadingIndicator) 1 else 0)
-                        val displayIndex = renderIndex - messageListOffset
-                        val actualIndex = messagesCount - 1 - displayIndex
-
-                        FloatingMessageItem(
-                            index = actualIndex,
-                            message = item,
-                            userMessageColor = userMessageColor,
-                            aiMessageColor = aiMessageColor,
-                            userTextColor = userTextColor,
-                            aiTextColor = aiTextColor,
-                            systemMessageColor = systemMessageColor,
-                            systemTextColor = systemTextColor,
-                            thinkingBackgroundColor = thinkingBackgroundColor,
-                            thinkingTextColor = thinkingTextColor,
-                            heightMemory = messageHeightMemory,
-                            onSelectMessageToEdit = null,
-                        )
+                        FloatingThemedMessage(item, messageHeightMemory)
                         Spacer(modifier = Modifier.height(8.dp))
                     }
 
@@ -889,40 +876,6 @@ private data object FloatingLoadOlderItem
 private data object FloatingLoadNewerItem
 
 private data object FloatingLoadingItem
-
-@Composable
-private fun FloatingMessageItem(
-    index: Int,
-    message: ChatMessage,
-    userMessageColor: Color,
-    aiMessageColor: Color,
-    userTextColor: Color,
-    aiTextColor: Color,
-    systemMessageColor: Color,
-    systemTextColor: Color,
-    thinkingBackgroundColor: Color,
-    thinkingTextColor: Color,
-    heightMemory: ChatMessageHeightMemory,
-    onSelectMessageToEdit: ((Int, ChatMessage, String) -> Unit)?,
-) {
-    CursorStyleChatMessage(
-        message = message,
-        userMessageColor = userMessageColor,
-        aiMessageColor = aiMessageColor,
-        userTextColor = userTextColor,
-        aiTextColor = aiTextColor,
-        systemMessageColor = systemMessageColor,
-        systemTextColor = systemTextColor,
-        thinkingBackgroundColor = thinkingBackgroundColor,
-        thinkingTextColor = thinkingTextColor,
-        heightMemory = heightMemory,
-        index = index,
-        enableDialogs = false,
-        onEditSummary = { summaryMessage ->
-            onSelectMessageToEdit?.invoke(index, summaryMessage, "summary")
-        },
-    )
-}
 
 /** 输入对话框视图 */
 @Composable

@@ -1,10 +1,12 @@
 package com.ai.assistance.operit.api.chat
 
 import android.content.Context
+import android.content.Intent
 import com.ai.assistance.operit.core.chat.hooks.ChatRuntimeHookContext
 import com.ai.assistance.operit.core.chat.hooks.ChatRuntimeHookEvent
 import com.ai.assistance.operit.core.chat.hooks.ChatRuntimeHookRegistry
 import com.ai.assistance.operit.data.model.InputProcessingState
+import com.ai.assistance.operit.data.model.ChatMessage
 import com.ai.assistance.operit.services.ChatServiceCore
 import com.ai.assistance.operit.services.core.ChatSelectionMode
 import com.ai.assistance.operit.util.AppLogger
@@ -26,6 +28,11 @@ class ChatRuntimeHolder private constructor(context: Context) {
     private val cores = ConcurrentHashMap<ChatRuntimeSlot, ChatServiceCore>()
     private val _activeConversationCount = MutableStateFlow(0)
     val activeConversationCount: StateFlow<Int> = _activeConversationCount.asStateFlow()
+    private val _activeStreamingChatIds = MutableStateFlow<Set<String>>(emptySet())
+    val activeStreamingChatIds: StateFlow<Set<String>> = _activeStreamingChatIds.asStateFlow()
+    private val _inputProcessingStateByChatId = MutableStateFlow<Map<String, InputProcessingState>>(emptyMap())
+    val inputProcessingStateByChatId: StateFlow<Map<String, InputProcessingState>> = _inputProcessingStateByChatId.asStateFlow()
+    private val liveMessages = ConcurrentHashMap<Pair<String, Long>, ChatMessage>()
     private val _currentSessionToolCount = MutableStateFlow(0)
     val currentSessionToolCount: StateFlow<Int> = _currentSessionToolCount.asStateFlow()
 
@@ -60,10 +67,22 @@ class ChatRuntimeHolder private constructor(context: Context) {
                 mainCore.activeStreamingChatIds,
                 floatingCore.activeStreamingChatIds
             ) { mainActiveChatIds, floatingActiveChatIds ->
-                (mainActiveChatIds + floatingActiveChatIds).size
-            }.collect { count ->
-                _activeConversationCount.value = count
+                mainActiveChatIds + floatingActiveChatIds
+            }.collect { ids ->
+                _activeStreamingChatIds.value = ids
+                _activeConversationCount.value = ids.size
+                liveMessages.keys.removeAll { it.first !in ids }
             }
+        }
+
+        runtimeScope.launch {
+            combine(mainCore.inputProcessingStateByChatId, floatingCore.inputProcessingStateByChatId,
+                mainCore.activeStreamingChatIds, floatingCore.activeStreamingChatIds) { main, floating, mainActive, floatingActive ->
+                (main.keys + floating.keys).associateWith { id ->
+                    if (id in floatingActive && id !in mainActive) floating[id] ?: InputProcessingState.Idle
+                    else main[id] ?: floating[id] ?: InputProcessingState.Idle
+                }
+            }.collect { _inputProcessingStateByChatId.value = it }
         }
 
         runtimeScope.launch {
@@ -149,6 +168,19 @@ class ChatRuntimeHolder private constructor(context: Context) {
     }
 
     private fun setupCrossSessionSync() {
+        ChatRuntimeSlot.values().forEach { slot ->
+            val history = getCore(slot).getChatHistoryDelegate()
+            history.liveMessage = { chat, timestamp -> liveMessages[chat to timestamp] }
+            history.onMessagePersisted = { chat, message ->
+                val key = chat to message.timestamp
+                if (message.contentStream == null) liveMessages.remove(key) else liveMessages[key] = message
+                ChatRuntimeSlot.values().filter { it != slot }.forEach { peer ->
+                    runtimeScope.launch {
+                        getCore(peer).getChatHistoryDelegate().displayPersistedMessage(chat, message)
+                    }
+                }
+            }
+        }
         registerChatSelectionSync(
             sourceSlot = ChatRuntimeSlot.MAIN,
             targetSlot = ChatRuntimeSlot.FLOATING
@@ -161,6 +193,34 @@ class ChatRuntimeHolder private constructor(context: Context) {
             sourceSlot = ChatRuntimeSlot.FLOATING,
             targetSlot = ChatRuntimeSlot.MAIN
         )
+    }
+
+    /** Stop is a conversation action; closing a UI is not. */
+    fun cancelMessage(chatId: String) {
+        cores.values.forEach { it.cancelMessage(chatId) }
+    }
+
+    fun replyFromNotification(intent: Intent, text: String) {
+        val chat = intent.getStringExtra(ChatNotificationActions.CHAT_ID)?.takeIf { it.isNotBlank() } ?: return
+        fun failed(reason: String) {
+            com.ai.assistance.operit.util.BugNotebook.capture(appContext, "Notification", "通知回复未完成",
+                detail = reason, chat = chat, repairContext = text)
+            ChatNotificationActions.status(appContext, intent, text, "处理未完成：$reason")
+        }
+        ChatNotificationActions.status(appContext, intent, text, "正在发送…")
+        runtimeScope.launch {
+            try {
+                check(com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(appContext).chatExists(chat)) { "聊天已不存在" }
+                // The window can close at any time. Wait in the application scope, not the receiver/UI.
+                cores.values.forEach { it.getMessageProcessingDelegate().awaitIdleForChat(chat) }
+                getCore(ChatRuntimeSlot.MAIN).sendUserMessage(chatIdOverride = chat, messageTextOverride = text,
+                    turnOptions = com.ai.assistance.operit.data.model.ChatTurnOptions(notificationReply = true,
+                        acceptedAttachments = emptyList(), notifyReply = true,
+                        onUserMessagePersisted = { ChatNotificationActions.status(appContext, intent, text, "消息已保存") },
+                        onUserMessageRejected = ::failed))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { failed(failure.message ?: "发送失败") }
+        }
     }
 
     private fun registerTurnSync(

@@ -66,6 +66,7 @@ import com.ai.assistance.operit.ui.features.chat.components.AttachmentChip
 import com.ai.assistance.operit.ui.floating.FloatContext
 import com.ai.assistance.operit.ui.floating.FloatingMode
 import com.ai.assistance.operit.ui.floating.ui.window.viewmodel.FloatingChatWindowModeViewModel
+import com.ai.assistance.operit.ui.theme.LocalThemePreferenceSnapshot
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -90,14 +91,17 @@ private fun BottomInputBar(
     viewModel: FloatingChatWindowModeViewModel
 ) {
     val context = LocalContext.current
+    val theme = LocalThemePreferenceSnapshot.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
     val hasContent = floatContext.userMessage.isNotBlank()
     var isInputFocused by remember { mutableStateOf(false) }
     
-    // 检测 AI 是否正在处理消息 - 使用 chatService 的 isLoading 状态
-    val isProcessing = floatContext.chatService?.getChatCore()?.isLoading?.collectAsState()?.value ?: false
+    val runtime = remember(context) { com.ai.assistance.operit.api.chat.ChatRuntimeHolder.getInstance(context) }
+    val activeChats by runtime.activeStreamingChatIds.collectAsState()
+    val selectedChat = floatContext.chatService?.getChatCore()?.currentChatId?.collectAsState()?.value
+    val isProcessing = selectedChat != null && selectedChat in activeChats
     
     // 监听焦点状态变化，通知服务更新窗口焦点
     LaunchedEffect(isInputFocused) {
@@ -108,7 +112,8 @@ private fun BottomInputBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .background(if (theme.chatInputTransparent) Color.Transparent else MaterialTheme.colorScheme.surface.copy(alpha = 0.95f))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         // 附件列表
         if (floatContext.attachments.isNotEmpty()) {
@@ -140,7 +145,7 @@ private fun BottomInputBar(
                 placeholder = {
                     Text(
                         text = stringResource(R.string.chat_input_hint),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp)
+                        style = MaterialTheme.typography.bodyMedium
                     )
                 },
                 modifier = Modifier
@@ -149,7 +154,7 @@ private fun BottomInputBar(
                     .onFocusChanged { focusState ->
                         isInputFocused = focusState.isFocused
                     },
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                textStyle = MaterialTheme.typography.bodyMedium,
                 maxLines = 2,
                 singleLine = false,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -177,7 +182,7 @@ private fun BottomInputBar(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outline
                 ),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(24.dp)
             )
             
             Spacer(modifier = Modifier.width(8.dp))

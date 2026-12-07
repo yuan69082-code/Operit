@@ -191,6 +191,7 @@ class MainActivity : ComponentActivity() {
         // 语言设置已在Application中初始化，这里无需重复
 
         initializeComponents()
+        openNotificationChat(intent)
         anrMonitor.start()
         configureDisplaySettings()
 
@@ -226,6 +227,7 @@ class MainActivity : ComponentActivity() {
         AppLogger.d(TAG, "onNewIntent: Received intent with action: ${intent?.action}")
         restoreRuntimeTaskViewVisibilityIfNeeded()
         val handledShortcutIntent = handleIntent(intent)
+        if (openNotificationChat(intent)) return
 
         if (handledShortcutIntent) {
             return
@@ -319,6 +321,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun prepareStartupChatIfNeeded() {
+        if (intent?.action == com.ai.assistance.operit.api.chat.ChatNotificationActions.OPEN) return
         try {
             val displayPreferencesManager =
                 DisplayPreferencesManager.getInstance(this@MainActivity)
@@ -335,6 +338,27 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             AppLogger.e(TAG, "启动时创建空白聊天失败", e)
         }
+    }
+
+    private fun openNotificationChat(request: Intent?): Boolean {
+        if (request?.action != com.ai.assistance.operit.api.chat.ChatNotificationActions.OPEN) return false
+        val chat = request.getStringExtra(com.ai.assistance.operit.api.chat.ChatNotificationActions.CHAT_ID)
+            ?.takeIf { it.isNotBlank() } ?: return false
+        pendingShortcutNavItem = NavItem.AiChat
+        pendingShortcutRequestId = System.currentTimeMillis()
+        currentMainNavItem = NavItem.AiChat
+        lifecycleScope.launch {
+            try {
+                val history = ChatHistoryManager.getInstance(applicationContext)
+                if (history.chatExists(chat)) history.setCurrentChatId(chat)
+                else Toast.makeText(this@MainActivity, "这条聊天已不存在", Toast.LENGTH_LONG).show()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                com.ai.assistance.operit.util.BugNotebook.capture(applicationContext, "Notification", "打开指定聊天失败", failure, chat = chat)
+                Toast.makeText(this@MainActivity, "聊天未打开，请重新选择", Toast.LENGTH_LONG).show()
+            }
+        }
+        return true
     }
 
     private fun parseRouteArgsJson(raw: String?): Map<String, Any?> {

@@ -1,0 +1,4 @@
+<resources>
+    <string name="cream_notification_dismiss">Clear notification, keep chat history</string>
+    <string name="floating_appearance_loading">Loading chat appearance…</string>
+</resources>
