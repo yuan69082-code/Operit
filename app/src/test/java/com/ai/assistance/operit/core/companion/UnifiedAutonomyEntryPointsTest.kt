@@ -90,6 +90,9 @@ class UnifiedAutonomyEntryPointsTest {
         assertNull(prediction.requestControl(role, chat, true))
         assertNull(prediction.requestControl(role, chat, false))
         assertNull(prediction.next(role, chat, due + 60_000))
+        val ignored = invoke("companion_schedule", "action" to "predict", "request_id" to pending,
+            "minutes" to "1", "purpose" to "关闭前已生成的预测工具调用")
+        assertFalse(ignored.getBoolean("prediction_accepted"))
         assertNull(prediction.complete(role, chat, JSONObject().put("reply_prediction", JSONObject()
             .put("request_id", pending).put("minutes", 1).put("purpose", "迟到的旧报告"))))
         assertEquals(0L, prediction.status(role).getLong("at"))
@@ -119,6 +122,7 @@ class UnifiedAutonomyEntryPointsTest {
         explorationField.set(null, role to chat)
         val budget = CompanionRuntime::class.java.getDeclaredField("toolBudget").apply { isAccessible = true }.get(null) as CompanionToolBudget
         val oldBudget = budget.used
+        budget.reset()
         val decision = Job()
         decisionField.set(null, decision)
         try {
