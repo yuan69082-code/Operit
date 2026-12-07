@@ -18,6 +18,31 @@ internal object PrivateTimePolicy {
     data class Window(val date: String, val start: Long, val end: Long)
     data class Notice(val key: String, val text: String, val slotId: String)
 
+    /** Editing an appointment must never rewrite an activity that has already been delivered. */
+    fun editableAppointment(item: JSONObject, now: Long): Boolean =
+        item.optString("status") == "planned" && item.optLong("start") > now && !item.optBoolean("started") &&
+            (item.optJSONArray("notice_keys")?.length() ?: 0) == 0 &&
+            (item.optJSONArray("activity_ids")?.length() ?: 0) == 0
+
+    fun editAppointment(c: JSONObject, old: JSONObject, id: String, expectedVersion: Int,
+        start: Long, end: Long, now: Long): JSONObject {
+        val previous = old.getJSONArray("items").objects().firstOrNull { it.getString("id") == id }
+            ?: error("这条安排已不存在，请刷新")
+        require(editableAppointment(previous, now)) { "这条安排已启动或结束，不能再当作未开始的预约修改" }
+        require(start > now && end > start) { "请选择未来的开始时间，结束时间须晚于开始" }
+        val changed = JSONObject().apply {
+            for (key in listOf("id", "activity", "goal", "targets", "author", "message", "reservation_source"))
+                if (previous.has(key)) put(key, previous.get(key))
+            put("start", start).put("end", end)
+            val shift = start - previous.getLong("start")
+            val checks = previous.getJSONArray("checks")
+            put("checks", JSONArray((0 until checks.length()).map { checks.getLong(it) + shift }
+                .filter { it > start && it < end }))
+        }
+        return plan(c, JSONObject().put("date", old.getString("date")).put("expected_version", expectedVersion)
+            .put("items", JSONArray().put(changed)), old, now)
+    }
+
     fun window(c: JSONObject, date: LocalDate): Window {
         val zone = ZoneId.of(c.getString("zone"))
         val start = LocalTime.parse(c.getString("start"))

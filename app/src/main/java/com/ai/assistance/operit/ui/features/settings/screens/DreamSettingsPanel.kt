@@ -59,4 +59,5 @@ internal fun DreamSettingsPanel(role: String, onOpenModelSettings: () -> Unit) {
             TextButton(onClick = onOpenModelSettings) { Text(stringResource(R.string.functional_dream_model_moved)) }
         }
     }
+    DreamNightPresetPanel(role)
 }

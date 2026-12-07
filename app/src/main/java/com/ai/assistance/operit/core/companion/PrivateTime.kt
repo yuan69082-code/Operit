@@ -146,6 +146,47 @@ internal class PrivateTime(private val context: Context) {
         return row
     }
 
+    /** User-facing edits reuse the plan reducer and the same archive transaction/version check. */
+    fun editAppointment(role: String, date: String, id: String, expectedVersion: Int, start: Long, end: Long): JSONObject =
+        changeAppointment(role, date, id, expectedVersion) { c, current, now ->
+            PrivateTimePolicy.editAppointment(c, current, id, expectedVersion, start, end, now)
+        }
+
+    fun deleteAppointment(role: String, date: String, id: String, expectedVersion: Int): JSONObject =
+        changeAppointment(role, date, id, expectedVersion) { _, current, now ->
+            // Removal means cancelling the reservation, not erasing its history or receipts.
+            PrivateTimePolicy.progress(current, JSONObject().put("date", date).put("slot_id", id)
+                .put("expected_version", expectedVersion).put("status", "cancelled")
+                .put("note", "用户删除了这条尚未开始的安排，不再按此预约唤醒")) { null }
+                .put("updated_at", now)
+        }
+
+    private fun changeAppointment(role: String, date: String, id: String, expectedVersion: Int,
+        change: (JSONObject, JSONObject, Long) -> JSONObject): JSONObject = synchronized(PrivateTime::class.java) {
+        check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null) { "此入口仅供用户修改预约" }
+        val day = LocalDate.parse(date)
+        val c = requireNotNull(config(role)) { "自由时间配置不存在，请刷新" }
+        val neighbors = listOf(day.minusDays(1), day.plusDays(1)).flatMap {
+            plan(role, it.toString())?.getJSONArray("items")?.objects().orEmpty()
+        }
+        val row = store.activityWrite(role, "private_time_plan", date, "calendar") { old ->
+            val current = requireNotNull(old) { "当天安排已不存在，请刷新" }
+            require(current.getInt("version") == expectedVersion) { "安排已发生变化，请重新打开便签后再修改" }
+            val item = current.getJSONArray("items").objects().firstOrNull { it.getString("id") == id }
+                ?: error("这条安排已不存在，请刷新")
+            val now = System.currentTimeMillis()
+            // Check under the archive lock: a due notice may have started since the dialog opened.
+            require(PrivateTimePolicy.editableAppointment(item, now)) { "这条安排已启动或结束，不能再当作未开始的预约修改" }
+            val changed = change(JSONObject(c.toString()).put("start", "00:00").put("end", "00:00"), current, now)
+            PrivateTimePolicy.validateCapacity(changed.getJSONArray("items").objects() + neighbors)
+            changed
+        }
+        invalidate(role, date)
+        try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
+        catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "预约修改已保存，后台服务刷新失败", failure, role = role) }
+        row
+    }
+
     fun anyEnabled() = store.preferences.getStringSet("calendar_roles", emptySet()).orEmpty().any { unified(it) }
 
     fun unified(role: String) = config(role)?.optBoolean("enabled") == true
