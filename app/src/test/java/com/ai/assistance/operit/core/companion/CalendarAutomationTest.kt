@@ -53,6 +53,110 @@ class CalendarAutomationTest {
         .put("start", "10:15").put("end", "10:30").put("zone", "Asia/Shanghai")
         .put("message", "每日读取资料").put("every", 1).put("days", JSONArray(listOf(1)))
 
+    @Test fun assistantCanCreateRepeatsWithoutImpersonatingAUser() = runBlocking {
+        kotlinx.coroutines.withContext(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(role)) {
+            CalendarRepeats(context).save(role, 0, rule(), at - minute)
+        }
+        val item = plan().getJSONArray("items").getJSONObject(0)
+        assertEquals("assistant", item.getString("author"))
+        assertFalse(item.has("message"))
+        assertEquals("每日读取资料", item.getString("goal"))
+    }
+
+    @Test fun repeatingMoveAsksForScopeThenMovesOnlyTheChosenOccurrence() {
+        val repeats = CalendarRepeats(context)
+        repeats.save(role, 0, rule(), at - minute)
+        val original = plan()
+        val id = original.getJSONArray("items").getJSONObject(0).getString("id")
+        val a = JSONObject().put("date", date).put("slot_id", id).put("expected_version", original.getInt("version"))
+            .put("start", at + 86_400_000).put("end", at + 86_400_000 + 15 * minute)
+        val changes = CalendarAppointmentChanges(context)
+        assertEquals("scope_required", changes.edit(role, a).getString("status"))
+        assertEquals(original.toString(), plan().toString())
+        val moved = changes.edit(role, a.put("scope", "occurrence"))
+        assertEquals("cancelled", time.planItem(role, date, id)!!.getString("status"))
+        assertEquals("user", moved.getJSONArray("items").getJSONObject(0).getString("author"))
+        repeats.prepare(role, at - minute)
+        assertEquals(1, plan().getJSONArray("items").length())
+        assertEquals(1, repeats.read(role).getJSONArray("rules").length())
+        // Moving back is a new reservation; the cancelled source remains historical.
+        val movedItem = moved.getJSONArray("items").getJSONObject(0)
+        changes.edit(role, JSONObject().put("date", moved.getString("date")).put("slot_id", movedItem.getString("id"))
+            .put("expected_version", moved.getInt("version")).put("scope", "occurrence")
+            .put("start", at + minute).put("end", at + 16 * minute))
+        assertEquals(1, plan().getJSONArray("items").objects().count { it.getString("status") == "planned" })
+    }
+
+    @Test fun invalidMoveLeavesBothDaysAndRuleUnchanged() {
+        val repeats = CalendarRepeats(context)
+        repeats.save(role, 0, rule(), at - minute)
+        val original = plan()
+        val tomorrow = LocalDate.parse(date).plusDays(1).toString()
+        time.savePlan(role, JSONObject().put("date", tomorrow).put("expected_version", 0).put("items", JSONArray()
+            .put(item("one", at + 86_400_000, at + 86_400_000 + 15 * minute))
+            .put(item("two", at + 86_400_000, at + 86_400_000 + 15 * minute))), manual = true)
+        val before = time.status(role, tomorrow, false).getJSONObject("plan").toString()
+        val rules = repeats.read(role).toString()
+        for (scope in listOf("occurrence", "following")) {
+            val failure = runCatching { CalendarAppointmentChanges(context).edit(role, JSONObject().put("date", date)
+                .put("slot_id", original.getJSONArray("items").getJSONObject(0).getString("id"))
+                .put("expected_version", original.getInt("version")).put("scope", scope)
+                .put("start", at + 86_400_000).put("end", at + 86_400_000 + 15 * minute)) }.exceptionOrNull()
+            assertTrue(failure is IllegalArgumentException)
+            assertEquals(original.toString(), plan().toString())
+            assertEquals(before, time.status(role, tomorrow, false).getJSONObject("plan").toString())
+            assertEquals(rules, repeats.read(role).toString())
+        }
+    }
+
+    @Test fun seriesEditAfterSingleMoveUsesTheOriginalRepeatDate() {
+        val repeats = CalendarRepeats(context)
+        repeats.save(role, 0, rule().put("frequency", "weekly")
+            .put("days", JSONArray(listOf(LocalDate.parse(date).dayOfWeek.value))), at - minute)
+        val original = plan()
+        val changes = CalendarAppointmentChanges(context)
+        val moved = changes.edit(role, JSONObject().put("date", date)
+            .put("slot_id", original.getJSONArray("items").getJSONObject(0).getString("id"))
+            .put("expected_version", original.getInt("version")).put("scope", "occurrence")
+            .put("start", at + 86_400_000L).put("end", at + 86_400_000L + 15 * minute))
+        val movedItem = moved.getJSONArray("items").getJSONObject(0)
+        assertEquals(date, movedItem.getString("repeat_date"))
+        val saved = changes.edit(role, JSONObject().put("date", moved.getString("date"))
+            .put("slot_id", movedItem.getString("id")).put("expected_version", moved.getInt("version"))
+            .put("scope", "following").put("start", at + 2 * 86_400_000L)
+            .put("end", at + 2 * 86_400_000L + 15 * minute))
+        val rule = saved.getJSONArray("rules").getJSONObject(0)
+        val target = LocalDate.parse(date).plusDays(2)
+        assertEquals(target.dayOfWeek.value, rule.getJSONArray("days").getInt(0))
+        assertEquals(target, CalendarRepeatPolicy.occurrence(rule, target, true))
+        assertEquals(target.plusWeeks(1), CalendarRepeatPolicy.occurrence(rule, target.plusDays(1), true))
+        assertEquals("cancelled", time.planItem(role, moved.getString("date"), movedItem.getString("id"))!!.getString("status"))
+    }
+
+    @Test fun assistantReschedulingPreservesTheUsersOriginalMessage() = runBlocking {
+        val repeats = CalendarRepeats(context)
+        val saved = repeats.save(role, 0, rule(), at - minute)
+        val changed = JSONObject(saved.getJSONArray("rules").getJSONObject(0).toString())
+            .put("message", "替换用户留言")
+        val failure = kotlinx.coroutines.withContext(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(role)) {
+            runCatching { repeats.save(role, saved.getInt("version"), changed, at - minute) }.exceptionOrNull()
+        }
+        assertTrue(failure is IllegalArgumentException)
+        assertEquals(saved.toString(), repeats.read(role).toString())
+    }
+
+    @Test fun archiveBatchRollsBackTheFirstWriteIfTheSecondFails() {
+        val store = CompanionStore(context)
+        val failure = runCatching { store.activityTransaction(role) { archive ->
+            archive.activityWrite("calendar_repeat_cursor", "batch", "active") {
+                JSONObject().put("id", "batch").put("parent", "active")
+            }
+            error("second write failed")
+        } }.exceptionOrNull()
+        assertEquals("second write failed", failure?.message)
+        assertNull(store.activityRead(role, "calendar_repeat_cursor", "batch"))
+    }
+
     @Test fun repeatsAreIdempotentAndDeletingOnlyOneOccurrenceKeepsTheRule() {
         val repeats = CalendarRepeats(context)
         repeats.save(role, 0, rule(), at - minute)

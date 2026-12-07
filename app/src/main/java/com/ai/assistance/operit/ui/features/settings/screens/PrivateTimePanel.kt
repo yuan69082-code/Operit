@@ -49,6 +49,7 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
     var every by remember(role) { mutableStateOf("2") }
     var weekDays by remember(role) { mutableStateOf(setOf(1)) }
     var repeatUntil by remember(role) { mutableStateOf("") }
+    var repeatDates by remember(role) { mutableStateOf("") }
     var editingRule by remember(role) { mutableStateOf<String?>(null) }
     var rules by remember(role) { mutableStateOf(JSONObject().put("version", 0).put("rules", JSONArray())) }
     var repeatErrors by remember(role) { mutableStateOf(emptyList<String>()) }
@@ -89,7 +90,8 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
     OutlinedTextField(eventEnd, { eventEnd = it }, label = { Text("结束时间 HH:mm，默认一刻钟，可调整") }, enabled = !busy)
     OutlinedTextField(wakeMessage, { wakeMessage = it }, label = { Text("留言：为什么这时叫醒他（必填）") }, enabled = !busy)
     Text(if (editingRule == null) "重复" else "正在修改后续重复安排", style = MaterialTheme.typography.titleMedium)
-    listOf("once" to "仅这一次", "daily" to "每天", "weekly" to "每周", "interval" to "每隔几天").chunked(2).forEach { pair ->
+    listOf("once" to "仅这一次", "daily" to "每天", "weekly" to "每周", "interval" to "每隔几天",
+        "monthly" to "每月", "yearly" to "每年", "dates" to "指定日期").chunked(2).forEach { pair ->
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             pair.forEach { (value, label) -> FilterChip(selected = frequency == value, enabled = !busy && (editingRule == null || value != "once"),
                 onClick = { frequency = value }, label = { Text(label) }) }
@@ -103,6 +105,9 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
         } }
     }
     if (frequency == "interval") OutlinedTextField(every, { every = it }, enabled = !busy, label = { Text("每隔几天（从开始日期计算）") })
+    if (frequency == "dates") OutlinedTextField(repeatDates, { repeatDates = it }, enabled = !busy,
+        label = { Text("指定日期 YYYY-MM-DD，多个用逗号或换行隔开") })
+    if (frequency in setOf("monthly", "yearly")) Text("按开始日期的日/月重复；当月没有这一天时取当月最后一天，之后仍按原日期。", style = MaterialTheme.typography.bodySmall)
     if (frequency != "once") {
         OutlinedTextField(repeatUntil, { repeatUntil = it }, enabled = !busy, label = { Text("结束日期 YYYY-MM-DD，留空为持续重复") })
         Text("恢复后补最近漏掉的一次，更早的遗漏合并。已开始的活动保留；新安排逐次显示在钟表上。", style = MaterialTheme.typography.bodySmall)
@@ -126,6 +131,8 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
                 .apply { editingRule?.let { put("id", it) } }.put("from", selectedDate).put("until", repeatUntil)
                 .put("start", eventStart).put("end", eventEnd).put("zone", zone).put("frequency", frequency)
                 .put("every", if (frequency == "interval") every.toInt() else 1).put("days", JSONArray(weekDays.sorted()))
+                .put("dates", JSONArray(if (frequency == "dates") repeatDates.split(Regex("[,，\\s]+"))
+                    .filter { it.isNotBlank() }.map { LocalDate.parse(it).toString() } else emptyList<String>()))
                 .put("message", wakeMessage))
         }
         wakeMessage = ""; editingRule = null; frequency = "once"
@@ -133,11 +140,14 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
     } }) { Text(if (editingRule != null) "保存后续重复安排" else "添加唤醒安排") }
     if (editingRule != null) TextButton(enabled = !busy, onClick = { editingRule = null; frequency = "once"; wakeMessage = "" }) { Text("取消修改") }
     PrivateFold("重复安排与待补做") {
-        Text("便签里的修改/删除只影响当次。这里修改或删除整条规则，只影响尚未开始的后续安排。", style = MaterialTheme.typography.bodySmall)
+        Text("便签里改时间会询问仅当次还是同步后续。这里修改或删除整条规则，只影响尚未开始的后续安排。", style = MaterialTheme.typography.bodySmall)
         for (rule in rules.getJSONArray("rules").objects()) {
             Text(rule.getString("message"), style = MaterialTheme.typography.titleMedium)
             val repeatLabel = when (rule.getString("frequency")) {
                 "daily" -> "每天"
+                "monthly" -> "每月"
+                "yearly" -> "每年"
+                "dates" -> "指定日期 " + rule.getJSONArray("dates").let { a -> (0 until a.length()).joinToString("、") { a.getString(it) } }
                 "weekly" -> "每周 " + rule.getJSONArray("days").let { a -> (0 until a.length()).joinToString("、") { listOf("一", "二", "三", "四", "五", "六", "日")[a.getInt(it) - 1] } }
                 else -> "每隔 "+rule.getInt("every")+" 天"
             }
@@ -146,8 +156,9 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
                 TextButton(enabled = !busy, onClick = {
                     editingRule = rule.getString("id"); selectedDate = rule.getString("from")
                     eventStart = rule.getString("start"); eventEnd = rule.getString("end"); zone = rule.getString("zone")
-                    frequency = rule.getString("frequency"); every = rule.getInt("every").toString()
-                    weekDays = rule.getJSONArray("days").let { a -> (0 until a.length()).map(a::getInt).toSet() }
+                    frequency = rule.getString("frequency"); every = rule.optInt("every", 1).toString()
+                    weekDays = rule.optJSONArray("days")?.let { a -> (0 until a.length()).map(a::getInt).toSet() }.orEmpty()
+                    repeatDates = rule.optJSONArray("dates")?.let { a -> (0 until a.length()).joinToString(", ") { a.getString(it) } }.orEmpty()
                     repeatUntil = rule.optString("until"); wakeMessage = rule.getString("message")
                 }) { Text("修改后续") }
                 TextButton(enabled = !busy, onClick = { run {

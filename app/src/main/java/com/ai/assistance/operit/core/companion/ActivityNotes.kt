@@ -13,9 +13,15 @@ import java.util.concurrent.ConcurrentHashMap
 /** Explicit display notes and objective receipts. Old private companion_note is never imported. */
 internal object ActivityNotes {
     val kinds = setOf("activity", "activity_part", "waking_note")
-    data class Ref(val role: String, val chat: String, val id: String)
+    data class Ref(val role: String, val chat: String, val id: String) {
+        internal val released = kotlinx.coroutines.CompletableDeferred<Unit>()
+        internal var ownerCompletion: kotlinx.coroutines.DisposableHandle? = null
+    }
     private val active = ConcurrentHashMap<String, Ref>()
     fun current(chat: String?): Ref? = chat?.let { active[it] }
+    suspend fun awaitAvailable(chat: String) {
+        while (true) { (current(chat) ?: return).released.await() }
+    }
     /** Reuse the durable original trigger on resume. Dispatch instructions are not the
      * research question; this read creates no event and grants no adoption rights. */
     fun selectionInput(context: Context, role: String, chat: String): String? {
@@ -27,11 +33,16 @@ internal object ActivityNotes {
         // A retried trigger can have the same data as its predecessor. Only the actual
         // owner may release the lease, including from a cancelled turn's late finally.
         active.computeIfPresent(ref.chat) { _, current -> if (current === ref) null else current }
+        ref.ownerCompletion?.dispose()
+        ref.released.complete(Unit)
     }
 
     internal suspend fun acquire(ref: Ref, persist: suspend () -> Unit): Ref {
         currentCoroutineContext().ensureActive()
         check(active.putIfAbsent(ref.chat, ref) == null) { "此窗口已有活动" }
+        // Bind the lease to its actual coroutine, including failures before a caller's
+        // local variable receives the ref. Never clear a different turn's ownership.
+        ref.ownerCompletion = currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { release(ref) }
         try {
             persist()
             currentCoroutineContext().ensureActive()

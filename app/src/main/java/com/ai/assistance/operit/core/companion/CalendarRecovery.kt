@@ -46,7 +46,7 @@ internal class CalendarRecovery(private val context: Context) {
                 write(role, old.put("reason", "同一规则较早的漏做已合并到最近一次"), "done")
         }
         write(role, JSONObject().put("id", id).put("date", date).put("slot_id", item.getString("id"))
-            .put("item", JSONObject(item.toString()).put("author", "user")).put("source", source)
+            .put("item", JSONObject(item.toString()).put("author", item.optString("author", "user"))).put("source", source)
             .put("attempts", 0).put("ready_at", item.getLong("end")).put("reason", "离线期间漏做，等待空档"), "pending")
     }
 

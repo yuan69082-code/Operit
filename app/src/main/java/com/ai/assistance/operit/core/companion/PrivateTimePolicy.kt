@@ -101,7 +101,7 @@ internal object PrivateTimePolicy {
             val result = JSONObject(a.toString()).put("checks", checks).put("targets", selected)
             if (previous != null) {
                 // Decisions and checkpoints survive schedule edits. A new time is not a new task.
-                for (key in listOf("status", "progress", "notice_keys", "started", "review_results", "activity_ids", "author", "message", "failure", "failure_at", "failure_pending", "reservation_source", "pause_reason", "recovery_root", "recovery_attempt", "recovery_previous", "recovered_by"))
+                for (key in listOf("status", "progress", "notice_keys", "started", "review_results", "activity_ids", "author", "message", "failure", "failure_at", "failure_pending", "reservation_source", "repeat_date", "pause_reason", "recovery_root", "recovery_attempt", "recovery_previous", "recovered_by"))
                     if (previous.has(key)) result.put(key, previous.get(key))
                 require(previous.optString("status") !in terminal ||
                     listOf("start", "end", "activity", "goal", "targets").all { result.opt(it)?.toString() == previous.opt(it)?.toString() }) {

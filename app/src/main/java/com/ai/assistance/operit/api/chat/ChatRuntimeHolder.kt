@@ -26,6 +26,16 @@ class ChatRuntimeHolder private constructor(context: Context) {
     private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
         com.ai.assistance.operit.util.EventFailureBoundary.handler(appContext, "ChatRuntime"))
     private val cores = ConcurrentHashMap<ChatRuntimeSlot, ChatServiceCore>()
+    private val conversationAdmission = com.ai.assistance.operit.core.chat.ConversationAdmission()
+
+    suspend fun <T> withReadyConversation(chatId: String, start: () -> T): T =
+        conversationAdmission.enter(chatId, awaitReady = {
+            cores.values.forEach { core ->
+                core.getMessageCoordinationDelegate().awaitSummaryCancellation()
+                core.getMessageProcessingDelegate().awaitIdleForChat(chatId)
+            }
+            com.ai.assistance.operit.core.companion.ActivityNotes.awaitAvailable(chatId)
+        }, start = start)
     private val _activeConversationCount = MutableStateFlow(0)
     val activeConversationCount: StateFlow<Int> = _activeConversationCount.asStateFlow()
     private val _activeStreamingChatIds = MutableStateFlow<Set<String>>(emptySet())

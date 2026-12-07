@@ -58,7 +58,9 @@ class CompanionRuntimeInterruptionTest {
             assertTrue(wake.isCancelled)
             assertTrue(foreground.isCompleted)
             assertFalse(foreground.isCancelled)
-            assertSame(next, ActivityNotes.current(ref.chat))
+            // Its owner coroutine has also finished; no completed owner retains a lease.
+            assertNull(ActivityNotes.current(ref.chat))
+            assertTrue(next.released.isCompleted)
             assertFalse(schedule.has("running_ticket"))
             assertEquals("interrupted", CompanionSchedule.state(schedule))
         } finally {

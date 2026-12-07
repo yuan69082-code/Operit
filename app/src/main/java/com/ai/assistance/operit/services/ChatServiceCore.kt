@@ -301,8 +301,9 @@ class ChatServiceCore(
 
     fun cancelMessageAndWait(chatId: String): kotlinx.coroutines.Job {
         messageCoordinationDelegate.stopGroup(chatId)
-        messageCoordinationDelegate.cancelSummaryForChat(chatId)
-        return messageProcessingDelegate.cancelMessageAndWait(chatId)
+        val summary = messageCoordinationDelegate.cancelSummaryForChat(chatId)
+        val message = messageProcessingDelegate.cancelMessageAndWait(chatId)
+        return coroutineScope.launch { summary.join(); message.join() }
     }
 
     suspend fun cancelMessageForDestructiveMutation(chatId: String) {

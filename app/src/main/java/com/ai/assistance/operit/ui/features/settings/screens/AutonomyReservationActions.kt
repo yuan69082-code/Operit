@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.core.companion.PrivateTime
 import com.ai.assistance.operit.core.companion.PrivateTimePolicy
+import com.ai.assistance.operit.core.companion.CalendarAppointmentChanges
 import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -28,6 +29,8 @@ internal fun AutonomyReservationActions(role: String, item: JSONObject, zone: Zo
     var deleting by remember(role) { mutableStateOf(false) }
     var startText by remember(role) { mutableStateOf("") }
     var endText by remember(role) { mutableStateOf("") }
+    var dateText by remember(role) { mutableStateOf("") }
+    var changeScope by remember(role) { mutableStateOf("") }
     var busy by remember(role) { mutableStateOf(false) }
     var error by remember(role) { mutableStateOf("") }
     val format = DateTimeFormatter.ofPattern("HH:mm")
@@ -37,6 +40,8 @@ internal fun AutonomyReservationActions(role: String, item: JSONObject, zone: Zo
         // Bind the version the user actually reviewed, not a later background refresh.
         target = JSONObject(item.toString())
         deleting = delete
+        dateText = item.getString("_calendar_date")
+        changeScope = ""
         startText = Instant.ofEpochMilli(item.getLong("start")).atZone(zone).format(format)
         endText = Instant.ofEpochMilli(item.getLong("end")).atZone(zone).format(format)
         error = ""
@@ -51,7 +56,7 @@ internal fun AutonomyReservationActions(role: String, item: JSONObject, zone: Zo
     target?.let { original ->
         val date = original.getString("_calendar_date")
         AlertDialog(onDismissRequest = { if (!busy) target = null },
-            title = { Text(if (deleting) "删除这条安排？" else "修改当天时间") },
+            title = { Text(if (deleting) "删除这条安排？" else "修改日期与时间") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(original.getString("goal"))
@@ -59,12 +64,20 @@ internal fun AutonomyReservationActions(role: String, item: JSONObject, zone: Zo
                     if (deleting) {
                         Text("删除后不再按这条预约唤醒。原留言保留在已取消安排里，其他安排不受影响。")
                     } else {
+                        OutlinedTextField(dateText, { dateText = it }, label = { Text("日期 YYYY-MM-DD") },
+                            modifier = Modifier.fillMaxWidth(), enabled = !busy, singleLine = true)
                         OutlinedTextField(startText, { startText = it }, label = { Text("开始时间 HH:mm") },
                             modifier = Modifier.fillMaxWidth(), enabled = !busy, singleLine = true)
                         OutlinedTextField(endText, { endText = it }, label = { Text("结束时间 HH:mm") },
                             modifier = Modifier.fillMaxWidth(), enabled = !busy, singleLine = true)
-                        Text("修改当天的起止时间，留言和活动内容保留。如需换日期，可删除后在新日期重新安排。",
+                        Text("留言和活动内容保留；可直接改到另一天。",
                             style = MaterialTheme.typography.bodySmall)
+                        if (original.optString("reservation_source").startsWith("repeat:")) {
+                            Text("这是重复安排，要同步修改后续那些吗？")
+                            listOf("occurrence" to "仅这一次", "following" to "这次及后续重复安排").forEach { (value, label) ->
+                                FilterChip(selected = changeScope == value, onClick = { changeScope = value }, enabled = !busy, label = { Text(label) })
+                            }
+                        }
                         if (original.getJSONArray("checks").length() > 0) Text("中途查看提醒随开始时间移动；超出新结束时间的提醒会移除。",
                             style = MaterialTheme.typography.bodySmall)
                     }
@@ -73,18 +86,19 @@ internal fun AutonomyReservationActions(role: String, item: JSONObject, zone: Zo
                 }
             },
             confirmButton = {
-                TextButton(enabled = !busy, onClick = {
+                TextButton(enabled = !busy && (deleting || !original.optString("reservation_source").startsWith("repeat:") || changeScope.isNotBlank()), onClick = {
                     if (!busy) {
                         busy = true
                         scope.launch {
                             try {
-                                val start = if (deleting) null else parseAppointmentTime(date, startText, zone)
-                                val end = if (deleting) null else parseAppointmentTime(date, endText, zone)
+                                val start = if (deleting) null else parseAppointmentTime(dateText, startText, zone)
+                                val end = if (deleting) null else parseAppointmentTime(dateText, endText, zone)
                                 withContext(Dispatchers.IO) {
                                     val time = PrivateTime(context)
                                     if (deleting) time.deleteAppointment(role, date, original.getString("id"), original.getInt("_calendar_version"))
-                                    else time.editAppointment(role, date, original.getString("id"), original.getInt("_calendar_version"),
-                                        requireNotNull(start), requireNotNull(end))
+                                    else CalendarAppointmentChanges(context).edit(role, JSONObject().put("date", date)
+                                        .put("slot_id", original.getString("id")).put("expected_version", original.getInt("_calendar_version"))
+                                        .put("start", requireNotNull(start)).put("end", requireNotNull(end)).put("scope", changeScope))
                                 }
                                 target = null
                                 onChanged()

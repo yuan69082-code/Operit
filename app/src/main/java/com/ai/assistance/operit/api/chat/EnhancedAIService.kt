@@ -3331,11 +3331,12 @@ class EnhancedAIService private constructor(private val context: Context) {
             val toolPromptVisibility = runCatching {
                 apiPreferences.toolPromptVisibilityFlow.first()
             }.getOrElse { emptyMap() }
-            val roleCardToolAccess = characterCardToolAccessResolver.resolve(
+            // Skill discovery reads files; context preview can call here from the UI.
+            val roleCardToolAccess = withContext(Dispatchers.IO) { characterCardToolAccessResolver.resolve(
                 roleCardId = roleCardId,
                 packageManager = packageManager,
                 globalToolVisibility = toolPromptVisibility
-            )
+            ) }
 
             if (!enableTools) {
                 AppLogger.d(TAG, "全局设置已禁用工具，本次调用不提供任何Tool Call工具")

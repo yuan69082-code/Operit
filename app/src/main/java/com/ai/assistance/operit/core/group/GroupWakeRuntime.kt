@@ -24,14 +24,16 @@ object GroupWakeRuntime {
     suspend fun run(context: Context) = withContext(Dispatchers.Main.immediate) {
         if (running) return@withContext
         running = true
-        val store = GroupStore(context)
+        val store = withContext(Dispatchers.IO) { GroupStore(context) }
         try {
-            store.ids().forEach { chat ->
+            withContext(Dispatchers.IO) { store.ids() }.forEach { chat ->
               try {
+                withContext(Dispatchers.IO) {
                 com.ai.assistance.operit.core.tasks.TaskEvents.recover(com.ai.assistance.operit.core.tasks.TaskBoard(context, chat, true))
                 if (store.read(chat).optString("status") == "running") {
                     store.update(chat) { it.put("status", "paused").remove("speaker") }
                     store.log(chat, "恢复", "上次运行被中断，已保留进度，点击继续")
+                }
                 }
               } catch (cancelled: CancellationException) { throw cancelled }
               catch (failure: Exception) {
@@ -41,20 +43,24 @@ object GroupWakeRuntime {
             while (isActive) {
                 delay(10_000)
                 try {
-                    if (!com.ai.assistance.operit.core.companion.AutonomousRuntimeControl(context).allowed()) {
+                    // Disk-backed settings and group scans must not block page rendering.
+                    if (!withContext(Dispatchers.IO) { com.ai.assistance.operit.core.companion.AutonomousRuntimeControl(context).allowed() }) {
                         stopBackground(context); continue
                     }
                     val holder = ChatRuntimeHolder.getInstance(context)
                     val core = holder.getCore(ChatRuntimeSlot.MAIN)
                     val coordinator = core.getMessageCoordinationDelegate()
-                    for (chatId in store.ids()) {
+                    val chatIds = withContext(Dispatchers.IO) { store.ids() }
+                    for (chatId in chatIds) {
                       try {
-                        val state = store.read(chatId)
+                        val state = withContext(Dispatchers.IO) { store.read(chatId) }
+                        val chatGroup = withContext(Dispatchers.IO) {
                         val chatGroupId = ChatHistoryManager.getInstance(context).getChatMetadata(chatId)?.characterGroupId
-                        val chatGroup = chatGroupId?.let { CharacterGroupCardManager.getInstance(context).getCharacterGroupCard(it) }
+                        chatGroupId?.let { CharacterGroupCardManager.getInstance(context).getCharacterGroupCard(it) }
+                        }
                         if (chatGroup == null || chatGroup.ended) continue
                         val outbound = state.optJSONArray("outbox")?.optJSONObject(0)
-                        val task = com.ai.assistance.operit.core.tasks.TaskBoard(context, chatId, true).pending()
+                        val task = withContext(Dispatchers.IO) { com.ai.assistance.operit.core.tasks.TaskBoard(context, chatId, true).pending() }
                         val wakes = state.optJSONObject("wakes") ?: org.json.JSONObject()
                         val due = if (!state.optBoolean("proactive")) emptyList() else wakes.keys().asSequence().filter {
                             val wake = wakes.getJSONObject(it)
@@ -64,16 +70,18 @@ object GroupWakeRuntime {
                         if (holder.activeConversationCount.value > 0 || VoiceCallRuntime.controller != null ||
                             com.ai.assistance.operit.ui.features.chat.voice.VoiceCallIncoming.pending != null ||
                             com.ai.assistance.operit.core.companion.CompanionRuntime.hasActiveWork() ||
-                            store.ids().any { coordinator.isGroupRunning(it) }) {
+                            chatIds.any { coordinator.isGroupRunning(it) }) {
                             if (System.currentTimeMillis() - state.optLong("last_deferred") > 60_000) {
-                                store.log(chatId, "延后", "正在对话或通话，等待空闲，避免重复回复")
-                                store.update(chatId) { it.put("last_deferred", System.currentTimeMillis()) }
+                                withContext(Dispatchers.IO) {
+                                    store.log(chatId, "延后", "正在对话或通话，等待空闲，避免重复回复")
+                                    store.update(chatId) { it.put("last_deferred", System.currentTimeMillis()) }
+                                }
                             }
                             continue
                         }
                         // Background plans and private-to-group messages must not take over a
                         // live game's player queue. They remain pending until the game ends.
-                        if ((outbound != null || task != null) && GroupGames(context).pending(chatId) != null) continue
+                        if ((outbound != null || task != null) && withContext(Dispatchers.IO) { GroupGames(context).pending(chatId) } != null) continue
                         if (outbound != null) {
                             coordinator.deliverGroupMessage(chatId, outbound)
                             coordinator.groupJob(chatId)?.let { background = chatId to it }
@@ -84,11 +92,10 @@ object GroupWakeRuntime {
                             coordinator.groupJob(chatId)?.let { background = chatId to it }
                             break
                         }
-                        val groupId = ChatHistoryManager.getInstance(context).getChatMetadata(chatId)?.characterGroupId
-                        val members = groupId?.let { CharacterGroupCardManager.getInstance(context).getCharacterGroupCard(it) }?.members.orEmpty()
+                        val members = chatGroup.members
                         val actor = due.first()
                         val purpose = wakes.getJSONObject(actor).optString("purpose")
-                        store.cancelWake(chatId, actor)
+                        withContext(Dispatchers.IO) { store.cancelWake(chatId, actor) }
                         if (members.none { it.characterCardId == actor }) {
                             store.log(chatId, "取消", "助手已离群，取消其主动活动", actor)
                             continue
