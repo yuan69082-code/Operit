@@ -49,4 +49,24 @@ class CalendarRepeatPolicyTest {
         assertEquals(2, CalendarRepeatPolicy.recoveryLimit(60 * 60_000))
         assertEquals(3, CalendarRepeatPolicy.recoveryLimit(120 * 60_000))
     }
+    @Test fun monthEndDoesNotDriftAfterFebruaryOrTimeOnlyEdit() {
+        val r = rule("monthly").put("from", "2027-01-31")
+        assertEquals(LocalDate.parse("2027-02-28"), CalendarRepeatPolicy.occurrence(r, LocalDate.parse("2027-02-01"), true))
+        assertEquals(LocalDate.parse("2027-03-31"), CalendarRepeatPolicy.occurrence(r, LocalDate.parse("2027-03-01"), true))
+        r.put("anchor", "2027-01-31").put("from", "2027-02-28")
+        assertEquals(LocalDate.parse("2027-03-31"), CalendarRepeatPolicy.occurrence(r, LocalDate.parse("2027-03-30"), true))
+        assertEquals(LocalDate.parse("2027-02-28"), CalendarRepeatPolicy.occurrence(r, LocalDate.parse("2027-03-30"), false))
+    }
+    @Test fun leapDayReturnsInALeapYear() {
+        val r = rule("yearly").put("from", "2024-02-29")
+        assertEquals(LocalDate.parse("2027-02-28"), CalendarRepeatPolicy.occurrence(r, LocalDate.parse("2027-01-01"), true))
+        assertEquals(LocalDate.parse("2028-02-29"), CalendarRepeatPolicy.occurrence(r, LocalDate.parse("2027-03-01"), true))
+    }
+    @Test fun explicitDatesAreFiniteAndSortedBySearchNotInputOrder() {
+        val r = rule("dates").put("dates", JSONArray(listOf("2027-01-02", "2026-12-09", "2026-12-30")))
+        CalendarRepeatPolicy.validate(r)
+        assertEquals(LocalDate.parse("2026-12-09"), CalendarRepeatPolicy.occurrence(r, LocalDate.parse("2026-12-07"), true))
+        assertEquals(LocalDate.parse("2026-12-30"), CalendarRepeatPolicy.occurrence(r, LocalDate.parse("2027-01-01"), false))
+        assertNull(CalendarRepeatPolicy.occurrence(r, LocalDate.parse("2027-01-03"), true))
+    }
 }

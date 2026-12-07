@@ -104,6 +104,24 @@ internal object InternalStateHistory {
 internal class InternalStateArchive(private val file: File, private val scope: String) : Closeable {
     private var database: SQLiteDatabase? = null
     private var writing = false
+    private var activityBatch = false
+
+    /** A date move must either save both days or leave both untouched. */
+    fun <T> activityTransaction(block: (InternalStateArchive) -> T): T {
+        check(!writing && !activityBatch)
+        db().beginTransaction()
+        writing = true
+        activityBatch = true
+        try {
+            val result = block(this)
+            activityBatch = false
+            commit()
+            return result
+        } finally {
+            activityBatch = false
+            if (writing) { checkNotNull(database).endTransaction(); writing = false }
+        }
+    }
 
     private fun db(): SQLiteDatabase {
         database?.let { return it }
@@ -686,6 +704,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     }
 
     fun commit() {
+        if (activityBatch) return
         if (writing) {
             val db = checkNotNull(database)
             db.setTransactionSuccessful()

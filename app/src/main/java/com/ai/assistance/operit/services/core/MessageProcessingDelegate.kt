@@ -249,12 +249,13 @@ class MessageProcessingDelegate(
     suspend fun awaitSummaryForChat(chatId: String) = summaryTurnGate.awaitAvailable(chatId)
     suspend fun awaitIdleForChat(chatId: String) {
         runtimeFor(chatId).isLoading.first { !it }
+        runtimeFor(chatId).cancellationMutex.withLock { }
         awaitSummaryForChat(chatId)
     }
 
     private fun claimTurn(chatId: String): Boolean = summaryTurnGate.startTurnIfAllowed(chatId) {
         val runtime = runtimeFor(chatId)
-        if (runtime.isLoading.value) false else {
+        if (runtime.isLoading.value || runtime.cancellationInProgress) false else {
             runtime.windowEstimateJob?.cancel()
             runtime.windowEstimateJob = null
             runtime.isLoading.value = true
@@ -950,6 +951,7 @@ class MessageProcessingDelegate(
             var userMessageAdded = false
             lateinit var userMessage: ChatMessage
             lateinit var aiMessage: ChatMessage
+            var aiMessageInitialized = false
             val activeChatId = chatId
             var workspaceToolHookSession: WorkspaceBackupManager.WorkspaceToolHookSession? = null
             var serviceForTurnComplete: EnhancedAIService? = null
@@ -1430,6 +1432,7 @@ class MessageProcessingDelegate(
                     modelName = modelName,
                     sentAt = requestSentAt
                 )
+                aiMessageInitialized = true
                 if (isGroupOrchestrationTurn && !effectiveRoleCardId.isNullOrBlank()) {
                     com.ai.assistance.operit.core.group.GroupProvenance.record(context, activeChatId, aiMessage, effectiveRoleCardId)
                 }
@@ -1925,7 +1928,7 @@ class MessageProcessingDelegate(
                                 else if (shouldFinalizeInterruptedMessage || finalInputStateAfterSend is EnhancedInputProcessingState.Error) {
                                     // A failed final answer does not establish that earlier tools or
                                     // saved expressions had no effect. Never expose blind whole-turn retry.
-                                    if (toolWasRequested || aiMessage.content.isNotBlank()) "unknown" else "failed"
+                                    if (toolWasRequested || aiMessageInitialized && aiMessage.content.isNotBlank()) "unknown" else "failed"
                                 } else "completed") }
                             catch (failure: Exception) { AppLogger.e(TAG, "Input receipt finalization failed; do not replay", failure) }
                         }

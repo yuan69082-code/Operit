@@ -25,6 +25,7 @@ internal fun SubjectLifePanel(role: String, compact: Boolean = false) {
     var inbox by remember(role) { mutableStateOf(emptyList<JSONObject>()) }
     var offset by remember(role) { mutableIntStateOf(0) }
     var error by remember(role) { mutableStateOf("") }
+    var lastFailure by remember(role) { mutableStateOf<JSONObject?>(null) }
     var notice by remember(role) { mutableStateOf("") }
     var detail by remember(role) { mutableStateOf(false) }
     var statusOpen by remember(role) { mutableStateOf(false) }
@@ -45,7 +46,10 @@ internal fun SubjectLifePanel(role: String, compact: Boolean = false) {
                 // JSONObject uses reference equality: replacing an unchanged record every
                 // two seconds needlessly recomposed the entire expanded card.
                 if (rest?.toString() != projection.first?.toString()) rest = projection.first
-                status = projection.second; error = withContext(Dispatchers.IO) { SubjectLife.failure(context, role).orEmpty() }
+                status = projection.second
+                val failure = withContext(Dispatchers.IO) { SubjectLife.failureRecord(context, role) }
+                if (lastFailure?.toString() != failure?.toString()) lastFailure = failure
+                error = ""
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { error = "状态读取失败：${failure.javaClass.simpleName}" }
             delay(2_000)
@@ -64,7 +68,7 @@ internal fun SubjectLifePanel(role: String, compact: Boolean = false) {
     }
     if (compact) {
         TextButton(onClick = { statusOpen = true }, contentPadding = PaddingValues(0.dp)) {
-            Text(if (error.isBlank()) "· $status" else "· 状态待查看",
+            Text(if (error.isBlank()) "· $status" + if (lastFailure != null) " · 上次活动未完成" else "" else "· 状态读取失败",
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (error.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
         }
@@ -75,6 +79,21 @@ internal fun SubjectLifePanel(role: String, compact: Boolean = false) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(status, style = MaterialTheme.typography.titleMedium)
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            lastFailure?.let { failure ->
+                val at = java.time.Instant.ofEpochMilli(failure.getLong("at")).atZone(java.time.ZoneId.systemDefault())
+                    .format(java.time.format.DateTimeFormatter.ofPattern("M月d日 HH:mm"))
+                Text("上次活动记录 · $at", style = MaterialTheme.typography.labelLarge)
+                Text(failure.optString("summary"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (failure.optString("error").isNotBlank()) Text("原因：${failure.getString("error").take(400)}")
+                Text("这是上次活动的失败记录，当前状态显示在上方；原安排和进度仍保留。", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { SubjectLife.clearFailure(context, role, failure.getInt("version")) }
+                        lastFailure = null
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (problem: Exception) { error = problem.message.orEmpty() }
+                } }) { Text("已了解，收起此记录") }
+            }
             if (notice.isNotBlank()) Text(notice)
             TextButton(onClick = { detail = !detail }) { Text(if (detail) "收起" else "查看安排与待发送消息") }
             if (detail) {

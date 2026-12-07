@@ -94,6 +94,9 @@ class MessageCoordinationDelegate(
 
     // 保存总结任务的 Job 引用，用于取消
     private var summaryJob: Job? = null
+    private var summaryJobChatId: String? = null
+    private var summaryCancellation: Job? = null
+    suspend fun awaitSummaryCancellation() { summaryCancellation?.join() }
     private var sendTriggeredSummaryJob: Job? = null
     private val summaryRetryAfter = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private var summaryPreparationJob: Job? = null
@@ -396,9 +399,10 @@ class MessageCoordinationDelegate(
                             return@launch
                         }
                         com.ai.assistance.operit.core.companion.CompanionRuntime.noteUserInteraction()?.join()
-                        messageProcessingDelegate.awaitIdleForChat(targetChat)
-                        sendUserMessage(promptFunctionType, targetRole, targetChat, captured, proxySenderNameOverride,
-                            chatModelConfigIdOverride, chatModelIndexOverride, accepted, preferActiveRoleCard)
+                        com.ai.assistance.operit.api.chat.ChatRuntimeHolder.getInstance(context).withReadyConversation(targetChat) {
+                            sendUserMessage(promptFunctionType, targetRole, targetChat, captured, proxySenderNameOverride,
+                                chatModelConfigIdOverride, chatModelIndexOverride, accepted, preferActiveRoleCard)
+                        }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (failure: Exception) {
                         AppLogger.e(TAG, "Accepted input dispatch failed", failure)
@@ -1393,10 +1397,12 @@ class MessageCoordinationDelegate(
 
     /** Refresh stable chat occupancy and summarize completed autonomous experiences when needed. */
     fun maintainBackgroundContext(chatId: String, roleCardId: String) {
+        if (summaryCancellation?.isCompleted == false) return
         if (com.ai.assistance.operit.core.engine.EngineWindow.associated(context, roleCardId)) return
         if (summaryJob?.isActive == true || sendTriggeredSummaryJob?.isActive == true ||
             _isSummarizing.value || messageProcessingDelegate.isChatLoading(chatId) ||
             android.os.SystemClock.elapsedRealtime() < (summaryRetryAfter[chatId] ?: 0L)) return
+        summaryJobChatId = chatId
         summaryJob = coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 val owner = resolveRoleCardId(chatId, roleCardId)
@@ -1665,6 +1671,8 @@ class MessageCoordinationDelegate(
             return
         }
         val currentChatId = chatHistoryDelegate.currentChatId.value ?: return
+        if (summaryCancellation?.isCompleted == false) return
+        summaryJobChatId = currentChatId
         summaryJob = coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 val success = summarizeHistory(
@@ -1689,8 +1697,10 @@ class MessageCoordinationDelegate(
         isGroupOrchestrationTurn: Boolean,
         groupParticipantNamesText: String?
     ) {
+        if (summaryCancellation?.isCompleted == false) return
         if (summaryJob?.isActive == true || sendTriggeredSummaryJob?.isActive == true || _isSummarizing.value) return
         AppLogger.d(TAG, "达到压缩阈值，等待当前工具链和回复完成后压缩")
+        summaryJobChatId = chatId ?: chatHistoryDelegate.currentChatId.value
         summaryJob = coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try { summarizeHistory(
                 chatIdOverride = chatId,
@@ -1723,8 +1733,8 @@ class MessageCoordinationDelegate(
         }
         val currentChatId = targetChatId ?: chatHistoryDelegate.currentChatId.value
         val shouldCancelSummary =
-            _isSummarizing.value &&
-                (targetChatId == null || _summarizingChatId.value == targetChatId)
+            (summaryJob?.isCompleted == false || _isSummarizing.value) &&
+                (targetChatId == null || _summarizingChatId.value == targetChatId || summaryJobChatId == targetChatId)
         val shouldCancelAsyncSummary =
             _isSendTriggeredSummarizing.value &&
                 (targetChatId == null || _sendTriggeredSummarizingChatId.value == targetChatId)
@@ -1749,6 +1759,7 @@ class MessageCoordinationDelegate(
         val jobsToCancel = linkedSetOf<Job>()
 
         if (shouldCancelSummary) {
+            summaryJobChatId?.let { affectedChatIds.add(it) }
             _summarizingChatId.value?.let { affectedChatIds.add(it) }
             summaryJob?.let { jobsToCancel.add(it) }
             summaryJob = null
@@ -1790,16 +1801,21 @@ class MessageCoordinationDelegate(
         }
     }
 
-    fun cancelSummary() {
-        coroutineScope.launch {
-            cancelSummaryInternal()
-        }
-    }
+    fun cancelSummary(): Job = enqueueSummaryCancellation(null)
 
-    fun cancelSummaryForChat(chatId: String) {
-        coroutineScope.launch {
+    fun cancelSummaryForChat(chatId: String): Job = enqueueSummaryCancellation(chatId)
+
+    private fun enqueueSummaryCancellation(chatId: String?): Job {
+        val previous = summaryCancellation
+        // Publish the barrier before running: the next send waits for actual release,
+        // including a summary queued before its visible progress indicator was set.
+        val job = coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            previous?.join()
             cancelSummaryInternal(chatId)
         }
+        summaryCancellation = job
+        job.start()
+        return job
     }
 
     suspend fun cancelSummaryForDestructiveMutation(chatId: String) {
@@ -1813,6 +1829,7 @@ class MessageCoordinationDelegate(
         chatModelIndexOverride: Int? = null,
         memorySpaceIdOverride: String? = null
     ) {
+        if (summaryCancellation?.isCompleted == false) return
         if (sendTriggeredSummaryJob?.isActive == true || summaryJob?.isActive == true || _isSummarizing.value) return
         _isSendTriggeredSummarizing.value = true
         _sendTriggeredSummarizingChatId.value = originalChatId

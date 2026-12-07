@@ -340,6 +340,12 @@ class CompanionStore(context: Context) {
         }
     }
 
+    internal fun <T> activityTransaction(role: String, block: (InternalStateArchive) -> T): T {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) { history(scope).use { it.activityTransaction(block) } }
+    }
+
     internal fun activityWrite(role: String, kind: String, id: String, parent: String, change: (JSONObject?) -> JSONObject): JSONObject {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val scope = SubjectStateBoundary.scope(role, "internal-state")

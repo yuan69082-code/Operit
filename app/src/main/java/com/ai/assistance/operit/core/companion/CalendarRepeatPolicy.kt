@@ -12,12 +12,18 @@ import java.time.temporal.ChronoUnit
 internal object CalendarRepeatPolicy {
     fun validate(r: JSONObject) {
         val from = LocalDate.parse(r.getString("from"))
+        if (r.has("anchor")) LocalDate.parse(r.getString("anchor"))
         val until = r.optString("until").takeIf { it.isNotBlank() }?.let(LocalDate::parse)
         require(until == null || until >= from) { "结束日期不能早于开始日期" }
         require(LocalTime.parse(r.getString("end")) > LocalTime.parse(r.getString("start"))) { "结束时间须晚于开始时间；跨日请分开安排" }
         ZoneId.of(r.getString("zone"))
         require(r.getString("message").isNotBlank()) { "请填写叫醒留言" }
-        require(r.getString("frequency") in setOf("daily", "weekly", "interval")) { "请选择每天、每周或每隔几天" }
+        require(r.getString("frequency") in setOf("daily", "weekly", "interval", "monthly", "yearly", "dates")) { "请选择每天、每周、每隔几天、每月、每年或指定日期" }
+        if (r.getString("frequency") == "dates") {
+            val dates = r.getJSONArray("dates").let { a -> (0 until a.length()).map { LocalDate.parse(a.getString(it)) } }
+            require(dates.isNotEmpty() && dates.size <= 366 && dates.distinct().size == dates.size) { "请填写1～366个不重复的指定日期" }
+            require(dates.all { it >= from && (until == null || it <= until) }) { "指定日期须在开始和结束日期之间" }
+        }
         if (r.getString("frequency") == "interval") require(r.getInt("every") in 1..3650) { "间隔天数须为 1～3650" }
         if (r.getString("frequency") == "weekly") {
             val days = r.getJSONArray("days").let { a -> (0 until a.length()).map(a::getInt) }
@@ -32,13 +38,29 @@ internal object CalendarRepeatPolicy {
     /** Inclusive search; weekly uses at most seven checks, interval uses arithmetic. */
     fun occurrence(r: JSONObject, date: LocalDate, forward: Boolean): LocalDate? {
         val from = LocalDate.parse(r.getString("from"))
+        val anchor = LocalDate.parse(r.optString("anchor", r.getString("from")))
         val until = r.optString("until").takeIf { it.isNotBlank() }?.let(LocalDate::parse)
         var d = if (forward) maxOf(date, from) else if (until != null) minOf(date, until) else date
         if (d < from || (until != null && d > until)) return null
         when (r.getString("frequency")) {
+            "dates" -> {
+                val dates = r.getJSONArray("dates").let { a -> (0 until a.length()).map { LocalDate.parse(a.getString(it)) } }
+                d = (if (forward) dates.filter { it >= d }.minOrNull() else dates.filter { it <= d }.maxOrNull()) ?: return null
+            }
+            "monthly", "yearly" -> {
+                // Clamp only this occurrence, always calculate from the original anchor:
+                // Jan 31 -> Feb 28 -> Mar 31, and Feb 29 returns in the next leap year.
+                val monthly = r.getString("frequency") == "monthly"
+                var n = if (monthly) ChronoUnit.MONTHS.between(anchor.withDayOfMonth(1), d.withDayOfMonth(1)) else (d.year - anchor.year).toLong()
+                fun at(index: Long) = if (monthly) anchor.plusMonths(index) else anchor.plusYears(index)
+                var candidate = at(n)
+                if (forward && candidate < d) candidate = at(++n)
+                if (!forward && candidate > d) candidate = at(--n)
+                d = candidate
+            }
             "interval" -> {
                 val n = r.getInt("every").toLong()
-                val rem = ChronoUnit.DAYS.between(from, d) % n
+                val rem = Math.floorMod(ChronoUnit.DAYS.between(anchor, d), n)
                 d = if (forward && rem != 0L) d.plusDays(n - rem) else if (!forward) d.minusDays(rem) else d
             }
             "weekly" -> {

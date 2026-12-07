@@ -311,6 +311,8 @@ internal class SubjectLife(private val context: Context) {
     companion object {
         fun failure(context: Context, role: String): String? = CompanionStore(context)
             .activityRead(role, "runtime_failure", "latest")?.takeUnless { it.optBoolean("acknowledged") }?.optString("summary")
+        fun failureRecord(context: Context, role: String): JSONObject? = CompanionStore(context)
+            .activityRead(role, "runtime_failure", "latest")?.takeUnless { it.optBoolean("acknowledged") }
         fun recordFailure(context: Context, role: String, stage: String, error: Exception) {
             com.ai.assistance.operit.util.BugNotebook.capture(context, "SubjectLife", stage, error, role = role)
             try {
@@ -326,10 +328,14 @@ internal class SubjectLife(private val context: Context) {
             }
             com.ai.assistance.operit.util.AppLogger.e("SubjectLife", stage, error)
         }
-        fun clearFailure(context: Context, role: String) {
+        fun clearFailure(context: Context, role: String, expectedVersion: Int? = null) {
             val store = CompanionStore(context)
             if (store.activityRead(role, "runtime_failure", "latest") != null)
-                store.activityWrite(role, "runtime_failure", "latest", "private") { requireNotNull(it).put("acknowledged", true) }
+                store.activityWrite(role, "runtime_failure", "latest", "private") {
+                    requireNotNull(it)
+                    require(expectedVersion == null || it.getInt("version") == expectedVersion) { "已有新的失败记录，请查看后再确认" }
+                    it.put("acknowledged", true)
+                }
         }
         fun material(kind: String, row: JSONObject): JSONObject {
             // Keep the same excerpt and completeness flag without serializing a large receipt twice.

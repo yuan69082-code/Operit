@@ -15,6 +15,15 @@ import org.junit.Test
 class ActivityNotesLeaseTest {
     private fun ref() = ActivityNotes.Ref("role", "lease-test-${UUID.randomUUID()}", "activity-id")
 
+    @Test fun finishedOwnerCannotLeaveAnOrphanLeaseBlockingTheNextInput() = runTest {
+        val ref = ref()
+        val owner = launch { ActivityNotes.acquire(ref) { } }
+        owner.join()
+        ActivityNotes.awaitAvailable(ref.chat)
+        assertNull(ActivityNotes.current(ref.chat))
+        assertTrue(ref.released.isCompleted)
+    }
+
     @Test fun cancellationWhilePersistingReleasesTheOwnedLease() = runTest {
         val ref = ref()
         val write = CompletableDeferred<Unit>()

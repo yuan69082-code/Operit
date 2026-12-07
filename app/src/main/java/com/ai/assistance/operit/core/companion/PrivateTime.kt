@@ -71,7 +71,7 @@ internal class PrivateTime(private val context: Context) {
             .put("plan", selected?.let { plan(role, it) } ?: JSONObject.NULL)
             .put("grid_minutes", 15).put("grid_count", 96).put("grid_capacity", 2)
             .put("now", System.currentTimeMillis()).apply {
-                if (menu) put("menu", PrivateTimePolicy.menu).put("operations", PrivateTimePolicy.help)
+                if (menu) put("menu", PrivateTimePolicy.menu).put("operations", PrivateTimePolicy.help + "\n" + CalendarAppointmentChanges.instructions)
             }
     }
     fun history(role: String, offset: Int): JSONObject {
@@ -100,6 +100,15 @@ internal class PrivateTime(private val context: Context) {
         }
         val c = requireNotNull(config(role)) { "先free_config定义自己的自由时间" }
         val date = a.getString("date")
+        val existingItems = plan(role, date)?.getJSONArray("items")?.objects().orEmpty()
+        items.objects().forEach { incoming ->
+            existingItems.firstOrNull { it.getString("id") == incoming.getString("id") }?.let { previous ->
+                require(!previous.optString("reservation_source").startsWith("repeat:") ||
+                    previous.getLong("start") == incoming.getLong("start") && previous.getLong("end") == incoming.getLong("end")) {
+                    "重复安排改时间请用free_edit，并明确scope=occurrence或following"
+                }
+            }
+        }
         val day = LocalDate.parse(date)
         val neighbors = listOf(day.minusDays(1), day.plusDays(1)).flatMap {
             plan(role, it.toString())?.getJSONArray("items")?.objects().orEmpty()
@@ -151,6 +160,59 @@ internal class PrivateTime(private val context: Context) {
     }
 
     /** User-facing edits reuse the plan reducer and the same archive transaction/version check. */
+    fun moveAppointment(role: String, date: String, id: String, expected: Int, start: Long, end: Long): JSONObject = synchronized(PrivateTime::class.java) {
+        val c = JSONObject(requireNotNull(config(role)).toString()).put("start", "00:00").put("end", "00:00")
+        val destination = Instant.ofEpochMilli(start).atZone(ZoneId.of(c.getString("zone"))).toLocalDate().toString()
+        val now = System.currentTimeMillis()
+        val result = store.activityTransaction(role) { archive ->
+            val old = requireNotNull(archive.categoryRow("private_time_plan", date)) { "当天没有安排" }
+            require(old.getInt("version") == expected) { "安排已变化，请重新读取" }
+            val item = old.getJSONArray("items").objects().firstOrNull { it.getString("id") == id } ?: error("安排不存在")
+            require(PrivateTimePolicy.editableAppointment(item, now)) { "安排已启动，不能修改预约" }
+            val moved = JSONObject(item.toString())
+            if (destination != date) moved.put("id", "m-${java.util.UUID.randomUUID()}")
+            val shift = start - item.getLong("start")
+            moved.put("start", start).put("end", end).put("checks", JSONArray(item.getJSONArray("checks").let { checks ->
+                (0 until checks.length()).map { checks.getLong(it) + shift }.filter { it > start && it < end }
+            }))
+            val target = if (destination == date) old else archive.categoryRow("private_time_plan", destination)
+            // Validate the new date and capacity before committing either side of the move.
+            val input = JSONObject().apply {
+                for (key in listOf("id", "start", "end", "activity", "goal", "targets", "checks", "author", "message", "reservation_source"))
+                    if (moved.has(key)) put(key, moved.get(key))
+            }
+            val changed = PrivateTimePolicy.plan(c, JSONObject().put("date", destination)
+                .put("expected_version", target?.getInt("version") ?: 0).put("items", JSONArray().put(input)), target, now)
+                .put("id", destination).put("parent", "calendar").put("owner", role).put("calendar_mode", "daily")
+            if (item.optString("reservation_source").startsWith("repeat:"))
+                changed.getJSONArray("items").objects().first { it.getString("id") == moved.getString("id") }
+                    .put("repeat_date", item.optString("repeat_date", date))
+            val day = LocalDate.parse(destination)
+            val neighbors = listOf(day.minusDays(1), day.plusDays(1)).flatMap { neighbor ->
+                archive.categoryRow("private_time_plan", neighbor.toString())?.getJSONArray("items")?.objects().orEmpty()
+                    .filterNot { neighbor.toString() == date && it.getString("id") == id }
+            }
+            PrivateTimePolicy.validateCapacity(changed.getJSONArray("items").objects() + neighbors)
+            if (destination != date) archive.activityWrite("private_time_plan", date, "calendar") {
+                old.apply { item.put("status", "cancelled").put("progress", "已改期至$destination").put("moved_to", destination) }
+            }
+            val saved = archive.activityWrite("private_time_plan", destination, "calendar") { changed }
+            val source = item.optString("reservation_source")
+            if (source.startsWith("repeat:") && destination != date) {
+                archive.activityWrite("calendar_repeat_cursor", source, "active") { oldCursor ->
+                    val cursor = oldCursor ?: JSONObject().put("id", source).put("parent", "active")
+                    val moves = cursor.optJSONArray("moves")?.objects().orEmpty().filterNot { it.getString("id") == id }
+                    cursor.put("moves", JSONArray(moves + JSONObject().put("date", destination).put("id", moved.getString("id"))))
+                }
+            }
+            saved
+        }
+        invalidate(role, date); invalidate(role, destination)
+        CalendarRecovery(context).track(role, date)
+        CalendarRecovery(context).track(role, destination)
+        result
+    }
+
     fun editAppointment(role: String, date: String, id: String, expectedVersion: Int, start: Long, end: Long): JSONObject =
         changeAppointment(role, date, id, expectedVersion) { c, current, now ->
             PrivateTimePolicy.editAppointment(c, current, id, expectedVersion, start, end, now)
