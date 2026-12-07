@@ -43,7 +43,9 @@ internal class ReplyPrediction(private val context: Context) {
     /** Read enablement and the ticket from the same persisted snapshot. Disabling
      * prediction must omit its requirement, not just suppress the resulting timer. */
     fun requestControl(role: String, chat: String, recordSnapshot: Boolean): JSONObject? {
-        val setting = if (recordSnapshot) begin(role, chat) else status(role)
+        val before = status(role)
+        if (!before.optBoolean("enabled")) return null
+        val setting = if (recordSnapshot) begin(role, chat) else before
         if (!setting.optBoolean("enabled")) return null
         return JSONObject().put("ticket", setting.optString("ticket"))
             .put("windows", setting.optString("windows")).put("max_minutes", 30)

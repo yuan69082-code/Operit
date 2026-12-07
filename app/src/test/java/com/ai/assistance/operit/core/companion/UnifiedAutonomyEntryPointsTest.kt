@@ -114,9 +114,19 @@ class UnifiedAutonomyEntryPointsTest {
         val decisionField = CompanionRuntime::class.java.getDeclaredField("decision").apply { isAccessible = true }
         val oldDecision = decisionField.get(null)
         val oldOwner = owners.getAndSet(owner)
+        val explorationField = CompanionRuntime::class.java.getDeclaredField("resumedExploration").apply { isAccessible = true }
+        val oldExploration = explorationField.get(null)
+        explorationField.set(null, role to chat)
+        val budget = CompanionRuntime::class.java.getDeclaredField("toolBudget").apply { isAccessible = true }.get(null) as CompanionToolBudget
+        val oldBudget = budget.used
         val decision = Job()
         decisionField.set(null, decision)
         try {
+            assertTrue(CompanionRuntime.isExplorationWake(chat))
+            assertNull(CompanionRuntime.beforeTool(context, chat, "web_search", "search"))
+            ReadingRoom::class.java.getDeclaredMethod("authorizeNetwork", Boolean::class.javaPrimitiveType, String::class.java)
+                .apply { isAccessible = true }.invoke(ReadingRoom(context, role), true, chat)
+            budget.reset(12)
             CompanionRuntime.afterTool(context, chat, "web_search", false, "网络暂不可用")
             assertTrue("工具报错不能取消最终回复", decision.isActive)
             assertNotNull(CompanionRuntime.beforeTool(context, chat, "web_search", "search"))
@@ -130,6 +140,8 @@ class UnifiedAutonomyEntryPointsTest {
             assertTrue(later.getJSONArray("items").length() >= 2)
         } finally {
             owners.set(oldOwner)
+            explorationField.set(null, oldExploration)
+            budget.reset(oldBudget)
             decisionField.set(null, oldDecision)
             decision.cancel()
             @Suppress("UNCHECKED_CAST")

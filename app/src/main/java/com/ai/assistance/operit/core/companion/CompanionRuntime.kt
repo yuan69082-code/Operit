@@ -79,8 +79,8 @@ object CompanionRuntime {
     fun beforeTool(context: Context, chatId: String?, tool: String, action: String? = null): String? {
         if (chatId == null || owned.get()?.chatId != chatId) return null
         val active = owned.get()
-        if (active != null && calendarFailures.containsKey(active.triggerId) &&
-            tool !in setOf("companion_life", "companion_internal_state", "companion_bug", "companion_note"))
+        val failedActivity = active != null && calendarFailures.containsKey(active.triggerId)
+        if (failedActivity && tool !in setOf("companion_life", "companion_internal_state", "companion_bug", "companion_note"))
             return "本次活动已报错，停止继续执行原操作。可保存进度、记录错误并用最后的正文说明结果；本轮回复不会被取消，稍后再决定是否重试。"
         if (active != null) {
             val slot = PrivateTime(context).slot(active.role, active.triggerId)?.second
@@ -97,7 +97,7 @@ object CompanionRuntime {
         }
         // Return an ordinary tool denial. Throwing here escapes the execution coroutine
         // before its tool error handling and reaches Android's application crash handler.
-        if (!toolBudget.admit(tool, action)) return "本次主动活动已用完12次普通工具调用，此工具未执行。不要重试普通工具，请用最后的正文结束本轮。" + when {
+        if (!failedActivity && !toolBudget.admit(tool, action)) return "本次主动活动已用完12次普通工具调用，此工具未执行。不要重试普通工具，请用最后的正文结束本轮。" + when {
             explorationDecision != null -> "如需继续，可用 companion_explore schedule 安排下次探索，或用 pause 暂缓。"
             phoneDecision || softwareDecision -> "本次是事件唤醒，无需修改下一次主动联系安排。"
             else -> "遵循本轮原有的安排要求；companion_schedule 的收尾入口仍可用，不要为绕过额度新建任务。"
