@@ -309,7 +309,24 @@ class SubjectLifeEntryPointsTest {
         val brief = index.getJSONObject("participatory_processes").getJSONArray("items").getJSONObject(0)
         assertEquals(work.id, brief.getString("id"))
         assertFalse(brief.has("ingredients"))
-        assertTrue(life.page(role, "dream_process", 0, work.id).getJSONObject("item").has("ingredients"))
+        // Model-facing retrieval hides host provenance even after an explicit retry.
+        // Verify the completed dream stays readable and projection does not erase its saved materials.
+        val detail = life.page(role, "dream_process", 0, work.id).getJSONObject("item")
+        assertEquals(work.id, detail.getString("id"))
+        assertEquals("completed", detail.getString("status"))
+        assertFalse(detail.has("ingredients"))
+        val visibleSteps = life.page(role, "dream_step", 0, work.id).getJSONArray("items")
+        assertEquals(6, visibleSteps.length())
+        val visibleText = (0 until visibleSteps.length()).map { i ->
+            val step = visibleSteps.getJSONObject(i)
+            assertFalse(step.has("input"))
+            assertFalse(step.has("raw_response"))
+            step.getString("text")
+        }
+        assertTrue("Completed scene remains readable", "门外是正在落雪的街道。" in visibleText)
+        assertTrue("Retried subject response remains readable", "我沿着灯光往前走。" in visibleText)
+        assertEquals(ingredients, store.activityRead(role, "dream_process", work.id)!!
+            .getJSONObject("ingredients").toString())
     }
 
     @Test fun malformedCommentaryStaysDiagnosticAndNaturalSubjectEndingIsAllowed() = runBlocking {
