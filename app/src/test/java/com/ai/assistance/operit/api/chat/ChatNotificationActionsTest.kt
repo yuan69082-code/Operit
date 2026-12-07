@@ -4,6 +4,9 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.widget.FrameLayout
+import android.widget.TextView
+import com.ai.assistance.operit.R
 import androidx.core.app.NotificationCompat
 import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
 import org.junit.Assert.*
@@ -16,6 +19,25 @@ import org.robolectric.annotation.Config
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class ChatNotificationActionsTest {
+    @Test fun creamCardKeepsNativeReplyAndOpensItsOwnConversation() {
+        val context = RuntimeEnvironment.getApplication() as Application
+        val builder = NotificationCompat.Builder(context, "test")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("沈知屿").setContentText("等你回来")
+        val actions = ChatNotificationActions.attach(builder, context, "cream-chat", "chat:cream-chat", 3)
+        ChatNotificationAppearance.apply(builder, context, "沈知屿", "等你回来", null,
+            actions.openFloating, actions.dismiss)
+        val notification = builder.build()
+        assertEquals(ChatNotificationActions.REPLY_TEXT, notification.actions[0].remoteInputs.single().resultKey)
+        val card = notification.bigContentView.apply(context, FrameLayout(context))
+        assertEquals("等你回来", card.findViewById<TextView>(R.id.chat_notice_text).text.toString())
+        assertTrue(card.findViewById<android.view.View>(R.id.chat_notice_card).performClick())
+        val opened = shadowOf(context).nextStartedActivity
+        assertEquals(ChatNotificationActions.OPEN_FLOATING, opened.action)
+        assertEquals("cream-chat", opened.getStringExtra(ChatNotificationActions.CHAT_ID))
+        assertEquals(actions.dismiss, notification.deleteIntent)
+    }
+
     @Test fun actionsAreBoundToTheNotifiedChatAndClearOnlyThatNotification() {
         val context = RuntimeEnvironment.getApplication() as Context
         val manager = context.getSystemService(NotificationManager::class.java)

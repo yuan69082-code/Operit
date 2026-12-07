@@ -1,0 +1,4 @@
+<resources>
+    <string name="cream_notification_dismiss">清除通知，保留聊天记录</string>
+    <string name="floating_appearance_loading">正在读取聊天设置…</string>
+</resources>

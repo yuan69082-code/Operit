@@ -66,6 +66,7 @@ import com.ai.assistance.operit.ui.features.chat.components.AttachmentChip
 import com.ai.assistance.operit.ui.floating.FloatContext
 import com.ai.assistance.operit.ui.floating.FloatingMode
 import com.ai.assistance.operit.ui.floating.ui.window.viewmodel.FloatingChatWindowModeViewModel
+import com.ai.assistance.operit.ui.theme.LocalThemePreferenceSnapshot
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -90,6 +91,7 @@ private fun BottomInputBar(
     viewModel: FloatingChatWindowModeViewModel
 ) {
     val context = LocalContext.current
+    val theme = LocalThemePreferenceSnapshot.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
@@ -110,7 +112,8 @@ private fun BottomInputBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .background(if (theme.chatInputTransparent) Color.Transparent else MaterialTheme.colorScheme.surface.copy(alpha = 0.95f))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         // 附件列表
         if (floatContext.attachments.isNotEmpty()) {
@@ -142,7 +145,7 @@ private fun BottomInputBar(
                 placeholder = {
                     Text(
                         text = stringResource(R.string.chat_input_hint),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp)
+                        style = MaterialTheme.typography.bodyMedium
                     )
                 },
                 modifier = Modifier
@@ -151,7 +154,7 @@ private fun BottomInputBar(
                     .onFocusChanged { focusState ->
                         isInputFocused = focusState.isFocused
                     },
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                textStyle = MaterialTheme.typography.bodyMedium,
                 maxLines = 2,
                 singleLine = false,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -179,7 +182,7 @@ private fun BottomInputBar(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outline
                 ),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(24.dp)
             )
             
             Spacer(modifier = Modifier.width(8.dp))

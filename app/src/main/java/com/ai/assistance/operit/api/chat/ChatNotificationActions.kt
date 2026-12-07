@@ -36,7 +36,9 @@ internal object ChatNotificationActions {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-    fun attach(builder: NotificationCompat.Builder, context: Context, chat: String, tag: String, id: Int) {
+    data class CardActions(val openFloating: PendingIntent, val dismiss: PendingIntent)
+
+    fun attach(builder: NotificationCompat.Builder, context: Context, chat: String, tag: String, id: Int): CardActions {
         val receipt = UUID.randomUUID().toString()
         builder.addExtras(Bundle().apply { putString(RECEIPT, receipt) })
         val reply = intent(context, REPLY, chat, AIForegroundService::class.java).apply {
@@ -50,14 +52,16 @@ internal object ChatNotificationActions {
         builder.addAction(NotificationCompat.Action.Builder(android.R.drawable.ic_menu_send, "回复", replyAction)
             .addRemoteInput(RemoteInput.Builder(REPLY_TEXT).setLabel("回复这条聊天").build())
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY).setShowsUserInterface(false).build())
-        builder.addAction(android.R.drawable.ic_menu_view, "小窗", PendingIntent.getActivity(context, 0,
+        val openFloating = PendingIntent.getActivity(context, 0,
             intent(context, OPEN_FLOATING, chat, ChatNotificationWindowActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        builder.addAction(android.R.drawable.ic_menu_view, "小窗", openFloating)
         val dismiss = PendingIntent.getBroadcast(context, 0,
             intent(context, DISMISS, chat, ChatNotificationDismissReceiver::class.java).putExtra(TAG, tag).putExtra(ID, id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "清除", dismiss)
             .setDeleteIntent(dismiss)
+        return CardActions(openFloating, dismiss)
     }
 
     fun status(context: Context, intent: Intent, text: String, status: String) {

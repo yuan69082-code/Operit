@@ -92,7 +92,12 @@ private val LightColorScheme =
 
 @SuppressLint("UnusedBoxWithConstraintsScope")
 @Composable
-fun OperitTheme(sharedOutsideChat: Boolean = false, content: @Composable () -> Unit) {
+fun OperitTheme(
+    sharedOutsideChat: Boolean = false,
+    conversationSnapshot: com.ai.assistance.operit.data.preferences.ThemePreferenceSnapshot? = null,
+    styleSystemWindow: Boolean = true,
+    content: @Composable () -> Unit,
+) {
     val context = LocalContext.current
     val activePromptManager = remember { ActivePromptManager.getInstance(context) }
     val coroutineScope = rememberCoroutineScope()
@@ -112,9 +117,12 @@ fun OperitTheme(sharedOutsideChat: Boolean = false, content: @Composable () -> U
         }
     }
     val usingSharedAppearance = sharedOutsideChat && !appearanceScope.conversationVisible
-    val themeSnapshot = if (usingSharedAppearance) sharedSnapshot else activeSnapshot
+    val themeSnapshot = conversationSnapshot ?: if (usingSharedAppearance) sharedSnapshot else activeSnapshot
 
     fun disableBackgroundForTarget(target: ActivePrompt) {
+        // A service window only observes its conversation's appearance. A media error there
+        // must not rewrite whichever character happens to be selected in the main Activity.
+        if (conversationSnapshot != null) return
         coroutineScope.launch {
             if (usingSharedAppearance) preferences.saveSharedAppearance(themeSnapshot.values.withBoolean("use_background_image", false))
             else activePromptManager.mutateActiveThemeForPrompt(target) { values ->
@@ -197,7 +205,7 @@ fun OperitTheme(sharedOutsideChat: Boolean = false, content: @Composable () -> U
     }
 
     val view = LocalView.current
-    if (!view.isInEditMode) {
+    if (styleSystemWindow && !view.isInEditMode) {
         SideEffect {
             val window = (view.context as Activity).window
             val insetsController = window.decorView.let { decorView ->
@@ -316,7 +324,7 @@ fun OperitTheme(sharedOutsideChat: Boolean = false, content: @Composable () -> U
             }
 
     // 释放ExoPlayer资源
-    DisposableEffect(key1 = Unit) { 
+    DisposableEffect(exoPlayer) {
         onDispose { 
             try {
                 exoPlayer?.stop()
@@ -331,7 +339,7 @@ fun OperitTheme(sharedOutsideChat: Boolean = false, content: @Composable () -> U
     // 监听应用生命周期，控制视频播放
     if (exoPlayer != null) {
         val lifecycleOwner = LocalLifecycleOwner.current
-        DisposableEffect(lifecycleOwner) {
+        DisposableEffect(lifecycleOwner, exoPlayer) {
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_PAUSE -> {

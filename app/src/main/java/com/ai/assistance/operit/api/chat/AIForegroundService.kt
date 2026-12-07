@@ -366,29 +366,24 @@ class AIForegroundService : Service() {
                         .setContentIntent(replyOpenIntent)
                         .setAutoCancel(true)
 
-                if (cleanedReplyContent.isNotEmpty()) {
-                    notificationBuilder.setStyle(
-                        NotificationCompat.BigTextStyle()
-                            .bigText(cleanedReplyContent)
-                            .setBigContentTitle(
-                                characterName
-                                    ?: appContext.getString(R.string.notification_ai_reply_title)
-                            )
-                    )
-                }
-
-                if (!avatarUri.isNullOrEmpty()) {
-                    val bitmap = loadBitmapFromUri(appContext, avatarUri)
-                    if (bitmap != null) {
-                        notificationBuilder.setLargeIcon(bitmap)
-                    }
-                }
+                val avatarBitmap = if (avatarUri.isNullOrEmpty()) null else loadBitmapFromUri(appContext, avatarUri)
+                avatarBitmap?.let(notificationBuilder::setLargeIcon)
 
                 val manager =
                     appContext.getSystemService(Context.NOTIFICATION_SERVICE)
                         as NotificationManager
                 val tag = buildReplyNotificationTag(chatId)
-                if (!chatId.isNullOrBlank()) ChatNotificationActions.attach(notificationBuilder, appContext, chatId, tag, REPLY_NOTIFICATION_ID)
+                val cardActions = if (chatId.isNullOrBlank()) null else
+                    ChatNotificationActions.attach(notificationBuilder, appContext, chatId, tag, REPLY_NOTIFICATION_ID)
+                ChatNotificationAppearance.apply(
+                    notificationBuilder, appContext,
+                    characterName ?: appContext.getString(R.string.notification_ai_reply_title),
+                    cleanedReplyContent, avatarBitmap,
+                    // A live call must keep its original call-window entry point.
+                    open = if (activeCall != null && activeCall.isRunning && activeCall.chatId == chatId)
+                        replyOpenIntent else cardActions?.openFloating ?: replyOpenIntent,
+                    dismiss = cardActions?.dismiss,
+                )
                 activeReplyNotificationTags.add(tag)
                 manager.notify(tag, REPLY_NOTIFICATION_ID, notificationBuilder.build())
                 AppLogger.d(TAG, "AI回复通知已发送: chatId=$chatId, tag=$tag")
