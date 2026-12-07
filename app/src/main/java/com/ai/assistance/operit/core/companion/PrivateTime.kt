@@ -32,7 +32,7 @@ internal class PrivateTime(private val context: Context) {
         }
         return text?.let(::JSONObject)
     }
-    private fun invalidate(role: String, date: String = "config") {
+    internal fun invalidate(role: String, date: String = "config") {
         cache.remove(cachePrefix + "$role:$date")
         cache.remove(cachePrefix + "$role:recent-plans")
     }
@@ -83,7 +83,7 @@ internal class PrivateTime(private val context: Context) {
                 }))
         })).put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
     }
-    fun savePlan(role: String, a: JSONObject, manual: Boolean = false, source: String = "calendar"): JSONObject = synchronized(PrivateTime::class.java) {
+    fun savePlan(role: String, a: JSONObject, manual: Boolean = false, source: String = "calendar", hostMetadata: Map<String, JSONObject> = emptyMap()): JSONObject = synchronized(PrivateTime::class.java) {
         val request = JSONObject(a.toString())
         val items = request.getJSONArray("items")
         for (i in 0 until items.length()) {
@@ -108,14 +108,18 @@ internal class PrivateTime(private val context: Context) {
             val updated = PrivateTimePolicy.plan(JSONObject(c.toString()).put("start", "00:00").put("end", "00:00"), request, old, System.currentTimeMillis())
                 .put("calendar_mode", "daily").put("owner", role)
             PrivateTimePolicy.validateCapacity(updated.getJSONArray("items").objects() + neighbors)
+            for (item in updated.getJSONArray("items").objects()) hostMetadata[item.getString("id")]?.let { metadata ->
+                for (key in metadata.keys()) item.put(key, metadata.get(key))
+            }
             updated
         }
         invalidate(role, date)
+        CalendarRecovery(context).track(role, date)
         try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
         catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "安排已保存，后台服务刷新失败", failure, role = role) }
         row
     }
-    fun progress(role: String, a: JSONObject): JSONObject {
+    fun progress(role: String, a: JSONObject): JSONObject = synchronized(PrivateTime::class.java) {
         val date = a.getString("date")
         // Read receipts before the plan write transaction, avoiding a second SQLite transaction
         // inside the first one. Their completed outcome is immutable.
@@ -262,21 +266,22 @@ internal class PrivateTime(private val context: Context) {
             .put("expected_version", requireNotNull(plan(role, date)).getInt("version")).put("status", "working").put("note", note))
     }
 
-    fun finishAttempt(role: String, trigger: String, outcome: String, error: String = "") {
+    fun finishAttempt(role: String, trigger: String, outcome: String, error: String = "", now: Long = System.currentTimeMillis()) {
         val (date, selected) = slot(role, trigger) ?: return
-        if (outcome == "completed" && System.currentTimeMillis() < selected.getLong("end")) return
         val saved = store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
             requireNotNull(current)
             val item = current.getJSONArray("items").objects().first { it.getString("id") == selected.getString("id") }
-            if (item.optString("status") !in PrivateTimePolicy.terminal) {
+            if (item.optString("status") !in PrivateTimePolicy.terminal && item.optString("pause_reason") != "explicit" &&
+                (outcome != "completed" || now >= item.getLong("end"))) {
                 item.put("status", if (outcome == "failed") "failed" else "paused")
-                    .put("pause_reason", if (System.currentTimeMillis() >= item.getLong("end")) "time_expired" else outcome)
+                    .put("pause_reason", if (now >= item.getLong("end")) "time_expired" else outcome)
                 if (outcome == "failed") item.put("failure", error.take(1200)).put("failure_at", System.currentTimeMillis()).put("failure_pending", true)
             }
             current
         }
         invalidate(role, date)
         val failed = saved.getJSONArray("items").objects().first { it.getString("id") == selected.getString("id") }
+        CalendarRecovery(context).finished(role, date, failed, now)
         if (failed.optBoolean("failure_pending")) {
             val id = "$date:${failed.getString("id")}"
             store.activityWrite(role, "calendar_failure", id, "pending") {
@@ -297,6 +302,39 @@ internal class PrivateTime(private val context: Context) {
         }
     }
 
+    internal fun planItem(role: String, date: String, id: String): JSONObject? =
+        plan(role, date)?.getJSONArray("items")?.objects()?.firstOrNull { it.getString("id") == id }
+
+    internal fun updateItem(role: String, date: String, id: String, update: (JSONObject) -> Unit) {
+        if (planItem(role, date, id) == null) return
+        store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
+            requireNotNull(current)
+            current.getJSONArray("items").objects().firstOrNull { it.getString("id") == id }?.let(update)
+            for (key in listOf("pending_notice", "pending_invitation")) {
+                val pending = current.optJSONObject(key) ?: continue
+                val item = current.getJSONArray("items").objects().firstOrNull { it.getString("id") == pending.optString("slot_id") }
+                if (item != null && item.optString("status") in PrivateTimePolicy.terminal + setOf("paused", "failed")) current.remove(key)
+            }
+            current
+        }
+        invalidate(role, date)
+    }
+
+    internal fun recoveryNotice(role: String, date: String, id: String, attempt: Int, text: String, cycle: Int = 0) {
+        store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
+            requireNotNull(current)
+            val item = current.getJSONArray("items").objects().first { it.getString("id") == id }
+            val key = "$date:$id:recover:$cycle:$attempt"
+            item.put("status", "planned").put("started", true).put("pause_reason", "").put("recovery_attempt", attempt)
+            item.remove("failure"); item.put("failure_pending", false)
+            val activities = item.optJSONArray("activity_ids") ?: JSONArray()
+            activities.put(ActivityNotes.scheduledId(role, "wake:free:$key"))
+            item.put("activity_ids", activities)
+            current.put("pending_notice", JSONObject().put("key", key).put("slot_id", id).put("text", text))
+        }
+        invalidate(role, date)
+    }
+
     fun sleepChoice(role: String, a: JSONObject): JSONObject {
         require(a.getString("choice") in setOf("sleep", "decline", "defer")) { "choice: sleep|decline|defer" }
         SubjectContracts.text(a, "note")
@@ -309,13 +347,17 @@ internal class PrivateTime(private val context: Context) {
         return row
     }
 
-    fun next(role: String, chat: String, now: Long, invitationsOnly: Boolean = false, claim: (String, String) -> SubjectLife.Work?): SubjectLife.Work? {
+    fun next(role: String, chat: String, now: Long, invitationsOnly: Boolean = false, automatic: Boolean = true, claim: (String, String) -> SubjectLife.Work?): SubjectLife.Work? {
         val c = config(role) ?: return null
         if (!c.getBoolean("enabled")) return null
+        if (automatic) {
+            CalendarRepeats(context).prepare(role, now)
+            CalendarRecovery(context).sweep(role, now)
+        }
         val w = PrivateTimePolicy.upcoming(c, now)
         if (!invitationsOnly && now >= w.start - 3_600_000 && now < w.end && plan(role, w.date) == null) {
             claim("free-prep:${w.date}", "你的自由时间快到了或已经开始，范围${c.getString("start")}～${c.getString("end")}（${c.getString("zone")}），日期${w.date}。" +
-                "先companion_life free_status读取活动菜单和配置，再自己决定本次做什么，free_plan保存时间表。可以留空、取消，不必把时段填满。主动选checks才有中途续接。" + "可以探索、回顾整理提炼、写日记/书房作品、睡觉做梦、随兴趣逛世界或HY；不是必须学习，也可以随时给园园留言。完整活动范围和操作格式先从free_status读取。")?.let { return it }
+                "先companion_life free_status读取活动菜单和配置，再自己决定本次做什么，free_plan保存时间表。可以留空、取消，不必把时段填满。异常停止时会有限续接；明确暂停不会自动恢复。" + "可以探索、回顾整理提炼、写日记/书房作品、睡觉做梦、随兴趣逛世界或HY；不是必须学习，也可以随时给园园留言。完整活动范围和操作格式先从free_status读取。")?.let { return it }
         }
         val pendingKey = if (invitationsOnly) "pending_invitation" else "pending_notice"
         // Include the just-ended window so the last slot gets one wrap-up opportunity.
@@ -344,6 +386,12 @@ internal class PrivateTime(private val context: Context) {
                 invalidate(role, date)
                 pending = saved.optJSONObject(pendingKey) ?: continue
             }
+            val pendingItem = planItem(role, date, pending.getString("slot_id"))
+            if (pendingItem == null || pendingItem.getLong("end") <= now || pendingItem.optString("status") in PrivateTimePolicy.terminal + setOf("paused", "failed")) {
+                store.activityWrite(role, "private_time_plan", date, "calendar") { current -> requireNotNull(current).apply { remove(pendingKey) } }
+                invalidate(role, date)
+                continue
+            }
             val key = pending.getString("key")
             val work = claim("free:$key", (if (invitationsOnly) "你正在休息，这是用户提前安排的叫醒留言。可以拒绝或继续休息；愿意醒来按原rest报告更新，不把送达当作同意。\n" else "") + pending.getString("text"))
             store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
@@ -355,6 +403,8 @@ internal class PrivateTime(private val context: Context) {
             if (work != null) return work
         }
         if (invitationsOnly) return null
+        if (automatic && CalendarRecovery(context).prepare(role, now))
+            return next(role, chat, now, automatic = false, claim = claim)
         val choice = cached("$role:sleep") { store.activityRead(role, "private_time_sleep", "current") }
         if (choice?.optString("choice") == "defer" && choice.getLong("until") <= now)
             claim("sleep-defer:${choice.getInt("version")}", "你自己延后的睡觉时间到了。现在要睡、拒绝还是再延后？sleep_choice保存选择；睡觉再通过正常rest报告采用。")?.let { return it }

@@ -1,0 +1,225 @@
+package com.ai.assistance.operit.core.companion
+
+import android.app.Application
+import android.content.Context
+import com.ai.assistance.operit.core.companion.PrivateTimePolicy.objects
+import com.ai.assistance.operit.data.model.CharacterCard
+import com.ai.assistance.operit.data.preferences.CharacterCardManager
+import com.ai.assistance.operit.services.ChatServiceCore
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.kotlin.mock
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(OperitStorageTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+class CalendarAutomationTest {
+    private lateinit var context: Context
+    private lateinit var role: String
+    private lateinit var date: String
+    private lateinit var time: PrivateTime
+    private var at = 0L // 10:15, two days in the future; simulated dispatcher time.
+    private val minute = 60_000L
+    @Before fun setup(): Unit = runBlocking {
+        context = RuntimeEnvironment.getApplication()
+        role = CharacterCardManager.getInstance(context).createCharacterCard(CharacterCard("", "重复日历测试"))
+        InternalStateStore(context).configure(role, true)
+        time = PrivateTime(context)
+        time.configure(role, JSONObject().put("expected_version", 0).put("enabled", true)
+            .put("start", "00:00").put("end", "00:00").put("zone", "Asia/Shanghai"))
+        val day = LocalDate.now(ZoneId.of("Asia/Shanghai")).plusDays(2)
+        date = day.toString(); at = day.atTime(10, 15).atZone(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli()
+    }
+    private fun item(id: String, start: Long = at, end: Long = at + 15 * minute) = JSONObject()
+        .put("id", id).put("start", start).put("end", end).put("activity", "other")
+        .put("goal", "读取资料").put("message", "到点继续读资料").put("checks", JSONArray()).put("targets", JSONArray())
+    private fun save(vararg items: JSONObject) = time.savePlan(role, JSONObject().put("date", date)
+        .put("expected_version", time.status(role, date, false).optJSONObject("plan")?.optInt("version") ?: 0)
+        .put("items", JSONArray(items.toList())), manual = true)
+    private fun plan() = time.status(role, date, false).getJSONObject("plan")
+    private fun progress(id: String, status: String) = time.progress(role, JSONObject().put("date", date)
+        .put("expected_version", plan().getInt("version")).put("slot_id", id).put("status", status).put("note", "明确选择"))
+    private fun next(now: Long) = time.next(role, "test-chat", now) { id, text -> SubjectLife.Work(role, "test-chat", id, text) }
+    private fun rule() = JSONObject().put("frequency", "daily").put("from", date).put("until", "")
+        .put("start", "10:15").put("end", "10:30").put("zone", "Asia/Shanghai")
+        .put("message", "每日读取资料").put("every", 1).put("days", JSONArray(listOf(1)))
+
+    @Test fun repeatsAreIdempotentAndDeletingOnlyOneOccurrenceKeepsTheRule() {
+        val repeats = CalendarRepeats(context)
+        repeats.save(role, 0, rule(), at - minute)
+        val initial = plan()
+        repeats.prepare(role, at - minute)
+        assertEquals(initial.toString(), plan().toString())
+        val id = initial.getJSONArray("items").getJSONObject(0).getString("id")
+        time.deleteAppointment(role, date, id, initial.getInt("version"))
+        CalendarRepeats(context).prepare(role, at)
+        assertEquals("cancelled", time.planItem(role, date, id)!!.getString("status"))
+        assertEquals(1, repeats.read(role).getJSONArray("rules").length())
+        repeats.prepare(role, at + 86_400_000L)
+        val tomorrow = LocalDate.parse(date).plusDays(1).toString()
+        assertEquals(1, time.status(role, tomorrow, false).getJSONObject("plan").getJSONArray("items").length())
+    }
+
+    @Test fun editingFutureRuleDoesNotRewriteAStartedOccurrence() {
+        val repeats = CalendarRepeats(context)
+        val saved = repeats.save(role, 0, rule(), at - minute)
+        val work = requireNotNull(next(at))
+        val original = time.slot(role, work.id)!!.second.getString("id")
+        val changed = JSONObject(saved.getJSONArray("rules").getJSONObject(0).toString()).put("start", "11:15").put("end", "11:30")
+        repeats.save(role, saved.getInt("version"), changed, at + minute)
+        assertTrue(time.planItem(role, date, original)!!.getBoolean("started"))
+        assertEquals("planned", time.planItem(role, date, original)!!.getString("status"))
+        assertEquals(2, plan().getJSONArray("items").length())
+    }
+
+    @Test fun offlineDaysCoalesceToLatestWithoutRegeneratingCancelledOrOldDays() {
+        val repeats = CalendarRepeats(context)
+        repeats.save(role, 0, rule(), at - minute)
+        val resumed = at + 3 * 86_400_000L + 16 * minute
+        repeats.prepare(role, resumed)
+        CalendarRecovery(context).sweep(role, resumed)
+        repeats.prepare(role, resumed)
+        val pending = CalendarRecovery(context).status(role).filter { it.getString("parent") == "pending" }
+        assertEquals(1, pending.size)
+        assertEquals(LocalDate.parse(date).plusDays(3).toString(), pending.single().getString("date"))
+        assertEquals(1, time.status(role, LocalDate.parse(date).plusDays(4).toString(), false).getJSONObject("plan").getJSONArray("items").length())
+    }
+
+    @Test fun delayedRecoveryCannotExecuteAt1030OrDisplaceThe1031Task() {
+        save(item("A"), item("B", at + 16 * minute, at + 30 * minute))
+        val original = requireNotNull(next(at))
+        time.finishAttempt(role, original.id, "failed", "network stalled", at + 12 * minute)
+        val recovery = requireNotNull(next(at + 12 * minute + 30_000))
+        assertTrue(recovery.id.contains("recover:"))
+        val turnClass = CompanionRuntime::class.java.declaredClasses.single { it.simpleName == "OwnedTurn" }
+        val owner = turnClass.declaredConstructors.single { it.parameterCount == 6 }.apply { isAccessible = true }
+            .newInstance(mock<ChatServiceCore>(), "test-chat", 123L, role, "wake-test", recovery.id)
+        @Suppress("UNCHECKED_CAST")
+        val owners = CompanionRuntime::class.java.getDeclaredField("owned").apply { isAccessible = true }.get(null) as AtomicReference<Any?>
+        val previous = owners.getAndSet(owner)
+        try {
+            assertNull(CompanionRuntime.toolTimeDenial(context, "test-chat", "web_search", at + 13 * minute))
+            assertNotNull(CompanionRuntime.toolTimeDenial(context, "test-chat", "web_search", at + 15 * minute))
+            assertNull(CompanionRuntime.toolTimeDenial(context, "test-chat", "companion_life", at + 15 * minute))
+        } finally { owners.set(previous) }
+        time.finishAttempt(role, recovery.id, "paused", now = at + 15 * minute)
+        assertNull(next(at + 15 * minute)) // One-minute gap is not enough to start catch-up.
+        val b = requireNotNull(next(at + 16 * minute))
+        assertEquals("B", time.slot(role, b.id)!!.second.getString("id"))
+        progress("B", "completed")
+        time.finishAttempt(role, b.id, "completed", now = at + 30 * minute)
+        val catchup = requireNotNull(next(at + 30 * minute))
+        val slot = time.slot(role, catchup.id)!!.second
+        assertEquals("catchup", slot.getString("reservation_source"))
+        assertEquals("$date:A", slot.getString("recovery_root"))
+        assertTrue(catchup.text.contains("真实回执"))
+    }
+
+    @Test fun explicitPauseIsNeverAutomaticallyResumed() {
+        save(item("A"))
+        val work = requireNotNull(next(at))
+        progress("A", "paused")
+        time.finishAttempt(role, work.id, "interrupted", now = at + 3 * minute)
+        assertNull(next(at + 8 * minute))
+        assertNull(next(at + 20 * minute))
+        assertTrue(CalendarRecovery(context).status(role).isEmpty())
+        assertEquals("explicit", time.planItem(role, date, "A")!!.getString("pause_reason"))
+    }
+
+    @Test fun sameErrorStopsAutomaticCallsButUserCanRequestAnotherAttempt() {
+        save(item("A"))
+        val first = requireNotNull(next(at))
+        time.finishAttempt(role, first.id, "failed", "permission denied", at + minute)
+        val retry = requireNotNull(next(at + 8 * minute))
+        time.finishAttempt(role, retry.id, "failed", "permission denied", at + 9 * minute)
+        val blocked = CalendarRecovery(context).status(role).single()
+        assertEquals("blocked", blocked.getString("parent"))
+        assertNull(next(at + 20 * minute))
+        CalendarRecovery(context).retry(role, blocked.getString("id"))
+        assertNotNull(next(at + 25 * minute))
+    }
+
+    @Test fun catchupCompletionClosesOriginalAndRetainsReceiptLinks() {
+        save(item("A"))
+        val first = requireNotNull(next(at))
+        time.finishAttempt(role, first.id, "interrupted", now = at + 15 * minute)
+        val catchup = requireNotNull(next(at + 20 * minute))
+        val child = time.slot(role, catchup.id)!!.second
+        assertEquals("A", child.getJSONObject("recovery_previous").getString("id"))
+        progress(child.getString("id"), "completed")
+        time.finishAttempt(role, catchup.id, "completed", now = at + 22 * minute)
+        assertEquals("completed", time.planItem(role, date, "A")!!.getString("status"))
+        assertEquals(child.getString("id"), time.planItem(role, date, "A")!!.getJSONObject("recovered_by").getString("id"))
+        assertTrue(CalendarRecovery(context).status(role).isEmpty())
+        assertNull(next(at + 40 * minute))
+    }
+
+    @Test fun recurringRuleRemovalCancelsOnlyFutureAndKeepsHistory() {
+        val repeats = CalendarRepeats(context)
+        val saved = repeats.save(role, 0, rule(), at - minute)
+        val id = plan().getJSONArray("items").getJSONObject(0).getString("id")
+        repeats.remove(role, saved.getInt("version"), saved.getJSONArray("rules").getJSONObject(0).getString("id"), at - minute)
+        assertEquals("cancelled", time.planItem(role, date, id)!!.getString("status"))
+        repeats.prepare(role, at + 86_400_000)
+        assertEquals(0, repeats.read(role).getJSONArray("rules").length())
+        assertTrue(time.status(role, LocalDate.parse(date).plusDays(1).toString(), false).isNull("plan"))
+    }
+
+    @Test fun threeAutomaticResumptionsAreAnUpperBoundAcrossCatchupSlots() {
+        save(item("A"))
+        var work = requireNotNull(next(at))
+        var now = at + 15 * minute
+        time.finishAttempt(role, work.id, "interrupted", now = now)
+        repeat(3) {
+            now += 5 * minute
+            work = requireNotNull(next(now))
+            now = time.slot(role, work.id)!!.second.getLong("end")
+            time.finishAttempt(role, work.id, "interrupted", now = now)
+        }
+        assertNull(next(now + 10 * minute))
+        assertEquals("blocked", CalendarRecovery(context).status(role).single().getString("parent"))
+    }
+
+    @Test fun missedDaysDoNotDiscardAnOlderTaskThatAlreadyMadeProgress() {
+        CalendarRepeats(context).save(role, 0, rule(), at - minute)
+        val first = requireNotNull(next(at))
+        progress(time.slot(role, first.id)!!.second.getString("id"), "working")
+        time.finishAttempt(role, first.id, "interrupted", now = at + 10 * minute)
+        val later = at + 3 * 86_400_000L + 16 * minute
+        CalendarRepeats(context).prepare(role, later)
+        CalendarRecovery(context).sweep(role, later)
+        val pending = CalendarRecovery(context).status(role)
+        assertEquals(2, pending.size)
+        assertTrue(pending.any { it.getString("date") == date && it.getJSONObject("item").getBoolean("started") })
+    }
+
+    @Test fun manualRetryInsideSameWindowHasANewDeliveryIdentity() {
+        save(item("A"))
+        val first = requireNotNull(next(at))
+        time.finishAttempt(role, first.id, "failed", "offline", at + minute)
+        val retry = requireNotNull(next(at + 8 * minute))
+        time.finishAttempt(role, retry.id, "failed", "offline", at + 9 * minute)
+        CalendarRecovery(context).retry(role, CalendarRecovery(context).status(role).single().getString("id"))
+        val manual = requireNotNull(next(at + 10 * minute))
+        assertNotEquals(retry.id, manual.id)
+        assertEquals("A", time.slot(role, manual.id)!!.second.getString("id"))
+    }
+
+    @Test fun capacityConflictKeepsOriginalPlansAndShowsTheRuleError() {
+        save(item("one"), item("two"))
+        val before = plan().toString()
+        val repeats = CalendarRepeats(context)
+        repeats.save(role, 0, rule(), at - minute)
+        assertEquals(before, plan().toString())
+        assertTrue(repeats.errors(role).single().contains("最多两件"))
+    }
+}
