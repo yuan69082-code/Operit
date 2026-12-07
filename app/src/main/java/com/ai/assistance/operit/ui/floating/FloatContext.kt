@@ -8,6 +8,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.data.model.AttachmentInfo
 import com.ai.assistance.operit.data.model.ChatMessage
+import com.ai.assistance.operit.data.model.ChatMessageDisplayMode
 import com.ai.assistance.operit.data.model.InputProcessingState
 import com.ai.assistance.operit.data.model.PromptFunctionType
 import com.ai.assistance.operit.services.FloatingChatService
@@ -164,7 +165,17 @@ class FloatContext(
     var onInputFocusRequest: ((Boolean) -> Unit)? = null
 
     // 使用 mutableStateOf 让 Compose 能感知变化
-    var messages by mutableStateOf(initialMessages)
+    // FloatContext is a UI projection, not the model's history. Apply the main chat's
+    // visibility rule here so window, ball preview and fullscreen never expose wake notes.
+    // Preserve message objects/streams and the original history for the running model.
+    private var visibleMessages by mutableStateOf(
+        initialMessages.filter { it.displayMode != ChatMessageDisplayMode.HIDDEN_PLACEHOLDER }
+    )
+    var messages: List<ChatMessage>
+        get() = visibleMessages
+        set(value) {
+            visibleMessages = value.filter { it.displayMode != ChatMessageDisplayMode.HIDDEN_PLACEHOLDER }
+        }
     var windowWidthState by mutableStateOf(initialWidth)
     var windowHeightState by mutableStateOf(initialHeight)
     var windowScale by mutableStateOf(initialWindowScale)

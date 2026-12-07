@@ -53,7 +53,10 @@ internal object ChatNotificationActions {
             .addRemoteInput(RemoteInput.Builder(REPLY_TEXT).setLabel("回复这条聊天").build())
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY).setShowsUserInterface(false).build())
         val openFloating = PendingIntent.getActivity(context, 0,
-            intent(context, OPEN_FLOATING, chat, ChatNotificationWindowActivity::class.java),
+            intent(context, OPEN_FLOATING, chat, ChatNotificationWindowActivity::class.java)
+                // The bridge has an empty task affinity. Starting it in the app's task
+                // would bring MainActivity over the app the user is currently watching.
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         builder.addAction(android.R.drawable.ic_menu_view, "小窗", openFloating)
         val dismiss = PendingIntent.getBroadcast(context, 0,

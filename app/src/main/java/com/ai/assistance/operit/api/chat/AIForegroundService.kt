@@ -367,7 +367,8 @@ class AIForegroundService : Service() {
                         .setAutoCancel(true)
 
                 val avatarBitmap = if (avatarUri.isNullOrEmpty()) null else loadBitmapFromUri(appContext, avatarUri)
-                avatarBitmap?.let(notificationBuilder::setLargeIcon)
+                // The cream content owns the avatar. A system large icon duplicates it and
+                // reserves a second image column, squeezing the message into a narrow card.
 
                 val manager =
                     appContext.getSystemService(Context.NOTIFICATION_SERVICE)

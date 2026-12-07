@@ -14,4 +14,10 @@
         <!-- Customize your theme here. -->
         
     </style>
+    <!-- A transparent, isolated notification entry point must not preview the main app. -->
+    <style name="Theme.Operit.NotificationWindow" parent="android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
 </resources>
