@@ -20,7 +20,7 @@ import shutil
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-PROTOCOL = 1
+PROTOCOL = 2
 MAX_BODY = 8 * 1024 * 1024
 MAX_RECORD = 2 * 1024 * 1024
 MAX_ASSET = 64 * 1024 * 1024
@@ -107,9 +107,16 @@ class Store:
             "message": common | {"chatId", "timestamp", "sender", "orderIndex", "selectedVariantIndex", "displayMode", "isFavorite"},
             "variant": common | {"chatId", "messageTimestamp", "variantIndex"},
         }
-        require(set(payload) == fields[op["kind"]], "unsupported_record_schema")
+        duplicates = payload.get("duplicates")
+        if "duplicates" in payload:
+            require(op["kind"] == "message" and isinstance(duplicates, list) and len(duplicates) > 0,
+                    "invalid_message_group")
+        require(set(payload) - ({"duplicates"} if "duplicates" in payload else set()) == fields[op["kind"]],
+                "unsupported_record_schema")
         strings = {"id", "title", "chatId", "content", "sender", "roleName", "provider", "modelName", "displayMode"}
         for key, value in payload.items():
+            if key == "duplicates":
+                continue
             if key == "parentChatId":
                 require(value is None or isinstance(value, str))
             elif key in strings:
@@ -125,6 +132,11 @@ class Store:
                 require(payload["variantIndex"] > 0)
                 expected += ":" + str(payload["variantIndex"])
             require(op["key"] == expected)
+        if duplicates is not None:
+            for sibling in duplicates:
+                # A group is one level only and every row must keep the exact same identity.
+                require(isinstance(sibling, dict) and "duplicates" not in sibling, "invalid_message_group")
+                self.validate(dict(op, payload=sibling))
 
     def push(self, device, operations):
         require(isinstance(device, str) and bool(ID.fullmatch(device)))

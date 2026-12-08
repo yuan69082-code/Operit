@@ -119,7 +119,7 @@ server {{
     run('systemctl', 'restart', 'operit-chat-sync')
     run('systemctl', 'reload', 'nginx')
     connection = config / 'phone-connection.json'
-    connection.write_text(json.dumps(dict(protocol=1, endpoint=f'https://{address}',
+    connection.write_text(json.dumps(dict(protocol=2, endpoint=f'https://{address}',
         subject=credentials['subject'], token=credentials['token'], certificate=cert.read_text()), ensure_ascii=False, indent=2))
     connection.chmod(0o600)
     print('Service installed. Private phone configuration: /etc/operit-chat-sync/phone-connection.json')

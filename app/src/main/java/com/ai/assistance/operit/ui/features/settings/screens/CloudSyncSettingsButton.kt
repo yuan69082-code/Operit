@@ -5,7 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.ai.assistance.operit.data.sync.SyncHttpError
+import com.ai.assistance.operit.data.sync.syncFailureCode
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -40,7 +40,7 @@ internal fun CloudSyncSettingsButton() {
             busy = true; error = null
             try { block(); conflicts = sync.conflicts() }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { error = if (failure is SyncHttpError) failure.code else failure.javaClass.simpleName }
+            catch (failure: Exception) { error = syncFailureCode(failure) }
             finally { busy = false }
         }
     }
