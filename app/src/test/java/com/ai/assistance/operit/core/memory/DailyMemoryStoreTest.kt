@@ -77,7 +77,7 @@ class DailyMemoryStoreTest {
         store.finish("a", "op", "memory", 1, points, result)
         val marks = store.source("a", "one").getJSONArray("already_saved")
         assertEquals(1, marks.length())
-        assertEquals("牛奶很好喝", marks.getJSONObject(0).getString("quote"))
+        assertEquals("牛奶很好喝", marks.getJSONObject(0).getString("quote_excerpt"))
         assertEquals("pending", store.source("a", "one").getString("status"))
         assertEquals("saved", store.prepare("a", "op", request).getString("state"))
         assertThrows(IllegalArgumentException::class.java) { store.prepare("a", "op", JSONObject().put("title", "different")) }
@@ -111,7 +111,7 @@ class DailyMemoryStoreTest {
     @Test fun batchesAndPagesAreBounded() {
         repeat(30) { source("s$it", text = "x".repeat(DailyMemoryContract.SOURCE_CHARS)) }
         val batch = requireNotNull(store.nextBatch("a", now))
-        assertEquals(4, JSONArray(batch.getString("sources")).length())
+        assertEquals(3, JSONArray(batch.getString("sources")).length()) // Metadata counts toward the same budget.
         assertEquals(12, store.sources("a", null, 0).getJSONArray("items").length())
         assertEquals(12, store.sources("a", null, 0).getInt("next_offset"))
         assertThrows(DailyMemoryContract.Issue::class.java) { source("too-big", text = "x".repeat(DailyMemoryContract.SOURCE_CHARS + 1)) }

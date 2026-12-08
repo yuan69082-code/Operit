@@ -83,7 +83,10 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
 
     fun source(actor: String, id: String): JSONObject = requireNotNull(one("SELECT * FROM dm_source WHERE actor=? AND id=?", actor, id)) {
         "来源不属于当前助手或不存在；不能推测原话"
-    }.put("already_saved", JSONArray(rows("SELECT point,start,quote,uuid,version,receipt FROM dm_point WHERE actor=? AND source=? ORDER BY point LIMIT 24", actor, id)))
+    }.put("already_saved", JSONArray(rows("SELECT point,start,length(quote) AS length,substr(quote,1,160) AS quote_excerpt,uuid,version,receipt FROM dm_point WHERE actor=? AND source=? ORDER BY point LIMIT 24", actor, id)))
+
+    fun pointMarkers(actor: String, point: String) = JSONArray(rows(
+        "SELECT point,uuid,version,receipt FROM dm_point WHERE actor=? AND point=? ORDER BY uuid LIMIT 12", actor, point))
 
     fun sources(actor: String, day: String?, offset: Int): JSONObject {
         require(offset >= 0)
@@ -114,7 +117,7 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         val day = first.getString("day")
         val available = rows("SELECT id,length(text) AS characters FROM dm_source WHERE actor=? AND day=? AND status='pending' ORDER BY at,id LIMIT 4", actor, day)
         var budget = DailyMemoryContract.INPUT_CHARS
-        val ids = available.takeWhile { budget -= it.getInt("characters"); budget >= 0 }.map { it.getString("id") }
+        val ids = available.takeWhile { budget -= source(actor, it.getString("id")).toString().length; budget >= 0 }.map { it.getString("id") }
         check(ids.isNotEmpty())
         val id = DailyMemoryContract.hash("$actor:${ids.joinToString("|")}")
         db.execSQL("INSERT INTO dm_batch(id,actor,day,sources,state) VALUES(?,?,?,?,'pending')", arrayOf(id, actor, day, JSONArray(ids).toString()))
@@ -163,7 +166,12 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
     fun pool(actor: String, day: String?, offset: Int): JSONObject {
         require(offset >= 0)
         val items = rows("SELECT * FROM dm_draft WHERE actor=? AND (?='' OR day=?) ORDER BY day,id LIMIT 13 OFFSET ?", actor, day.orEmpty(), day.orEmpty(), offset)
-        items.forEach { it.put("payload", JSONObject(it.getString("payload"))) }
+        items.forEach { item ->
+            val payload = JSONObject(item.getString("payload"))
+            item.remove("payload"); item.remove("result")
+            item.put("title", payload.getString("title")).put("kind", payload.getString("kind"))
+                .put("excerpt", payload.getString("text").take(240)).put("detail", "companion_memory action=pool_item id=${item.getString("id")}")
+        }
         return page(items, offset)
     }
     fun draft(actor: String, id: String): JSONObject = requireNotNull(one("SELECT * FROM dm_draft WHERE actor=? AND id=?", actor, id)) {
