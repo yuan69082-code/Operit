@@ -19,3 +19,8 @@ Each checkpoint must record the paths changed, verification, and remaining edges
 An interrupted operation is pending, never successful. Source ownership is enforced
 by the host; models cannot choose another assistant. Old records stay readable until
 their migration and source/relationship coverage are verified.
+
+The delivery checkpoint also requires explicit interrupted-commit recovery,
+two-device takeover with stale-writer rejection, and historical-data restoration
+without permission rollback or external-action replay. See checkpoint 06 for the
+individual fault-injection cases.

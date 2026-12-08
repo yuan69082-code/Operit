@@ -138,6 +138,10 @@ object MemoryHistory {
             .put("created_at", memory.createdAt.time).put("updated_at", memory.updatedAt.time)
             .put("credibility", memory.credibility).put("importance", memory.importance)
             .put("reason", reason).put("replaced_by_kind", replacementKind).put("source_windows", sources(memory))
+            .apply {
+                val metadata = memory.properties.filter { it.key.startsWith("daily:") && !it.key.startsWith("daily:source:") }
+                if (metadata.isNotEmpty()) put("daily_metadata", JSONObject().apply { metadata.forEach { put(it.key, it.value) } })
+            }
             .put("source_keys", JSONArray(sourceKeys(memory))).put("source_status", provenanceStatus(memory)).toString()
     )
 

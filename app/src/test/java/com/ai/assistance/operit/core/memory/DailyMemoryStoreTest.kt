@@ -79,6 +79,9 @@ class DailyMemoryStoreTest {
         assertEquals(1, marks.length())
         assertEquals("牛奶很好喝", marks.getJSONObject(0).getString("quote_excerpt"))
         assertEquals("pending", store.source("a", "one").getString("status"))
+        assertEquals(1, store.evidenceMarkers("a", "one", 0, 10).length())
+        assertEquals(0, store.evidenceMarkers("a", "one", 8, 15).length())
+        assertEquals(0, store.evidenceMarkers("b", "one", 0, 10).length())
         assertEquals("saved", store.prepare("a", "op", request).getString("state"))
         assertThrows(IllegalArgumentException::class.java) { store.prepare("a", "op", JSONObject().put("title", "different")) }
     }

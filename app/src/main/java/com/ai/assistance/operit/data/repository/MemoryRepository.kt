@@ -823,6 +823,10 @@ class MemoryRepository(private val context: Context, profileId: String) {
         MemoryProperty_.key.equal("continuity:batch:$receipt", QueryBuilder.StringOrder.CASE_SENSITIVE)
     ).build().use { it.count() > 0 }
 
+    internal fun extractionReceipt(receipt: String): JSONObject? = propertyBox.query(
+        MemoryProperty_.key.equal("continuity:batch:$receipt", QueryBuilder.StringOrder.CASE_SENSITIVE)
+    ).build().use { it.findUnique() }?.let { JSONObject(it.value) }
+
     internal suspend fun finishExtractionIndexes(receipt: String) = withContext(Dispatchers.IO) {
         val record = propertyBox.query(MemoryProperty_.key.equal("continuity:batch:$receipt", QueryBuilder.StringOrder.CASE_SENSITIVE))
             .build().use { it.findUnique() } ?: error("记忆批次尚未提交")
@@ -918,7 +922,8 @@ class MemoryRepository(private val context: Context, profileId: String) {
                         val old = targets.getValue(title)
                         require(!old.isDocumentNode) { "文档节点不能通过聊天提取覆盖或合并" }
                         MemoryHistory.copyMissing(row, old.properties)
-                        if (old.uuid != row.uuid || MemoryHistory.changed(old, row)) {
+                        if (old.uuid != row.uuid || MemoryHistory.changed(old, row) || node.dailyProperties.any { (key, value) ->
+                                old.properties.firstOrNull { it.key == key }?.value != value }) {
                             MemoryHistory.copyMissing(row, listOf(MemoryHistory.snapshot(old, node.reason, node.change)))
                         }
                         if (old.uuid != row.uuid) {
@@ -928,6 +933,15 @@ class MemoryRepository(private val context: Context, profileId: String) {
                     }
                     val selectedSource = sourceByTitle[node.title]
                     MemoryHistory.addSource(row, selectedSource)
+                    // Host-owned daily provenance joins the same formal-memory transaction.
+                    // Pool/model payloads never select arbitrary property keys.
+                    require(node.dailyProperties.size <= 24 && node.dailyProperties.keys.all { it.startsWith("daily:") })
+                    for ((key, value) in node.dailyProperties) {
+                        require(value.length <= 8000)
+                        val property = row.properties.firstOrNull { it.key == key }
+                        if (property == null) row.properties.add(MemoryProperty(key = key, value = value))
+                        else { property.value = value; propertyBox.put(property) }
+                    }
                     MemoryHistory.copyMissing(row, listOf(MemoryProperty(
                         key = MemoryHistory.CHANGE + plan.receipt,
                         value = JSONObject().put("reason", node.reason).put("kind", node.change)
@@ -972,6 +986,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
                 memoryBox.removeByIds(removed.map { it.id })
                 propertyBox.put(MemoryProperty(key = "continuity:batch:${plan.receipt}", value = JSONObject()
                     .put("committed_at", System.currentTimeMillis()).put("records", JSONArray(changed.map { it.uuid }))
+                    .put("record_versions", JSONObject().apply { changed.forEach { put(it.uuid, MemoryHistory.version(it)) } })
                     .put("index_ready", false).put("index_dimensions", JSONArray((targets.values + changed)
                         .mapNotNull { it.embedding?.vector?.size }.distinct())).toString()))
             }
