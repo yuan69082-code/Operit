@@ -744,7 +744,10 @@ dependencies {
     
     // ONNX Runtime for Android - 支持更强大的多语言Embedding模型
     // PP-OCRv5's pinned ONNX model uses IR v10; 1.17 only supports IR v9.
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
+    // 1.23.2 misdetects ARM SME support and can SIGILL during screen OCR on Android 16.
+    // Pin the first Android release after the confirmed 1.24.4 fix (not published as an AAR).
+    // https://github.com/microsoft/onnxruntime/issues/27884
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.25.0")
 
     // Room 数据库
     implementation(libs.room.runtime)
