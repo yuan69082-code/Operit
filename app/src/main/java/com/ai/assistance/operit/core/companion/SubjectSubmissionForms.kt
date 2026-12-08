@@ -94,7 +94,7 @@ internal object SubjectSubmissionForms {
             }
             "decisions" -> obj("meaning","status").put("id",key).put("expected_version",version("decision")).put("evidence",JSONArray()).put("intention_refs",JSONArray())
             "action_feedback" -> obj("action_id","meaning","result_source").put("id",key).put("expected_version",version("feedback")).put("evidence",JSONArray())
-            "unions" -> obj("interpretation","decision","status").put("id",key).put("expected_version",version("union")).put("members",JSONArray()).put("effects",JSONArray()).put("evidence",JSONArray())
+            "unions" -> obj("interpretation","decision","status").put("id",key).put("expected_version",version("union")).put("members",JSONArray()).put("objects",JSONArray()).put("effects",JSONArray()).put("evidence",JSONArray())
             "attention_config" -> obj("long_term","short_term","old","mode").put("expected_version",
                 SubjectConcerns.config(InternalStateStore(context).read(actor)).getInt("version"))
             "rest" -> obj("state","meaning").put("expected_version",CategoryEvents.row(InternalStateStore(context).read(actor),"rest","current")?.getInt("version") ?: 0).put("evidence",JSONArray())
