@@ -18,7 +18,7 @@ import java.util.UUID
 @Config(sdk=[28],application=Application::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class DailyMemoryTransferTest {
-    private val context get()=RuntimeEnvironment.getApplication<Application>()
+    private val context get()=RuntimeEnvironment.getApplication()
     private val actor=UUID.randomUUID().toString()
     private lateinit var store: DailyMemoryStore
     @Before fun open() { AppDatabase.closeDatabase(); store=DailyMemoryStore(context); store.activate(actor,"Asia/Shanghai",1_800_000_000_000) }

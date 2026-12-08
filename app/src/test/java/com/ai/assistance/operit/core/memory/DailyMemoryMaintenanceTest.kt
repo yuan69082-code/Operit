@@ -24,7 +24,7 @@ class DailyMemoryMaintenanceTest {
     private lateinit var store: DailyMemoryStore
     private lateinit var maintenance: DailyMemoryMaintenance
     private val db get() = database.openHelper.writableDatabase
-    private val context get() = RuntimeEnvironment.getApplication<Application>()
+    private val context get() = RuntimeEnvironment.getApplication()
     private val now = 1_800_000_000_000L
     @Before fun open() {
         database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
@@ -61,7 +61,10 @@ class DailyMemoryMaintenanceTest {
         repeat(4) { record("memory:$it") }; interact(3)
         repeat(3) {
             assertNotNull(maintenance.next("a", "chat", now))
-            val id = maintenance.status("a", 0).getJSONArray("items").let { rows -> (0 until rows.length()).map { rows.getJSONObject(it) }.first { it.getString("state") == "running" }.getString("id")
+            val id = maintenance.status("a", 0).getJSONArray("items").let { rows ->
+                (0 until rows.length()).map { rows.getJSONObject(it) }
+                    .first { it.getString("state") == "running" }.getString("id")
+            }
             val choice = JSONObject().put("expected_version", 1).put("decision", "keep").put("reason", "目前仍有用")
             val result = maintenance.decide(context, "a", id, choice)
             assertEquals(result.toString(), maintenance.decide(context, "a", id, choice).toString())

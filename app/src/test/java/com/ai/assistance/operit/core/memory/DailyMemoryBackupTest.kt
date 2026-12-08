@@ -23,7 +23,7 @@ import java.util.UUID
 @Config(sdk=[28],application=Application::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class DailyMemoryBackupTest {
-    private val context get()=RuntimeEnvironment.getApplication<Application>()
+    private val context get()=RuntimeEnvironment.getApplication()
     private val actor=UUID.randomUUID().toString()
     private lateinit var store: DailyMemoryStore
     private val db get()=AppDatabase.getDatabase(context).openHelper.writableDatabase
