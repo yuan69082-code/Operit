@@ -2,6 +2,7 @@ package com.ai.assistance.operit.core.companion
 
 import android.content.Context
 import com.ai.assistance.operit.core.chat.CurrentRequestContext
+import com.ai.assistance.operit.core.chat.RuntimeContextSections
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.core.tools.InternalStateReadResultData
@@ -31,8 +32,10 @@ internal object StateReportRepairReader {
         require(body.length<=SubjectContracts.JSON_CHARS) { "只读结果太长，请使用原分页入口" }
         val result=ToolResult(toolName="companion_internal_state",success=true,
             result=InternalStateReadResultData(body,frame.roleId,frame.chatId,section,privateContext))
-        val turns=CurrentRequestContext.bindInternalStateFrame(listOf(PromptTurn(PromptTurnKind.SYSTEM,"本轮状态纠错"),
-            PromptTurn(PromptTurnKind.TOOL_RESULT,body,toolName="companion_internal_state")),frame)
+        // Native read receipts must bind to a staged host instruction, never an arbitrary
+        // system turn. Reuse the same frame without preparing a new interaction.
+        val turns=CurrentRequestContext.bindInternalStateFrame(CurrentRequestContext.stage(listOf(
+            PromptTurn(PromptTurnKind.TOOL_RESULT,body,toolName="companion_internal_state")),RuntimeContextSections()),frame)
         val bound=SubjectToolMaterials.attach(turns,System.currentTimeMillis(),listOf(result))
         val next=requireNotNull(CurrentRequestContext.internalStateFrame(bound))
         // Reading candidate content supplies facts only; original adoption eligibility stays fixed.

@@ -17,8 +17,10 @@ internal object SubjectSubmissionForms {
     const val instructions = "填写前可用原工具action=form、operation=具体操作取得小表；id可指定原记录，details可给family/date。系统提供身份、编号和已读版本；填写template里的内容和真实依据，再按submit说明提交。空白/null是待填，不是默认事实；不要为了通过校验删除本意。表过期须重读，不能擅自抬高版本。"
 
     fun decorate(prompts: List<ToolPrompt>): List<ToolPrompt> = prompts.map { p ->
-        if (p.name !in tools) p else p.copy(description=p.description+"\n"+instructions,
-            parametersStructured=p.parametersStructured.orEmpty() + listOf(
+        if (p.name !in tools) p else p.copy(
+            parametersStructured=p.parametersStructured.orEmpty().map { parameter ->
+                if(parameter.name=="action") parameter.copy(description=parameter.description+"；form按operation取得待填小表和规则") else parameter
+            } + listOf(
                 ToolParameterSchema(name="operation",type="string",description="action=form时选择本工具的具体操作；不填返回表目录",required=false),
                 ToolParameterSchema(name="details",type="string",description="form可选JSON：family/date；原操作按其契约填写",required=false)
             ).filter { extra -> p.parametersStructured.orEmpty().none { it.name==extra.name } })
@@ -26,7 +28,7 @@ internal object SubjectSubmissionForms {
     private fun obj(vararg keys: String) = JSONObject().apply { keys.forEach { put(it,JSONObject.NULL) } }
     private fun id()=UUID.randomUUID().toString()
     private fun answer(template: JSONObject, submit: String, fields: String, host: JSONObject=JSONObject()) = JSONObject()
-        .put("template",template).put("submit",submit).put("fields",fields).put("host",host)
+        .put("template",template).put("submit",submit).put("fields",fields).put("host",host).put("guide",instructions)
         .put("notice","这是一张待填写的表，不是已提交或已采用。原话、感受和理解由你写；原入口继续检查来源、版本、权限和真实回执。")
 
     fun prepare(context: Context, actor: String, chat: String, tool: AITool): JSONObject {

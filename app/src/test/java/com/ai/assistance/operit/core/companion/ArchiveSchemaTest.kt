@@ -20,7 +20,7 @@ class ArchiveSchemaTest {
         val file=File(temporary.newFolder(),"dependencies.sqlite")
         InternalStateArchive(file,"owner").use { archive ->
             repeat(10) { n -> archive.activityWrite("private_time_essence","e$n","private") {
-                JSONObject().put("id","e$n").put("source","memory-uuid").put("draft","long body ".repeat(4000))
+                JSONObject().put("id","e$n").put("parent","private").put("source","memory-uuid").put("draft","long body ".repeat(4000))
             } }
         }
         InternalStateArchive(file,"owner").use { archive ->

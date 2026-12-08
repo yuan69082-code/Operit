@@ -110,7 +110,9 @@ class EnhancedReportIsolationTest {
                 "sendMessage" -> {
                     @Suppress("UNCHECKED_CAST")
                     val history = call.arguments[1] as List<PromptTurn>
-                    if (history.firstOrNull()?.content?.startsWith("这是本轮内部状态纠错。") == true) {
+                    if (history.firstOrNull()?.content?.let {
+                        it.startsWith("这是本轮内部状态纠错。") || it.startsWith("这是本轮状态报告的补交，")
+                    } == true) {
                         assertEquals(emptyList<ToolPrompt>(), call.arguments[5])
                         val repair = repairOutput(history, ++repairCalls)
                         return@mock stream<String> { emit(repair) }
@@ -549,7 +551,8 @@ class EnhancedReportIsolationTest {
         try {
             f.output = { _, _ -> emit("已经生成的正文。<operit_state_report broken><activity_note>坏报告里的内容不能变成随记</activity_note></operit_state_report>") }
             val first = f.send()
-            assertTrue(first.second is InternalStateReportStream.ProtocolException)
+            assertNull(first.second)
+            assertEquals(3, f.repairCalls)
             assertTrue(first.first.contains("已经生成的正文。")); assertEquals(1, f.calls)
             assertNull(f.savedReport(f.frames.last()))
             val failedActivity = ActivityNotes.page(f.app, f.role, "activity", null, 0).getJSONArray("items").getJSONObject(0)
@@ -562,7 +565,8 @@ class EnhancedReportIsolationTest {
             assertNull(second.second)
             assertTrue(second.first.contains("已拿到工具结果。"))
             assertFalse(second.first.contains("operit_state_report"))
-            assertTrue(f.warnings.any { it.contains("ISR_TRUNCATED_REPORT") })
+            assertTrue(f.warnings.any { it.contains("本轮未修复成功") })
+            assertEquals(6, f.repairCalls)
             assertEquals(3, f.calls); assertEquals(1, f.executions)
             assertNull(f.savedReport(f.frames.last()))
             val partialActivity = ActivityNotes.page(f.app, f.role, "activity", null, 0).getJSONArray("items").getJSONObject(0)
@@ -573,6 +577,41 @@ class EnhancedReportIsolationTest {
             f.output = { _, frame -> emit("失败后的下一条仍可回复。" + Fixture.report(frame)) }
             assertNull(f.send().second); assertEquals(4, f.calls); assertEquals(1, f.executions)
             assertTrue(f.uncaught.isEmpty())
+        } finally { f.close() }
+    }
+
+    @Test fun rejectedEnvelopeCanReadItsSourceAndResubmitWithoutRepeatingPublicTextOrTools(): Unit = runBlocking {
+        val f = Fixture(RuntimeEnvironment.getApplication()); f.init()
+        try {
+            f.output = { _, _ -> emit("保留这一句。<operit_state_report broken><activity_note>不能泄露的坏报告</activity_note></operit_state_report>") }
+            f.repairOutput = { history, attempt ->
+                if (attempt == 1) {
+                    "<operit_state_lookup>" + JSONObject().put("section", "source")
+                        .put("id", f.frames.last().eventIds.first()) + "</operit_state_lookup>"
+                } else {
+                    assertEquals(2, attempt)
+                    assertTrue(history.last().content.contains("宿主只读结果"))
+                    Fixture.report(f.frames.last())
+                }
+            }
+            val first = f.send()
+            assertNull(first.second); assertEquals("保留这一句。", first.first.trim())
+            assertNotNull(f.savedReport(f.frames.single()))
+            assertEquals(1, f.calls); assertEquals(2, f.repairCalls); assertEquals(0, f.executions)
+            assertTrue(f.warnings.isEmpty())
+            val activity = ActivityNotes.page(f.app, f.role, "activity", null, 0).getJSONArray("items").getJSONObject(0)
+            val parts = ActivityNotes.page(f.app, f.role, "activity_part", activity.getString("id"), 0).toString()
+            assertFalse(parts.contains("不能泄露的坏报告"))
+
+            f.output = { n, _ -> if (n == 2) emit("<tool name=\"sleep\"><param name=\"duration_ms\">0</param></tool>")
+                else emit("工具完成后的正文。<operit_state_report>{") }
+            f.repairOutput = { _, _ -> Fixture.report(f.frames.last()) }
+            val second = f.send()
+            assertNull(second.second); assertTrue(second.first.contains("工具完成后的正文。"))
+            assertFalse(second.first.contains("operit_state_report"))
+            assertNotNull(f.savedReport(f.frames.last()))
+            assertEquals(3, f.calls); assertEquals(3, f.repairCalls); assertEquals(1, f.executions)
+            assertTrue(f.warnings.isEmpty()); assertTrue(f.uncaught.isEmpty())
         } finally { f.close() }
     }
 

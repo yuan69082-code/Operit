@@ -17,9 +17,8 @@ class StateReportRepairTest {
         val body=JSONObject().put("item",JSONObject().put("id","u").put("version",7)).toString()
         val receipt=com.ai.assistance.operit.data.model.ToolResult(toolName="companion_internal_state",success=true,
             result=com.ai.assistance.operit.core.tools.InternalStateReadResultData(body,frame.roleId,frame.chatId,"union",true))
-        val turns=com.ai.assistance.operit.core.chat.CurrentRequestContext.bindInternalStateFrame(listOf(
-            com.ai.assistance.operit.core.chat.hooks.PromptTurn(com.ai.assistance.operit.core.chat.hooks.PromptTurnKind.SYSTEM,"state"),
-            com.ai.assistance.operit.core.chat.hooks.PromptTurn(com.ai.assistance.operit.core.chat.hooks.PromptTurnKind.TOOL_RESULT,body,"companion_internal_state")),frame)
+        val turns=com.ai.assistance.operit.core.chat.CurrentRequestContext.bindInternalStateFrame(com.ai.assistance.operit.core.chat.CurrentRequestContext.stage(listOf(
+            com.ai.assistance.operit.core.chat.hooks.PromptTurn(com.ai.assistance.operit.core.chat.hooks.PromptTurnKind.TOOL_RESULT,body,"companion_internal_state")),com.ai.assistance.operit.core.chat.RuntimeContextSections()),frame)
         val next=requireNotNull(com.ai.assistance.operit.core.chat.CurrentRequestContext.internalStateFrame(SubjectToolMaterials.attach(turns,2,listOf(receipt))))
         assertEquals(7,next.interactionMembers["union:u"])
         assertEquals(frame.id,next.id); assertEquals(frame.eventSequence,next.eventSequence)
