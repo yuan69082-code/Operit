@@ -13,6 +13,16 @@ class StateReportRepairTest {
     private fun output(patch: JSONObject) = "<operit_state_report>$patch</operit_state_report>"
     private fun issue(rule: String, path: String) = InternalStateReportIssue("schema", path, rule)
 
+    @Test fun submissionRetriesStopWithoutReplayingOtherSuccessfulWork() {
+        val budget=SubjectSubmissionRetryBudget()
+        val a=JSONObject().put("retry_key","operation-a")
+        val b=JSONObject().put("retry_key","operation-b")
+        assertFalse(budget.rejected(a)); assertFalse(budget.rejected(b))
+        assertFalse(budget.rejected(a)); assertTrue(budget.rejected(a))
+        assertFalse(budget.rejected(b))
+        assertTrue(SubjectSubmissionRetryBudget().rejected(JSONObject().put("stop_repair",true)))
+    }
+
     @Test fun repairLookupCannotExecuteActionsOrSmuggleAnExtraResponse() {
         assertEquals("source",StateReportRepairReader.lookup("<operit_state_lookup>{\"section\":\"source\",\"id\":\"input:current\",\"offset\":0}</operit_state_lookup>")!!.getString("section"))
         assertNull(StateReportRepairReader.lookup(output(report())))

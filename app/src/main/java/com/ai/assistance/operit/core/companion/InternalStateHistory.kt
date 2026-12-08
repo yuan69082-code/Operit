@@ -377,6 +377,17 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         commit()
     }
 
+    /** Find actual retained source references without loading the history or long bodies
+     * into Java memory. Results are locators, never a new authority to update the records. */
+    fun memoryDependencyPage(uuid: String, offset: Int): List<JSONObject> {
+        require(uuid.isNotBlank() && uuid.length<=200 && offset>=0)
+        if(!file.exists()) return emptyList()
+        return db().rawQuery("SELECT kind,id FROM category_current WHERE scope=? AND kind IN ('inner_record','episode','experience','direction','union','feedback','decision','dream_understanding','private_time_essence') AND instr(payload,?)>0 ORDER BY kind,id LIMIT 9 OFFSET ?",
+            arrayOf(scope,uuid,offset.toString())).use { c -> buildList {
+                while(c.moveToNext()) add(JSONObject().put("kind",when(c.getString(0)) { "inner_record"->"inner"; "private_time_essence"->"essence"; else->c.getString(0) }).put("id",c.getString(1)))
+            } }
+    }
+
     fun categoryRow(kind: String, id: String): JSONObject? {
         if (!file.exists()) return null
         return db().rawQuery("SELECT payload FROM category_current WHERE scope=? AND kind=? AND id=?", arrayOf(scope, kind, id))

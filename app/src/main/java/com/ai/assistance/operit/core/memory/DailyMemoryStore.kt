@@ -373,6 +373,7 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         .put("uncollected_segments", count("SELECT count(*) FROM dm_source WHERE actor=? AND status!='collected'", actor))
         .put("pool_pending", count("SELECT count(*) FROM dm_draft WHERE actor=? AND state IN ('pending','deferred')", actor))
         .put("publication_pending", count("SELECT count(*) FROM dm_operation WHERE actor=? AND state!='saved'", actor))
+        .put("revision_reviews_pending",count("SELECT count(*) FROM dm_revision_review q JOIN dm_record r ON r.actor=q.actor AND r.uuid=q.uuid AND r.version>=q.version WHERE q.actor=? AND q.state='pending'",actor))
         .put("vector_index_pending", count("SELECT count(*) FROM dm_index WHERE actor=?", actor))
         .put("effective_interaction_days", effectiveDays(actor))
         .put("rules", DailyMemoryContract.instructions)

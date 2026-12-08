@@ -11,7 +11,7 @@ import org.json.JSONObject
 internal class DailyMemoryRevisionReview(private val db: SupportSQLiteDatabase) {
     constructor(context: Context):this(AppDatabase.getDatabase(context).openHelper.writableDatabase)
     companion object {
-        const val rules="记忆修订后的关联复核：revision_reviews分页看待办，revision_review用id取原关联及当前记忆。先读取相关理解/便签/精华的现版本，判断是否受影响；需要改时沿原状态报告或原工具提交，不能从记忆直接改人格或重放动作。revision_decision用id及details:{memory_version:刚读到的最新记忆版本,reason:核对说明,results:[{kind,id,decision:keep|changed,version:原模块当前版本,reason}]}关闭复核。changed须已经在原模块保存成功；keep说明为何仍成立。每轮只带3个索引，原文按需读；跨设备各自核对本机现状态，旧备份不恢复已核对资格。"
+        const val rules="记忆修订后的关联复核：revision_reviews分页看待办，revision_review用id取原关联及当前记忆。revision_dependencies用id及offset分页查实际采用过此记忆来源的记录；先读取相关理解/便签/精华的现版本，判断是否受影响；需要改时沿原状态报告或原工具提交，不能从记忆直接改人格或重放动作。revision_decision用id及details:{memory_version:刚读到的最新记忆版本,reason:核对说明,results:[{kind,id,decision:keep|changed,version:原模块当前版本,reason}]}关闭复核。changed须已经在原模块保存成功；keep说明为何仍成立。每轮只带3个索引，原文按需读；跨设备各自核对本机现状态，旧备份不恢复已核对资格。"
         fun install(db:SupportSQLiteDatabase) {
             db.execSQL("CREATE TABLE IF NOT EXISTS dm_revision_review (actor TEXT NOT NULL,id TEXT NOT NULL,uuid TEXT NOT NULL,version INTEGER NOT NULL,refs TEXT NOT NULL,links TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',result TEXT NOT NULL DEFAULT '',PRIMARY KEY(actor,id))")
             db.execSQL("CREATE INDEX IF NOT EXISTS dm_revision_pending ON dm_revision_review(actor,state,uuid,version)")
@@ -38,6 +38,12 @@ internal class DailyMemoryRevisionReview(private val db: SupportSQLiteDatabase) 
             .put("related_state",JSONArray(c.getString(2))).put("historical_outgoing_links",JSONArray(c.getString(3))).put("state",c.getString(4))
             .put("result",c.getString(5)).put("next","用get/history读修订，用links分页查相关记忆（含入向）；用原模块读取关联状态和便签、精华。此列表是复核线索，不断言它们已经过时。")
     }
+    fun dependencies(context:Context,actor:String,id:String,offset:Int):JSONObject {
+        val item=get(actor,id)
+        val rows=com.ai.assistance.operit.core.companion.CompanionStore(context).memoryDependencyPage(actor,item.getString("uuid"),offset)
+        return JSONObject().put("items",JSONArray(rows.take(8))).put("next_offset",if(rows.size>8) offset+8 else JSONObject.NULL)
+            .put("meaning","当前记录中实际保存了该记忆标识或来源；只代表需要核对，不自动判定过时。精华用companion_life essence_get，其余用companion_internal_state get对应section。")
+    }
     fun decide(context:Context,actor:String,id:String,details:JSONObject):JSONObject = DailyMemoryStore(db).transaction {
         DailyMemoryContract.keys(details,setOf("memory_version","reason","results"))
         val item=get(actor,id)
@@ -49,7 +55,7 @@ internal class DailyMemoryRevisionReview(private val db: SupportSQLiteDatabase) 
         for(i in 0 until results.length()) {
             val r=results.getJSONObject(i)
             DailyMemoryContract.keys(r,setOf("kind","id","decision","version","reason"))
-            val kind=DailyMemoryContract.choice(r,"kind",DailyMemoryBindings.kinds+"memory"+"essence")
+            val kind=DailyMemoryContract.choice(r,"kind",DailyMemoryBindings.kinds+"memory"+"essence"+"feedback")
             val target=DailyMemoryContract.text(r,"id",200)
             require(supplied.add("$kind:$target")) { "同一关联只填写一次" }
             DailyMemoryContract.text(r,"reason",800)

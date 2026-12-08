@@ -364,6 +364,12 @@ class CompanionStore(context: Context) {
         return synchronized(lock(scope)) { history(scope).use { it.dreamArchivePage(offset) } }
     }
 
+    internal fun memoryDependencyPage(role: String, uuid: String, offset: Int): List<JSONObject> {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope=SubjectStateBoundary.scope(role,"internal-state")
+        return synchronized(lock(scope)) { history(scope).use { it.memoryDependencyPage(uuid,offset) } }
+    }
+
     internal fun activityRead(role: String, kind: String, id: String): JSONObject? {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val scope = SubjectStateBoundary.scope(role, "internal-state")

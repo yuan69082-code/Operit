@@ -465,7 +465,8 @@ class EnhancedAIService private constructor(private val context: Context) {
         var stateRepairCalls: Int = 0,
         var stateRepairReads: Int = 0,
         var stateRepairWrites: Int = 0,
-        var stateRepairDeadline: Long = 0L
+        var stateRepairDeadline: Long = 0L,
+        val submissionRetryBudget: com.ai.assistance.operit.core.companion.SubjectSubmissionRetryBudget = com.ai.assistance.operit.core.companion.SubjectSubmissionRetryBudget()
     )
 
     private val activeExecutionContexts = ConcurrentHashMap<Int, MessageExecutionContext>()
@@ -2716,6 +2717,21 @@ class EnhancedAIService private constructor(private val context: Context) {
         context.conversationHistory.clear()
         context.conversationHistory.addAll(normalizedChatHistory)
         context.internalStateFrame = CurrentRequestContext.internalStateFrame(normalizedChatHistory)
+
+        val stopSubmissionRepair=results.filter { !it.success && it.toolName in com.ai.assistance.operit.core.companion.SubjectSubmissionForms.tools }.any { result ->
+            result.executionStatus=="unknown" || try {
+                context.submissionRetryBudget.rejected(JSONObject(result.result.toString()))
+            } catch(failure: org.json.JSONException) {
+                AppLogger.w(TAG,"SUBMISSION_REPAIR_STOPPED invalid failure receipt type=${failure.javaClass.simpleName}")
+                true
+            }
+        }
+        if(stopSubmissionRepair) {
+            onNonFatalError("本次提交已达到纠错上限，或遇到存储/执行结果不明的问题。草稿与回执保留；停止自动续试，成功部分不重做。")
+            finalizeAssistantResponse(context,context.streamBuffer.toString(),enableMemoryAutoUpdate,onNonFatalError,isSubTask,
+                chatId,characterName,avatarUri,notifyReplyOverride,memorySpaceIdOverride,commitStateReport=false)
+            return
+        }
 
         // Get current conversation history is now just the normalized context history
         val currentChatHistory = context.conversationHistory

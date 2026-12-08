@@ -7,7 +7,7 @@ import org.json.JSONObject
 internal object DailyMemoryTool {
     fun contract() = JSONObject().put("rules", DailyMemoryContract.instructions)
         .put("revision_review",DailyMemoryRevisionReview.rules)
-        .put("actions", "revision_reviews|revision_review|revision_decision|thread_list|thread_get|thread_save|imports|import_items|import_original|import_metadata|backup_rows|status|capture_current|sources|source|pool|pool_item|get|history|search|links|timeline|batches|retry_collection|operations|receipt|retry|repair_index|save|review_status|review_batch|review_decision|review_resume|edit_draft|maintenance_status|maintenance_item|maintenance_decision|maintenance_resume|contract")
+        .put("actions", "revision_reviews|revision_review|revision_dependencies|revision_decision|thread_list|thread_get|thread_save|imports|import_items|import_original|import_metadata|backup_rows|status|capture_current|sources|source|pool|pool_item|get|history|search|links|timeline|batches|retry_collection|operations|receipt|retry|repair_index|save|review_status|review_batch|review_decision|review_resume|edit_draft|maintenance_status|maintenance_item|maintenance_decision|maintenance_resume|contract")
         .put("threads", DailyMemoryThreads.rules + "\nthread_save: id=稳定话题编号，details={expected_version:首次0或当前版本,title,summary,kind:conversation|affair,state:open|waiting|ready|closed,horizon:short|long,review_date:YYYY-MM-DD,carry_today:true或false,state_refs:[],source_ids:[],draft_ids:[],reason}。来源关联追加保留；不覆盖旧日期片段。")
         .put("migration", "imports分页看历史迁移任务；import_items用id=任务ID读进度；import_original用id=条目ID按next_offset读原始字段；import_metadata用同一id、details.category=properties|links|mapping分页读旧字段、旧关系、旧条目到正式UUID的对照。旧关系是历史线索，核对两端映射后再按当前版本save.links，不猜测人格关系。backup_rows用id=已验证备份ID、details.table=dm_source/dm_draft/dm_operation等读历史资料，列表取得row后，加details.row和offset=0逐片读取完整行。迁入不属于今天池，不增加互动次数，不执行旧计划、旧付款或恢复旧权限；缺失原话明确标记摘要。正文已保存时只补关系/索引/进度。")
         .put("maintenance", "maintenance_status分页查回顾；maintenance_item用id读取；maintenance_decision用id及details:{expected_version,decision:keep|promote|demote|archive,reason}。archive只是沉底不删原话。失败保留原任务，maintenance_resume用id和reason恢复暂停；断联天数不算遗忘。save.memory可选retention:active|cold。长期/短期目标沿用既有concerns便签和生活安排，记忆不创建第二套调度。save可选state_refs:[{kind:direction|experience|decision|life_activity|action,id,version}]关联真实采用的原记录，最多8条；省略保留原关联。")
@@ -28,12 +28,13 @@ internal object DailyMemoryTool {
         val store = DailyMemoryStore(context)
         if (action == "status") return store.status(actor)
         require(store.config(actor) != null) { "本助手尚未启用当日记忆，先在记忆设置查看接管状态" }
-        if (action !in setOf("revision_reviews", "revision_review", "thread_list", "thread_get", "imports", "import_items", "import_original", "import_metadata", "backup_rows", "sources", "source", "pool", "pool_item", "get", "history", "search", "links", "timeline", "batches", "operations", "receipt", "review_status", "review_batch", "maintenance_status", "maintenance_item"))
+        if (action !in setOf("revision_reviews", "revision_review", "revision_dependencies", "thread_list", "thread_get", "imports", "import_items", "import_original", "import_metadata", "backup_rows", "sources", "source", "pool", "pool_item", "get", "history", "search", "links", "timeline", "batches", "operations", "receipt", "review_status", "review_batch", "maintenance_status", "maintenance_item"))
             require(store.enabled(actor)) { "记忆整理已暂停，仍可查阅。恢复整理后再提交；旧自动入库不会重新开启。" }
         if (action in setOf("review_decision", "edit_draft", "maintenance_decision", "save", "retry")) DailyMemoryCloud(context).ensureWriter(actor)
         fun requiredId() = requireNotNull(id?.takeIf { it.isNotBlank() }) { "需要 id；先分页查询取得当前助手的ID" }
         return when (action) {
             "revision_reviews" -> DailyMemoryRevisionReview(context).page(actor,offset)
+            "revision_dependencies" -> DailyMemoryRevisionReview(context).dependencies(context,actor,requiredId(),offset)
             "revision_review" -> DailyMemoryRevisionReview(context).get(actor,requiredId())
             "revision_decision" -> DailyMemoryRevisionReview(context).decide(context,actor,requiredId(),details)
             "capture_current" -> DailyMemoryCapture(context).current(actor, chat,

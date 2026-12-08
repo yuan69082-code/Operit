@@ -58,7 +58,7 @@ internal object SubjectSubmissionForms {
                 val loc=JSONObject(raw).optJSONObject("locator")
                 if(loc?.optString("kind")==kind && loc.optString("id")==target) loc.optInt("version").takeIf { it>0 } else null
             }
-            return requireNotNull(readVersion) { "先get section=$kind id=$target完整读取原记录，再取得表格；不能猜版本" }
+            return requireNotNull(readVersion) { "先get section=$kind id=${target}完整读取原记录，再取得表格；不能猜版本" }
         }
         val row=when(op) {
             "episodes.appraise" -> obj("category_ref","intensity","importance","long_term_impact","understanding","reason").put("id",key)
@@ -79,6 +79,7 @@ internal object SubjectSubmissionForms {
                     else->emptyList()
                 }
                 required.forEach { record.put(it,JSONObject.NULL) }
+                if(family in CategoryEvents.families) record.put("time_rule",obj("curve"))
                 obj("origin","reason").put("op","propose").put("id",id()).put("record",record)
                     .put("expected_version",if(target==null) 0 else requireNotNull(frame.innerVersions[target]) { "先读取原inner记录" }).put("evidence",JSONArray())
             }
@@ -131,7 +132,7 @@ internal object SubjectSubmissionForms {
             "正文与判断由你填写；来源须逐字对应，save正文最多2400字符。review_decision引用实际成功回执，不能只因有重叠就宣布整条已入库。详见contract。")
     }
     private fun life(context: Context, actor: String, op: String?, target: String?, options: JSONObject): JSONObject {
-        val names=listOf("free_config","free_plan","free_progress","activity","dream","runtime_wait","sleep_choice","essence_save","essence_confirm")
+        val names=listOf("free_config","free_plan","free_progress","free_edit","free_repeat_save","free_repeat_delete","ack","activity","dream","runtime_wait","sleep_choice","essence_save","essence_confirm")
         if(op==null) return JSONObject().put("operations",JSONArray(names))
         require(op in names)
         val private=PrivateTime(context); val status=private.status(actor,options.optString("date").takeIf(String::isNotBlank),false)
@@ -142,6 +143,12 @@ internal object SubjectSubmissionForms {
                 .put("items",JSONArray().put(obj("start","end","activity","goal").put("id",target ?: id()).put("targets",JSONArray()).put("checks",JSONArray())))
             "free_progress" -> obj("status","note").put("date",status.opt("date") ?: JSONObject.NULL).put("expected_version",requireNotNull(plan) { "先读取目标日期计划" }.getInt("version"))
                 .put("slot_id",requireNotNull(target))
+            "free_edit" -> obj("start","end","scope").put("date",status.getString("date"))
+                .put("slot_id",requireNotNull(target)).put("expected_version",requireNotNull(plan) { "先读取原日期计划" }.getInt("version"))
+            "free_repeat_save" -> JSONObject().put("expected_version",CalendarRepeats(context).read(actor).getInt("version"))
+                .put("rule",obj("from","start","end","zone","frequency","message").put("id",target ?: id()))
+            "free_repeat_delete" -> JSONObject().put("expected_version",CalendarRepeats(context).read(actor).getInt("version")).put("id",requireNotNull(target))
+            "ack" -> JSONObject().put("ids",JSONArray())
             "activity","dream","sleep_choice" -> obj("choice","note")
             "runtime_wait" -> obj("minutes","note")
             "essence_save","essence_confirm" -> {
@@ -153,7 +160,8 @@ internal object SubjectSubmissionForms {
             }
             else->error("未知生活表操作")
         }
-        return answer(template,"companion_life action=$op；template填入details；原记录id=${target.orEmpty()}",PrivateTimePolicy.help)
+        return answer(template,"companion_life action=$op；template填入details；原记录id=${target.orEmpty()}",PrivateTimePolicy.help+"\n"+CalendarAppointmentChanges.instructions+
+            "\nactivity.choice=continue|pause|end；dream.choice=resume|retry_step|end；ack.ids只填实际处理过的事件；runtime_wait.minutes=1..10080或null暂停。")
     }
     private fun simple(context: Context, actor: String, tool: String, op: String?, target: String?): JSONObject {
         val fields=when(tool) {
