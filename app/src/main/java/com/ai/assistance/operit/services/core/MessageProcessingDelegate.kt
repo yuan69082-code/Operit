@@ -974,6 +974,9 @@ class MessageProcessingDelegate(
             var ownedActivity: com.ai.assistance.operit.core.companion.ActivityNotes.Ref? = null
             var toolWasRequested = false
             try {
+                if (!com.ai.assistance.operit.data.sync.CloudChatSync.get(context).beforeTurn(effectiveRoleCardId)) {
+                    showErrorMessage(context.getString(R.string.cloud_sync_local_turn))
+                }
                 // 检查这是否是聊天中的第一条用户消息（忽略AI的开场白）
                 val isFirstMessage = !hasUserMessage(chatId)
                 val titleFallback = if (effectivePersistTurn && isFirstMessage && chatId != null) {

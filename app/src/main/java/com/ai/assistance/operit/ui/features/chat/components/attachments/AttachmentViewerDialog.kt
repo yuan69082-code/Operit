@@ -79,6 +79,16 @@ fun AttachmentViewerDialog(
     onDismiss: () -> Unit
 ) {
     if (!visible || attachment == null) return
+    if (attachment.id.startsWith("operit-sync-missing://")) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = onDismiss,
+            text = { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.cloud_sync_attachment_missing)) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) {
+                androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(android.R.string.ok))
+            } }
+        )
+        return
+    }
 
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current

@@ -79,6 +79,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Test cloud chat synchronization protocol
+        run: python -m unittest discover -s server/chat_sync -p 'test_*.py' -v
+
       - name: Initialize terminal submodule
         shell: bash
         run: |
