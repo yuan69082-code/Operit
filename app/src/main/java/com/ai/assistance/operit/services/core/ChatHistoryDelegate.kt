@@ -572,11 +572,11 @@ class ChatHistoryDelegate(
         }
 
         coroutineScope.launch {
-            com.ai.assistance.operit.data.sync.CloudChatSync.get(context).updates.collect { changedChats ->
+            com.ai.assistance.operit.data.sync.CloudChatSync.get(context).updates.collect {
                 while (!allowAddMessage.get()) kotlinx.coroutines.delay(20)
                 historyUpdateMutex.withLock {
                     val chatId = _currentChatId.value
-                    if (chatId != null && chatId in changedChats && allowAddMessage.get() && chatHistoryManager.chatExists(chatId)) {
+                    if (chatId != null && allowAddMessage.get() && chatHistoryManager.chatExists(chatId)) {
                         // Remote persistence refreshes display only; never replay send/learning hooks.
                         val live = _chatHistory.value.mapNotNull { liveMessage?.invoke(chatId, it.timestamp)
                             ?: it.takeIf { message -> message.contentStream != null || message.isVariantPreview } }

@@ -27,6 +27,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -48,8 +49,8 @@ class CloudChatSync private constructor(private val context: Context) {
         val conflicts: Int = 0, val catchingUp: Boolean = false, val lastSuccess: Long = 0L, val error: String? = null)
     private val state = MutableStateFlow(Status())
     val status = state.asStateFlow()
-    private val changed = MutableSharedFlow<Set<String>>(extraBufferCapacity = 16)
-    val updates = changed.asSharedFlow()
+    private val refresh = CloudSyncRefreshBus()
+    val updates = refresh.updates
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     private val vault = SyncVault(context)
@@ -197,7 +198,7 @@ class CloudChatSync private constructor(private val context: Context) {
                 // A later network failure must not hide already committed incoming messages.
                 if (affected.isNotEmpty()) withContext(NonCancellable) {
                     database.invalidationTracker.refreshVersionsAsync()
-                    changed.emit(affected)
+                    refresh.notifyChanged()
                 }
                 state.value = state.value.copy(running = false)
             }
@@ -226,7 +227,7 @@ class CloudChatSync private constructor(private val context: Context) {
         lock.withLock {
             val affected = store().resolve(kind, key, useLocal)
             database.invalidationTracker.refreshVersionsAsync()
-            if (affected.isNotEmpty()) changed.emit(affected)
+            if (affected.isNotEmpty()) refresh.notifyChanged()
         }
         syncNow()
     }
@@ -243,6 +244,14 @@ class CloudChatSync private constructor(private val context: Context) {
         AppLogger.e("CloudChatSync", "Sync failed: ${error.javaClass.simpleName}")
         state.value = state.value.copy(running = false, error = if (error is SyncHttpError) error.code else error.javaClass.simpleName)
     }
+}
+
+/** A busy chat UI must never hold up durable synchronization or cancellation.
+ * Signals request a reload of the current chat, so coalescing cannot lose another chat's update. */
+internal class CloudSyncRefreshBus {
+    private val changed = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val updates = changed.asSharedFlow()
+    fun notifyChanged() { changed.tryEmit(Unit) }
 }
 
 internal class SyncHttpError(val code: String) : Exception(code)
