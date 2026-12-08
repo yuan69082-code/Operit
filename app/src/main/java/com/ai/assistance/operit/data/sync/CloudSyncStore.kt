@@ -15,6 +15,13 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
     data class Conflict(val kind: String, val key: String, val local: String, val remote: String)
 
     companion object {
+        /** Capture remains installed while transport is paused. Repair on database open,
+         * before any Room writer can reach a trigger left by an older app version. */
+        fun repairInstalledSchema(db: SupportSQLiteDatabase) {
+            val installed = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloud_sync_state'").use { it.moveToFirst() }
+            if (installed) CloudSyncStore(db).install()
+        }
+
         val fields = mapOf(
             "chat" to listOf("id", "title", "createdAt", "updatedAt", "parentChatId", "locked", "pinned"),
             "message" to listOf("chatId", "sender", "content", "timestamp", "orderIndex", "roleName", "selectedVariantIndex",
@@ -64,11 +71,20 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
                     " AND (" + columns.joinToString(" OR ") { "OLD.`$it` IS NOT NEW.`$it`" } + ")"
                 } else ""
                 val k = keySql(kind, prefix)
-                db.execSQL("""CREATE TRIGGER IF NOT EXISTS cloud_sync_${kind}_${event.lowercase()} AFTER $event ON $table
+                val trigger = "cloud_sync_${kind}_${event.lowercase()}"
+                // Room @Update emits UPDATE OR ABORT. SQLite applies that outer conflict
+                // policy to trigger INSERT OR REPLACE too, aborting the chat write when
+                // its dirty key already exists. Update/insert disjoint rows instead.
+                // Replace persisted definitions atomically; IF NOT EXISTS retains the bug.
+                db.execSQL("DROP TRIGGER IF EXISTS $trigger")
+                db.execSQL("""CREATE TRIGGER $trigger AFTER $event ON $table
                     WHEN (SELECT enabled=1 AND applying=0 FROM cloud_sync_state WHERE id=1) AND ($belongs)$changed
-                    BEGIN INSERT OR REPLACE INTO cloud_sync_dirty(kind,key,generation,mode)
-                    VALUES('$kind', $k, COALESCE((SELECT generation FROM cloud_sync_dirty WHERE kind='$kind' AND key=$k),0)+1,
-                    COALESCE((SELECT mode FROM cloud_sync_dirty WHERE kind='$kind' AND key=$k),'edit')); END""".trimIndent())
+                    BEGIN
+                        UPDATE cloud_sync_dirty SET generation=generation+1 WHERE kind='$kind' AND key=$k;
+                        INSERT INTO cloud_sync_dirty(kind,key,generation,mode)
+                        SELECT '$kind', $k, 1, 'edit'
+                        WHERE NOT EXISTS(SELECT 1 FROM cloud_sync_dirty WHERE kind='$kind' AND key=$k);
+                    END""".trimIndent())
             }
         }
     }

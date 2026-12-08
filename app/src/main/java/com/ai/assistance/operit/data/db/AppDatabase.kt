@@ -48,6 +48,14 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         const val DATABASE_VERSION = APP_DATABASE_VERSION
 
+        internal val SYNC_SCHEMA_CALLBACK = object : RoomDatabase.Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                // Sync triggers outlive the sync worker and its credentials. Upgrade them
+                // before the first chat write, including when transport is paused.
+                com.ai.assistance.operit.data.sync.CloudSyncStore.repairInstalledSchema(db)
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -519,6 +527,7 @@ abstract class AppDatabase : RoomDatabase() {
                 AppDatabase::class.java,
                 databaseName
             )
+                .addCallback(SYNC_SCHEMA_CALLBACK)
                 .addMigrations(
                     MIGRATION_1_2,
                     MIGRATION_2_3,
