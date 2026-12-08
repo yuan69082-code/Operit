@@ -70,3 +70,14 @@ CAS/replay and inert legacy fragments. `git diff --check` passes. Android source
 JVM tests and APK packaging are being submitted together; no result is claimed
 until the exact candidate finishes. Manual device checks remain for Keystore,
 background scheduling, UI and two-phone handoff against the deployed server.
+
+The existing chat server was upgraded on 2026-12-09 after all 31 server regression
+tests passed on that host. SQLite integrity and pre/post chat row counts matched;
+the running HTTPS endpoint now advertises chat protocol 2 and memory protocol 1.
+Existing connection credentials, TLS files and phone connection settings were
+verified unchanged. A consistent pre-upgrade database/server recovery point was
+saved locally on the host. No user memory import or live memory mutation was run.
+
+Combined run 363 caught two Kotlin compilation defects (an unbraced identifier
+beside Chinese text and a missing generated ObjectBox relation import). Both were
+corrected before resubmission; run 363 is not a successful Android acceptance run.

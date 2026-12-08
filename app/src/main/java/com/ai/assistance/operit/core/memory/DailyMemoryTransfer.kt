@@ -201,7 +201,7 @@ internal class DailyMemoryTransfer(private val context: Context) {
                 .put("layer", raw.optInt("layer", 2).coerceIn(1,3)).put("protected", item.getInt("protected") == 1 || kind in setOf("commitment","account"))
                 .put("state", "uncertain")
             val request = JSONObject().put("operation_id", op).put("memory", memory).put("evidence", JSONArray().put(JSONObject().put("source", sourceId).put("start",0).put("quote", fragment.take(if(fragment.length>1000 && fragment[999].isHighSurrogate()) 999 else 1000))))
-                .put("reason", "搬运历史资料；原字段、版本与关系仍由import_original按条目$id分页读取；不覆盖现有状态或执行旧行动")
+                .put("reason", "搬运历史资料；原字段、版本与关系仍由import_original按条目${id}分页读取；不覆盖现有状态或执行旧行动")
                 .put("change", "recall")
             val result = withContext(AssistantScope.executionContext(actor) + DailyMemoryCloud.executionContext(actor)) {
                 val saved = store.receipt(actor, op)
