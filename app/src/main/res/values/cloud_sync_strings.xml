@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cloud_sync_title">Two-phone chat sync</string>
+    <string name="cloud_sync_scope">Sync private chats of the selected assistant. Memory, internal state and autonomous task ownership are not included in this batch.</string>
+    <string name="cloud_sync_enabled">Sync enabled</string>
+    <string name="cloud_sync_paused">Sync paused or not configured</string>
+    <string name="cloud_sync_counts">Pending: %1$d · Conflicts: %2$d</string>
+    <string name="cloud_sync_last">Last successful pass: %1$s</string>
+    <string name="cloud_sync_error">Sync has not finished (%1$s). Local chat remains available; pending changes are retained.</string>
+    <string name="cloud_sync_connection">Private server connection JSON</string>
+    <string name="cloud_sync_secret_note">This configuration contains the access token. Obtain it from your own server and share it only with your other phone.</string>
+    <string name="cloud_sync_first_phone">This is the new phone with the latest conversations</string>
+    <string name="cloud_sync_initial_order">Connect the new phone first and wait until pending reaches zero. Then uncheck this option on the old phone. Existing cloud content takes priority during the first import; differing local copies are archived.</string>
+    <string name="cloud_sync_bind">Bind selected assistant and start</string>
+    <string name="cloud_sync_now">Sync now</string>
+    <string name="cloud_sync_pause">Pause</string>
+    <string name="cloud_sync_resume">Resume</string>
+    <string name="cloud_sync_conflicts_explained">Concurrent edits are retained on both sides. Review before choosing which version to use.</string>
+    <string name="cloud_sync_conflict_title">Review conflicting versions</string>
+    <string name="cloud_sync_local_copy">Local version</string>
+    <string name="cloud_sync_cloud_copy">Cloud version</string>
+    <string name="cloud_sync_use_local">Use local version</string>
+    <string name="cloud_sync_use_cloud">Use cloud version</string>
+    <string name="cloud_sync_local_turn">Cloud catch-up is pending. This reply uses locally saved history; unsynced messages remain queued.</string>
+    <string name="cloud_sync_attachment_missing">The original attachment file was already missing on the uploading phone. Its message is retained, but the file could not be synchronized.</string>
+    <string name="cloud_sync_catching_up">Catching up with cloud history…</string>
+</resources>

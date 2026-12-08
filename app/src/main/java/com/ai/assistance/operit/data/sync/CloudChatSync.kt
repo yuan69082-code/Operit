@@ -1,0 +1,346 @@
+package com.ai.assistance.operit.data.sync
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import com.ai.assistance.operit.data.db.AppDatabase
+import com.ai.assistance.operit.data.preferences.AssistantScope
+import com.ai.assistance.operit.data.repository.ChatHistoryManager
+import com.ai.assistance.operit.util.AppLogger
+import java.io.File
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Sync has its own supervised I/O scope. It never owns chat/model execution locks. */
+class CloudChatSync private constructor(private val context: Context) {
+    data class Status(val enabled: Boolean = false, val running: Boolean = false, val pending: Int = 0,
+        val conflicts: Int = 0, val catchingUp: Boolean = false, val lastSuccess: Long = 0L, val error: String? = null)
+    private val state = MutableStateFlow(Status())
+    val status = state.asStateFlow()
+    private val changed = MutableSharedFlow<Set<String>>(extraBufferCapacity = 16)
+    val updates = changed.asSharedFlow()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Mutex()
+    private val vault = SyncVault(context)
+    private var loop: Job? = null
+    private var config: JSONObject? = null
+    private var transport: SyncTransport? = null
+    @Volatile private var enabledRole: String? = null
+    private val database get() = AppDatabase.getDatabase(context)
+    private fun store() = CloudSyncStore(database.openHelper.writableDatabase)
+
+    companion object {
+        @Volatile private var instance: CloudChatSync? = null
+        fun get(context: Context): CloudChatSync = instance ?: synchronized(this) {
+            instance ?: CloudChatSync(context.applicationContext).also { instance = it }
+        }
+    }
+
+    /** Called on app startup; absent credentials do not open or change the existing database. */
+    fun start() {
+        synchronized(this) {
+            if (loop?.isActive == true) return
+            loop = scope.launch {
+                try {
+                    lock.withLock {
+                        config = vault.read()
+                        val saved = config ?: return@launch
+                        if (!saved.getBoolean("enabled")) return@launch
+                        val s = store(); s.install()
+                        s.bind(saved.getString("role"), saved.getString("subject"), saved.getString("device"))
+                        transport = SyncTransport(saved)
+                        enabledRole = saved.getString("role")
+                        state.value = state.value.copy(enabled = true)
+                    }
+                    while (isActive) {
+                        syncNow()
+                        delay(if (state.value.error == null) 3000L else 15000L)
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { report(error) }
+            }
+        }
+    }
+
+    suspend fun configure(connection: String, firstPhone: Boolean) = withContext(Dispatchers.IO) {
+        val input = JSONObject(connection)
+        require(input.getInt("protocol") == 1)
+        val endpoint = input.getString("endpoint").toHttpUrl()
+        require(endpoint.isHttps && endpoint.username.isEmpty() && endpoint.password.isEmpty() && endpoint.query == null && endpoint.encodedPath == "/") {
+            "HTTPS origin required"
+        }
+        require(input.getString("token").length >= 32)
+        require(input.getString("subject").matches(Regex("[A-Za-z0-9_.:-]{1,240}")))
+        val role = AssistantScope.currentId(context)
+        require(!AssistantScope.isGroup(role)) { "Select an individual assistant before binding" }
+        ChatHistoryManager.getInstance(context).pinLegacyChatOwners()
+        lock.withLock {
+            val s = store(); s.install()
+            val binding = s.binding()
+            if (binding != null) {
+                require(binding.getString("role") == role && binding.getString("subject") == input.getString("subject")) {
+                    "This phone is already bound to a different assistant or subject"
+                }
+            }
+            val device = vault.read()?.getString("device") ?: UUID.randomUUID().toString()
+            input.put("role", role).put("device", device).put("first", firstPhone).put("enabled", true)
+            val client = SyncTransport(input)
+            client.get("/v1/health")
+            client.post("/v1/enroll", JSONObject().put("device", device).put("first", firstPhone))
+            s.bind(role, input.getString("subject"), device, replaceDevice = true)
+            vault.write(input)
+            config = input; transport = client; enabledRole = role
+            state.value = Status(enabled = true, pending = s.pendingCount())
+        }
+        start()
+    }
+
+    suspend fun pause() = withContext(Dispatchers.IO) {
+        enabledRole = null
+        loop?.cancelAndJoin(); loop = null
+        lock.withLock {
+            // Pause transport only: edits made while paused must still enter the durable queue.
+            config?.let { saved -> saved.put("enabled", false); vault.write(saved) }
+            state.value = state.value.copy(enabled = false, running = false)
+        }
+    }
+
+    suspend fun resume() = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val saved = config ?: vault.read() ?: error("Configure sync first")
+            saved.put("enabled", true); vault.write(saved)
+            val s = store(); s.install(); s.bind(saved.getString("role"), saved.getString("subject"), saved.getString("device"))
+            config = saved; transport = SyncTransport(saved); enabledRole = saved.getString("role")
+            state.value = state.value.copy(enabled = true)
+        }
+        start()
+    }
+
+    suspend fun syncNow() = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val settings = config ?: return@withLock
+            if (!settings.getBoolean("enabled")) return@withLock
+            val client = transport ?: return@withLock
+            state.value = state.value.copy(running = true, error = null)
+            val affected = mutableSetOf<String>()
+            try {
+                val s = store()
+                val assets = CloudSyncAssets(context)
+                // Bound each pass so long initial imports remain cancellable and don't starve pulls.
+                var sent = 0
+                while (sent < 64) {
+                    ensureActive()
+                    var pending = s.prepare() ?: break
+                    if (!pending.wireReady) pending = s.prepareWire(pending, assets.encode(pending.operation))
+                    assets.upload(pending.operation, client)
+                    val result = client.post("/v1/push", JSONObject().put("device", settings.getString("device"))
+                        .put("operations", JSONArray().put(pending.operation))).getJSONArray("results")
+                    require(result.length() == 1)
+                    val acknowledged = result.getJSONObject(0)
+                    acknowledged.put("record", assets.decode(acknowledged.getJSONObject("record"), client))
+                    affected.addAll(s.acknowledge(pending, acknowledged))
+                    sent++
+                }
+                // During initial seeding, pull only after the complete local batch. Otherwise
+                // incoming baseline records would turn still-unseeded rows into edit conflicts.
+                var catchingUp = s.pendingCount() > 0
+                if (s.pendingCount() == 0 || sent == 0) {
+                    var pages = 0
+                    do {
+                        ensureActive()
+                        val page = client.get("/v1/changes?after=${s.cursor()}")
+                        val records = page.getJSONArray("records")
+                        for (i in 0 until records.length()) records.put(i, assets.decode(records.getJSONObject(i), client))
+                        affected.addAll(s.receive(page))
+                        catchingUp = page.getBoolean("more") || s.pendingCount() > 0 || s.conflicts().isNotEmpty()
+                        pages++
+                    } while (page.getBoolean("more") && pages < 16)
+                    if (settings.getBoolean("first") && s.pendingCount() == 0 && s.conflicts().isEmpty()) {
+                        client.post("/v1/ready", JSONObject().put("device", settings.getString("device")))
+                    }
+                }
+                state.value = Status(true, false, s.pendingCount(), s.conflicts().size, catchingUp, System.currentTimeMillis())
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { report(error) }
+            finally {
+                // A later network failure must not hide already committed incoming messages.
+                if (affected.isNotEmpty()) withContext(NonCancellable) {
+                    database.invalidationTracker.refreshVersionsAsync()
+                    changed.emit(affected)
+                }
+                state.value = state.value.copy(running = false)
+            }
+        }
+    }
+
+    /** Catch up before constructing model context. A bounded network wait never owns the send lock. */
+    suspend fun beforeTurn(role: String?): Boolean {
+        if (enabledRole == null || enabledRole != role) return true
+        val ready = withTimeoutOrNull(5000L) {
+            do {
+                syncNow()
+                if (state.value.error != null || state.value.conflicts > 0) return@withTimeoutOrNull false
+            } while (state.value.catchingUp)
+            true
+        } ?: false
+        if (!ready) state.value = state.value.copy(error = "catchup_pending")
+        return ready
+    }
+
+    internal suspend fun conflicts(): List<CloudSyncStore.Conflict> = withContext(Dispatchers.IO) {
+        lock.withLock { if (config == null) emptyList() else store().conflicts() }
+    }
+
+    suspend fun resolve(kind: String, key: String, useLocal: Boolean) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val affected = store().resolve(kind, key, useLocal)
+            database.invalidationTracker.refreshVersionsAsync()
+            if (affected.isNotEmpty()) changed.emit(affected)
+        }
+        syncNow()
+    }
+
+    private fun report(error: Exception) {
+        // Request bodies and exception messages can contain credentials/content. Log only type.
+        AppLogger.e("CloudChatSync", "Sync failed: ${error.javaClass.simpleName}")
+        state.value = state.value.copy(running = false, error = if (error is SyncHttpError) error.code else error.javaClass.simpleName)
+    }
+}
+
+internal class SyncHttpError(val code: String) : Exception(code)
+
+internal class SyncTransport(private val config: JSONObject) {
+    private val client: OkHttpClient
+    init {
+        val builder = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false)
+        val pem = config.optString("certificate", "")
+        if (pem.isNotBlank()) {
+            val certificate = CertificateFactory.getInstance("X.509").generateCertificate(pem.byteInputStream())
+            val trust = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null); setCertificateEntry("sync", certificate) }
+            val manager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trust) }
+                .trustManagers.filterIsInstance<X509TrustManager>().single()
+            val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(manager), null) }
+            builder.sslSocketFactory(ssl.socketFactory, manager)
+            // Default hostname verification remains active, including IP SAN verification.
+        }
+        client = builder.build()
+    }
+    suspend fun get(path: String): JSONObject = request(path, null)
+    suspend fun post(path: String, data: JSONObject): JSONObject = request(path, data)
+    private fun builder(path: String) = Request.Builder().url(config.getString("endpoint").trimEnd('/') + path)
+        .header("Authorization", "Bearer " + config.getString("token"))
+        .header("X-Sync-Protocol", "1").header("X-Sync-Subject", config.getString("subject"))
+    suspend fun upload(digest: String, file: File) {
+        require(digest.matches(Regex("[a-f0-9]{64}")))
+        exchange(builder("/v1/assets/$digest").put(file.asRequestBody("application/octet-stream".toMediaType())).build()) {
+            if (!it.isSuccessful) throw SyncHttpError("asset_upload_${it.code}")
+        }
+    }
+    suspend fun download(digest: String, file: File) {
+        require(digest.matches(Regex("[a-f0-9]{64}")))
+        exchange(builder("/v1/assets/$digest").build()) { response ->
+            if (!response.isSuccessful) throw SyncHttpError("asset_download_${response.code}")
+            val body = requireNotNull(response.body)
+            require(body.contentLength() in 1..64L * 1024L * 1024L)
+            body.byteStream().use { input -> file.outputStream().use { output ->
+                val buffer = ByteArray(65536); var total = 0L
+                while (true) {
+                    val n = input.read(buffer); if (n < 0) break
+                    total += n; require(total <= 64L * 1024L * 1024L)
+                    output.write(buffer, 0, n)
+                }
+                require(total == body.contentLength())
+            } }
+        }
+    }
+    private suspend fun request(path: String, data: JSONObject?): JSONObject {
+        val request = builder(path)
+        if (data != null) request.post(data.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        return exchange(request.build()) { response ->
+            val body = requireNotNull(response.body)
+            require(body.contentLength() <= 8L * 1024L * 1024L)
+            val source = body.source()
+            require(!source.request(8L * 1024L * 1024L + 1L)) { "Sync response too large" }
+            val result = JSONObject(source.readUtf8())
+            if (!response.isSuccessful) throw SyncHttpError(result.optString("error", "http_${response.code}"))
+            result
+        }
+    }
+
+    private suspend fun <T> exchange(request: Request, read: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, error: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(error)
+            }
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val result = response.use(read)
+                    if (continuation.isActive) continuation.resume(result)
+                } catch (error: Exception) {
+                    if (continuation.isActive) continuation.resumeWithException(error)
+                }
+            }
+        })
+    }
+}
+
+/** Device-bound credentials and device ID never enter ordinary exports or Android backup. */
+private class SyncVault(context: Context) {
+    private val file = AtomicFile(File(context.noBackupFilesDir, "cloud-chat-sync.aes"))
+    private fun key(): java.security.Key {
+        val alias = "operit-cloud-chat-sync"
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        store.getKey(alias, null)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        }.generateKey()
+    }
+    fun read(): JSONObject? {
+        if (!file.baseFile.exists()) return null
+        val bytes = file.readFully(); require(bytes.size > 28)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0,12)))
+        return JSONObject(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
+    }
+    fun write(value: JSONObject) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
+        val bytes = cipher.iv + cipher.doFinal(value.toString().toByteArray(Charsets.UTF_8))
+        val output = file.startWrite()
+        try { output.write(bytes); file.finishWrite(output) }
+        catch (error: Exception) { file.failWrite(output); throw error }
+    }
+}

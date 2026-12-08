@@ -160,6 +160,7 @@ class OperitApplication : Application(), ImageLoaderFactory, WorkConfiguration.P
         val isCrashReportRecoveryStartup = CrashRecoveryState.consumePendingCrashReportLaunch(this)
 
         ensureWorkManagerInitialized()
+        com.ai.assistance.operit.data.sync.CloudChatSync.get(this).start()
 
         if (isCrashReportRecoveryStartup) {
             AppLogger.w(TAG, "检测到崩溃报告启动，保留上一轮日志供崩溃页导出")
