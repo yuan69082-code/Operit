@@ -194,6 +194,9 @@ class SubjectRestDreamsEntryPointsTest {
         val process = requireNotNull(store.activityRead(role, "dream_process", work.id))
         assertEquals("completed", process.getString("status"))
         assertTrue(process.toString().contains("private-id")) // host audit retains exact provenance
+        val subjectSources = store.activityRead(role, "dream_step", "${work.id}:1")!!.getJSONArray("source_regions")
+        assertEquals(setOf("自身状态", "梦中已发生场景"),
+            (0 until subjectSources.length()).map { subjectSources.getString(it) }.toSet())
         val publicProcess = SubjectLife(context).page(role, "dream_process", 0, work.id).toString()
         val publicSteps = SubjectLife(context).page(role, "dream_step", 0, work.id).toString()
         assertFalse(publicProcess.contains("private-id")); assertFalse(publicSteps.contains("private-id"))
@@ -204,7 +207,7 @@ class SubjectRestDreamsEntryPointsTest {
         assertEquals("used", DreamNightPreset(context).read(role)!!.getString("status"))
         submit(request().internalStateFrame!!, JSONObject().put("rest", rest("awake", 1)))
         val recall = requireNotNull(DreamRecall(context).pending(role, item("rest", "current")))
-        assertTrue(recall.toString().contains("记忆")); assertFalse(recall.toString().contains("private-id"))
+        assertTrue(recall.toString().contains("source_regions")); assertFalse(recall.toString().contains("private-id"))
     }
 
     @Test fun strongEpisodeFromTodayTriggersSleepWithoutAnExplicitPlan() = runBlocking {

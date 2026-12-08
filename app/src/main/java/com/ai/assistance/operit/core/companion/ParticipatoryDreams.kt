@@ -172,6 +172,8 @@ internal class ParticipatoryDreams(private val context: Context) {
                     else input.put("subject_name", card.name).put("subject_material", subjectContext.material(
                         last + "\n" + progress.toString(), available, System.currentTimeMillis(),
                         rest.getJSONObject("content").optJSONObject("dream_stimulus")))
+                    val sourceRegions = if (isEnvironment) DreamProjection.regions(design, selected)
+                        else org.json.JSONArray(listOf("自身状态", "梦中已发生场景"))
                     check(SubjectMaterialBudget.estimate(input.toString()) <= contextBudget) { "梦境超出上下文预算，原文保留，未发送" }
                     val stepId = "${work.id}:$cursor"
                     val oldStep = store.activityRead(role, "dream_step", stepId)
@@ -181,7 +183,7 @@ internal class ParticipatoryDreams(private val context: Context) {
                             .put("at", System.currentTimeMillis()).put("actor", actor).put("step", cursor)
                             .put("reality", "DREAM_NOT_REALITY")).put("input_hash", InnerStructure.hash(input)).put("input", input)
                             .put("protocol_version", 1).put("model_binding", (if (isEnvironment) environmentBinding else subjectBinding).json())
-                            .put("text", text).put("status", status).put("source_regions", DreamProjection.regions(design, selected)).apply {
+                            .put("text", text).put("status", status).put("source_regions", sourceRegions).apply {
                                 if (continuity != null) put("continuity", continuity)
                                 if (raw != null) put("raw_response", raw) else if (status == "requested") remove("raw_response")
                             }
