@@ -280,7 +280,7 @@ internal class SyncTransport(private val config: JSONObject) {
         exchange(builder("/v1/assets/$digest").build()) { response ->
             if (!response.isSuccessful) throw SyncHttpError("asset_download_${response.code}")
             val body = requireNotNull(response.body)
-            require(body.contentLength() in 1..64L * 1024L * 1024L)
+            require(body.contentLength() in 0..64L * 1024L * 1024L)
             body.byteStream().use { input -> file.outputStream().use { output ->
                 val buffer = ByteArray(65536); var total = 0L
                 while (true) {

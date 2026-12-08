@@ -42,7 +42,7 @@ internal class CloudSyncAssets(private val context: Context) {
                 // identify unavailable attachment bytes, rather than pretending the old path works.
                 "operit-sync-missing://" + MessageDigest.getInstance("SHA-256").digest(ref.toByteArray()).joinToString("") { "%02x".format(it) }
             } else {
-                require(file.length() in 1..maxBytes) { "Attachment exceeds 64 MiB sync limit" }
+                require(file.length() in 0..maxBytes) { "Attachment exceeds 64 MiB sync limit" }
                 val digest = hash(file)
                 val copy = File(root, digest)
                 if (!copy.exists()) {
@@ -63,7 +63,7 @@ internal class CloudSyncAssets(private val context: Context) {
 
     suspend fun upload(operation: JSONObject, client: SyncTransport) {
         val content = operation.optJSONObject("payload")?.optString("content") ?: return
-        wire.findAll(content).map { it.groupValues[1] }.distinct().forEach { digest ->
+        references(content).mapNotNull { wire.matchEntire(it)?.groupValues?.get(1) }.distinct().forEach { digest ->
             val file = File(root, digest)
             require(file.isFile && hash(file) == digest) { "Prepared attachment unavailable" }
             client.upload(digest, file)
@@ -75,7 +75,7 @@ internal class CloudSyncAssets(private val context: Context) {
         val payload = result.optJSONObject("payload") ?: return result
         if (!payload.has("content")) return result
         val original = payload.getString("content")
-        for (digest in wire.findAll(original).map { it.groupValues[1] }.distinct()) {
+        for (digest in references(original).mapNotNull { wire.matchEntire(it)?.groupValues?.get(1) }.distinct()) {
             val file = File(root, digest)
             if (!file.isFile || hash(file) != digest) {
                 val temp = File.createTempFile("download-", ".tmp", root)
@@ -86,7 +86,11 @@ internal class CloudSyncAssets(private val context: Context) {
                 } finally { temp.delete() }
             }
         }
-        val content = wire.replace(original) { File(root, it.groupValues[1]).absolutePath }
+        var content = original
+        for (ref in references(original)) {
+            val match = wire.matchEntire(ref) ?: continue
+            content = content.replace("id=\"$ref\"", "id=\"${File(root, match.groupValues[1]).absolutePath}\"")
+        }
         payload.put("content", content)
         return result
     }

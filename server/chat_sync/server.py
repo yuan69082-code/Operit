@@ -277,7 +277,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if self.command == "PUT":
                     length = int(self.headers.get("Content-Length", "0"))
-                    require(0 < length <= MAX_ASSET, "asset_too_large", 413)
+                    require(0 <= length <= MAX_ASSET, "asset_too_large", 413)
                     require(shutil.disk_usage(self.server.assets).free > length + 512 * 1024 * 1024, "storage_full", 507)
                     hasher = hashlib.sha256()
                     temporary = None

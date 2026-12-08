@@ -184,6 +184,14 @@ class SyncTests(unittest.TestCase):
         self.assertTrue(all(item == results[0] for item in results))
         self.assertEqual(self.store.pull(0)["cursor"], 3)
 
+    def test_empty_attachment_is_valid_and_does_not_block_history(self):
+        digest = hashlib.sha256(b"").hexdigest()
+        headers = {"Authorization": "Bearer " + "t"*40, "X-Sync-Subject": "subject", "X-Sync-Protocol": "1"}
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=5)
+        connection.request("PUT", "/v1/assets/" + digest, b"", headers)
+        response = connection.getresponse(); self.assertEqual(response.status, 200); response.read(); connection.close()
+        self.assertEqual((self.server.assets / digest).read_bytes(), b"")
+
     def test_attachment_bytes_roundtrip_and_hash_rejection(self):
         data = b"test image bytes"; digest = hashlib.sha256(data).hexdigest()
         headers = {"Authorization": "Bearer " + "t"*40, "X-Sync-Subject": "subject", "X-Sync-Protocol": "1"}
