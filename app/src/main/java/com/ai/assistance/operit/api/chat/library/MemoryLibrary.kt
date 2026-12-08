@@ -41,6 +41,10 @@ object MemoryLibrary {
     private var apiPreferences: ApiPreferences? = null
     private val mutex = Mutex()
 
+    /** Activation waits for the old writer's complete graph/profile transaction;
+     * subsequent attempts must pass requireLegacyRoute before any model call. */
+    internal suspend fun <T> changeAutomaticMemoryRoute(change: () -> T): T = mutex.withLock { change() }
+
     @Volatile private var isInitialized = false
 
     internal data class ParsedLink(
@@ -210,6 +214,9 @@ object MemoryLibrary {
     private suspend fun autoCategorizeMemories(context: Context, aiService: AIService) {
         mutex.withLock {
             val profileId = preferencesManager.activeMemorySpaceIdFlow.first()
+            require(!com.ai.assistance.operit.core.memory.DailyMemoryStore(context).legacyRetired(profileId)) {
+                "当日记忆已接管；分类由主模型审阅处理，旧自动分类已停用"
+            }
             val memoryRepository = MemoryRepository(context, profileId)
             
             // 使用 searchMemories("") 获取所有记忆，然后过滤未分类的
@@ -336,6 +343,13 @@ object MemoryLibrary {
     ) {
         mutex.withLock {
             val profileId = profileIdOverride ?: preferencesManager.activeMemorySpaceIdFlow.first()
+            fun requireLegacyRoute() {
+                val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(context)
+                val switched = if (sourceWindow != null) daily.routesChat(sourceWindow.chatId) != null
+                    else daily.legacyRetired(profileId)
+                require(!switched) { "此助手已改用当日记忆池。原话由系统收集；请用记忆设置查看进度或让助手用 companion_memory 整理，旧自动入库已停用。" }
+            }
+            requireLegacyRoute()
             val memoryRepository = MemoryRepository(context, profileId)
 
             // Tool output and assistant reasoning are execution traces, not durable facts.
@@ -420,6 +434,7 @@ object MemoryLibrary {
                 MemoryChangePlan.Link(it.sourceTitle, it.targetTitle, it.type, it.description, it.weight)
             }, analysis.observedVersions, receipt)
             try {
+                requireLegacyRoute()
                 val saved = memoryRepository.applyExtraction(plan, presentedSource)
                 sourceWindow?.let { source -> com.ai.assistance.operit.core.experience.RequestDiagnostics.append(
                     context, source.chatId, "memory_writeback", JSONObject().put("status", "committed")

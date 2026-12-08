@@ -44,6 +44,7 @@ class MemoryAutoSaveScheduler(
     @Volatile
     private var loopJob: Job? = null
     private val nextRunAtMsByProfileId = ConcurrentHashMap<String, Long>()
+    private val dailyCollector = com.ai.assistance.operit.core.memory.DailyMemoryCollector(context)
 
     fun start() {
         if (loopJob?.isActive == true) return
@@ -73,6 +74,7 @@ class MemoryAutoSaveScheduler(
             return
         }
         try {
+            dailyCollector.tick()
             scanAndProcessCandidates()
         } finally {
             isRunning.set(false)
@@ -88,6 +90,7 @@ class MemoryAutoSaveScheduler(
             EnhancedAIService.getAIServiceForFunction(context, FunctionType.MEMORY)
         val chatContentDao = AppDatabase.getDatabase(context).chatContentDao()
         val nowMs = System.currentTimeMillis()
+        val dailyStore = com.ai.assistance.operit.core.memory.DailyMemoryStore(context)
 
         for (profileId in profileIds) {
             val intervalMs = intervalMsForProfile(profileId)
@@ -97,7 +100,11 @@ class MemoryAutoSaveScheduler(
             }
 
             val repository = MemoryAutoSaveCandidateRepository(context, profileId)
+            // Retain old candidates for the explicit migration audit, but never
+            // let the retired automatic writer race the daily pool for this chat.
+            // Filter per chat: an old shared profile can contain other assistants.
             val allCandidates = repository.getPendingAndFailedCandidates()
+                .filter { dailyStore.routesChat(it.chatId) == null }
             if (allCandidates.size < MIN_TOTAL_CANDIDATES_TO_EXTRACT) {
                 val nextRunAt = System.currentTimeMillis() + intervalMs
                 AppLogger.d(

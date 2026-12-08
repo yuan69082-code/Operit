@@ -81,7 +81,10 @@ internal object DailyMemoryContract {
         }.distinct()
         return JSONObject().put("title", text(input, "title", 160)).put("text", text(input, "text", 1600))
             .put("kind", choice(input, "kind", kinds)).put("tags", JSONArray(cleanTags))
-            .put("evidence", JSONArray(points(array(input, "evidence", 1), available).map { it.json() }))
+            .put("evidence", JSONArray(points(array(input, "evidence", 1), available).map { point ->
+                point.json().put("author", available.getValue(point.source).getString("author"))
+                    .put("at", available.getValue(point.source).getLong("at"))
+            }))
     }
 
     fun error(error: Exception) = JSONObject().put("saved", false).put("status", "needs_correction")

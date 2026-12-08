@@ -17,8 +17,8 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         fun install(db: SupportSQLiteDatabase) {
             // Idempotent additions: do not change Room's existing entities or migrations.
             val statements = listOf(
-                "CREATE TABLE IF NOT EXISTS dm_config (actor TEXT PRIMARY KEY, profile TEXT NOT NULL UNIQUE, zone TEXT NOT NULL, enabled INTEGER NOT NULL, activated INTEGER NOT NULL, hour INTEGER NOT NULL DEFAULT 1, next_collect INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')",
-                "CREATE TABLE IF NOT EXISTS dm_dirty (actor TEXT NOT NULL, message INTEGER NOT NULL, generation INTEGER NOT NULL, changed INTEGER NOT NULL, PRIMARY KEY(actor,message))",
+                "CREATE TABLE IF NOT EXISTS dm_config (actor TEXT PRIMARY KEY, profile TEXT NOT NULL UNIQUE, zone TEXT NOT NULL, enabled INTEGER NOT NULL, activated INTEGER NOT NULL, hour INTEGER NOT NULL DEFAULT 1, next_collect INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', source_floor INTEGER NOT NULL DEFAULT 0, legacy_profile TEXT NOT NULL DEFAULT '')",
+                "CREATE TABLE IF NOT EXISTS dm_dirty (actor TEXT NOT NULL, message INTEGER NOT NULL, generation INTEGER NOT NULL, changed INTEGER NOT NULL, captured INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0, parser TEXT NOT NULL DEFAULT '', retry_at INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', PRIMARY KEY(actor,message))",
                 "CREATE TABLE IF NOT EXISTS dm_source (id TEXT PRIMARY KEY, actor TEXT NOT NULL, chat TEXT NOT NULL, message INTEGER NOT NULL, generation INTEGER NOT NULL, variant INTEGER NOT NULL, author TEXT NOT NULL, at INTEGER NOT NULL, day TEXT NOT NULL, start INTEGER NOT NULL, text TEXT NOT NULL, digest TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', batch TEXT)",
                 "CREATE INDEX IF NOT EXISTS dm_source_queue ON dm_source(actor,status,day,at,id)",
                 "CREATE TABLE IF NOT EXISTS dm_batch (id TEXT PRIMARY KEY, actor TEXT NOT NULL, day TEXT NOT NULL, sources TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '')",
@@ -35,7 +35,11 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
                 "CREATE TABLE IF NOT EXISTS dm_index (actor TEXT NOT NULL, operation TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(actor,operation))"
             )
             db.beginTransaction()
-            try { statements.forEach { db.execSQL(it) }; db.setTransactionSuccessful() }
+            try {
+                statements.forEach { db.execSQL(it) }
+                DailyMemoryCapture.install(db)
+                db.setTransactionSuccessful()
+            }
             finally { db.endTransaction() }
         }
         private fun row(c: Cursor): JSONObject = JSONObject().apply {
@@ -61,30 +65,40 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
     fun config(actor: String) = one("SELECT * FROM dm_config WHERE actor=?", actor)
     fun enabled(actor: String) = config(actor)?.getInt("enabled") == 1
     fun profile(actor: String): String = requireNotNull(config(actor)) { "尚未启用当日记忆" }.getString("profile")
-    fun activate(actor: String, zone: String, now: Long) = transaction {
+    fun activate(actor: String, zone: String, now: Long, legacyProfile: String = "") = transaction {
         require(actor.isNotBlank() && actor.length <= 200 && !actor.startsWith("group:")) { "需要具体助手身份，群聊单独保留" }
         ZoneId.of(zone)
         val old = config(actor)
         if (old == null) db.execSQL("INSERT INTO dm_config(actor,profile,zone,enabled,activated) VALUES(?,?,?,1,?)",
-            arrayOf(actor, DailyMemoryContract.profile(actor), zone, now))
-        else db.execSQL("UPDATE dm_config SET enabled=1 WHERE actor=?", arrayOf(actor))
+            arrayOf<Any>(actor, DailyMemoryContract.profile(actor), zone, now))
+        else db.execSQL("UPDATE dm_config SET enabled=1 WHERE actor=?", arrayOf<Any>(actor))
+        if (old == null) {
+            val floor = java.time.Instant.ofEpochMilli(now).atZone(ZoneId.of(zone)).toLocalDate()
+                .atStartOfDay(ZoneId.of(zone)).toInstant().toEpochMilli()
+            db.execSQL("UPDATE dm_config SET source_floor=?,legacy_profile=? WHERE actor=?", arrayOf<Any>(floor, legacyProfile, actor))
+            DailyMemoryCapture(db).seed(actor, floor, now)
+        }
         requireNotNull(config(actor))
     }
     fun configure(actor: String, hour: Int, enabled: Boolean) {
         require(hour in 0..23)
         requireNotNull(config(actor))
-        db.execSQL("UPDATE dm_config SET hour=?,enabled=? WHERE actor=?", arrayOf(hour, if (enabled) 1 else 0, actor))
+        db.execSQL("UPDATE dm_config SET hour=?,enabled=? WHERE actor=?", arrayOf<Any>(hour, if (enabled) 1 else 0, actor))
     }
     fun actors(offset: Int = 0): List<JSONObject> {
         require(offset >= 0)
         return rows("SELECT * FROM dm_config WHERE enabled=1 ORDER BY actor LIMIT 12 OFFSET ?", offset)
     }
     fun collectionResult(actor: String, next: Long, error: String = "") = db.execSQL(
-        "UPDATE dm_config SET next_collect=?,last_error=? WHERE actor=?", arrayOf(next, error.take(1000), actor))
+        "UPDATE dm_config SET next_collect=?,last_error=? WHERE actor=?", arrayOf<Any>(next, error.take(1000), actor))
+
+    fun routesChat(chat: String) = one("SELECT c.actor FROM dm_config c JOIN chats h ON h.characterCardId=c.actor WHERE h.id=? AND h.characterGroupId IS NULL AND c.enabled=1", chat)?.getString("actor")
+    fun legacyRetired(profile: String) = count("SELECT COUNT(*) FROM dm_config WHERE enabled=1 AND (legacy_profile=? OR profile=?)", profile, profile) > 0
 
     fun source(actor: String, id: String): JSONObject = requireNotNull(one("SELECT * FROM dm_source WHERE actor=? AND id=?", actor, id)) {
         "来源不属于当前助手或不存在；不能推测原话"
-    }.put("already_saved", JSONArray(rows("SELECT point,start,end,substr(quote,1,160) AS quote_excerpt,uuid,version,receipt FROM dm_point WHERE actor=? AND source=? ORDER BY point LIMIT 24", actor, id)))
+    }.put("parent_offset_unit", "unicode_code_points").put("evidence_offset_unit", "utf16")
+        .put("already_saved", JSONArray(rows("SELECT point,start,end,substr(quote,1,160) AS quote_excerpt,uuid,version,receipt FROM dm_point WHERE actor=? AND source=? ORDER BY point LIMIT 24", actor, id)))
 
     fun pointMarkers(actor: String, point: String) = JSONArray(rows(
         "SELECT point,uuid,version,receipt FROM dm_point WHERE actor=? AND point=? ORDER BY uuid LIMIT 12", actor, point))
@@ -111,7 +125,7 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         if (old != null) { check(old.getString("digest") == digest) { "来源ID对应不同版本" }; return }
         val c = requireNotNull(config(actor))
         val at = input.getLong("at")
-        db.execSQL("INSERT INTO dm_source(id,actor,chat,message,generation,variant,author,at,day,start,text,digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", arrayOf(
+        db.execSQL("INSERT INTO dm_source(id,actor,chat,message,generation,variant,author,at,day,start,text,digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", arrayOf<Any>(
             id, actor, input.getString("chat"), input.getLong("message"), input.getLong("generation"), input.getInt("variant"),
             input.getString("author"), at, DailyMemoryContract.day(at, c.getString("zone")), input.getInt("start"), text, digest))
     }
@@ -125,8 +139,8 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         val ids = available.takeWhile { budget -= source(actor, it.getString("id")).toString().length; budget >= 0 }.map { it.getString("id") }
         check(ids.isNotEmpty())
         val id = DailyMemoryContract.hash("$actor:${ids.joinToString("|")}")
-        db.execSQL("INSERT INTO dm_batch(id,actor,day,sources,state) VALUES(?,?,?,?,'pending')", arrayOf(id, actor, day, JSONArray(ids).toString()))
-        ids.forEach { db.execSQL("UPDATE dm_source SET status='batched',batch=? WHERE actor=? AND id=? AND status='pending'", arrayOf(id, actor, it)) }
+        db.execSQL("INSERT INTO dm_batch(id,actor,day,sources,state) VALUES(?,?,?,?,'pending')", arrayOf<Any>(id, actor, day, JSONArray(ids).toString()))
+        ids.forEach { db.execSQL("UPDATE dm_source SET status='batched',batch=? WHERE actor=? AND id=? AND status='pending'", arrayOf<Any>(id, actor, it)) }
         requireNotNull(one("SELECT * FROM dm_batch WHERE actor=? AND id=?", actor, id))
     }
     fun batchSources(actor: String, batch: JSONObject): Map<String, JSONObject> {
@@ -137,6 +151,7 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
 
     /** Entire helper reply is validated before any coverage moves. Every source is accounted for. */
     fun collect(actor: String, batchId: String, reply: JSONObject): JSONObject = transaction {
+        require(enabled(actor)) { "本助手当日记忆收集已关闭，批次保留待处理" }
         val batch = requireNotNull(one("SELECT * FROM dm_batch WHERE actor=? AND id=?", actor, batchId))
         if (batch.getString("state") == "collected") return@transaction JSONObject().put("saved", true).put("batch", batchId).put("replayed", true)
         DailyMemoryContract.keys(reply, setOf("events", "empty_sources"))
@@ -158,15 +173,25 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         drafts.forEachIndexed { i, draft ->
             val id = "$batchId:$i"
             db.execSQL("INSERT INTO dm_draft(id,actor,batch,day,payload,version,state) VALUES(?,?,?,?,?,1,'pending')",
-                arrayOf(id, actor, batchId, batch.getString("day"), draft.toString()))
+                arrayOf<Any>(id, actor, batchId, batch.getString("day"), draft.toString()))
         }
-        db.execSQL("UPDATE dm_source SET status='collected' WHERE actor=? AND batch=?", arrayOf(actor, batchId))
-        db.execSQL("UPDATE dm_batch SET state='collected',error='' WHERE actor=? AND id=?", arrayOf(actor, batchId))
+        db.execSQL("UPDATE dm_source SET status='collected' WHERE actor=? AND batch=?", arrayOf<Any>(actor, batchId))
+        db.execSQL("UPDATE dm_batch SET state='collected',error='' WHERE actor=? AND id=?", arrayOf<Any>(actor, batchId))
         JSONObject().put("saved", true).put("batch", batchId).put("draft_count", drafts.size)
     }
     fun failBatch(actor: String, batchId: String, error: String, now: Long) = db.execSQL(
-        "UPDATE dm_batch SET state='retry',attempts=attempts+1,retry_at=?,error=? WHERE actor=? AND id=? AND state!='collected'",
-        arrayOf(now + 30 * 60_000L, error.take(1000), actor, batchId))
+        "UPDATE dm_batch SET state=CASE WHEN attempts>=2 THEN 'blocked' ELSE 'retry' END,attempts=attempts+1,retry_at=?,error=? WHERE actor=? AND id=? AND state!='collected'",
+        arrayOf<Any>(now + 30 * 60_000L, error.take(1000), actor, batchId))
+
+    fun batches(actor: String, offset: Int): JSONObject {
+        require(offset >= 0)
+        return page(rows("SELECT id,day,state,attempts,retry_at,error FROM dm_batch WHERE actor=? AND state!='collected' ORDER BY day,id LIMIT 13 OFFSET ?", actor, offset), offset)
+    }
+    fun retryBatch(actor: String, id: String) {
+        requireNotNull(one("SELECT id FROM dm_batch WHERE actor=? AND id=? AND state IN ('retry','blocked')", actor, id)) { "没有本助手可重试的批次" }
+        db.execSQL("UPDATE dm_batch SET state='retry',attempts=0,retry_at=0 WHERE actor=? AND id=?", arrayOf<Any>(actor, id))
+        collectionResult(actor, 0)
+    }
 
     fun pool(actor: String, day: String?, offset: Int): JSONObject {
         require(offset >= 0)
@@ -187,27 +212,37 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
     fun prepare(actor: String, id: String, request: JSONObject): JSONObject = transaction {
         require(id.isNotBlank() && id.length <= 160)
         require(request.toString().length <= DailyMemoryContract.RESPONSE_CHARS)
-        val digest = DailyMemoryContract.hash(canonical(request))
+        // Hash the persisted JSON representation. JSONObject writes 1.0 as 1; a
+        // restart must not mistake that normalization for a changed operation.
+        val digest = DailyMemoryContract.hash(canonical(JSONObject(request.toString())))
         val previous = one("SELECT * FROM dm_operation WHERE actor=? AND id=?", actor, id)
         if (previous != null) {
             if (previous.getString("state") == "failed_uncommitted") {
                 db.execSQL("UPDATE dm_operation SET request_hash=?,request=?,state='prepared',result='' WHERE actor=? AND id=?",
-                    arrayOf(digest, request.toString(), actor, id))
+                    arrayOf<Any>(digest, request.toString(), actor, id))
                 return@transaction requireNotNull(one("SELECT * FROM dm_operation WHERE actor=? AND id=?", actor, id))
             }
             require(previous.getString("request_hash") == digest) { "operation_id 已被占用；已准备/成功的操作不可换内容，先查 receipt；修订需新ID" }
             return@transaction previous
         }
-        db.execSQL("INSERT INTO dm_operation(actor,id,request_hash,request,state) VALUES(?,?,?,?,'prepared')", arrayOf(actor, id, digest, request.toString()))
+        db.execSQL("INSERT INTO dm_operation(actor,id,request_hash,request,state) VALUES(?,?,?,?,'prepared')", arrayOf<Any>(actor, id, digest, request.toString()))
         requireNotNull(one("SELECT * FROM dm_operation WHERE actor=? AND id=?", actor, id))
     }
     fun receipt(actor: String, id: String) = one("SELECT id,state,result FROM dm_operation WHERE actor=? AND id=?", actor, id)?.apply {
         if (getString("result").isNotBlank()) put("result", JSONObject(getString("result")))
     } ?: JSONObject().put("saved", false).put("status", "not_prepared")
 
+    fun operationRequest(actor: String, id: String): JSONObject = JSONObject(requireNotNull(
+        one("SELECT request FROM dm_operation WHERE actor=? AND id=?", actor, id)) { "未找到当前助手的操作" }.getString("request"))
+
+    fun pendingOperations(actor: String, offset: Int): JSONObject {
+        require(offset >= 0)
+        return page(rows("SELECT id,state FROM dm_operation WHERE actor=? AND state!='saved' ORDER BY id LIMIT 13 OFFSET ?", actor, offset), offset)
+    }
+
     fun failedUncommitted(actor: String, id: String, reason: String) = db.execSQL(
         "UPDATE dm_operation SET state='failed_uncommitted',result=? WHERE actor=? AND id=? AND state='prepared'",
-        arrayOf(JSONObject().put("saved", false).put("reason", reason.take(1000)).toString(), actor, id))
+        arrayOf<Any>(JSONObject().put("saved", false).put("reason", reason.take(1000)).toString(), actor, id))
 
     fun record(actor: String, uuid: String) = one("SELECT * FROM dm_record WHERE actor=? AND uuid=?", actor, uuid)
     fun registerRecord(actor: String, uuid: String, version: Int, memory: JSONObject, sourceAt: Long, receipt: String, now: Long) {
@@ -215,7 +250,7 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         val layer = memory.getInt("layer")
         val interval = when (layer) { 1 -> 3; 2 -> 14; else -> 60 }
         db.execSQL("INSERT OR REPLACE INTO dm_record(actor,uuid,version,kind,layer,importance,protected,state,source_at,recorded_at,reviewed_day,review_after,title,receipt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            arrayOf(actor, uuid, version, memory.getString("kind"), layer, memory.getDouble("importance"),
+            arrayOf<Any>(actor, uuid, version, memory.getString("kind"), layer, memory.getDouble("importance"),
                 if (memory.getBoolean("protected")) 1 else 0, memory.getString("state"), sourceAt, now, day, day + interval, memory.getString("title"), receipt))
     }
 
@@ -226,11 +261,11 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         for (p in points) {
             source(actor, p.source) // Actor guard applies even on recovery.
             db.execSQL("UPDATE dm_point SET version=?,receipt=? WHERE actor=? AND point=? AND uuid=? AND version<?",
-                arrayOf(version, id, actor, p.id, uuid, version))
+                arrayOf<Any>(version, id, actor, p.id, uuid, version))
             db.execSQL("INSERT INTO dm_point(actor,source,point,start,end,quote,uuid,version,receipt) SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM dm_point WHERE actor=? AND point=? AND uuid=?)",
-                arrayOf(actor, p.source, p.id, p.start, p.start + p.quote.length, p.quote, uuid, version, id, actor, p.id, uuid))
+                arrayOf<Any>(actor, p.source, p.id, p.start, p.start + p.quote.length, p.quote, uuid, version, id, actor, p.id, uuid))
         }
-        db.execSQL("UPDATE dm_operation SET state='saved',result=? WHERE actor=? AND id=?", arrayOf(result.toString(), actor, id))
+        db.execSQL("UPDATE dm_operation SET state='saved',result=? WHERE actor=? AND id=?", arrayOf<Any>(result.toString(), actor, id))
     }
     fun markDraft(actor: String, id: String, expected: Int, state: String, result: JSONObject, after: Int = 0) = transaction {
         require(state in setOf("published", "linked", "deferred", "discarded"))
@@ -242,28 +277,30 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         if (state in setOf("published", "linked")) require(result.optBoolean("saved")) { "没有正式保存回执不能标已入库" }
         else require(result.optString("reason").isNotBlank()) { "暂存或舍弃须说明原因；原来源仍保留" }
         db.execSQL("UPDATE dm_draft SET state=?,version=version+1,result=?,review_after=? WHERE actor=? AND id=?",
-            arrayOf(state, result.toString(), after, actor, id))
+            arrayOf<Any>(state, result.toString(), after, actor, id))
     }
 
     fun queueIndex(actor: String, operation: String, receipt: String) = db.execSQL(
-        "INSERT OR IGNORE INTO dm_index(actor,operation,receipt) VALUES(?,?,?)", arrayOf(actor, operation, receipt))
+        "INSERT OR IGNORE INTO dm_index(actor,operation,receipt) VALUES(?,?,?)", arrayOf<Any>(actor, operation, receipt))
     fun nextIndex(actor: String) = one("SELECT * FROM dm_index WHERE actor=? ORDER BY operation LIMIT 1", actor)
     fun indexed(actor: String, operation: String) = transaction {
         val current = one("SELECT result FROM dm_operation WHERE actor=? AND id=? AND state='saved'", actor, operation)
         if (current != null) {
             val result = JSONObject(current.getString("result")).put("index_ready", true).put("publication", "searchable")
-            db.execSQL("UPDATE dm_operation SET result=? WHERE actor=? AND id=?", arrayOf(result.toString(), actor, operation))
+            db.execSQL("UPDATE dm_operation SET result=? WHERE actor=? AND id=?", arrayOf<Any>(result.toString(), actor, operation))
         }
-        db.execSQL("DELETE FROM dm_index WHERE actor=? AND operation=?", arrayOf(actor, operation))
+        db.execSQL("DELETE FROM dm_index WHERE actor=? AND operation=?", arrayOf<Any>(actor, operation))
     }
 
     fun interaction(actor: String, at: Long) {
         val c = requireNotNull(config(actor))
-        db.execSQL("INSERT OR IGNORE INTO dm_interaction(actor,day) VALUES(?,?)", arrayOf(actor, DailyMemoryContract.day(at, c.getString("zone"))))
+        db.execSQL("INSERT OR IGNORE INTO dm_interaction(actor,day) VALUES(?,?)", arrayOf<Any>(actor, DailyMemoryContract.day(at, c.getString("zone"))))
     }
     fun effectiveDays(actor: String) = count("SELECT count(*) FROM dm_interaction WHERE actor=?", actor)
     fun status(actor: String): JSONObject = JSONObject().put("config", config(actor) ?: JSONObject.NULL)
-        .put("dirty_messages", count("SELECT count(*) FROM dm_dirty WHERE actor=?", actor))
+        .put("dirty_messages", count("SELECT count(*) FROM dm_dirty WHERE actor=? AND captured<generation", actor))
+        .put("capture_errors", count("SELECT count(*) FROM dm_dirty WHERE actor=? AND error!=''", actor))
+        .put("collection_blocked", count("SELECT count(*) FROM dm_batch WHERE actor=? AND state='blocked'", actor))
         .put("uncollected_segments", count("SELECT count(*) FROM dm_source WHERE actor=? AND status!='collected'", actor))
         .put("pool_pending", count("SELECT count(*) FROM dm_draft WHERE actor=? AND state IN ('pending','deferred')", actor))
         .put("publication_pending", count("SELECT count(*) FROM dm_operation WHERE actor=? AND state!='saved'", actor))

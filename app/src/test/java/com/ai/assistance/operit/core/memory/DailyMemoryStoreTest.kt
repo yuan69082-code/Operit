@@ -14,6 +14,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -67,6 +69,56 @@ class DailyMemoryStoreTest {
         assertEquals(batch.getString("id"), store.nextBatch("a", now)?.getString("id"))
         assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
     }
+    @Test fun helperCorrectsBadEvidenceInTheSameCallWithoutDuplicatingOrPublishing() = runBlocking {
+        source()
+        var calls = 0
+        val result = DailyMemoryCollector.collect(store, "a", now) { turns ->
+            calls++
+            if (calls == 1) reply(event().put("evidence", JSONArray().put(point(quote = "不在原话中")))).toString()
+            else {
+                assertTrue(turns.last().second.contains("本批未保存"))
+                assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
+                reply(event()).toString()
+            }
+        }
+        assertTrue(result.getBoolean("saved")); assertEquals(2, calls)
+        val item = store.pool("a", null, 0).getJSONArray("items").getJSONObject(0)
+        val draft = store.draft("a", item.getString("id"))
+        val evidence = draft.getJSONObject("payload").getJSONArray("evidence").getJSONObject(0)
+        assertEquals("user", evidence.getString("author")); assertEquals(now, evidence.getLong("at"))
+        assertEquals(0, store.source("a", "one").getJSONArray("already_saved").length())
+        assertEquals("pending", draft.getString("state"))
+    }
+    @Test fun helperExhaustionRetainsCoverageAndStopsAutomaticTokenSpendingUntilExplicitRetry() = runBlocking {
+        source()
+        var calls = 0
+        for (round in 0..2) {
+            val result = DailyMemoryCollector.collect(store, "a", now + round * 31 * 60_000L) { calls++; "{}" }
+            assertTrue(result.getBoolean("retry_pending"))
+            assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
+        }
+        assertEquals(9, calls)
+        assertEquals(1, store.status("a").getInt("collection_blocked"))
+        assertTrue(DailyMemoryCollector.collect(store, "a", now + 100 * 60_000L) { error("blocked batch called model") }.getBoolean("idle"))
+        val id = store.batches("a", 0).getJSONArray("items").getJSONObject(0).getString("id")
+        store.retryBatch("a", id)
+        assertTrue(DailyMemoryCollector.collect(store, "a", now + 100 * 60_000L) { reply(event()).toString() }.getBoolean("saved"))
+        assertEquals(1, store.pool("a", null, 0).getJSONArray("items").length())
+    }
+    @Test fun cancelledHelperResumesItsDurableBatchWithoutAcknowledgingSources() = runBlocking {
+        source()
+        val batch = requireNotNull(store.nextBatch("a", now)).getString("id")
+        try {
+            DailyMemoryCollector.collect(store, "a", now) { throw CancellationException("process stopped") }
+            fail("must propagate cancellation")
+        } catch (_: CancellationException) { }
+        val reopened = DailyMemoryStore(database.openHelper.writableDatabase)
+        assertEquals(batch, reopened.nextBatch("a", now)?.getString("id"))
+        assertEquals(0, reopened.pool("a", null, 0).getJSONArray("items").length())
+        val result = DailyMemoryCollector.collect(reopened, "a", now) { reply(event()).toString() }
+        assertEquals(batch, result.getString("batch"))
+        assertEquals(1, reopened.pool("a", null, 0).getJSONArray("items").length())
+    }
     @Test fun savedPointDoesNotMarkEntireMessageAndRetryDoesNotDuplicate() {
         source()
         val request = JSONObject().put("title", "milk")
@@ -94,6 +146,12 @@ class DailyMemoryStoreTest {
         } }
         assertEquals("prepared", store.receipt("a", "op").getString("state"))
         assertEquals(0, store.source("a", "one").getJSONArray("already_saved").length())
+    }
+    @Test fun preparedRequestSurvivesJsonNumberNormalizationAndKeyOrder() {
+        store.prepare("a", "number", JSONObject().put("importance", 1.0).put("title", "saved"))
+        val persisted = store.operationRequest("a", "number")
+        assertEquals("prepared", store.prepare("a", "number", persisted).getString("state"))
+        assertEquals("prepared", store.prepare("a", "number", JSONObject().put("title", "saved").put("importance", 1)).getString("state"))
     }
     @Test fun noPhysicalDayOrRetrievalIncrementsEffectiveAge() {
         source(); store.interaction("a", now); store.interaction("a", now + 1000)
