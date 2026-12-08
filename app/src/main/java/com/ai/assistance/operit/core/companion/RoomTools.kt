@@ -63,6 +63,11 @@ object RoomTools {
                     val action = required("action")
                     val offset = arg("offset")?.toInt() ?: 0
                     require(offset >= 0)
+                    if(action=="form" && name in SubjectSubmissionForms.tools) {
+                        check(metadata.characterGroupId.isNullOrBlank()) { "表格只供所属助手私聊" }
+                        if(name=="companion_life") check(InternalStateStore(context).enabled(actor)) { "内部状态未开启" }
+                        return@runBlocking SubjectSubmissionForms.prepare(context,actor,chat,tool)
+                    }
                     when (name) {
                         "companion_memory" -> {
                             check(metadata.characterGroupId.isNullOrBlank()) { "记忆池仅限当前助手自己的私聊" }
@@ -245,7 +250,7 @@ object RoomTools {
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 AppLogger.e("RoomTools", "Room operation failed: $name", failure)
-                ToolResult(toolName = name, success = false, result = StringResultData(""), error =
+                ToolResult(toolName = name, success = false, result = StringResultData(SubjectSubmissionFeedback.rejected(tool,failure).toString()), error =
                     if (name == "companion_memory") com.ai.assistance.operit.core.memory.DailyMemoryContract.error(failure).toString()
                     else failure.message.orEmpty())
             }

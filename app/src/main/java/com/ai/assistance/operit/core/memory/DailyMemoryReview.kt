@@ -30,6 +30,7 @@ internal class DailyMemoryReview(private val db: SupportSQLiteDatabase) {
             db.execSQL("CREATE TRIGGER IF NOT EXISTS dm_summary_deleted AFTER DELETE ON messages BEGIN DELETE FROM dm_summary WHERE chat=OLD.chatId AND at=OLD.timestamp; END")
         }
         val instructions = """[每日整理]
+            先revision_reviews查看最多3个待核对的记忆修订，按revision_review和原模块复核关联理解、便签与精华；不能直接重写人格。
             这是整理旧经历的活动，不是今天新发生的事。先companion_memory contract，再review_batch读取本次少量池条目；核对来源和already_saved/markers。
             辅助模型只归拢，不替你定论。可用edit_draft修正归因、分类、合并拆分后的说明；原话永不改写。相同主题的不同经历分别保留，历史判断与最新进展区分。
             continuation只是辅助模型的未结线索。先核对thread_list及同窗口后续原话；跨日继续的用同一thread_id追加来源/池ID。尚未结束则defer并登记未结卡，结束后联读两日片段再筛选；事情未解决但话已说完，应按affair关联原便签或目标，不阻止已经讲清的经历入库。

@@ -51,7 +51,8 @@ object ToolExecutionManager {
         val toolExposureMode: ToolExposureMode = ToolExposureMode.FULL,
         val hostInvocationId: String? = null,
         val callerChatId: String? = null,
-        val memoryFence: String? = null
+        val memoryFence: String? = null,
+        val subjectFrame: InternalStateFrame? = null
     )
 
     private data class ResolvedToolTarget(
@@ -679,6 +680,7 @@ object ToolExecutionManager {
                 callerCardId = callerCardId,
                 callerChatId = callerChatId,
                 memoryFence = memoryFence,
+                subjectFrame = subjectFrame,
                 toolExposureMode = toolExposureMode
             )
 

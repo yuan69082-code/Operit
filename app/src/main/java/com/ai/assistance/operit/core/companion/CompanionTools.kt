@@ -14,7 +14,7 @@ import org.json.JSONObject
 object CompanionTools {
     val names = com.ai.assistance.operit.core.experience.ExperienceTools.names + RoomTools.names + setOf(BugNotebookTools.name, "companion_software", "companion_internal_state", "companion_state", "companion_library", "companion_todo", "companion_schedule", "companion_explore", "companion_capabilities", "phone_awareness", "software_awareness")
 
-    fun prompts(): List<ToolPrompt> = com.ai.assistance.operit.core.experience.ExperienceTools.prompts() + RoomTools.prompts() + BugNotebookTools.prompt() + listOf(
+    fun prompts(): List<ToolPrompt> = SubjectSubmissionForms.decorate(com.ai.assistance.operit.core.experience.ExperienceTools.prompts() + RoomTools.prompts() + BugNotebookTools.prompt() + listOf(
         ToolPrompt(name = "companion_software",
             description = "在本助手私聊中使用现有计算器的持久表达式能力。build 用 id/source 保存纯四则算术模板，变量写成 ${'$'}{x}，previous_version 可关联上次产物进行调整；不执行源码，只校验并返回不可变版本。run 用 version 和 inputs JSON 数字对象真正执行；get 查原产物。只支持数字、括号及 + - * / %，不支持文件、网络、任意JS或自动状态修改。已有脚本和工具包仍用其原工具。技术运行结果与主体对结果的理解分开，回执用 internal_state section=action 查。可带 __operit_action 关联明确打算。",
             parametersStructured = listOf(param("action", "build/run/get", true), param("id", "能力名称"),
@@ -68,7 +68,7 @@ object CompanionTools {
         ToolPrompt(name = "companion_capabilities",
             description = "仅指定的软件观察助手在自己私聊中读取本会话最近请求的模型/工具能力与当前软件开关、麦克风和通知权限。可感知能力变化，但不把列出的能力当作已执行操作；没有健康数据源时不能声明能看到心率。",
             parametersStructured = emptyList())
-    )
+    ))
 
     private fun param(name: String, description: String, required: Boolean = false) =
         ToolParameterSchema(name = name, type = "string", description = description, required = required)
@@ -87,7 +87,12 @@ object CompanionTools {
                     val action = value(tool, "action")
                     val scheduleActivity = if (name in setOf("companion_schedule", "companion_explore")) ActivityNotes.current(chatId) else null
                     var privateStateRead = false
-                    val result = when (name) {
+                    val result = if (action == "form" && name in SubjectSubmissionForms.tools) kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) {
+                        val actor=requireNotNull(roleId) { "请先选择独立助手" }
+                        check(!InternalStateStore(context).requireRecipient(actor,chatId)) { "表格只供所属助手私聊" }
+                        if(name=="companion_internal_state") check(InternalStateStore(context).enabled(actor)) { "内部状态未开启" }
+                        SubjectSubmissionForms.prepare(context,actor,chatId,tool)
+                    } else when (name) {
                         "companion_software" -> kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO +
                             com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) {
                             val capability = SoftwareCapabilityArtifacts(context, requireNotNull(roleId), chatId)
@@ -273,7 +278,7 @@ object CompanionTools {
                     throw cancelled
                 } catch (error: Exception) {
                     AppLogger.e("CompanionTools", "Companion operation failed: $name", error)
-                    ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = error.message.orEmpty())
+                    ToolResult(toolName = tool.name, success = false, result = StringResultData(SubjectSubmissionFeedback.rejected(tool,error).toString()), error = error.message.orEmpty())
                 }
             })
         }

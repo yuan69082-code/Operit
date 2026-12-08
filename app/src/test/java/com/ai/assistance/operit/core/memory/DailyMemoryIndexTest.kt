@@ -66,6 +66,32 @@ class DailyMemoryIndexTest {
         assertTrue(index.search("a", "牛奶").getJSONArray("items").toString().contains("尚未确认耐受"))
         assertEquals("当时报告不舒服", index.detail("a", "old", 0).getString("text"))
     }
+    @Test fun revisionReviewIsDurableIsolatedAndWaitsForPublicationAcknowledgement() {
+        put("milk","旧认识")
+        put("milk","修正认识",version=2,acknowledge=false)
+        val queue=DailyMemoryRevisionReview(db)
+        assertEquals(0,queue.page("a").getJSONArray("items").length())
+        put("milk","修正认识",version=2)
+        assertEquals(1,queue.page("a").getJSONArray("items").length())
+        assertEquals(0,queue.page("b").getJSONArray("items").length())
+        assertEquals(2,DailyMemoryRevisionReview(db).get("a","milk:2").getInt("current_version"))
+        // Index repair cannot duplicate a review; a further correction gets its own receipt.
+        put("milk","修正认识",version=2)
+        assertEquals(1,queue.page("a").getJSONArray("items").length())
+        put("milk","再核实",version=3)
+        assertEquals(2,queue.page("a").getJSONArray("items").length())
+        assertThrows(IllegalArgumentException::class.java) { queue.get("b","milk:2") }
+    }
+    @Test fun revisionRetainsRemovedStateBindingsForReview() {
+        val refs=JSONArray().put(JSONObject().put("kind","direction").put("id","goal").put("version",1))
+        index.put("a","milk",1,"milk","旧认识",emptyList(),"event",10,100,"model",null,JSONArray(),refs)
+        put("milk","旧认识")
+        // Reinstall explicit refs, then remove them in the correction. The old reference must not disappear.
+        index.put("a","milk",1,"milk","旧认识",emptyList(),"event",10,100,"model",null,JSONArray(),refs)
+        put("milk","修正",version=2)
+        assertEquals("goal",DailyMemoryRevisionReview(db).get("a","milk:2").getJSONArray("related_state").getJSONObject(0).getString("id"))
+        assertEquals(0,store.effectiveDays("a"))
+    }
     @Test fun keywordSyntaxIsDataAndLargeMatchesAreReportedAsLimited() = runBlocking {
         repeat(110) { put("milk:$it", "牛奶与生活", at = it.toLong()) }
         val result = index.search("a", "牛奶\" OR * (生活)")

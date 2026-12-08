@@ -13,6 +13,19 @@ class StateReportRepairTest {
     private fun output(patch: JSONObject) = "<operit_state_report>$patch</operit_state_report>"
     private fun issue(rule: String, path: String) = InternalStateReportIssue("schema", path, rule)
 
+    @Test fun repairLookupCannotExecuteActionsOrSmuggleAnExtraResponse() {
+        assertEquals("source",StateReportRepairReader.lookup("<operit_state_lookup>{\"section\":\"source\",\"id\":\"input:current\",\"offset\":0}</operit_state_lookup>")!!.getString("section"))
+        assertNull(StateReportRepairReader.lookup(output(report())))
+        assertThrows(IllegalArgumentException::class.java) { StateReportRepairReader.lookup("<operit_state_lookup>{\"section\":\"save\"}</operit_state_lookup>") }
+        assertThrows(IllegalArgumentException::class.java) { StateReportRepairReader.lookup("<operit_state_lookup>{\"section\":\"source\"}</operit_state_lookup>execute") }
+    }
+    @Test fun truncatedPrivateDraftRemainsAvailableWithoutLeakingIntoPublicText() {
+        val stream=InternalStateReportStream()
+        assertEquals("hello",stream.appendDeferringFailure("hello<operit_state_report>{\"frame_id\":\"state-frame:current\",\"updates\":["))
+        assertThrows(InternalStateReportStream.ProtocolException::class.java) { stream.finish() }
+        assertTrue(stream.rejectedDraft().contains("state-frame:current"))
+        assertNull(stream.report)
+    }
     @Test fun frameCorrectionRequiresHostValueAndPreservesAllOtherFields() {
         for (wrong in listOf("", "1796440889028", "prediction-ticket")) {
             val original = report().put("frame_id", wrong)

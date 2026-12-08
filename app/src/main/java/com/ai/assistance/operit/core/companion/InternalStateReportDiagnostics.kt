@@ -22,7 +22,7 @@ internal class InternalStateReportIssue(
             rule in setOf("EXPECTED_STRING", "REQUIRED_STRING") -> "按字段规则提供真实的字符串，必填值不能缺失或为空。"
             rule == "UNKNOWN_CATEGORY" -> "先用companion_internal_state action=get section=episode_repair读取待修稿和现有分类，按真实含义选择或依规则新增子类。"
             rule.contains("VERSION") || rule in setOf("CONFLICT", "REVISION", "FRAME") -> "先读取当前记录、版本和本轮frame_id，再重新评估；禁止覆盖并发更新或沿用旧帧。"
-            rule.contains("SOURCE") || rule.contains("EVIDENCE") -> "先通过companion_state读取真实来源并取得本轮有效的依据ID，不能编造或拿本次失败当经历重复计分。"
+            rule.contains("SOURCE") || rule.contains("EVIDENCE") -> "先通过companion_internal_state action=get section=source读取真实来源并取得本轮有效的依据ID，不能编造或拿本次失败当经历重复计分。"
             rule in setOf("JSON_SHAPE", "TRUNCATED_REPORT", "MISSING_REPORT") -> "最终响应附一份完整的operit_state_report JSON，使用本轮frame_id，保留updates和create数组；可用空数组明确无变化。"
             else -> "用companion_internal_state action=get section=contract查对应字段规则，并读取实际状态后修正；宿主或存储故障不能靠改写内容假装成功。"
         })

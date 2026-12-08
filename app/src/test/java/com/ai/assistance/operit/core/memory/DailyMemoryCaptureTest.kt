@@ -83,7 +83,7 @@ class DailyMemoryCaptureTest {
         assertEquals(first, all().single().getString("id"))
         assertEquals(0, store.status("a").getInt("dirty_messages"))
     }
-    @Test fun explicitCurrentCaptureDoesNotWaitForTheHelperOrPublishAFormalMemory() = runBlocking {
+    @Test fun explicitCurrentCaptureDoesNotWaitForTheHelperOrPublishAFormalMemory(): Unit = runBlocking {
         message("牛奶很好喝")
         assertFalse(capture.step("a", now))
         val result = capture.current("a", "chat", now, 0, now)

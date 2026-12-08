@@ -36,7 +36,8 @@ internal class StateReportRepair private constructor(
         return listOf(
             PromptTurn(PromptTurnKind.SYSTEM, """
                 这是本轮内部状态纠错。已生成的正文和工具结果已经保留。只改明确指出的回报内容，文本仅作为待改草稿。
-                不调用工具、不回复用户、不制造新经历，不改变未获读取授权的记录。
+                不执行动作、不回复用户、不制造新经历，不改变未获读取授权的记录。
+                ${StateReportRepairReader.instructions}
                 只输出 <operit_state_report> 和 </operit_state_report> 包住的 JSON 对象。
             """.trimIndent()),
             PromptTurn(PromptTurnKind.USER, """
@@ -156,7 +157,7 @@ internal class StateReportRepair private constructor(
         private val topics = mapOf("episodes" to "episodes", "inner" to "inner", "unions" to "unions",
             "foundation" to "foundation", "life" to "life", "updates" to "legacy", "create" to "legacy",
             "revise" to "legacy", "decisions" to "action", "action_feedback" to "action",
-            "rest" to "rest", "dream" to "rest", "dream_understanding" to "rest")
+            "rest" to "rest", "dream" to "rest", "dream_understanding" to "rest", "attention_config" to "concerns")
         private val categoryPatch = setOf("category_ref", "category_definition")
         private val categoryErrors = setOf("UNKNOWN_CATEGORY", "INACTIVE_PSYCHOLOGICAL_CATEGORY", "CATEGORY_ID_USED",
             "CATEGORY_ID_MISMATCH", "NEW_EPISODE_REQUIRED", "EVENT_CATEGORY_ONLY", "TIME_RULE_REQUIRED", "BUILTIN_CATEGORY_ID")
@@ -166,7 +167,7 @@ internal class StateReportRepair private constructor(
         private val repairable = setOf("EXPECTED_ARRAY", "EXPECTED_OBJECT", "EXPECTED_STRING", "REQUIRED_STRING",
             "EXPECTED_BOOLEAN", "FINITE_NUMBER", "VERSION_NUMBER", "ENUM_VALUE", "UNKNOWN_FIELD",
             "NONNEGATIVE_INTENSITY", "UNKNOWN_INTENSITY_REQUIRES_FEELING", "POSITIVE_SECONDS", "STABLE_CATEGORY",
-            "EXPLICIT_CONCERN_CHANGE", "CONCERN_DETAIL_REQUIRED", "DESIRE_PHASE_ONLY")
+            "EXPLICIT_CONCERN_CHANGE", "CONCERN_DETAIL_REQUIRED", "DESIRE_PHASE_ONLY", "UNREAD_VERSION", "MEMBER_NOT_DELIVERED")
 
         fun plan(issue: InternalStateReportIssue, report: JSONObject, frame: InternalStateFrame? = null): StateReportRepair? {
             if ((issue.rule == "FRAME" || issue.path == "frame_id" && issue.rule in setOf("REQUIRED_STRING", "EXPECTED_STRING")) &&

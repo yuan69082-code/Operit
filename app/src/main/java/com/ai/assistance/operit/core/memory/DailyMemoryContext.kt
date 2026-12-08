@@ -74,10 +74,11 @@ internal class DailyMemoryContext(private val db: SupportSQLiteDatabase) {
             JSONArray().apply { while (c.moveToNext()) put(JSONObject().put("chat", c.getString(0)).put("message", c.getLong(1)).put("at", c.getLong(2))) }
         }
         return RuntimeContextSections(
-            instructions = "\n[记忆使用规则]\n" + DailyMemoryContract.instructions + "\n" + DailyMemoryThreads.rules +
+            instructions = "\n[记忆使用规则]\n" + DailyMemoryContract.instructions + "\n" + DailyMemoryThreads.rules + "\n" + DailyMemoryRevisionReview.rules +
                 "\n超出最近24小时的内容仍可按主题检索或用companion_memory/source及原消息索引取回；未整理的原话也不会删除。摘要须具有本次时间窗的来源范围。前日未决索引只表示待核实，不能当已确认事实；当日池不默认注入。\n",
             state = "\n记忆交接：" + JSONObject().put("today", today).put("context_from", cut ?: JSONObject.NULL)
                 .put("handoff", if (cut == null) "尚未接管" else "最近24小时上下文，加正在继续的话题衔接；日期不作为聊天清空开关")
+                .put("revision_reviews",DailyMemoryRevisionReview(db).page(actor,limit=3))
                 .put("unfinished_carry", DailyMemoryThreads(db).carry(actor,now)).put("older_unresolved", count).put("older_lookup_only", pending).put("older_raw_pending", raw)
                 .put("older_raw_lookup", "原日期材料尚在收集，可用group_chat action=history_message、chat_id=chat、message_at=at、part=body、offset=0起读；不是今天新发生，也不恢复过去的权限或动作").toString() + "\n")
     }

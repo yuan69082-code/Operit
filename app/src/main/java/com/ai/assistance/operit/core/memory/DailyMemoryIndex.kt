@@ -84,6 +84,17 @@ internal class DailyMemoryIndex(private val db: SupportSQLiteDatabase) {
             if (it.moveToFirst()) it.getLong(0) to it.getInt(1) else null
         }
         if (old != null && old.second > version) return@transaction
+        if(version>1 && (old==null || old.second<version)) {
+            val combined=linkedMapOf<String,JSONObject>()
+            for(array in listOf(bindings(actor,uuid),refs)) for(i in 0 until array.length()) {
+                val r=array.getJSONObject(i); val key=r.getString("kind")+":"+r.getString("id")
+                if(key !in combined || combined.getValue(key).getInt("version")<r.getInt("version")) combined[key]=r
+            }
+            val priorLinks=db.query("SELECT target,type,description FROM dm_edge WHERE actor=? AND source=? LIMIT 8",arrayOf<Any>(actor,uuid)).use { c ->
+                JSONArray().apply { while(c.moveToNext()) put(JSONObject().put("target_uuid",c.getString(0)).put("type",c.getString(1)).put("description",c.getString(2))) }
+            }
+            DailyMemoryRevisionReview(db).enqueue(actor,uuid,version,JSONArray(combined.values.toList()),priorLinks)
+        }
         db.execSQL("INSERT OR REPLACE INTO dm_binding(actor,uuid,refs) VALUES(?,?,?)", arrayOf<Any>(actor, uuid, refs.toString()))
         val bytes = encode(vector)
         if (old == null) db.execSQL("INSERT INTO dm_search(actor,uuid,version,title,body,tags,kind,at,recorded,model,vector) VALUES(?,?,?,?,?,?,?,?,?,?,?)",

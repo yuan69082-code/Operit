@@ -24,7 +24,7 @@ internal class DailyMemoryBackup(private val context: Context) {
     companion object {
         const val MAX_BYTES = 512L * 1024 * 1024
         const val MAX_LINE = 512 * 1024
-        val tables = setOf("dm_source", "dm_batch", "dm_draft", "dm_operation", "dm_point", "dm_record", "dm_interaction", "dm_review", "dm_draft_history", "dm_edge", "dm_binding", "dm_transfer_job", "dm_transfer_item", "dm_transfer_part", "dm_transfer_extra", "dm_thread", "dm_thread_source", "dm_thread_history", "dm_transfer_content", "dm_archive_chunk")
+        val tables = setOf("dm_revision_review", "dm_source", "dm_batch", "dm_draft", "dm_operation", "dm_point", "dm_record", "dm_interaction", "dm_review", "dm_draft_history", "dm_edge", "dm_binding", "dm_transfer_job", "dm_transfer_item", "dm_transfer_part", "dm_transfer_extra", "dm_thread", "dm_thread_source", "dm_thread_history", "dm_transfer_content", "dm_archive_chunk")
         fun install(db: SupportSQLiteDatabase) {
             db.execSQL("CREATE TABLE IF NOT EXISTS dm_backup(actor TEXT NOT NULL,id TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,header TEXT NOT NULL DEFAULT '{}',path TEXT NOT NULL DEFAULT '',error TEXT NOT NULL DEFAULT '',PRIMARY KEY(actor,id))")
             db.execSQL("CREATE TABLE IF NOT EXISTS dm_backup_row(actor TEXT NOT NULL,backup TEXT NOT NULL,seq INTEGER NOT NULL,kind TEXT NOT NULL,key TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(actor,backup,seq))")
@@ -258,6 +258,7 @@ internal class DailyMemoryBackup(private val context: Context) {
                         if(table == "dm_transfer_content") value.put("acked",1)
                         if(table == "dm_batch" && value.getString("state")!="collected") value.put("state","blocked").put("error","历史批次需核对后重试")
                         if(table == "dm_operation" && value.getString("state") != "saved") value.put("state","needs_review")
+                        if(table == "dm_revision_review") value.put("state","pending").put("result","")
                         if(table == "dm_thread") value.put("ticket", "").put("last_run_day",DailyMemoryContract.day(System.currentTimeMillis(),requireNotNull(store.config(actor)).getString("zone")))
                         if(table == "dm_review") value.put("state",if(value.getInt("handed_off") == 1) "published" else "blocked").put("ticket","")
                         // A replica is data, never a restored lease or work executor.

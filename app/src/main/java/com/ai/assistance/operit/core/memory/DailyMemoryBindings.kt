@@ -8,8 +8,10 @@ import org.json.JSONObject
 /** References only. The existing state, concern and action records remain the
  * authority; memory never owns their schedules, emotions or completion flags. */
 internal class DailyMemoryBindings(private val context: Context) {
-    companion object { val kinds = setOf("direction", "experience", "decision", "life_activity", "action") }
-    private fun current(actor: String, kind: String, id: String): JSONObject? = CompanionStore(context).activityRead(actor, kind, id)
+    companion object { val kinds = setOf("direction", "experience", "decision", "life_activity", "action", "inner", "episode", "union", "dream_understanding") }
+    internal fun current(actor: String, kind: String, id: String): JSONObject? =
+        if(kind=="inner") com.ai.assistance.operit.core.companion.InnerStructure.record(com.ai.assistance.operit.core.companion.InternalStateStore(context).read(actor),id)
+        else CompanionStore(context).activityRead(actor, kind, id)
     fun validate(actor: String, refs: JSONArray): JSONArray {
         require(refs.length() <= 8)
         val seen = mutableSetOf<String>()

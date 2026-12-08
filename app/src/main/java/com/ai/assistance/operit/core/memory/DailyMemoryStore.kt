@@ -43,6 +43,7 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
                 mapOf("attempts" to "INTEGER NOT NULL DEFAULT 0", "retry_at" to "INTEGER NOT NULL DEFAULT 0", "error" to "TEXT NOT NULL DEFAULT ''").forEach { (name, type) ->
                     if (name !in indexColumns) db.execSQL("ALTER TABLE dm_index ADD COLUMN $name $type")
                 }
+                DailyMemoryRevisionReview.install(db)
                 DailyMemoryIndex.install(db)
                 DailyMemoryMaintenance.install(db)
                 DailyMemoryCloud.install(db)

@@ -28,3 +28,5 @@ The delivery checkpoint also requires explicit interrupted-commit recovery,
 two-device takeover with stale-writer rejection, and historical-data restoration
 without permission rollback or external-action replay. See checkpoint 06 for the
 individual fault-injection cases.
+
+补齐原计划接口：[提交表、当轮纠错与关联复核](07-submission-repair-and-revision-review.md)。

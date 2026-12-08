@@ -32,7 +32,7 @@ class ArchiveSchemaTest {
             }
         }
         SQLiteDatabase.openDatabase(file.path, null, 0).use { db ->
-            assertEquals(1, db.version)
+            assertEquals(2, db.version) // Memory outcome outbox is installed without rewriting archived pages.
             db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='index' AND name='category_recent'", null).use {
                 assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0))
             }
