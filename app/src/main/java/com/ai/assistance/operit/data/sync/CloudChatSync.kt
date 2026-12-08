@@ -96,7 +96,9 @@ class CloudChatSync private constructor(private val context: Context) {
 
     suspend fun configure(connection: String, firstPhone: Boolean) = withContext(Dispatchers.IO) {
         val input = JSONObject(connection)
-        require(input.getInt("protocol") == 1)
+        // Version 1 connection files remain usable; only the wire format moves to version 2.
+        require(input.getInt("protocol") in 1..2)
+        input.put("protocol", 2)
         val endpoint = input.getString("endpoint").toHttpUrl()
         require(endpoint.isHttps && endpoint.username.isEmpty() && endpoint.password.isEmpty() && endpoint.query == null && endpoint.encodedPath == "/") {
             "HTTPS origin required"
@@ -241,8 +243,9 @@ class CloudChatSync private constructor(private val context: Context) {
 
     private fun report(error: Exception) {
         // Request bodies and exception messages can contain credentials/content. Log only type.
-        AppLogger.e("CloudChatSync", "Sync failed: ${error.javaClass.simpleName}")
-        state.value = state.value.copy(running = false, error = if (error is SyncHttpError) error.code else error.javaClass.simpleName)
+        val code = syncFailureCode(error)
+        AppLogger.e("CloudChatSync", "Sync failed: $code")
+        state.value = state.value.copy(running = false, error = code)
     }
 }
 
@@ -255,6 +258,16 @@ internal class CloudSyncRefreshBus {
 }
 
 internal class SyncHttpError(val code: String) : Exception(code)
+internal class SyncDataError(val code: String) : IllegalStateException(code)
+
+/** Explain the failing operation without exposing exception messages, content or credentials. */
+internal fun syncFailureCode(error: Exception): String {
+    if (error is SyncHttpError) return error.code
+    if (error is SyncDataError) return error.code
+    val origin = error.stackTrace.firstOrNull { it.className.startsWith("com.ai.assistance.operit.data.sync.") }
+    val location = origin?.let { ":${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }.orEmpty()
+    return error.javaClass.simpleName + location
+}
 
 internal class SyncTransport(private val config: JSONObject) {
     private val client: OkHttpClient
@@ -277,7 +290,7 @@ internal class SyncTransport(private val config: JSONObject) {
     suspend fun post(path: String, data: JSONObject): JSONObject = request(path, data)
     private fun builder(path: String) = Request.Builder().url(config.getString("endpoint").trimEnd('/') + path)
         .header("Authorization", "Bearer " + config.getString("token"))
-        .header("X-Sync-Protocol", "1").header("X-Sync-Subject", config.getString("subject"))
+        .header("X-Sync-Protocol", "2").header("X-Sync-Subject", config.getString("subject"))
     suspend fun upload(digest: String, file: File) {
         require(digest.matches(Regex("[a-f0-9]{64}")))
         exchange(builder("/v1/assets/$digest").put(file.asRequestBody("application/octet-stream".toMediaType())).build()) {

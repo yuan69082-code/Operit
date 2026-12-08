@@ -7,7 +7,7 @@ import threading
 import unittest
 import uuid
 
-from server import Server, Store, SyncError, encode
+from server import Server, Store, SyncError, encode, PROTOCOL
 
 
 def chat(title="New phone", key="chat-1"):
@@ -38,7 +38,7 @@ class SyncTests(unittest.TestCase):
         self.server.shutdown(); self.server.server_close(); self.thread.join()
         self.directory.cleanup()
 
-    def request(self, method, path, data=None, token="t" * 40, subject="subject", protocol="1"):
+    def request(self, method, path, data=None, token="t" * 40, subject="subject", protocol=str(PROTOCOL)):
         connection = http.client.HTTPConnection(*self.server.server_address, timeout=5)
         body = encode(data).encode() if data is not None else None
         connection.request(method, path, body, {"Authorization": "Bearer " + token, "X-Sync-Subject": subject,
@@ -158,7 +158,7 @@ class SyncTests(unittest.TestCase):
     def test_wrong_token_subject_and_version(self):
         self.assertEqual(self.request("GET", "/v1/health", token="no")[0], 401)
         self.assertEqual(self.request("GET", "/v1/health", subject="other")[0], 403)
-        self.assertEqual(self.request("GET", "/v1/health", protocol="2")[0], 426)
+        self.assertEqual(self.request("GET", "/v1/health", protocol="1")[0], 426)
 
     def test_unknown_schema_fields_are_not_silently_discarded(self):
         payload = chat(); payload["future_field"] = "keep me"
@@ -186,7 +186,7 @@ class SyncTests(unittest.TestCase):
 
     def test_empty_attachment_is_valid_and_does_not_block_history(self):
         digest = hashlib.sha256(b"").hexdigest()
-        headers = {"Authorization": "Bearer " + "t"*40, "X-Sync-Subject": "subject", "X-Sync-Protocol": "1"}
+        headers = {"Authorization": "Bearer " + "t"*40, "X-Sync-Subject": "subject", "X-Sync-Protocol": str(PROTOCOL)}
         connection = http.client.HTTPConnection(*self.server.server_address, timeout=5)
         connection.request("PUT", "/v1/assets/" + digest, b"", headers)
         response = connection.getresponse(); self.assertEqual(response.status, 200); response.read(); connection.close()
@@ -194,7 +194,7 @@ class SyncTests(unittest.TestCase):
 
     def test_attachment_bytes_roundtrip_and_hash_rejection(self):
         data = b"test image bytes"; digest = hashlib.sha256(data).hexdigest()
-        headers = {"Authorization": "Bearer " + "t"*40, "X-Sync-Subject": "subject", "X-Sync-Protocol": "1"}
+        headers = {"Authorization": "Bearer " + "t"*40, "X-Sync-Subject": "subject", "X-Sync-Protocol": str(PROTOCOL)}
         connection = http.client.HTTPConnection(*self.server.server_address, timeout=5)
         connection.request("PUT", "/v1/assets/" + digest, data, headers)
         response = connection.getresponse(); self.assertEqual(response.status, 200); response.read(); connection.close()
@@ -205,6 +205,48 @@ class SyncTests(unittest.TestCase):
         connection.request("PUT", "/v1/assets/" + "0"*64, data, headers)
         response = connection.getresponse(); self.assertEqual(response.status, 400); response.read(); connection.close()
         self.assertFalse((self.server.assets / ("0"*64)).exists())
+
+    def test_message_group_preserves_distinct_and_identical_legacy_rows(self):
+        grouped = message("first")
+        grouped["duplicates"] = [message("second"), message("second")]
+        self.push([op("chat", "chat-1", chat()), op("message", "chat-1:10", grouped)])
+        reopened = Store(self.store.path, "subject")
+        self.assertEqual(reopened.pull(0)["records"][1]["payload"], grouped)
+
+    def test_old_group_seed_keeps_cloud_group_and_archives_every_old_row(self):
+        newest = message("new primary"); newest["duplicates"] = [message("new sibling")]
+        self.push([op("chat", "chat-1", chat()), op("message", "chat-1:10", newest)])
+        old = message("old primary"); old["duplicates"] = [message("old sibling")]
+        result = self.push([op("message", "chat-1:10", old, mode="seed")], "old-phone")[0]
+        self.assertEqual((result["status"], result["record"]["payload"]), ("seed_conflict", newest))
+        with self.store.connect() as db:
+            self.assertEqual(json.loads(db.execute("SELECT local_payload FROM conflicts").fetchone()[0]), old)
+
+    def test_group_rejects_cross_identity_nested_and_empty_siblings_atomically(self):
+        invalid = [[], [message("wrong time", at=11)], [message("wrong chat", key="other")],
+                   [dict(message(), duplicates=[message()])], "not an array"]
+        for siblings in invalid:
+            grouped = dict(message(), duplicates=siblings)
+            status, _ = self.request("POST", "/v1/push", dict(device="new-phone", operations=[
+                op("chat", "chat-1", chat()), op("message", "chat-1:10", grouped)]))
+            self.assertEqual(status, 400)
+            self.assertEqual(self.store.pull(0)["records"], [])
+
+    def test_group_receipt_covers_sibling_edits_and_survives_restart(self):
+        self.seed()
+        grouped = dict(message(), duplicates=[message("sibling")])
+        change = op("message", "chat-1:10", grouped, base=2)
+        ack = self.push([change])[0]
+        self.assertEqual(Store(self.store.path, "subject").push("new-phone", [change])[0], ack)
+        grouped["duplicates"][0]["content"] = "different sibling"
+        self.assertEqual(self.request("POST", "/v1/push", dict(device="new-phone", operations=[change]))[0], 409)
+
+    def test_protocol_upgrade_keeps_existing_single_rows_and_rejects_older_clients(self):
+        self.seed()
+        before = self.store.pull(0)
+        self.assertEqual(self.request("POST", "/v1/push", dict(device="new-phone", operations=[
+            op("message", "chat-1:20", message("old client", at=20))]), protocol="1")[0], 426)
+        self.assertEqual(Store(self.store.path, "subject").pull(0), before)
 
 
 if __name__ == "__main__":

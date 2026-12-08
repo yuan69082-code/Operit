@@ -15,6 +15,13 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
     data class Conflict(val kind: String, val key: String, val local: String, val remote: String)
 
     companion object {
+        /** Capture remains installed while transport is paused. Repair on database open,
+         * before any Room writer can reach a trigger left by an older app version. */
+        fun repairInstalledSchema(db: SupportSQLiteDatabase) {
+            val installed = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloud_sync_state'").use { it.moveToFirst() }
+            if (installed) CloudSyncStore(db).install()
+        }
+
         val fields = mapOf(
             "chat" to listOf("id", "title", "createdAt", "updatedAt", "parentChatId", "locked", "pinned"),
             "message" to listOf("chatId", "sender", "content", "timestamp", "orderIndex", "roleName", "selectedVariantIndex",
@@ -64,11 +71,20 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
                     " AND (" + columns.joinToString(" OR ") { "OLD.`$it` IS NOT NEW.`$it`" } + ")"
                 } else ""
                 val k = keySql(kind, prefix)
-                db.execSQL("""CREATE TRIGGER IF NOT EXISTS cloud_sync_${kind}_${event.lowercase()} AFTER $event ON $table
+                val trigger = "cloud_sync_${kind}_${event.lowercase()}"
+                // Room @Update emits UPDATE OR ABORT. SQLite applies that outer conflict
+                // policy to trigger INSERT OR REPLACE too, aborting the chat write when
+                // its dirty key already exists. Update/insert disjoint rows instead.
+                // Replace persisted definitions atomically; IF NOT EXISTS retains the bug.
+                db.execSQL("DROP TRIGGER IF EXISTS $trigger")
+                db.execSQL("""CREATE TRIGGER $trigger AFTER $event ON $table
                     WHEN (SELECT enabled=1 AND applying=0 FROM cloud_sync_state WHERE id=1) AND ($belongs)$changed
-                    BEGIN INSERT OR REPLACE INTO cloud_sync_dirty(kind,key,generation,mode)
-                    VALUES('$kind', $k, COALESCE((SELECT generation FROM cloud_sync_dirty WHERE kind='$kind' AND key=$k),0)+1,
-                    COALESCE((SELECT mode FROM cloud_sync_dirty WHERE kind='$kind' AND key=$k),'edit')); END""".trimIndent())
+                    BEGIN
+                        UPDATE cloud_sync_dirty SET generation=generation+1 WHERE kind='$kind' AND key=$k;
+                        INSERT INTO cloud_sync_dirty(kind,key,generation,mode)
+                        SELECT '$kind', $k, 1, 'edit'
+                        WHERE NOT EXISTS(SELECT 1 FROM cloud_sync_dirty WHERE kind='$kind' AND key=$k);
+                    END""".trimIndent())
             }
         }
     }
@@ -109,9 +125,17 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
 
     private fun local(kind: String, id: String): JSONObject? {
         val columns = fields.getValue(kind).joinToString(",") { "`$it`" }
-        return db.query("SELECT $columns FROM ${tables.getValue(kind)} WHERE ${keySql(kind, "")}=?", arrayOf(id)).use {
-            if (!it.moveToFirst()) null else row(it).also { _ ->
-                check(!it.moveToNext()) { "Duplicate local message identity; sync paused for preservation" }
+        val order = if (kind == "message") " ORDER BY messageId" else ""
+        return db.query("SELECT $columns FROM ${tables.getValue(kind)} WHERE ${keySql(kind, "")}=?$order", arrayOf(id)).use {
+            if (!it.moveToFirst()) null else row(it).also { first ->
+                val duplicates = JSONArray()
+                while (it.moveToNext()) {
+                    if (kind != "message") throw SyncDataError("nonunique_${kind}_identity")
+                    duplicates.put(row(it))
+                }
+                // Legacy history may contain several genuine messages in the same millisecond.
+                // Preserve every row; changing its timestamp would break existing references.
+                if (duplicates.length() > 0) first.put("duplicates", duplicates)
             }
         }
     }
@@ -182,7 +206,7 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
                 } else conflict(kind, key, remote)
             }
             "conflict", "parent_missing" -> conflict(kind, key, remote)
-            else -> error("Unsupported acknowledgement")
+            else -> throw SyncDataError("unsupported_acknowledgement")
         }
         db.execSQL("DELETE FROM cloud_sync_outbox WHERE kind=? AND key=?", arrayOf(kind, key))
         affected
@@ -266,16 +290,8 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
                 }
                 db.delete(tables.getValue(kind), "${keySql(kind, "") }=?", arrayOf(key))
             } else {
-                require(payload.keys().asSequence().toSet() == fields.getValue(kind).toSet())
-                val values = ContentValues()
-                for (field in fields.getValue(kind)) {
-                    when (val value = payload.get(field)) {
-                        JSONObject.NULL -> values.putNull(field)
-                        is Number -> values.put(field, value.toLong())
-                        is String -> values.put(field, value)
-                        else -> error("Unsupported field")
-                    }
-                }
+                val rows = if (kind == "message") messageRows(payload) else listOf(payload)
+                val values = recordValues(kind, rows.first())
                 if (kind == "chat") {
                     val state = requireNotNull(binding())
                     // Bind to this phone's explicit assistant; IDs/names on another phone are not authority.
@@ -288,7 +304,19 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
                         values.put("displayOrder", -payload.getLong("createdAt"))
                     }
                 }
-                if (old != null) {
+                if (kind == "message") {
+                    val ids = db.query("SELECT messageId FROM messages WHERE ${keySql(kind, "")}=? ORDER BY messageId", arrayOf(key)).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getLong(0)) }
+                    }
+                    // Update existing row IDs in place, including all sibling messages.
+                    // A remote group shrinking is an explicit synchronized deletion, not deduplication.
+                    rows.forEachIndexed { index, item ->
+                        val itemValues = recordValues(kind, item)
+                        if (index < ids.size) db.update("messages", SQLiteDatabase.CONFLICT_ABORT, itemValues, "messageId=?", arrayOf(ids[index]))
+                        else db.insert("messages", SQLiteDatabase.CONFLICT_ABORT, itemValues)
+                    }
+                    ids.drop(rows.size).forEach { db.delete("messages", "messageId=?", arrayOf(it)) }
+                } else if (old != null) {
                     db.update(tables.getValue(kind), SQLiteDatabase.CONFLICT_ABORT, values, "${keySql(kind, "") }=?", arrayOf(key))
                 } else {
                     db.insert(tables.getValue(kind), SQLiteDatabase.CONFLICT_ABORT, values)
@@ -301,5 +329,32 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
             setRevision(remote)
         } finally { db.execSQL("UPDATE cloud_sync_state SET applying=0 WHERE id=1") }
         return setOfNotNull(chatId)
+    }
+
+    private fun messageRows(payload: JSONObject): List<JSONObject> {
+        val first = JSONObject(payload.toString()).apply { remove("duplicates") }
+        val rows = mutableListOf(first)
+        if (payload.has("duplicates")) {
+            val duplicates = payload.getJSONArray("duplicates")
+            require(duplicates.length() > 0)
+            for (i in 0 until duplicates.length()) rows.add(duplicates.getJSONObject(i))
+        }
+        rows.forEach {
+            require(it.getString("chatId") == first.getString("chatId") && it.getLong("timestamp") == first.getLong("timestamp"))
+            require(it.keys().asSequence().toSet() == fields.getValue("message").toSet())
+        }
+        return rows
+    }
+
+    private fun recordValues(kind: String, payload: JSONObject): ContentValues {
+        require(payload.keys().asSequence().toSet() == fields.getValue(kind).toSet())
+        return ContentValues().apply {
+            for (field in fields.getValue(kind)) when (val value = payload.get(field)) {
+                JSONObject.NULL -> putNull(field)
+                is Number -> put(field, value.toLong())
+                is String -> put(field, value)
+                else -> throw SyncDataError("unsupported_field_type")
+            }
+        }
     }
 }

@@ -220,4 +220,104 @@ class CloudSyncStoreTest {
         assertEquals("chat:10:1", pending.operation.getString("key"))
         assertEquals("retry reply", pending.operation.getJSONObject("payload").getString("content"))
     }
+
+    private fun rows(): List<Pair<Long, String>> = db.query("SELECT messageId,content FROM messages WHERE chatId='chat' AND timestamp=10 ORDER BY messageId").use { c ->
+        buildList { while (c.moveToNext()) add(c.getLong(0) to c.getString(1)) }
+    }
+
+    @Test fun legacySameTimestampRowsAreSeededTogetherWithoutDeduplicationOrRewritingIds() {
+        chat(); message("first"); message("second"); message("second")
+        val before = rows()
+        store.bind("role", "subject", "device"); acknowledge(requireNotNull(store.prepare()))
+        val pending = requireNotNull(store.prepare())
+        val payload = pending.operation.getJSONObject("payload")
+        assertEquals("first", payload.getString("content"))
+        assertEquals(listOf("second", "second"), (0 until payload.getJSONArray("duplicates").length()).map {
+            payload.getJSONArray("duplicates").getJSONObject(it).getString("content")
+        })
+        acknowledge(pending)
+        assertEquals(before, rows()); assertEquals(0, store.pendingCount())
+    }
+
+    @Test fun receivingGroupPreservesExistingMessageIdAndRetryVariants() {
+        chat(); message("existing"); store.bind("role", "subject", "device")
+        acknowledge(requireNotNull(store.prepare())); val original = requireNotNull(store.prepare()); acknowledge(original)
+        val firstId = rows().single().first
+        runBlocking { database.messageVariantDao().insertVariants(listOf(MessageVariantEntity(chatId = "chat", messageTimestamp = 10, variantIndex = 1, content = "retry"))) }
+        drain()
+        val sibling = JSONObject(original.operation.getJSONObject("payload").toString()).put("content", "second")
+        val group = JSONObject(original.operation.getJSONObject("payload").toString()).put("content", "first")
+            .put("duplicates", JSONArray().put(sibling))
+        val remote = JSONObject().put("kind", "message").put("key", "chat:10").put("revision", 4).put("payload", group)
+        store.receive(JSONObject().put("records", JSONArray().put(remote)).put("cursor", 4))
+        assertEquals(listOf("first", "second"), rows().map { it.second }); assertEquals(firstId, rows().first().first)
+        remote.put("revision", 5).put("payload", sibling)
+        store.receive(JSONObject().put("records", JSONArray().put(remote)).put("cursor", 5))
+        assertEquals(listOf(firstId to "second"), rows())
+        db.query("SELECT COUNT(*) FROM message_variants").use { it.moveToFirst(); assertEquals(1, it.getInt(0)) }
+        assertEquals(0, store.pendingCount())
+    }
+
+    @Test fun siblingEditDuringUploadSurvivesRestartAndAcknowledgement() {
+        chat(); message("first"); message("second"); store.bind("role", "subject", "device")
+        acknowledge(requireNotNull(store.prepare()))
+        val original = requireNotNull(store.prepare()); val frozen = store.prepareWire(original, original.operation)
+        val siblingId = rows().last().first
+        db.execSQL("UPDATE messages SET content='edited sibling' WHERE messageId=?", arrayOf(siblingId))
+        database.close(); open()
+        val restored = requireNotNull(store.prepare())
+        assertEquals(frozen.operation.toString(), restored.operation.toString()); assertTrue(restored.wireReady)
+        acknowledge(restored)
+        val next = requireNotNull(store.prepare())
+        assertNotEquals(restored.operation.getString("id"), next.operation.getString("id"))
+        assertEquals("edited sibling", next.operation.getJSONObject("payload").getJSONArray("duplicates").getJSONObject(0).getString("content"))
+        assertEquals(siblingId, rows().last().first)
+    }
+
+    @Test fun oldSeedGroupConflictArchivesAllRowsBeforeApplyingNewCloudGroup() {
+        chat(); message("old first"); message("old second"); store.bind("role", "subject", "device")
+        acknowledge(requireNotNull(store.prepare())); val pending = requireNotNull(store.prepare())
+        val newest = JSONObject(pending.operation.getJSONObject("payload").toString()).put("content", "new first")
+        newest.getJSONArray("duplicates").getJSONObject(0).put("content", "new second")
+        acknowledge(pending, "seed_conflict", newest)
+        assertEquals(listOf("new first", "new second"), rows().map { it.second })
+        val saved = java.io.StringWriter(); store.exportArchive(saved)
+        assertTrue(saved.toString().contains("old first")); assertTrue(saved.toString().contains("old second"))
+        assertEquals(0, store.pendingCount())
+    }
+
+    @Test fun invalidSiblingIdentityRollsBackWholeReceivedPage() {
+        chat(); message("unchanged"); store.bind("role", "subject", "device")
+        acknowledge(requireNotNull(store.prepare())); val pending = requireNotNull(store.prepare()); acknowledge(pending)
+        val body = pending.operation.getJSONObject("payload")
+        val valid = JSONObject().put("kind", "message").put("key", "chat:20").put("revision", 3)
+            .put("payload", JSONObject(body.toString()).put("timestamp", 20))
+        val invalid = JSONObject().put("kind", "message").put("key", "chat:10").put("revision", 4)
+            .put("payload", JSONObject(body.toString()).put("duplicates", JSONArray().put(JSONObject(body.toString()).put("timestamp", 30))))
+        assertThrows(IllegalArgumentException::class.java) {
+            store.receive(JSONObject().put("records", JSONArray().put(valid).put(invalid)).put("cursor", 4))
+        }
+        assertEquals("unchanged", text()); assertNull(text(20)); assertEquals(0L, store.cursor())
+    }
+
+    @Test fun groupAttachmentsIncludeSiblingFilesAndRestoreBothReferences() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val folder = java.io.File(context.filesDir, "sent_stickers").apply { mkdirs() }
+        val first = java.io.File(folder, "first-$name.txt").apply { writeText("first bytes") }
+        val second = java.io.File(folder, "second-$name.txt").apply { writeText("second bytes") }
+        fun tag(file: java.io.File) = "<attachment id=\"${file.absolutePath}\" filename=\"sample.txt\" type=\"text/plain\" />"
+        val operation = JSONObject().put("kind", "message").put("payload", JSONObject().put("content", tag(first))
+            .put("duplicates", JSONArray().put(JSONObject().put("content", tag(second)))))
+        try {
+            val assets = CloudSyncAssets(context)
+            val encoded = assets.encode(operation)
+            assertTrue(encoded.getJSONObject("payload").getString("content").contains("operit-sync-asset://"))
+            assertTrue(encoded.getJSONObject("payload").getJSONArray("duplicates").getJSONObject(0).getString("content").contains("operit-sync-asset://"))
+            val client = SyncTransport(JSONObject().put("endpoint", "http://127.0.0.1:1").put("subject", "test").put("token", "t".repeat(40)))
+            val decoded = assets.decode(encoded, client).getJSONObject("payload")
+            assertTrue(decoded.getString("content").contains("cloud_sync_assets/"))
+            assertTrue(decoded.getJSONArray("duplicates").getJSONObject(0).getString("content").contains("cloud_sync_assets/"))
+            assertFalse(decoded.toString().contains("operit-sync-asset://"))
+        } finally { first.delete(); second.delete() }
+    }
 }
