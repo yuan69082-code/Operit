@@ -89,6 +89,14 @@ class DailyMemoryStoreTest {
         assertEquals(0, store.source("a", "one").getJSONArray("already_saved").length())
         assertEquals("pending", draft.getString("state"))
     }
+    @Test fun wrongQuoteOffsetReportsTheExactUniqueCorrectionWithoutSilentlySaving() {
+        source(text = "😀今天喝牛奶")
+        val error = assertThrows(DailyMemoryContract.Issue::class.java) {
+            DailyMemoryContract.points(JSONArray().put(point(quote = "牛奶", start = 3)), mapOf("one" to store.source("a", "one")))
+        }
+        assertTrue(error.rule.contains("start=5"))
+        assertEquals(0, store.source("a", "one").getJSONArray("already_saved").length())
+    }
     @Test fun helperExhaustionRetainsCoverageAndStopsAutomaticTokenSpendingUntilExplicitRetry() = runBlocking {
         source()
         var calls = 0

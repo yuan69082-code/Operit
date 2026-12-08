@@ -52,9 +52,8 @@ object MemoryHistory {
             .put("meaning", "聊天范围仅定位；message_keys是提取器引用的实际消息版本，仍须核实是否支持具体结论")
     }
 
-    fun version(memory: Memory): Int = memory.properties.count {
-        it.key.startsWith("$REVISION${memory.uuid}:")
-    } + 1
+    fun version(memory: Memory): Int = memory.properties.firstOrNull { it.key == "daily:version" }?.value?.toInt()
+        ?: (memory.properties.count { it.key.startsWith("$REVISION${memory.uuid}:") } + 1)
 
     fun sources(memory: Memory) = JSONArray(memory.properties.filter { it.key.startsWith(SOURCE) }
         .map { JSONObject(it.value) })

@@ -191,6 +191,9 @@ object CompanionRuntime {
                         // Close those preparation receipts too, including non-continuous roles.
                         AutonomousJournal(app).recover(card.id)
                         if (InternalStateStore(app).enabled(card.id)) SubjectLife(app).recover(card.id)
+                        com.ai.assistance.operit.core.memory.DailyMemoryReview(app).recover(card.id)
+                        com.ai.assistance.operit.core.memory.DailyMemoryMaintenance(app).recover(card.id)
+                        com.ai.assistance.operit.core.memory.DailyMemoryThreads(app).recover(card.id)
                     }
                     catch (failure: Exception) { SubjectLife.recordFailure(app, card.id, "恢复记录读取失败", failure) }
                 }
@@ -255,7 +258,8 @@ object CompanionRuntime {
                         val life = SubjectLife(app)
                         val work = CharacterCardManager.getInstance(app).getAllCharacterCards().firstNotNullOfOrNull { card ->
                             try {
-                            if (SystemClock.elapsedRealtime() < (lifeReadBackoff[card.id] ?: 0L) || !InternalStateStore(app).enabled(card.id)) null else AssistantWindowRouter.chat(app, card.id)?.let {
+                            if (SystemClock.elapsedRealtime() < (lifeReadBackoff[card.id] ?: 0L) ||
+                                (!InternalStateStore(app).enabled(card.id) && !com.ai.assistance.operit.core.memory.DailyMemoryStore(app).enabled(card.id))) null else AssistantWindowRouter.chat(app, card.id)?.let {
                                 life.next(card.id, it, System.currentTimeMillis())
                             }
                             } catch (cancelled: CancellationException) { throw cancelled }

@@ -11,6 +11,7 @@ import com.ai.assistance.operit.data.preferences.preferencesManager
 import com.ai.assistance.operit.data.repository.MemoryAutoSaveCandidateRepository
 import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -76,6 +77,10 @@ class MemoryAutoSaveScheduler(
         try {
             dailyCollector.tick()
             scanAndProcessCandidates()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "记忆后台本轮未完成，保留已提交内容和进度，下轮检查", e)
         } finally {
             isRunning.set(false)
         }

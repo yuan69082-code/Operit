@@ -50,7 +50,8 @@ object ToolExecutionManager {
         val callerCardId: String? = null,
         val toolExposureMode: ToolExposureMode = ToolExposureMode.FULL,
         val hostInvocationId: String? = null,
-        val callerChatId: String? = null
+        val callerChatId: String? = null,
+        val memoryFence: String? = null
     )
 
     private data class ResolvedToolTarget(
@@ -536,7 +537,8 @@ object ToolExecutionManager {
         callerCardId: String? = null,
         subjectFrame: InternalStateFrame? = null,
         activityId: String? = null,
-        subjectRound: Int = 0
+        subjectRound: Int = 0,
+        memoryFence: String? = null
     ): ToolExecutionBatch = coroutineScope {
         val trace = com.ai.assistance.operit.core.experience.RequestDiagnostics(context)
         val traceKey = trace.active(callerChatId, callerCardId)
@@ -676,6 +678,7 @@ object ToolExecutionManager {
             ToolRuntimeContext(
                 callerCardId = callerCardId,
                 callerChatId = callerChatId,
+                memoryFence = memoryFence,
                 toolExposureMode = toolExposureMode
             )
 

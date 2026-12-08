@@ -14,17 +14,38 @@ import java.util.concurrent.ConcurrentHashMap
 /** Reuses the graph's transaction/receipt. A crash between stores only leaves acknowledgement
  * pending; the exact ObjectBox receipt prevents duplicate formal writes on recovery. */
 internal class DailyMemoryPublisher(private val context: Context) {
-    companion object { private val locks = ConcurrentHashMap<String, Mutex>() }
+    companion object {
+        private val locks = ConcurrentHashMap<String, Mutex>()
+        suspend fun <T> exclusive(actor: String, block: suspend () -> T): T = locks.computeIfAbsent(actor) { Mutex() }.withLock { block() }
+    }
 
-    suspend fun save(actor: String, request: JSONObject): JSONObject = locks.computeIfAbsent(actor) { Mutex() }.withLock {
+    suspend fun save(actor: String, request: JSONObject): JSONObject {
+        DailyMemoryCloud(context).ensureWriter(actor)
+        return saveLocal(actor, request, null)
+    }
+
+    internal suspend fun receive(actor: String, packet: JSONObject): JSONObject {
         val store = DailyMemoryStore(context)
-        require(store.enabled(actor)) { "本助手尚未启用当日记忆" }
-        DailyMemoryContract.keys(request, setOf("operation_id", "memory", "evidence", "target_uuid", "expected_version", "reason", "change"))
+        val sources = packet.getJSONArray("sources")
+        require(sources.length() <= 12)
+        for (i in 0 until sources.length()) {
+            val source=sources.getJSONObject(i)
+            store.putSource(actor,source)
+            if(source.getString("author")=="legacy_record") store.markHistoricalSource(actor,source.getString("id"))
+        }
+        return saveLocal(actor, packet.getJSONObject("request"), packet)
+    }
+
+    private suspend fun saveLocal(actor: String, request: JSONObject, replica: JSONObject?): JSONObject = locks.computeIfAbsent(actor) { Mutex() }.withLock {
+        DailyMemoryResources.requireSpace(context)
+        val store = DailyMemoryStore(context)
+        require(if (replica == null) store.enabled(actor) else store.config(actor) != null) { "本助手尚未启用当日记忆" }
+        DailyMemoryContract.keys(request, setOf("operation_id", "memory", "evidence", "target_uuid", "expected_version", "reason", "change", "links", "state_refs"))
         val op = DailyMemoryContract.text(request, "operation_id", 160)
         val reason = DailyMemoryContract.text(request, "reason", 800)
         val change = DailyMemoryContract.choice(request, "change", setOf("development", "correction", "explanation", "repair", "recall", "uncertain"))
         val memory = request.optJSONObject("memory") ?: throw DailyMemoryContract.Issue("memory", "需要固定格式对象，先读contract")
-        DailyMemoryContract.keys(memory, setOf("title", "text", "kind", "tags", "importance", "layer", "protected", "state"))
+        DailyMemoryContract.keys(memory, setOf("title", "text", "kind", "tags", "importance", "layer", "protected", "state", "retention"))
         val title = DailyMemoryContract.text(memory, "title", 160)
         val text = DailyMemoryContract.text(memory, "text", 2400)
         val kind = DailyMemoryContract.choice(memory, "kind", DailyMemoryContract.kinds)
@@ -59,21 +80,49 @@ internal class DailyMemoryPublisher(private val context: Context) {
                         "expected_version 已过期，先读取当前记忆再修订"
                     }
                 } else require(!request.has("expected_version")) { "新建记忆不填写expected_version" }
+                val retention = if (memory.has("retention")) DailyMemoryContract.choice(memory, "retention", setOf("active", "cold"))
+                    else target?.properties?.firstOrNull { it.key == "daily:retention" }?.value ?: "active"
+                val refs = if (request.has("state_refs")) DailyMemoryContract.array(request, "state_refs", max = 8).also {
+                    if (replica == null) DailyMemoryBindings(context).validate(actor, it)
+                }
+                    else JSONArray(target?.properties?.firstOrNull { it.key == "daily:state_refs" }?.value ?: "[]")
+                require(replica != null || retention != "cold" || !memory.getBoolean("protected") && weight.toDouble() < 0.8 && !DailyMemoryBindings(context).needsProtection(actor, refs)) {
+                    "受保护、重要记忆或仍关联未解决关注的记忆不可沉底；日期到达不代表问题解决"
+                }
                 val properties = linkedMapOf("daily:actor" to actor, "daily:kind" to kind, "daily:layer" to layer.toString(),
                     "daily:protected" to memory.getBoolean("protected").toString(), "daily:state" to memory.getString("state"),
-                    "daily:source_at" to sources.values.minOf { it.getLong("at") }.toString())
+                    "daily:source_at" to (target?.properties?.firstOrNull { it.key == "daily:source_at" }?.value ?: sources.values.minOf { it.getLong("at") }.toString()),
+                    "daily:retention" to retention, "daily:state_refs" to refs.toString())
+                if (request.has("links")) {
+                    val links = DailyMemoryContract.array(request, "links", max = 8)
+                    val identities = mutableSetOf<String>()
+                    for (i in 0 until links.length()) {
+                        val edge = links.getJSONObject(i)
+                        DailyMemoryContract.keys(edge, setOf("target_uuid", "type", "description"))
+                        val to = DailyMemoryContract.text(edge, "target_uuid", 160)
+                        val type = DailyMemoryContract.choice(edge, "type", DailyMemoryIndex.relations)
+                        DailyMemoryContract.text(edge, "description", 400)
+                        require(to != target?.uuid && identities.add("$to:$type")) { "不能重复或自关联" }
+                        requireNotNull(store.record(actor, to)) { "关系另一端须先在本助手库内正式发布，不能串到其他助手" }
+                    }
+                    properties["daily:links"] = links.toString()
+                }
                 points.forEach { p -> properties["daily:source:${p.id}"] = p.json()
                     .put("author", sources.getValue(p.source).getString("author"))
                     .put("at", sources.getValue(p.source).getLong("at")).toString() }
+                val packet = replica ?: DailyMemoryCloud(context).publication(actor, request, target?.uuid,
+                    target?.let { MemoryHistory.version(it) } ?: 0, sources.values.toList())
                 repository.applyExtraction(MemoryChangePlan(listOf(MemoryChangePlan.Node(title, text, tags,
                     folder = "daily/$kind", replaceTitles = target?.let { listOf(it.title) }.orEmpty(), reason = reason,
-                    change = change, importance = weight.toFloat(), dailyProperties = properties)), emptyList(),
-                    target?.let { mapOf(it.uuid to MemoryHistory.version(it)) }.orEmpty(), receiptKey), null)
+                    change = change, importance = weight.toFloat(), dailyProperties = properties,
+                    dailyUuid = packet?.getString("uuid"), dailyVersion = packet?.getInt("version"), recordedAt = packet?.optLong("committed_at")?.takeIf { it > 0 })), emptyList(),
+                    target?.let { mapOf(it.uuid to MemoryHistory.version(it)) }.orEmpty(), receiptKey, boundedDailyIndex = true, replica = replica != null), null)
             } else repository.finishExtractionIndexes(receiptKey)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
             if (!repository.extractionApplied(receiptKey)) {
-                store.failedUncommitted(actor, op, error.message.orEmpty())
+                if (DailyMemoryCloud(context).hasOperation(actor, "publication", op)) store.recoveryNeedsReview(actor, op, error.message.orEmpty())
+                else store.failedUncommitted(actor, op, error.message.orEmpty())
                 throw error
             }
             // Formal commit succeeded; an index failure must not replay the write.
@@ -90,7 +139,8 @@ internal class DailyMemoryPublisher(private val context: Context) {
             .put("meaning", "正式记忆及来源已保存；不代表内部状态已采用、目标已执行或用户已读。")
         store.transaction {
             if ((store.record(actor, row.uuid)?.getInt("version") ?: 0) <= version)
-                store.registerRecord(actor, row.uuid, version, memory, sources.values.minOf { it.getLong("at") }, op, receipt.getLong("committed_at"))
+                store.registerRecord(actor, row.uuid, version, JSONObject(memory.toString()).put("retention", row.properties.firstOrNull { it.key == "daily:retention" }?.value ?: "active"),
+                    row.properties.firstOrNull { it.key == "daily:source_at" }?.value?.toLong() ?: sources.values.minOf { it.getLong("at") }, op, receipt.getLong("committed_at"))
             store.finish(actor, op, row.uuid, version, points, result)
             if (!receipt.getBoolean("index_ready")) store.queueIndex(actor, op, receiptKey)
         }
@@ -100,7 +150,12 @@ internal class DailyMemoryPublisher(private val context: Context) {
     suspend fun repairNextIndex(actor: String) {
         val store = DailyMemoryStore(context)
         val job = store.nextIndex(actor) ?: return
-        MemoryRepository(context, store.profile(actor)).finishExtractionIndexes(job.getString("receipt"))
-        store.indexed(actor, job.getString("operation"))
+        try {
+            DailyMemoryResources.requireSpace(context)
+            MemoryRepository(context, store.profile(actor)).finishExtractionIndexes(job.getString("receipt"))
+            store.indexed(actor, job.getString("operation"))
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (e: Exception) { store.indexFailed(actor, job.getString("operation"), e.message.orEmpty()) }
+
     }
 }

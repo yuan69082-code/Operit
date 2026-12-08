@@ -15,6 +15,15 @@ internal class SubjectInteractionClock(private val context: Context) {
     fun record(role: String, kind: String, at: Long) {
         require(kind in setOf("user", "assistant", "contact", "exchange") && at > 0)
         store.update("interaction-clock:$role") { it.put(kind, maxOf(it.optLong(kind), at)) }
+        if (kind == "exchange") {
+            try {
+                val memory = com.ai.assistance.operit.core.memory.DailyMemoryStore(context)
+                if (memory.enabled(role)) memory.interaction(role, at)
+            } catch (e: Exception) {
+                // A storage-full memory clock must not turn a successful reply into a failed send.
+                com.ai.assistance.operit.util.AppLogger.e("DailyMemory", "有效互动日未写入；不额外计算遗忘", e)
+            }
+        }
     }
     suspend fun snapshot(role: String, now: Long = System.currentTimeMillis()): JSONObject {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())

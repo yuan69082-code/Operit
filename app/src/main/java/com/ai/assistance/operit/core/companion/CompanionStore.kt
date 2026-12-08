@@ -387,6 +387,9 @@ class CompanionStore(context: Context) {
         val scope = SubjectStateBoundary.scope(role, "internal-state")
         return synchronized(lock(scope)) { history(scope).use { it.actionWrite(id, change) } }
     }
+    internal fun memoryFeedEnabled(role: String, enabled: Boolean) = activityTransaction(role) { it.memoryFeedEnabled(enabled) }
+    internal fun memoryFeedPage(role: String) = activityTransaction(role) { it.memoryFeedPage() }
+    internal fun memoryFeedAcknowledge(role: String, id: String) = activityTransaction(role) { it.memoryFeedAcknowledge(id) }
 
     internal fun actionRead(role: String, id: String): JSONObject? {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())

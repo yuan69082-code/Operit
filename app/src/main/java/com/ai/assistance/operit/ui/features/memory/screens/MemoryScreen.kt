@@ -158,6 +158,18 @@ fun MemoryScreen(onOpenModelSettings: () -> Unit) {
 
     LaunchedEffect(activeProfileId) { selectedProfileId = activeProfileId }
 
+    // Resolve the managed route before creating the legacy graph ViewModel. A
+    // new library must not load its whole graph or expose manual edit controls.
+    val dailyRoute by androidx.compose.runtime.produceState<Pair<Boolean, String?>>(false to null, selectedProfileId) {
+        value = false to null
+        value = withContext(Dispatchers.IO) { true to com.ai.assistance.operit.core.memory.DailyMemoryStore(context).actorForProfile(selectedProfileId) }
+    }
+    if (!dailyRoute.first) { CircularProgressIndicator(); return }
+    dailyRoute.second?.let { owner ->
+        com.ai.assistance.operit.ui.features.settings.screens.DailyMemoryPanel(Modifier.fillMaxSize().padding(12.dp), owner)
+        return
+    }
+
     val viewModel: MemoryViewModel =
         viewModel(
             key = selectedProfileId, // Recreate ViewModel when profile changes

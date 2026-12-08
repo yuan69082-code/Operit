@@ -1,6 +1,35 @@
-# 03: Review and day handoff
+# 03: Review and rolling context
 
-Pending checkpoint 02. Join the existing life dispatcher, respect sleep and occupied
-time, review in bounded batches, and commit formal memory before acknowledging pool
-items. Only published source ranges may leave ordinary chat context; retain bounded
-unresolved handoff with exact original-message lookup.
+Implementation checkpoint reviewed locally; final combined Android validation is pending.
+The existing SubjectLife dispatcher reviews the pool after the configured local hour,
+respecting sleep, appointments and incoming user work. Main-model batches contain at
+most three drafts. Save receipts precede pool acknowledgement, which verifies every
+point. Interrupted work resumes the same operation rather than making a new memory.
+Draft corrections retain their old versions. Repeated no-progress calls stop visibly.
+
+User-approved change on 2026-12-09: runtime chat uses the most recent 24 hours,
+with bounded continuing-topic handoff. The pool still uses local calendar dates.
+Midnight is not a context-clearing switch. Near the moving boundary, retain at most
+two user turns in a 30-minute span and the response/tool chain. Normal compression
+budgets still apply. Summary provenance must fit the selected window; raw messages
+and previous summaries remain stored and retrievable even if collection is late.
+
+A versioned unfinished card links original source/draft IDs across dates. Conversation
+continuation and an unresolved real-world affair are different kinds. The helper may
+supply an evidence-based continuation hint; the main model verifies later messages
+before creating/updating a card. No reply alone is not proof of unfinished business.
+Short/long horizon controls review timing, not importance or expiry. Review dates
+are explicit; during overnight review, today means the review's current local date.
+Today-carry contains at most three short summaries and expires from context without
+closing the affair. Due cards use the existing dispatcher, at most three per day.
+Goals, pinned concerns and appointments remain owned by their existing modules.
+
+Cards retain historical versions, append references, reject stale edits and replay
+identical successful submissions. Cloud commits enforce both fencing and version.
+A card cannot close while linked pool items lack a decision. Deferred material keeps
+source locators; the actor may re-read and screen both dates together when it ends.
+
+Tests cover configured review hour, receipt-before-ack, retry recovery, draft versions,
+absence protection, uncollected-source barriers, summary provenance, midnight chat,
+the exact moving boundary, cross-date cards, capped carry and no auto-completion.
+The final executable result belongs to checkpoint 06, not this source review.

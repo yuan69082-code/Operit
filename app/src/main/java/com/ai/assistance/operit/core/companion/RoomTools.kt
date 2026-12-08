@@ -68,7 +68,7 @@ object RoomTools {
                             check(metadata.characterGroupId.isNullOrBlank()) { "记忆池仅限当前助手自己的私聊" }
                             val runtime = ToolExecutionManager.currentToolRuntimeContext()
                             require(runtime != null && runtime.callerCardId == actor && runtime.callerChatId == chat) { "记忆身份必须由当前执行请求绑定" }
-                            com.ai.assistance.operit.core.memory.DailyMemoryTool.execute(context, actor, action, arg("id"),
+                            com.ai.assistance.operit.core.memory.DailyMemoryTool.execute(context, actor, chat, action, arg("id"),
                                 com.ai.assistance.operit.core.memory.DailyMemoryContract.parse(arg("details") ?: "{}"), offset)
                         }
                         "companion_life" -> {

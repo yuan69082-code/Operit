@@ -86,12 +86,28 @@ class CloudChatSync private constructor(private val context: Context) {
                     }
                     while (isActive) {
                         syncNow()
+                        enabledRole?.let { role -> com.ai.assistance.operit.core.memory.DailyMemoryCloud(context).tick(role) }
                         delay(if (state.value.error == null) 3000L else 15000L)
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) { report(error) }
             }
         }
+    }
+
+    /** Memory reuses this connection, but receives no copy of its credentials. */
+    internal suspend fun memoryBinding(role: String): JSONObject? = withContext(Dispatchers.IO) {
+        val saved = vault.read() ?: return@withContext null
+        if (saved.getString("role") != role) return@withContext null
+        JSONObject().put("subject", saved.getString("subject")).put("device", saved.getString("device"))
+            .put("enabled", saved.getBoolean("enabled"))
+    }
+    internal suspend fun memoryRequest(role: String, path: String, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
+        require(path.startsWith("/v1/memory/") || path == "/v1/health")
+        val saved = requireNotNull(vault.read()) { "聊天同步连接尚未配置" }
+        require(saved.getString("role") == role && saved.getBoolean("enabled")) { "当前助手的同步连接已暂停或不匹配，记忆结果保留待确认" }
+        val client = SyncTransport(saved)
+        if (body == null) client.get(path) else client.post(path, body)
     }
 
     suspend fun configure(connection: String, firstPhone: Boolean) = withContext(Dispatchers.IO) {

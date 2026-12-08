@@ -63,10 +63,15 @@ internal object DailyMemorySourceFilter {
                         if (hidden(name) && (value.isBlank() || value == "/" || value == ">")) {
                             mode = "attributes"; quote = ""; slash = value == "/"
                             if (value == ">") finishTag()
+                        } else if (value == "<") {
+                            // Malformed literal '<x<attachment>' must not hide a
+                            // real host boundary from the next parser iteration.
+                            emit(token, tokenStart); flush()
+                            token = "<"; tokenStart = at; mode = "name"; name = ""
                         } else {
                             emit(token + value, tokenStart); mode = "text"; name = ""
                         }
-                        token = ""
+                        if (!(mode == "name" && value == "<")) token = ""
                     }
                 }
                 "attributes" -> {

@@ -13,7 +13,7 @@ internal object DailyMemoryContract {
     const val RESPONSE_CHARS = 32000
     const val PAGE = 12
     const val MAX_ATTEMPTS = 3
-    val kinds = setOf("event", "fact", "interpretation", "commitment", "account", "self_experience")
+    val kinds = setOf("event", "fact", "interpretation", "commitment", "account", "self_experience", "topic", "person", "object", "place")
 
     class Issue(val field: String, val rule: String) : IllegalArgumentException("$field: $rule")
     private fun expect(ok: Boolean, field: String, rule: String) { if (!ok) throw Issue(field, rule) }
@@ -63,8 +63,16 @@ internal object DailyMemoryContract {
             val quote = text(p, "quote", 1000)
             val start = integer(p, "start", 0, SOURCE_CHARS.toLong()).toInt()
             val raw = source.getString("text")
-            expect(start.toLong() + quote.length <= raw.length && raw.regionMatches(start, quote, 0, quote.length),
-                "evidence[$i]", "start 是本来源片段内的字符位置，quote 必须逐字一致；不要把总结当原话")
+            val literal = start.toLong() + quote.length <= raw.length && raw.regionMatches(start, quote, 0, quote.length)
+            if (!literal) {
+                val found = raw.indexOf(quote)
+                val hint = when {
+                    found < 0 -> "quote未出现在该来源，请复制实际原话；不要把总结当原话"
+                    raw.indexOf(quote, found + 1) < 0 -> "quote在该来源唯一匹配的位置为start=$found（UTF-16），请修正start"
+                    else -> "quote有多处匹配；请读原文后选择对应位置，不能猜测start"
+                }
+                throw Issue("evidence[$i]", hint)
+            }
             Point(id, start, quote)
         }
         expect(result.map { it.id }.distinct().size == result.size, "evidence", "不能重复引用同一记忆点")
@@ -72,7 +80,16 @@ internal object DailyMemoryContract {
     }
 
     fun draft(input: JSONObject, available: Map<String, JSONObject>): JSONObject {
-        keys(input, setOf("title", "text", "kind", "tags", "evidence"))
+        keys(input, setOf("title", "text", "kind", "tags", "evidence", "continuation"))
+        val continuation = input.optJSONObject("continuation")
+        if (input.has("continuation")) {
+            expect(continuation != null, "continuation", "需要对象")
+            requireNotNull(continuation)
+            keys(continuation, setOf("state", "thread_id", "reason"))
+            choice(continuation, "state", setOf("unknown", "open", "ended"))
+            text(continuation, "thread_id", 160, empty = true)
+            text(continuation, "reason", 240, empty = true)
+        }
         val tags = array(input, "tags", max = 8)
         val cleanTags = (0 until tags.length()).map { i ->
             val tag = tags.opt(i)
@@ -81,6 +98,7 @@ internal object DailyMemoryContract {
         }.distinct()
         return JSONObject().put("title", text(input, "title", 160)).put("text", text(input, "text", 1600))
             .put("kind", choice(input, "kind", kinds)).put("tags", JSONArray(cleanTags))
+            .apply { if (continuation != null) put("continuation", JSONObject(continuation.toString())) }
             .put("evidence", JSONArray(points(array(input, "evidence", 1), available).map { point ->
                 point.json().put("author", available.getValue(point.source).getString("author"))
                     .put("at", available.getValue(point.source).getLong("at"))
@@ -93,6 +111,7 @@ internal object DailyMemoryContract {
         .put("next", "本轮先读 contract 和当前版本，修改所报字段后重交同一 operation_id；成功项不重放。连续失败3次则保留待处理并报告，不无限重试。")
 
     val instructions = """记忆由当前助手隔离，不能指定别人的身份。当天原话由系统保存，辅助模型只收集进池；池不是已确认事实，不自动放进日常上下文。
+        上下文按最近24小时，跨边界正在继续的话题留简短衔接。话未聊完与事未解决区分，使用thread_list/thread_get/thread_save；需要行动或长期关注仍用既有便签和生活工具。
         原话、事实、当时理解、自我体验、约定、账目分别记录。相似主题不同时间的事件不可吞并；回忆不是新发生，体验是你的表达而非可证实的人类感官。
         每次先读 contract。来源按 source ID 和 start/quote 精确定位；already_saved 只指具体记忆点，整条消息其他事情仍须整理。主模型可核对旧记忆后关联，也可修订，不能重复记一次经历。
         成功以 saved/receipt 为准，失败当轮改字段重交；重试复用 operation_id，改变成功操作须新 ID。连续3次仍失败时保留待处理，说明原因，不能无限循环或声称成功。

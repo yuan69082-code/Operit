@@ -481,6 +481,15 @@ class UserPreferencesManager private constructor(private val context: Context) {
         return id
     }
 
+    internal suspend fun ensureDailyMemorySpace(id: String, name: String) {
+        require(id.matches(Regex("daily_[a-f0-9]{32}")))
+        context.userPreferencesDataStore.edit { preferences ->
+            val key = stringPreferencesKey("memory_space_$id")
+            if (!preferences.contains(key)) preferences[key] = Json.encodeToString(MemorySpace(id, name))
+            preferences[MEMORY_SPACE_LIST] = Json.encodeToString((decodeIdList(preferences[MEMORY_SPACE_LIST]) + id).distinct())
+        }
+    }
+
     suspend fun setActiveMemorySpace(memorySpaceId: String) {
         val id = AssistantScope.currentId(context)
         require(!AssistantScope.isGroup(id)) { "群聊使用独立群聊记忆库" }

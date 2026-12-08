@@ -145,6 +145,9 @@ internal class SubjectLife(private val context: Context) {
         // Preserve the existing external-engine window's ownership. Dormant local
         // arrangements must not create a second model runner after that binding.
         if (com.ai.assistance.operit.core.engine.EngineWindow.associated(context, role)) return null
+        if (!InternalStateStore(context).enabled(role)) return com.ai.assistance.operit.core.memory.DailyMemoryReview(context).next(role, chat, now)
+            ?: com.ai.assistance.operit.core.memory.DailyMemoryThreads(context).next(role, chat, now)
+            ?: com.ai.assistance.operit.core.memory.DailyMemoryMaintenance(context).next(role, chat, now)
         val r = rest(role)
         val c = r?.getJSONObject("content")
         if (c?.optString("state") == "resting") {
@@ -190,6 +193,9 @@ internal class SubjectLife(private val context: Context) {
         if (resume != null) return claim(role, chat, "resume:${resume.getString("id")}:${resume.getInt("version")}",
             "续接同一活动。已执行的工具与回执必须先核对，未知结果不能盲目重放。原方向与新的决定保存在life_activity原记录；未进入本轮预算时须按ID读取，不假定已读。\n" +
                 "可用companion_internal_state get section=action或activity_part按需读取已保存步骤。活动ID：${resume.getString("id")}；最后已提供的请求：${resume.optString("last_request_part", "尚未取得响应")}。本次先核对原材料、原随记和回执后选择接续点；不是把旧请求从头再执行。", resume.getString("id"))
+        com.ai.assistance.operit.core.memory.DailyMemoryReview(context).next(role, chat, now)?.let { return it }
+        com.ai.assistance.operit.core.memory.DailyMemoryThreads(context).next(role, chat, now)?.let { return it }
+        com.ai.assistance.operit.core.memory.DailyMemoryMaintenance(context).next(role, chat, now)?.let { return it }
         c?.optString("awake_consolidation")?.takeIf { it.isNotBlank() }?.let { scope ->
             claim(role, chat, "awake-review:${c.optString("previous_rest")}",
                 "旧休息安排中的整理范围仍保留：$scope。现在已醒，可用free_status的回顾整理菜单选择如何处理；不会在梦中执行整理。")?.let { return it }
@@ -248,6 +254,18 @@ internal class SubjectLife(private val context: Context) {
     }
     fun finish(work: Work, outcome: String) {
         if (work.input != null) return
+        if (work.id.startsWith(com.ai.assistance.operit.core.memory.DailyMemoryThreads.PREFIX)) {
+            com.ai.assistance.operit.core.memory.DailyMemoryThreads(context).finish(work.role,work.id)
+            return
+        }
+        if (work.id.startsWith(com.ai.assistance.operit.core.memory.DailyMemoryMaintenance.PREFIX)) {
+            com.ai.assistance.operit.core.memory.DailyMemoryMaintenance(context).finish(work.role, work.id, outcome)
+            return
+        }
+        if (work.id.startsWith(com.ai.assistance.operit.core.memory.DailyMemoryReview.PREFIX)) {
+            com.ai.assistance.operit.core.memory.DailyMemoryReview(context).finish(work.role, work.id, outcome)
+            return
+        }
         SleepWakeDecision(context).finish(work, outcome)
         if (work.id.startsWith("prediction:")) { ReplyPrediction(context).finish(work.role); return }
         store.activityWrite(work.role, "life_run", work.id, "technical") { requireNotNull(it).put("status", outcome).put("finished_at", System.currentTimeMillis()) }

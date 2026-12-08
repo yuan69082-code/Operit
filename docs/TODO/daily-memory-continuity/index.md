@@ -16,6 +16,10 @@ Keep the repaired internal-state contracts and external engine unchanged.
 6. [06-delivery.md](06-delivery.md): preview, migration, backup, integration and release.
 
 Each checkpoint must record the paths changed, verification, and remaining edges.
+User steering on 2026-12-08: complete all six implementation/checkpoint reviews
+locally, then submit once for final build/merge/release. Do not push each remaining
+checkpoint or trigger intermediate builds. The earlier CI results remain evidence
+for their exact commits; later edits still require final executable validation.
 An interrupted operation is pending, never successful. Source ownership is enforced
 by the host; models cannot choose another assistant. Old records stay readable until
 their migration and source/relationship coverage are verified.

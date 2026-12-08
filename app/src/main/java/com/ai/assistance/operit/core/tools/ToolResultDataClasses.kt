@@ -1390,7 +1390,8 @@ data class MemoryQueryResultData(
     val memories: List<MemoryInfo>,
     val snapshotId: String? = null,
     val snapshotCreated: Boolean = false,
-    val excludedBySnapshotCount: Int = 0
+    val excludedBySnapshotCount: Int = 0,
+    val retrievalStatus: String? = null
 ) : ToolResultData() {
 
     @Serializable
@@ -1412,6 +1413,7 @@ data class MemoryQueryResultData(
 
     override fun toString(): String {
         val snapshotSummary = buildList {
+            retrievalStatus?.let { add("Retrieval status: $it") }
             snapshotId?.takeIf { it.isNotBlank() }?.let {
                 add("Snapshot ID: $it")
             }

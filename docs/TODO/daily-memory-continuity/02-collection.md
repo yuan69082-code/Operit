@@ -5,7 +5,9 @@ segments through the configured memory function model, and save drafts without
 injecting the pool into normal conversation. Reclaim interrupted work and disable
 legacy automatic direct writes only for assistants using the new route.
 
-Implemented, awaiting checkpoint regression:
+Implementation and source-level loop/conflict review complete. Executable validation
+of the final edits is deferred to the final combined build per the user's latest
+instruction; this is not a claim that those edits have passed tests.
 
 - `MemoryAutoSaveScheduler` currently requires five candidates, takes only the latest
   48 messages and discards a batch without a user message. The new route must process
@@ -53,3 +55,16 @@ unanswered user messages, hidden/system-content exclusion across read boundaries
 selected-variant absence, Unicode literal offsets, edits during capture, old-history
 seeding, retry exhaustion and explicit recovery. No helper writes formal memories or
 changes existing internal-state schemas. UI activation remains gated on all six steps.
+
+Review conclusion: collection has a single scheduler, transactional source/cursor
+progress, persistent helper retries, and per-chat old-writer exclusion. Each tick
+admits at most two model batches and rotates assistants. Failure recording itself
+may fail under full storage; that is logged without terminating ordinary chat or
+claiming that unsaved progress was preserved. Step 03 can integrate the reviewed pool
+contract while final executable verification remains required before activation.
+
+The previously started run 48098719811 finished its Android JVM job 147592202107
+successfully at commit 1d6388e944762d35a6ae3ca5af0b0d66bb481866. All 24 memory tests
+passed together with the full existing regression suite. Subsequent local refinements
+(literal-prefix parsing, precise quote correction, global per-tick limits and error
+containment) remain included in the required final validation, not covered by that run.

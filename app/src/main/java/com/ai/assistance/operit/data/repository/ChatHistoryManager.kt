@@ -913,7 +913,9 @@ class ChatHistoryManager private constructor(private val context: Context) {
                     // same timestamp but ordered before that marker were already
                     // compressed, so the validator must use the same logical window
                     // as summary planning. Newly added rows *after* it still fail.
-                    val currentSource = com.ai.assistance.operit.core.chat.SummaryContextSlice.activeHistory(rowsInWindow)
+                    val dailyContext = com.ai.assistance.operit.core.memory.DailyMemoryContext(context)
+                    val currentSource = com.ai.assistance.operit.core.chat.SummaryContextSlice.activeHistory(
+                        dailyContext.filter(chatId, rowsInWindow, dailyContext.boundary(chatId)?.let { cut -> minOf(cut, expectedSource.minOfOrNull { it.timestamp } ?: cut) }))
                     val mismatch = com.ai.assistance.operit.core.chat.SummaryReview.commitMismatchReason(
                         expectedSource, currentSource, boundary, afterTimestamp
                     )
@@ -966,7 +968,9 @@ class ChatHistoryManager private constructor(private val context: Context) {
                         beforeTimestamp = beforeTimestamp,
                         afterTimestamp = afterTimestamp,
                     ) ?: return null
-                return persistMessageLocked(chatId, messageToPersist)
+                val saved = persistMessageLocked(chatId, messageToPersist)
+                com.ai.assistance.operit.core.memory.DailyMemoryContext(context).summary(chatId, saved, expectedSource)
+                return saved
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Failed to add summary message between slice neighbors for chat $chatId", e)
                 throw e
@@ -2618,14 +2622,19 @@ class ChatHistoryManager private constructor(private val context: Context) {
     suspend fun loadRuntimeChatMessages(chatId: String): List<ChatMessage> {
         return withContext(Dispatchers.IO) {
             try {
-                val latestSummaryTimestamp = messageDao.getLatestSummaryTimestamp(chatId)
+                val daily = com.ai.assistance.operit.core.memory.DailyMemoryContext(context)
+                val cut = daily.boundary(chatId)
+                val latestSummaryTimestamp = if (cut == null) messageDao.getLatestSummaryTimestamp(chatId)
+                    else daily.latestSummary(chatId, cut)
                 val messageEntities =
                     if (latestSummaryTimestamp != null) {
                         chatContentDao.getMessagesForChatFromTimestampAsc(chatId, latestSummaryTimestamp)
+                    } else if (cut != null) {
+                        chatContentDao.getMessagesForChatFromTimestampAsc(chatId, cut)
                     } else {
                         chatContentDao.getMessagesForChat(chatId)
                     }
-                hydrateMessages(chatId, messageEntities)
+                daily.filter(chatId, hydrateMessages(chatId, messageEntities), cut)
             } catch (e: Exception) {
                 AppLogger.e(TAG, "加载运行态聊天消息失败", e)
                 // A failed read is not an empty conversation. Abort this request instead of
@@ -2640,8 +2649,11 @@ class ChatHistoryManager private constructor(private val context: Context) {
         upToTimestampInclusive: Long
     ): List<ChatMessage> {
         return withContext(Dispatchers.IO) {
+            val daily = com.ai.assistance.operit.core.memory.DailyMemoryContext(context)
+            val cut = daily.boundary(chatId, minOf(System.currentTimeMillis(), upToTimestampInclusive))
             val latestSummaryTimestamp =
-                messageDao.getLatestSummaryTimestampUpTo(chatId, upToTimestampInclusive)
+                if (cut == null) messageDao.getLatestSummaryTimestampUpTo(chatId, upToTimestampInclusive)
+                else daily.latestSummary(chatId, cut, upToTimestampInclusive)
             val messageEntities =
                 if (latestSummaryTimestamp != null) {
                     chatContentDao.getMessagesForChatWindowAsc(
@@ -2649,6 +2661,8 @@ class ChatHistoryManager private constructor(private val context: Context) {
                         startTimestampInclusive = latestSummaryTimestamp,
                         endTimestampInclusive = upToTimestampInclusive
                     )
+                } else if (cut != null) {
+                    chatContentDao.getMessagesForChatWindowAsc(chatId, cut, upToTimestampInclusive)
                 } else {
                     chatContentDao.getMessagesForChatInRangeAsc(
                         chatId = chatId,
@@ -2657,7 +2671,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
                         upToTimestampInclusive = upToTimestampInclusive
                     )
                 }
-            hydrateMessages(chatId, messageEntities)
+            daily.filter(chatId, hydrateMessages(chatId, messageEntities), cut)
         }
     }
 

@@ -184,6 +184,7 @@ object CompanionContext {
         }
         instructions.append("资料可用 companion_library 自行分类、保存、检索；skill 是能力笔记，不会自动安装或执行代码。\n")
         if (!roleId.isNullOrBlank()) {
+            appendSections(com.ai.assistance.operit.core.memory.DailyMemoryContext(context).sections(roleId, chatId))
             appendSections(AssistantRoom(context, roleId).promptSections())
             val exploration = ExplorationStore(context)
             if (PrivateTime(context).unified(roleId)) {

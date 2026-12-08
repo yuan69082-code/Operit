@@ -1,10 +1,50 @@
 # 06: Preview, migration, recovery and delivery
 
-Pending checkpoint 05. Provide bounded read-only preview, honest resource and queue
-status, idempotent legacy imports, and verifiable backup/restore. Preserve privacy
-and distinguish existing chat synchronization from memory backup. Run integration
-checks, review the current merge candidate, and deliver through the existing release
-workflow. Do not enable a paid service or publish personal records.
+All six implementation checkpoints have source-level reviews; final combined Android
+compilation/tests and deployment are pending. Earlier builds do not validate these edits.
+
+Read-only settings provide scoped activation/pause, time/importance/protection filters,
+source detail, associations, history, unfinished cards, pool and migration previews.
+The old automatic writer remains retired while new collection is paused. Existing
+internal-state validation is reused; it has not been redesigned.
+
+Legacy local and manifest-verified OB imports stage raw fields before adoption. Stable
+origin/content IDs, bounded fragments and publication receipts make restarts idempotent.
+Unknown fields and old relation metadata are preserved, with mappings to formal UUIDs;
+those historical relations require the assistant to verify endpoints before adopting
+current links. They are not permission to overwrite personality/relationships. Local
+source stores stay intact; OB packages are retained as inert chunks in encrypted backups.
+Non-memory document nodes stay in the original document library, not silently converted.
+
+Migration original/metadata/mapping fragments also synchronize, with separate progress
+from formal text. Missing fragments remain explicit. Imported sources are not collected
+as today's experiences on either phone, and imports do not increase interaction days.
+
+The additive server memory protocol uses generation/token fencing on every mutation,
+including pool acknowledgements and thread updates. Requests retain their original wire
+body and receipt. Accepted publication UUID/version is canonical; pulling data never
+calls a model or executes old tools. Chat protocol 2 remains unchanged. Activation
+rejects servers lacking memory_protocol=1 before retiring the old route.
+
+Versioned encrypted backups stream bounded AES-GCM frames and verify the manifest,
+row count, hash, actor and source references before offering restore. Restore retains
+newer records, restores history and source metadata, and never restores execution
+leases, grants, credentials or action queues. Historical import jobs resume paused.
+Failures remain visible and retryable. External media and embeddings are excluded;
+keyword indexes rebuild from records, and semantic jobs use the configured model.
+
+Automatic local backups are opt-in, retain 2–30 verified copies, and only prune after
+new verification. The password is sealed using Android Keystore in no-backup storage.
+Optional private GitHub release assets contain encrypted files; the token is transient.
+Remote size/SHA-256 must match before retention cleanup. No user data is uploaded by
+default and no paid service is provisioned. Phone filesystem/Keystore/background behavior
+still needs device observation; JVM tests alone cannot certify those conditions.
+
+Space reserve, batch/page/semantic-scan budgets, finite retries and visible failures
+limit active work. Actual source/vector/heap/archive/database sizes are inspectable.
+No lossy vector quantization is enabled. Archive budget is 512 MiB per snapshot; a
+larger export stops visibly without deleting originals or replacing a verified copy.
+Automatic backup depends on the app's existing scheduler and active collection mode.
 
 ## Required failure-injection acceptance (added 2026-12-08)
 
@@ -22,3 +62,11 @@ These are executable acceptance requirements, not claims that testing has passed
 
 Record the injection point, surviving durable state, next permitted operation and
 evidence for each case. A successful normal run alone does not satisfy these cases.
+
+## Combined validation checkpoint (2026-12-09)
+
+Server regression: 31 tests passed, including stale writer fencing, thread version
+CAS/replay and inert legacy fragments. `git diff --check` passes. Android source,
+JVM tests and APK packaging are being submitted together; no result is claimed
+until the exact candidate finishes. Manual device checks remain for Keystore,
+background scheduling, UI and two-phone handoff against the deployed server.

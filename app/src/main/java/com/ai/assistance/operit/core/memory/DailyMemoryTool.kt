@@ -6,26 +6,40 @@ import org.json.JSONObject
 /** Actor/chat are supplied by the host's authenticated private tool context. */
 internal object DailyMemoryTool {
     fun contract() = JSONObject().put("rules", DailyMemoryContract.instructions)
-        .put("actions", "status|sources|source|pool|pool_item|get|history|batches|retry_collection|operations|receipt|retry|repair_index|save|contract")
+        .put("actions", "thread_list|thread_get|thread_save|imports|import_items|import_original|import_metadata|backup_rows|status|capture_current|sources|source|pool|pool_item|get|history|search|links|timeline|batches|retry_collection|operations|receipt|retry|repair_index|save|review_status|review_batch|review_decision|review_resume|edit_draft|maintenance_status|maintenance_item|maintenance_decision|maintenance_resume|contract")
+        .put("threads", DailyMemoryThreads.rules + "\nthread_save: id=稳定话题编号，details={expected_version:首次0或当前版本,title,summary,kind:conversation|affair,state:open|waiting|ready|closed,horizon:short|long,review_date:YYYY-MM-DD,carry_today:true或false,state_refs:[],source_ids:[],draft_ids:[],reason}。来源关联追加保留；不覆盖旧日期片段。")
+        .put("migration", "imports分页看历史迁移任务；import_items用id=任务ID读进度；import_original用id=条目ID按next_offset读原始字段；import_metadata用同一id、details.category=properties|links|mapping分页读旧字段、旧关系、旧条目到正式UUID的对照。旧关系是历史线索，核对两端映射后再按当前版本save.links，不猜测人格关系。backup_rows用id=已验证备份ID、details.table=dm_source/dm_draft/dm_operation等读历史资料，列表取得row后，加details.row和offset=0逐片读取完整行。迁入不属于今天池，不增加互动次数，不执行旧计划、旧付款或恢复旧权限；缺失原话明确标记摘要。正文已保存时只补关系/索引/进度。")
+        .put("maintenance", "maintenance_status分页查回顾；maintenance_item用id读取；maintenance_decision用id及details:{expected_version,decision:keep|promote|demote|archive,reason}。archive只是沉底不删原话。失败保留原任务，maintenance_resume用id和reason恢复暂停；断联天数不算遗忘。save.memory可选retention:active|cold。长期/短期目标沿用既有concerns便签和生活安排，记忆不创建第二套调度。save可选state_refs:[{kind:direction|experience|decision|life_activity|action,id,version}]关联真实采用的原记录，最多8条；省略保留原关联。")
+        .put("associations", "search用details:{query:关键词或自然语言}检索已发布记忆；links/timeline用id=正式记忆UUID分页读取关系/最新经历。kind另支持topic/person/object/place作为独立节点；不是重造人格或人物关系状态。save可选links:[{target_uuid:另一条已发布UUID,type:about|participant|experience|part_of|updates|contradicts|causes|related,description:联系与依据}]最多8条；省略保留原关系，空数组明确清除本条出向关系。每段经历独立保存并关联主题；重要发展用updates连接旧记录，分歧用contradicts，不用一次新体验盖掉旧史。阿屿自己的理解/体验用interpretation/self_experience，不能写成用户原话或客观事实。")
         .put("read", "sources/pool: details={day?:YYYY-MM-DD}, offset按next_offset续读；source/pool_item/receipt: id指定当前助手记录。get/history: id为正式记忆UUID，get返回当前版本及分页来源，history分页旧版本。列表为节选，原文按ID读取。")
         .put("evidence", "[{source:来源ID,start:本片段内UTF-16字符位置,quote:逐字原文}]；已入库标记按point_id，不按整条消息。")
+        .put("current", "聊天途中想先记住某一点：capture_current取得当前窗口最近用户消息的来源索引；details.message_at可指定本窗口已保存消息的时间戳。长文有capture_pending时可续分；sources/source读取原文再save。成功后系统把已入库标记挂在具体引用点，辅助模型仍会归拢本次来源，凌晨核对该标记。")
         .put("save", "details={operation_id:本次唯一ID,memory:{title:标题,text:正文,kind:event|fact|interpretation|commitment|account|self_experience,tags:[主题词],importance:0..1,layer:1..3,protected:true或false,state:active|resolved|uncertain},evidence:[{source,start,quote}],reason:原因,change:development|correction|explanation|repair|recall|uncertain}。修订另加target_uuid和expected_version。不同日期事件分开保存，不能仅因主题相同覆盖。约定、账目、重要转折和未完成目标应保护；当前状态仍由原模块持有。保存后核对receipt，未提交成功才能改同一operation_id的内容。")
-        .put("recovery", "operations分页尚未确认的提交；receipt用id核对；retry用id按持久请求继续原操作，不重写原请求。repair_index每次仅补一条待建索引，索引未成功不重存正文。失败仍保留待处理，已完成的不重放。")
+        .put("recovery", "operations分页尚未确认的提交；receipt用id核对；retry用id按持久请求继续原操作，不重写原请求。repair_index须给details.reason说明已排除什么问题，每次仅补一条待建索引，索引未成功不重存正文。失败仍保留待处理，已完成的不重放。")
         .put("collection_recovery", "batches分页查看辅助收集错误；每批当场最多修正3次，连续3轮仍失败会停止自动请求、保留原话。确认模型配置/所报原因后可用retry_collection和批次id恢复；不要无理由循环触发。")
+        .put("review", "review_status查每日进度；review_batch用details:{day:YYYY-MM-DD}一次读取最多3条待整理项。review_decision用details:{draft_id,expected_version,decision:publish|link|discard|defer,reason,operations:[真实保存操作ID]}；defer另给after_days:1..30有效互动日。publish/link只补池进度，不再写正文；回执须覆盖每个point_id。edit_draft用id及details:{expected_version,payload:{title,text,kind,tags,evidence},reason}修正辅助归拢，旧版本保留。review_resume用details:{day,reason}恢复已暂停的日期。")
         .put("limits", JSONObject().put("page", DailyMemoryContract.PAGE).put("source_chars", DailyMemoryContract.SOURCE_CHARS)
             .put("batch_input_chars", DailyMemoryContract.INPUT_CHARS).put("response_chars", DailyMemoryContract.RESPONSE_CHARS)
             .put("correction_attempts", DailyMemoryContract.MAX_ATTEMPTS))
 
-    suspend fun execute(context: Context, actor: String, action: String, id: String?, details: JSONObject, offset: Int): JSONObject {
+    suspend fun execute(context: Context, actor: String, chat: String, action: String, id: String?, details: JSONObject, offset: Int): JSONObject {
         if (action == "contract") return contract()
         val store = DailyMemoryStore(context)
         if (action == "status") return store.status(actor)
-        require(store.enabled(actor)) { "本助手尚未启用当日记忆，先在记忆设置查看接管状态" }
+        require(store.config(actor) != null) { "本助手尚未启用当日记忆，先在记忆设置查看接管状态" }
+        if (action !in setOf("thread_list", "thread_get", "imports", "import_items", "import_original", "import_metadata", "backup_rows", "sources", "source", "pool", "pool_item", "get", "history", "search", "links", "timeline", "batches", "operations", "receipt", "review_status", "review_batch", "maintenance_status", "maintenance_item"))
+            require(store.enabled(actor)) { "记忆整理已暂停，仍可查阅。恢复整理后再提交；旧自动入库不会重新开启。" }
+        if (action in setOf("review_decision", "edit_draft", "maintenance_decision", "save", "retry")) DailyMemoryCloud(context).ensureWriter(actor)
         fun requiredId() = requireNotNull(id?.takeIf { it.isNotBlank() }) { "需要 id；先分页查询取得当前助手的ID" }
         return when (action) {
+            "capture_current" -> DailyMemoryCapture(context).current(actor, chat,
+                if (details.has("message_at")) DailyMemoryContract.integer(details, "message_at", 1, Long.MAX_VALUE) else null, offset)
             "sources" -> store.sources(actor, details.optString("day").ifBlank { null }, offset)
             "source" -> store.source(actor, requiredId())
             "pool" -> store.pool(actor, details.optString("day").ifBlank { null }, offset)
+            "search" -> DailyMemoryIndex(context).recall(context, actor, DailyMemoryContract.text(details, "query", 2000))
+            "links" -> DailyMemoryIndex(context).edges(actor, requiredId(), offset)
+            "timeline" -> DailyMemoryIndex(context).timeline(actor, requiredId(), offset)
             "pool_item" -> store.draft(actor, requiredId()).also { item ->
                 val evidence = item.getJSONObject("payload").getJSONArray("evidence")
                 val markers = org.json.JSONArray()
@@ -42,17 +56,60 @@ internal object DailyMemoryTool {
             "operations" -> store.pendingOperations(actor, offset)
             "batches" -> store.batches(actor, offset)
             "retry_collection" -> { store.retryBatch(actor, requiredId()); store.status(actor) }
+            "imports" -> DailyMemoryTransfer(context).status(actor, offset)
+            "import_items" -> DailyMemoryTransfer(context).items(actor, requiredId(), offset)
+            "import_metadata" -> DailyMemoryTransfer(context).extras(actor, requiredId(), DailyMemoryContract.text(details,"category",40),offset)
+            "import_original" -> DailyMemoryTransfer(context).original(actor, requiredId(), offset)
+            "backup_rows" -> DailyMemoryBackup(context).rows(actor, requiredId(), DailyMemoryContract.text(details, "table", 40), offset, if(details.has("row")) DailyMemoryContract.integer(details,"row",0,Int.MAX_VALUE.toLong()).toInt() else null)
+            "thread_list" -> DailyMemoryThreads(context).list(actor,offset)
+            "thread_get" -> DailyMemoryThreads(context).get(actor,requiredId(),offset)
+            "thread_save" -> DailyMemoryThreads(context).save(context,actor,requiredId(),details)
+            "review_status" -> DailyMemoryReview(context).status(actor, offset)
+            "maintenance_status" -> DailyMemoryMaintenance(context).status(actor, offset)
+            "maintenance_item" -> DailyMemoryMaintenance(context).item(context, actor, requiredId())
+            "maintenance_decision" -> DailyMemoryMaintenance(context).decide(context, actor, requiredId(), details)
+            "maintenance_resume" -> {
+                DailyMemoryContract.text(details, "reason", 800)
+                DailyMemoryMaintenance(context).resume(actor, requiredId())
+                DailyMemoryMaintenance(context).status(actor, 0)
+            }
+            "review_batch" -> DailyMemoryReview(context).batch(actor, DailyMemoryContract.text(details, "day", 10))
+            "review_decision" -> {
+                val review = DailyMemoryReview(context)
+                review.decide(actor, details, validateOnly = true)
+                DailyMemoryCloud(context).draft(actor, "review", details.getString("draft_id"), details)
+                review.decide(actor, details)
+            }
+            "review_resume" -> {
+                DailyMemoryContract.text(details, "reason", 800)
+                DailyMemoryReview(context).resume(actor, DailyMemoryContract.text(details, "day", 10))
+                DailyMemoryReview(context).status(actor, 0)
+            }
+            "edit_draft" -> {
+                val version = DailyMemoryContract.integer(details, "expected_version", 1, Int.MAX_VALUE.toLong()).toInt()
+                val reason = DailyMemoryContract.text(details, "reason", 800)
+                store.amendDraft(actor, requiredId(), version, details.getJSONObject("payload"), reason, validateOnly = true)
+                DailyMemoryCloud(context).draft(actor, "edit", requiredId(), details)
+                store.amendDraft(actor, requiredId(), version, details.getJSONObject("payload"), reason)
+            }
             "retry" -> DailyMemoryPublisher(context).save(actor, store.operationRequest(actor, requiredId()))
             "repair_index" -> {
+                DailyMemoryContract.text(details, "reason", 800)
+                store.retryIndexes(actor)
+                DailyMemoryIndex(context).resumeVectors(actor)
                 DailyMemoryPublisher(context).repairNextIndex(actor)
                 store.status(actor)
             }
             "save" -> DailyMemoryPublisher(context).save(actor, details)
             "get", "history" -> {
                 require(offset >= 0)
+                if (action == "get") return DailyMemoryIndex(context).detail(actor, requiredId(), offset).also {
+                    it.put("current_bindings", DailyMemoryBindings(context).preview(actor, it.getJSONArray("state_refs")))
+                }
                 val row = requireNotNull(com.ai.assistance.operit.data.repository.MemoryRepository(context, store.profile(actor)).findMemoryByUuid(requiredId())) { "正式记忆不存在" }
                 require(row.properties.any { it.key == "daily:actor" && it.value == actor }) { "此记录归属尚未核对，须先迁移确认" }
-                if (action == "history") com.ai.assistance.operit.data.repository.MemoryHistory.page(row, offset)
+                if (action == "history") com.ai.assistance.operit.data.repository.MemoryRepository(context, store.profile(actor)).dailyHistory(row.uuid, offset,
+                    if (details.has("revision")) DailyMemoryContract.integer(details, "revision", 1, Int.MAX_VALUE.toLong()).toInt() else null)
                 else {
                     val sources = row.properties.filter { it.key.startsWith("daily:source:") }
                     JSONObject().put("uuid", row.uuid).put("version", com.ai.assistance.operit.data.repository.MemoryHistory.version(row))

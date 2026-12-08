@@ -83,6 +83,16 @@ class DailyMemoryCaptureTest {
         assertEquals(first, all().single().getString("id"))
         assertEquals(0, store.status("a").getInt("dirty_messages"))
     }
+    @Test fun explicitCurrentCaptureDoesNotWaitForTheHelperOrPublishAFormalMemory() = runBlocking {
+        message("牛奶很好喝")
+        assertFalse(capture.step("a", now))
+        val result = capture.current("a", "chat", now, 0, now)
+        assertEquals(1, all().size)
+        assertFalse(result.getBoolean("capture_pending"))
+        assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
+        assertEquals(0, store.effectiveDays("a"))
+        assertThrows(IllegalArgumentException::class.java) { capture.current("a", "other", now, 0, now) }
+    }
     @Test fun hugeAttachmentsSplitAcrossReadsRemainExcludedAndUnicodeOffsetsStayLiteral() = runBlocking {
         val raw = "牛奶😀".repeat(1000) + "<attachment type=\"system\">" + "这不是用户的话".repeat(2000) +
             "</attachment>" + "今天的生活😀".repeat(1000) + "<tool_result_a>调用结果</tool_result_a>尾声"
@@ -128,8 +138,8 @@ class DailyMemoryCaptureTest {
     }
     @Test fun streamingFilterHandlesEveryBoundaryAndBoundsItsState() {
         val raw = "a😀<attachment x='>'><think>秘密</think>" + "隐私".repeat(500) +
-            "</attachment>b<meta x='abc'/><thinking>分析</thinking>c < 3"
-        val expected = "a😀bc < 3"
+            "</attachment>b<meta x='abc'/><thinking>分析</thinking>c < 3<x<attachment>系统附加</attachment>末尾"
+        val expected = "a😀bc < 3<x末尾"
         for (size in listOf(1, 2, 3, 7, 41)) {
             var offset = 0; var state = ""; val output = StringBuilder()
             val total = raw.codePointCount(0, raw.length)

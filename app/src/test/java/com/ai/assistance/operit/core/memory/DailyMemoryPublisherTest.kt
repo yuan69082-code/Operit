@@ -45,6 +45,24 @@ class DailyMemoryPublisherTest {
         .put("reason", "保存当日事件").put("change", "development")
     private fun repo() = MemoryRepository(context, store.profile(actor))
 
+    @Test fun publicationThenInterruptedPoolAcknowledgementContinuesWithoutAnotherWrite(): Unit = runBlocking {
+        val batch = requireNotNull(store.nextBatch(actor, 1_800_000_000_000)).getString("id")
+        val payload = request().getJSONObject("memory")
+        store.collect(actor, batch, JSONObject().put("events", JSONArray().put(JSONObject().put("title", payload.getString("title"))
+            .put("text", payload.getString("text")).put("kind", "event").put("tags", payload.getJSONArray("tags"))
+            .put("evidence", request().getJSONArray("evidence")))).put("empty_sources", JSONArray()))
+        val draft = store.pool(actor, null, 0).getJSONArray("items").getJSONObject(0)
+        val saved = publisher.save(actor, request())
+        assertEquals("pending", store.draft(actor, draft.getString("id")).getString("state"))
+        val review = DailyMemoryReview(context)
+        val decision = JSONObject().put("draft_id", draft.getString("id")).put("expected_version", 1)
+            .put("decision", "publish").put("reason", "重启后核对原成功回执").put("operations", JSONArray().put("save"))
+        review.decide(actor, decision); review.decide(actor, decision)
+        assertEquals("published", store.draft(actor, draft.getString("id")).getString("state"))
+        assertEquals(1, repo().findMemoriesByTitle("当日喝牛奶").size)
+        assertEquals(saved.getInt("version"), MemoryHistory.version(repo().findMemoryByUuid(saved.getString("uuid"))!!))
+    }
+
     @Test fun successfulRetryKeepsUuidVersionAndPoint(): Unit = runBlocking {
         val request = request()
         val first = publisher.save(actor, request)
@@ -86,7 +104,7 @@ class DailyMemoryPublisherTest {
         val corrected = publisher.save(actor, update)
         assertEquals(first.getString("uuid"), corrected.getString("uuid"))
         assertEquals(2, corrected.getInt("version"))
-        assertEquals(1, MemoryHistory.revisions(repo().findMemoryByUuid(first.getString("uuid"))!!).size)
+        assertEquals(1, repo().dailyHistory(first.getString("uuid"), 0).getJSONArray("items").length())
     }
 
     @Test fun historicalReceiptKeepsItsOriginalVersionAfterAnotherUpdate(): Unit = runBlocking {
@@ -111,7 +129,7 @@ class DailyMemoryPublisherTest {
         val changed = publisher.save(actor, next)
         assertEquals(2, changed.getInt("version"))
         val row = repo().findMemoryByUuid(first.getString("uuid"))!!
-        assertEquals("false", MemoryHistory.revisions(row).single().getJSONObject("daily_metadata").getString("daily:protected"))
+        assertEquals("false", repo().dailyHistory(row.uuid, 0).getJSONArray("items").getJSONObject(0).getJSONObject("daily_metadata").getString("daily:protected"))
         assertEquals("true", row.properties.single { it.key == "daily:protected" }.value)
     }
 }

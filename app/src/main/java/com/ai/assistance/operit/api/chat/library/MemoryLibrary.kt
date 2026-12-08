@@ -43,7 +43,7 @@ object MemoryLibrary {
 
     /** Activation waits for the old writer's complete graph/profile transaction;
      * subsequent attempts must pass requireLegacyRoute before any model call. */
-    internal suspend fun <T> changeAutomaticMemoryRoute(change: () -> T): T = mutex.withLock { change() }
+    internal suspend fun <T> changeAutomaticMemoryRoute(change: suspend () -> T): T = mutex.withLock { change() }
 
     @Volatile private var isInitialized = false
 

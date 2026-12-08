@@ -455,6 +455,7 @@ class EnhancedAIService private constructor(private val context: Context) {
         var internalStateFrame: InternalStateFrame? = null,
         var failureFeedback: com.ai.assistance.operit.util.FailureFeedback.Batch? = null,
         val activity: ActivityNotes.Ref? = null,
+        val memoryFence: String? = null,
         var activityRound: Int = 0,
         var pendingStateReport: JSONObject? = null,
         var currentResponseHasStateReport: Boolean = false,
@@ -1079,6 +1080,7 @@ class EnhancedAIService private constructor(private val context: Context) {
             withContext(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId)) {
             val execContext =
                 MessageExecutionContext(
+                    memoryFence = com.ai.assistance.operit.core.memory.DailyMemoryCloud.capture(roleCardId),
                     executionId = nextExecutionContextId.incrementAndGet(),
                     publishesInputState = !isSubTask,
                     conversationHistory = chatHistory.toMutableList(),
@@ -2510,6 +2512,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                 callerChatId = chatId,
                 callerCardId = roleCardId,
                 subjectFrame = context.internalStateFrame,
+                memoryFence = context.memoryFence,
                 activityId = context.activity?.id,
                 subjectRound = context.conversationHistory.count { it.kind == PromptTurnKind.TOOL_RESULT }
             )
