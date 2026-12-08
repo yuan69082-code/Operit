@@ -205,7 +205,7 @@ class CloudSyncStoreTest {
     @Test fun aLiteralAssetUriInChatTextDoesNotBecomeANetworkAttachment() = runBlocking {
         val literal = "I mentioned operit-sync-asset://" + "0".repeat(64)
         val record = JSONObject().put("payload", JSONObject().put("content", literal))
-        val context = RuntimeEnvironment.getApplication<Application>()
+        val context = RuntimeEnvironment.getApplication()
         // Unreachable endpoint proves plain text cannot accidentally cause a download request.
         val client = SyncTransport(JSONObject().put("endpoint", "http://127.0.0.1:1")
             .put("subject", "test").put("token", "t".repeat(40)))
