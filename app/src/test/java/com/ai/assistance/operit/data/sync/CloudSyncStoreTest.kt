@@ -162,6 +162,40 @@ class CloudSyncStoreTest {
         assertEquals("unsent", text()); assertEquals(1, store.conflicts().size)
     }
 
+    @Test fun copiedDatabaseMayBindANewInstallationWithoutReusingDeviceIdentity() {
+        chat(); message(); store.bind("role", "subject", "original-device")
+        val pending = requireNotNull(store.prepare())
+        store.bind("role", "subject", "different-installation", replaceDevice = true)
+        assertEquals("different-installation", store.binding()!!.getString("device"))
+        assertEquals(pending.operation.toString(), store.prepare()!!.operation.toString())
+        assertEquals("new phone history", text())
+    }
+
+    @Test fun resolvingConflictDiscardsObsoletePreparedRequestAndExportsPreservedCopy() {
+        chat(); message(); store.bind("role", "subject", "device"); drain()
+        db.execSQL("UPDATE messages SET content='local pending' WHERE timestamp=10")
+        val pending = requireNotNull(store.prepare())
+        val remote = JSONObject().put("kind", "message").put("key", "chat:10").put("revision", 3)
+            .put("payload", JSONObject(pending.operation.getJSONObject("payload").toString()).put("content", "cloud edit"))
+        store.receive(JSONObject().put("records", JSONArray().put(remote)).put("cursor", 3))
+        store.resolve("message", "chat:10", false)
+        assertNull(store.prepare()); assertEquals("cloud edit", text())
+        val export = java.io.StringWriter(); store.exportArchive(export)
+        assertTrue(export.toString().contains("local pending"))
+        assertFalse(export.toString().contains("token"))
+    }
+
+    @Test fun mismatchedRemoteIdentityCannotWriteToADifferentChat() {
+        chat(); message(); store.bind("role", "subject", "device")
+        acknowledge(requireNotNull(store.prepare())); val pending = requireNotNull(store.prepare()); acknowledge(pending)
+        val remote = JSONObject().put("kind", "message").put("key", "chat:20").put("revision", 3)
+            .put("payload", JSONObject(pending.operation.getJSONObject("payload").toString()).put("chatId", "other").put("timestamp", 20))
+        assertThrows(IllegalArgumentException::class.java) {
+            store.receive(JSONObject().put("records", JSONArray().put(remote)).put("cursor", 3))
+        }
+        assertEquals(0L, store.cursor()); assertNull(text(20))
+    }
+
     @Test fun sameSubjectCannotBindToAnotherAssistantByAccident() {
         chat(); store.bind("role", "subject", "device")
         assertThrows(IllegalArgumentException::class.java) { store.bind("other-role", "subject", "device") }

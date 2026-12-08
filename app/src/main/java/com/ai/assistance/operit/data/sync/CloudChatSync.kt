@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.data.sync
 
 import android.content.Context
+import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -112,7 +113,7 @@ class CloudChatSync private constructor(private val context: Context) {
                     "This phone is already bound to a different assistant or subject"
                 }
             }
-            val device = vault.read()?.getString("device") ?: UUID.randomUUID().toString()
+            val device = vault.deviceId()
             input.put("role", role).put("device", device).put("first", firstPhone).put("enabled", true)
             val client = SyncTransport(input)
             client.get("/v1/health")
@@ -230,6 +231,13 @@ class CloudChatSync private constructor(private val context: Context) {
         syncNow()
     }
 
+    suspend fun exportArchive(uri: Uri) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            check(config != null) { "Configure sync first" }
+            requireNotNull(context.contentResolver.openOutputStream(uri)).bufferedWriter().use { store().exportArchive(it) }
+        }
+    }
+
     private fun report(error: Exception) {
         // Request bodies and exception messages can contain credentials/content. Log only type.
         AppLogger.e("CloudChatSync", "Sync failed: ${error.javaClass.simpleName}")
@@ -320,6 +328,16 @@ internal class SyncTransport(private val config: JSONObject) {
 /** Device-bound credentials and device ID never enter ordinary exports or Android backup. */
 private class SyncVault(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "cloud-chat-sync.aes"))
+    private val deviceFile = AtomicFile(File(context.noBackupFilesDir, "cloud-chat-sync-device"))
+    fun deviceId(): String {
+        if (deviceFile.baseFile.exists()) return String(deviceFile.readFully(), Charsets.UTF_8).also { UUID.fromString(it) }
+        // Persist before enrollment: a lost enrollment reply must retry with the same device ID.
+        val id = read()?.getString("device") ?: UUID.randomUUID().toString()
+        val output = deviceFile.startWrite()
+        try { output.write(id.toByteArray(Charsets.UTF_8)); deviceFile.finishWrite(output) }
+        catch (error: Exception) { deviceFile.failWrite(output); throw error }
+        return id
+    }
     private fun key(): java.security.Key {
         val alias = "operit-cloud-chat-sync"
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

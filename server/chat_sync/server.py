@@ -6,6 +6,7 @@ All mutations and their retry receipts commit together before HTTP acknowledgeme
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import hmac
 import json
@@ -68,11 +69,16 @@ class Store:
             require(db.execute("SELECT value FROM meta WHERE key='subject'").fetchone()[0] == subject,
                     "database_subject_mismatch", 409)
 
+    @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA synchronous=FULL")
-        return db
+        try:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA synchronous=FULL")
+            with db:
+                yield db
+        finally:
+            db.close()
 
     @staticmethod
     def record(row):

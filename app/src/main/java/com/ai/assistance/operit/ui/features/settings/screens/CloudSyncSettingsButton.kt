@@ -1,6 +1,11 @@
 package com.ai.assistance.operit.ui.features.settings.screens
 
 import androidx.compose.foundation.layout.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.ai.assistance.operit.data.sync.SyncHttpError
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -35,9 +40,28 @@ internal fun CloudSyncSettingsButton() {
             busy = true; error = null
             try { block(); conflicts = sync.conflicts() }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { error = failure.javaClass.simpleName }
+            catch (failure: Exception) { error = if (failure is SyncHttpError) failure.code else failure.javaClass.simpleName }
             finally { busy = false }
         }
+    }
+    val importConnection = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) action {
+            connection = withContext(Dispatchers.IO) {
+                requireNotNull(context.contentResolver.openInputStream(uri)).use { stream ->
+                    val buffer = ByteArray(65537); var count = 0
+                    while (count < buffer.size) {
+                        val read = stream.read(buffer, count, buffer.size - count)
+                        if (read < 0) break
+                        count += read
+                    }
+                    require(count <= 65536) { "Connection file too large" }
+                    String(buffer, 0, count, Charsets.UTF_8)
+                }
+            }
+        }
+    }
+    val exportArchive = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-ndjson")) { uri ->
+        if (uri != null) action { sync.exportArchive(uri) }
     }
     OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
         Text(stringResource(R.string.cloud_sync_title))
@@ -59,6 +83,9 @@ internal fun CloudSyncSettingsButton() {
                     (error ?: status.error)?.let { Text(stringResource(R.string.cloud_sync_error, it), color = MaterialTheme.colorScheme.error) }
                     OutlinedTextField(value = connection, onValueChange = { connection = it },
                         label = { Text(stringResource(R.string.cloud_sync_connection)) }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 5)
+                    OutlinedButton(enabled = !busy, onClick = { importConnection.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) {
+                        Text(stringResource(R.string.cloud_sync_import_connection))
+                    }
                     Text(stringResource(R.string.cloud_sync_secret_note), style = MaterialTheme.typography.bodySmall)
                     Row {
                         Checkbox(checked = firstPhone, onCheckedChange = { firstPhone = it }, enabled = !busy)
@@ -73,6 +100,9 @@ internal fun CloudSyncSettingsButton() {
                         OutlinedButton(enabled = !busy, onClick = { action { if (status.enabled) sync.pause() else sync.resume() } }) {
                             Text(stringResource(if (status.enabled) R.string.cloud_sync_pause else R.string.cloud_sync_resume))
                         }
+                    }
+                    OutlinedButton(enabled = !busy && status.lastSuccess > 0, onClick = { exportArchive.launch("operit-sync-preserved-copies.jsonl") }) {
+                        Text(stringResource(R.string.cloud_sync_export_archive))
                     }
                     if (conflicts.isNotEmpty()) Text(stringResource(R.string.cloud_sync_conflicts_explained))
                     conflicts.forEach { item ->

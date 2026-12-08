@@ -24,4 +24,6 @@
     <string name="cloud_sync_local_turn">云端内容尚未补齐，本轮先使用本机已保存的聊天；未同步内容会继续保留。</string>
     <string name="cloud_sync_attachment_missing">上传手机中的原附件已经不存在。聊天文字已保留，但这份文件无法补齐。</string>
     <string name="cloud_sync_catching_up">正在补齐云端历史…</string>
+    <string name="cloud_sync_import_connection">导入私密连接文件</string>
+    <string name="cloud_sync_export_archive">导出保留的冲突副本</string>
 </resources>

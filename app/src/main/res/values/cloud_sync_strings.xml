@@ -24,4 +24,6 @@
     <string name="cloud_sync_local_turn">Cloud catch-up is pending. This reply uses locally saved history; unsynced messages remain queued.</string>
     <string name="cloud_sync_attachment_missing">The original attachment file was already missing on the uploading phone. Its message is retained, but the file could not be synchronized.</string>
     <string name="cloud_sync_catching_up">Catching up with cloud history…</string>
+    <string name="cloud_sync_import_connection">Import private connection file</string>
+    <string name="cloud_sync_export_archive">Export preserved conflict copies</string>
 </resources>

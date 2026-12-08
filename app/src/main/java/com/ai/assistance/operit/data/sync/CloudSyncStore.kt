@@ -7,6 +7,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.io.Writer
 
 /** Extra sync tables share the chat DB transaction; existing Room entities remain unchanged. */
 internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
@@ -96,6 +97,14 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
     fun pendingCount() = db.query("SELECT COUNT(*) FROM cloud_sync_dirty").use { it.moveToFirst(); it.getInt(0) }
     fun conflicts(): List<Conflict> = db.query("SELECT * FROM cloud_sync_conflicts LIMIT 50").use { c ->
         buildList { while (c.moveToNext()) add(Conflict(c.getString(0), c.getString(1), c.getString(2), c.getString(3))) }
+    }
+
+    fun exportArchive(writer: Writer) {
+        db.query("SELECT kind,key,payload,created FROM cloud_sync_archive ORDER BY id").use { c ->
+            while (c.moveToNext()) {
+                writer.write(row(c).toString()); writer.write("\n")
+            }
+        }
     }
 
     private fun local(kind: String, id: String): JSONObject? {
@@ -190,8 +199,9 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
             val kind = remote.getString("kind"); val key = remote.getString("key")
             require(kind in fields)
             if (next <= revision(kind, key)) continue
-            val pendingChildren = kind == "chat" && remote.isNull("payload") && db.query(
-                "SELECT 1 FROM cloud_sync_dirty WHERE kind!='chat' AND substr(key,1,?)=? LIMIT 1", arrayOf(key.length + 1, "$key:")).use { it.moveToFirst() }
+            val pendingChildren = kind in listOf("chat", "message") && remote.isNull("payload") && db.query(
+                "SELECT 1 FROM cloud_sync_dirty WHERE " + (if (kind == "chat") "kind!='chat'" else "kind='variant'") +
+                    " AND substr(key,1,?)=? LIMIT 1", arrayOf(key.length + 1, "$key:")).use { it.moveToFirst() }
             if (generation(kind, key) != null || blocked(kind, key) || pendingChildren) conflict(kind, key, remote)
             else affected.addAll(apply(remote))
         }
