@@ -1,0 +1,119 @@
+package com.ai.assistance.operit.core.memory
+
+import android.app.Application
+import androidx.room.Room
+import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
+import com.ai.assistance.operit.data.db.AppDatabase
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+
+@RunWith(OperitStorageTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class DailyMemoryStoreTest {
+    private lateinit var database: AppDatabase
+    private lateinit var store: DailyMemoryStore
+    private val now = 1_800_000_000_000L
+    @Before fun open() {
+        database = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java).allowMainThreadQueries().build()
+        DailyMemoryStore.install(database.openHelper.writableDatabase)
+        store = DailyMemoryStore(database.openHelper.writableDatabase)
+        store.activate("a", "Asia/Shanghai", now)
+        store.activate("b", "Asia/Shanghai", now)
+    }
+    @After fun close() = database.close()
+    private fun source(id: String = "one", actor: String = "a", text: String = "牛奶很好喝，但预算只剩十块钱。") {
+        store.putSource(actor, JSONObject().put("id", id).put("chat", "chat-$actor").put("message", 1)
+            .put("generation", 1).put("variant", 0).put("author", "user").put("at", now).put("start", 0).put("text", text))
+    }
+    private fun point(id: String = "one", quote: String = "牛奶很好喝", start: Int = 0) = JSONObject().put("source", id).put("quote", quote).put("start", start)
+    private fun event(id: String = "one") = JSONObject().put("title", "当时谈到牛奶").put("text", "用户表示牛奶很好喝")
+        .put("kind", "event").put("tags", JSONArray().put("牛奶")).put("evidence", JSONArray().put(point(id)))
+    private fun reply(vararg events: JSONObject) = JSONObject().put("events", JSONArray(events.toList())).put("empty_sources", JSONArray())
+
+    @Test fun ownersCannotReadOrOverwriteEachOthersSources() {
+        source()
+        assertThrows(IllegalArgumentException::class.java) { store.source("b", "one") }
+        assertEquals(0, store.sources("b", null, 0).getJSONArray("items").length())
+        assertNotEquals(store.profile("a"), store.profile("b"))
+        assertThrows(Exception::class.java) { source(actor = "b", text = "another owner") }
+        assertEquals("牛奶很好喝，但预算只剩十块钱。", store.source("a", "one").getString("text"))
+    }
+    @Test fun interruptedCollectionKeepsSameBatchAndAllCoverage() {
+        source(); source("two")
+        val batch = requireNotNull(store.nextBatch("a", now))
+        val reopened = DailyMemoryStore(database.openHelper.writableDatabase)
+        assertEquals(batch.toString(), reopened.nextBatch("a", now).toString())
+        assertThrows(IllegalArgumentException::class.java) { store.collect("a", batch.getString("id"), reply(event())) }
+        assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
+        store.collect("a", batch.getString("id"), reply(event(), event("two")))
+        assertEquals(2, store.pool("a", null, 0).getJSONArray("items").length())
+        assertNull(store.nextBatch("a", now))
+        assertTrue(store.collect("a", batch.getString("id"), reply()).getBoolean("replayed"))
+    }
+    @Test fun fabricatedQuoteDoesNotAdvanceCollection() {
+        source()
+        val batch = requireNotNull(store.nextBatch("a", now))
+        val falseEvent = event().put("evidence", JSONArray().put(point(quote = "我已经完全耐受了")))
+        assertThrows(DailyMemoryContract.Issue::class.java) { store.collect("a", batch.getString("id"), reply(falseEvent)) }
+        assertEquals(batch.getString("id"), store.nextBatch("a", now)?.getString("id"))
+        assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
+    }
+    @Test fun savedPointDoesNotMarkEntireMessageAndRetryDoesNotDuplicate() {
+        source()
+        val request = JSONObject().put("title", "milk")
+        store.prepare("a", "op", request)
+        val points = DailyMemoryContract.points(JSONArray().put(point()), mapOf("one" to store.source("a", "one")))
+        val result = JSONObject().put("saved", true).put("uuid", "memory").put("version", 1)
+        store.finish("a", "op", "memory", 1, points, result)
+        store.finish("a", "op", "memory", 1, points, result)
+        val marks = store.source("a", "one").getJSONArray("already_saved")
+        assertEquals(1, marks.length())
+        assertEquals("牛奶很好喝", marks.getJSONObject(0).getString("quote"))
+        assertEquals("pending", store.source("a", "one").getString("status"))
+        assertEquals("saved", store.prepare("a", "op", request).getString("state"))
+        assertThrows(IllegalArgumentException::class.java) { store.prepare("a", "op", JSONObject().put("title", "different")) }
+    }
+    @Test fun rollbackNeverAcknowledgesAnUnsavedPoint() {
+        source(); store.prepare("a", "op", JSONObject())
+        val points = DailyMemoryContract.points(JSONArray().put(point()), mapOf("one" to store.source("a", "one")))
+        assertThrows(IllegalStateException::class.java) { store.transaction {
+            store.finish("a", "op", "memory", 1, points, JSONObject().put("saved", true).put("uuid", "memory"))
+            error("simulated interrupted transaction")
+        } }
+        assertEquals("prepared", store.receipt("a", "op").getString("state"))
+        assertEquals(0, store.source("a", "one").getJSONArray("already_saved").length())
+    }
+    @Test fun noPhysicalDayOrRetrievalIncrementsEffectiveAge() {
+        source(); store.interaction("a", now); store.interaction("a", now + 1000)
+        repeat(30) { store.source("a", "one"); store.status("a") }
+        assertEquals(1, store.effectiveDays("a"))
+        store.interaction("a", now + 40 * 86_400_000L)
+        assertEquals(2, store.effectiveDays("a"))
+        assertEquals(0, store.effectiveDays("b"))
+    }
+    @Test fun poolVersionAndSavedReceiptAreRequired() {
+        source(); val batch = requireNotNull(store.nextBatch("a", now)); store.collect("a", batch.getString("id"), reply(event()))
+        val id = store.pool("a", null, 0).getJSONArray("items").getJSONObject(0).getString("id")
+        assertThrows(IllegalArgumentException::class.java) { store.markDraft("a", id, 0, "discarded", JSONObject().put("reason", "old")) }
+        assertThrows(IllegalArgumentException::class.java) { store.markDraft("a", id, 1, "published", JSONObject()) }
+        store.markDraft("a", id, 1, "deferred", JSONObject().put("reason", "还需核实"), 3)
+        assertEquals(2, store.draft("a", id).getInt("version"))
+    }
+    @Test fun batchesAndPagesAreBounded() {
+        repeat(30) { source("s$it", text = "x".repeat(DailyMemoryContract.SOURCE_CHARS)) }
+        val batch = requireNotNull(store.nextBatch("a", now))
+        assertEquals(4, JSONArray(batch.getString("sources")).length())
+        assertEquals(12, store.sources("a", null, 0).getJSONArray("items").length())
+        assertEquals(12, store.sources("a", null, 0).getInt("next_offset"))
+        assertThrows(DailyMemoryContract.Issue::class.java) { source("too-big", text = "x".repeat(DailyMemoryContract.SOURCE_CHARS + 1)) }
+    }
+}

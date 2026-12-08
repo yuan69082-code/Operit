@@ -1,0 +1,21 @@
+# Daily memory continuity
+
+Repository: yuan69082-code/Operit. Branch: feat/daily-memory-continuity.
+Base: adfc396ff1afb5e81fa01b236aa15fa673336135.
+
+Replace automatic direct extraction with an assistant-owned daily inbox and reviewed
+publication. Reuse ObjectBox memory history, the function-model settings, private
+life dispatcher, bounded source delivery, and existing same-turn tool correction.
+Keep the repaired internal-state contracts and external engine unchanged.
+
+1. [01-contracts.md](01-contracts.md): identity, source points, bounded storage and receipts.
+2. [02-collection.md](02-collection.md): automatic daily collection and old-writer handover.
+3. [03-review.md](03-review.md): scheduled review, resumable publication and day handoff.
+4. [04-recall.md](04-recall.md): topics, developments, associations and delivery.
+5. [05-maintenance.md](05-maintenance.md): concerns and interaction-based maintenance.
+6. [06-delivery.md](06-delivery.md): preview, migration, backup, integration and release.
+
+Each checkpoint must record the paths changed, verification, and remaining edges.
+An interrupted operation is pending, never successful. Source ownership is enforced
+by the host; models cannot choose another assistant. Old records stay readable until
+their migration and source/relationship coverage are verified.

@@ -1,0 +1,231 @@
+package com.ai.assistance.operit.core.memory
+
+import android.content.Context
+import android.database.Cursor
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.ai.assistance.operit.data.db.AppDatabase
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.ZoneId
+
+/** Technical inbox/receipts share the durable chat DB. Formal content remains in ObjectBox.
+ * No query here loads the full inbox or a whole assistant's history into memory. */
+internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
+    constructor(context: Context) : this(AppDatabase.getDatabase(context).openHelper.writableDatabase)
+
+    companion object {
+        fun install(db: SupportSQLiteDatabase) {
+            // Idempotent additions: do not change Room's existing entities or migrations.
+            val statements = listOf(
+                "CREATE TABLE IF NOT EXISTS dm_config (actor TEXT PRIMARY KEY, profile TEXT NOT NULL UNIQUE, zone TEXT NOT NULL, enabled INTEGER NOT NULL, activated INTEGER NOT NULL, hour INTEGER NOT NULL DEFAULT 1, next_collect INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')",
+                "CREATE TABLE IF NOT EXISTS dm_dirty (actor TEXT NOT NULL, message INTEGER NOT NULL, generation INTEGER NOT NULL, changed INTEGER NOT NULL, PRIMARY KEY(actor,message))",
+                "CREATE TABLE IF NOT EXISTS dm_source (id TEXT PRIMARY KEY, actor TEXT NOT NULL, chat TEXT NOT NULL, message INTEGER NOT NULL, generation INTEGER NOT NULL, variant INTEGER NOT NULL, author TEXT NOT NULL, at INTEGER NOT NULL, day TEXT NOT NULL, start INTEGER NOT NULL, text TEXT NOT NULL, digest TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', batch TEXT)",
+                "CREATE INDEX IF NOT EXISTS dm_source_queue ON dm_source(actor,status,day,at,id)",
+                "CREATE TABLE IF NOT EXISTS dm_batch (id TEXT PRIMARY KEY, actor TEXT NOT NULL, day TEXT NOT NULL, sources TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '')",
+                "CREATE INDEX IF NOT EXISTS dm_batch_queue ON dm_batch(actor,state,retry_at,day)",
+                "CREATE TABLE IF NOT EXISTS dm_draft (id TEXT PRIMARY KEY, actor TEXT NOT NULL, batch TEXT NOT NULL, day TEXT NOT NULL, payload TEXT NOT NULL, version INTEGER NOT NULL, state TEXT NOT NULL, review_after INTEGER NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '')",
+                "CREATE INDEX IF NOT EXISTS dm_draft_queue ON dm_draft(actor,state,day,id)",
+                "CREATE TABLE IF NOT EXISTS dm_operation (actor TEXT NOT NULL, id TEXT NOT NULL, request_hash TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', PRIMARY KEY(actor,id))",
+                "CREATE TABLE IF NOT EXISTS dm_point (actor TEXT NOT NULL, source TEXT NOT NULL, point TEXT NOT NULL, start INTEGER NOT NULL, quote TEXT NOT NULL, uuid TEXT NOT NULL, version INTEGER NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(actor,point,uuid))",
+                "CREATE INDEX IF NOT EXISTS dm_point_source ON dm_point(actor,source)",
+                "CREATE TABLE IF NOT EXISTS dm_record (actor TEXT NOT NULL, uuid TEXT NOT NULL, version INTEGER NOT NULL, kind TEXT NOT NULL, layer INTEGER NOT NULL, importance REAL NOT NULL, protected INTEGER NOT NULL, state TEXT NOT NULL, source_at INTEGER NOT NULL, recorded_at INTEGER NOT NULL, reviewed_day INTEGER NOT NULL, review_after INTEGER NOT NULL, title TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(actor,uuid))",
+                "CREATE INDEX IF NOT EXISTS dm_record_review ON dm_record(actor,state,review_after)",
+                "CREATE TABLE IF NOT EXISTS dm_interaction (actor TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(actor,day))",
+                "CREATE TABLE IF NOT EXISTS dm_review (actor TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, sequence INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', PRIMARY KEY(actor,day))"
+            )
+            db.beginTransaction()
+            try { statements.forEach { db.execSQL(it) }; db.setTransactionSuccessful() }
+            finally { db.endTransaction() }
+        }
+        private fun row(c: Cursor): JSONObject = JSONObject().apply {
+            c.columnNames.forEachIndexed { i, key -> put(key, when (c.getType(i)) {
+                Cursor.FIELD_TYPE_NULL -> JSONObject.NULL
+                Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
+                Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i)
+                else -> c.getString(i)
+            }) }
+        }
+    }
+
+    fun <T> transaction(block: () -> T): T {
+        db.beginTransaction()
+        try { val value = block(); db.setTransactionSuccessful(); return value }
+        finally { db.endTransaction() }
+    }
+    private fun one(sql: String, vararg args: Any): JSONObject? = db.query(sql, args).use { if (it.moveToFirst()) row(it) else null }
+    private fun rows(sql: String, vararg args: Any): List<JSONObject> = db.query(sql, args).use { c ->
+        buildList { while (c.moveToNext()) add(row(c)) }
+    }
+    private fun count(sql: String, vararg args: Any): Int = db.query(sql, args).use { it.moveToFirst(); it.getInt(0) }
+    fun config(actor: String) = one("SELECT * FROM dm_config WHERE actor=?", actor)
+    fun enabled(actor: String) = config(actor)?.getInt("enabled") == 1
+    fun profile(actor: String): String = requireNotNull(config(actor)) { "尚未启用当日记忆" }.getString("profile")
+    fun activate(actor: String, zone: String, now: Long) = transaction {
+        require(actor.isNotBlank() && actor.length <= 200 && !actor.startsWith("group:")) { "需要具体助手身份，群聊单独保留" }
+        ZoneId.of(zone)
+        val old = config(actor)
+        if (old == null) db.execSQL("INSERT INTO dm_config(actor,profile,zone,enabled,activated) VALUES(?,?,?,1,?)",
+            arrayOf(actor, DailyMemoryContract.profile(actor), zone, now))
+        else db.execSQL("UPDATE dm_config SET enabled=1 WHERE actor=?", arrayOf(actor))
+        requireNotNull(config(actor))
+    }
+    fun configure(actor: String, hour: Int, enabled: Boolean) {
+        require(hour in 0..23)
+        requireNotNull(config(actor))
+        db.execSQL("UPDATE dm_config SET hour=?,enabled=? WHERE actor=?", arrayOf(hour, if (enabled) 1 else 0, actor))
+    }
+    fun actors(offset: Int = 0): List<JSONObject> {
+        require(offset >= 0)
+        return rows("SELECT * FROM dm_config WHERE enabled=1 ORDER BY actor LIMIT 12 OFFSET ?", offset)
+    }
+    fun collectionResult(actor: String, next: Long, error: String = "") = db.execSQL(
+        "UPDATE dm_config SET next_collect=?,last_error=? WHERE actor=?", arrayOf(next, error.take(1000), actor))
+
+    fun source(actor: String, id: String): JSONObject = requireNotNull(one("SELECT * FROM dm_source WHERE actor=? AND id=?", actor, id)) {
+        "来源不属于当前助手或不存在；不能推测原话"
+    }.put("already_saved", JSONArray(rows("SELECT point,start,quote,uuid,version,receipt FROM dm_point WHERE actor=? AND source=? ORDER BY point LIMIT 24", actor, id)))
+
+    fun sources(actor: String, day: String?, offset: Int): JSONObject {
+        require(offset >= 0)
+        val items = rows("SELECT id,day,author,at,start,length(text) AS characters,status FROM dm_source WHERE actor=? AND (?='' OR day=?) ORDER BY at,id LIMIT 13 OFFSET ?",
+            actor, day.orEmpty(), day.orEmpty(), offset)
+        return page(items, offset)
+    }
+    private fun page(items: List<JSONObject>, offset: Int) = JSONObject().put("items", JSONArray(items.take(12)))
+        .put("next_offset", if (items.size > 12) offset + 12 else JSONObject.NULL)
+
+    /** A caller must have read the exact source; unchanged IDs cannot replace saved bytes. */
+    fun putSource(actor: String, input: JSONObject) {
+        val text = DailyMemoryContract.text(input, "text", DailyMemoryContract.SOURCE_CHARS)
+        val id = DailyMemoryContract.text(input, "id", 200)
+        val old = one("SELECT digest FROM dm_source WHERE actor=? AND id=?", actor, id)
+        val digest = DailyMemoryContract.hash(text)
+        if (old != null) { check(old.getString("digest") == digest) { "来源ID对应不同版本" }; return }
+        val c = requireNotNull(config(actor))
+        val at = input.getLong("at")
+        db.execSQL("INSERT INTO dm_source(id,actor,chat,message,generation,variant,author,at,day,start,text,digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", arrayOf(
+            id, actor, input.getString("chat"), input.getLong("message"), input.getLong("generation"), input.getInt("variant"),
+            input.getString("author"), at, DailyMemoryContract.day(at, c.getString("zone")), input.getInt("start"), text, digest))
+    }
+
+    fun nextBatch(actor: String, now: Long): JSONObject? = transaction {
+        one("SELECT * FROM dm_batch WHERE actor=? AND state IN ('pending','retry') AND retry_at<=? ORDER BY day,id LIMIT 1", actor, now)?.let { return@transaction it }
+        val first = one("SELECT day FROM dm_source WHERE actor=? AND status='pending' ORDER BY day,at,id LIMIT 1", actor) ?: return@transaction null
+        val day = first.getString("day")
+        val available = rows("SELECT id,length(text) AS characters FROM dm_source WHERE actor=? AND day=? AND status='pending' ORDER BY at,id LIMIT 4", actor, day)
+        var budget = DailyMemoryContract.INPUT_CHARS
+        val ids = available.takeWhile { budget -= it.getInt("characters"); budget >= 0 }.map { it.getString("id") }
+        check(ids.isNotEmpty())
+        val id = DailyMemoryContract.hash("$actor:${ids.joinToString("|")}")
+        db.execSQL("INSERT INTO dm_batch(id,actor,day,sources,state) VALUES(?,?,?,?,'pending')", arrayOf(id, actor, day, JSONArray(ids).toString()))
+        ids.forEach { db.execSQL("UPDATE dm_source SET status='batched',batch=? WHERE actor=? AND id=? AND status='pending'", arrayOf(id, actor, it)) }
+        requireNotNull(one("SELECT * FROM dm_batch WHERE actor=? AND id=?", actor, id))
+    }
+    fun batchSources(actor: String, batch: JSONObject): Map<String, JSONObject> {
+        require(batch.getString("actor") == actor)
+        val ids = JSONArray(batch.getString("sources"))
+        return (0 until ids.length()).associate { ids.getString(it).let { id -> id to source(actor, id) } }
+    }
+
+    /** Entire helper reply is validated before any coverage moves. Every source is accounted for. */
+    fun collect(actor: String, batchId: String, reply: JSONObject): JSONObject = transaction {
+        val batch = requireNotNull(one("SELECT * FROM dm_batch WHERE actor=? AND id=?", actor, batchId))
+        if (batch.getString("state") == "collected") return@transaction JSONObject().put("saved", true).put("batch", batchId).put("replayed", true)
+        DailyMemoryContract.keys(reply, setOf("events", "empty_sources"))
+        val available = batchSources(actor, batch)
+        val a = DailyMemoryContract.array(reply, "events")
+        val drafts = (0 until a.length()).map { DailyMemoryContract.draft(a.getJSONObject(it), available) }
+        val empty = DailyMemoryContract.array(reply, "empty_sources", max = 4)
+        val covered = drafts.flatMap { draft -> draft.getJSONArray("evidence").let { e -> (0 until e.length()).map { e.getJSONObject(it).getString("source") } } }.toMutableSet()
+        for (i in 0 until empty.length()) {
+            val e = empty.getJSONObject(i)
+            DailyMemoryContract.keys(e, setOf("source", "reason"))
+            val id = DailyMemoryContract.text(e, "source", 200)
+            require(id in available && id !in covered) { "empty_sources 必须指向本批独立来源" }
+            // Only physically empty/nonverbal material can be skipped by the helper.
+            require(available.getValue(id).getString("text").isBlank()) { "有文字的来源必须保留至少一条事件，轻重留待主模型判断" }
+            DailyMemoryContract.text(e, "reason", 200); covered.add(id)
+        }
+        require(covered == available.keys) { "本批仍有来源未归拢；不能推进已覆盖进度" }
+        drafts.forEachIndexed { i, draft ->
+            val id = "$batchId:$i"
+            db.execSQL("INSERT INTO dm_draft(id,actor,batch,day,payload,version,state) VALUES(?,?,?,?,?,1,'pending')",
+                arrayOf(id, actor, batchId, batch.getString("day"), draft.toString()))
+        }
+        db.execSQL("UPDATE dm_source SET status='collected' WHERE actor=? AND batch=?", arrayOf(actor, batchId))
+        db.execSQL("UPDATE dm_batch SET state='collected',error='' WHERE actor=? AND id=?", arrayOf(actor, batchId))
+        JSONObject().put("saved", true).put("batch", batchId).put("draft_count", drafts.size)
+    }
+    fun failBatch(actor: String, batchId: String, error: String, now: Long) = db.execSQL(
+        "UPDATE dm_batch SET state='retry',attempts=attempts+1,retry_at=?,error=? WHERE actor=? AND id=? AND state!='collected'",
+        arrayOf(now + 30 * 60_000L, error.take(1000), actor, batchId))
+
+    fun pool(actor: String, day: String?, offset: Int): JSONObject {
+        require(offset >= 0)
+        val items = rows("SELECT * FROM dm_draft WHERE actor=? AND (?='' OR day=?) ORDER BY day,id LIMIT 13 OFFSET ?", actor, day.orEmpty(), day.orEmpty(), offset)
+        items.forEach { it.put("payload", JSONObject(it.getString("payload"))) }
+        return page(items, offset)
+    }
+    fun draft(actor: String, id: String): JSONObject = requireNotNull(one("SELECT * FROM dm_draft WHERE actor=? AND id=?", actor, id)) {
+        "池条目不存在或不属于当前助手"
+    }.apply { put("payload", JSONObject(getString("payload"))) }
+
+    /** Persist intent before crossing into ObjectBox. Retrying a saved operation returns its receipt. */
+    fun prepare(actor: String, id: String, request: JSONObject): JSONObject = transaction {
+        require(id.isNotBlank() && id.length <= 160)
+        require(request.toString().length <= DailyMemoryContract.RESPONSE_CHARS)
+        val digest = DailyMemoryContract.hash(canonical(request))
+        val previous = one("SELECT * FROM dm_operation WHERE actor=? AND id=?", actor, id)
+        if (previous != null) {
+            require(previous.getString("request_hash") == digest) { "operation_id 已被占用；已准备/成功的操作不可换内容，先查 receipt；修订需新ID" }
+            return@transaction previous
+        }
+        db.execSQL("INSERT INTO dm_operation(actor,id,request_hash,request,state) VALUES(?,?,?,?,'prepared')", arrayOf(actor, id, digest, request.toString()))
+        requireNotNull(one("SELECT * FROM dm_operation WHERE actor=? AND id=?", actor, id))
+    }
+    fun receipt(actor: String, id: String) = one("SELECT id,state,result FROM dm_operation WHERE actor=? AND id=?", actor, id)?.apply {
+        if (getString("result").isNotBlank()) put("result", JSONObject(getString("result")))
+    } ?: JSONObject().put("saved", false).put("status", "not_prepared")
+
+    fun finish(actor: String, id: String, uuid: String, version: Int, points: List<DailyMemoryContract.Point>, result: JSONObject) = transaction {
+        val operation = requireNotNull(one("SELECT * FROM dm_operation WHERE actor=? AND id=?", actor, id))
+        if (operation.getString("state") == "saved") return@transaction
+        require(result.getBoolean("saved") && result.getString("uuid") == uuid && version > 0)
+        for (p in points) {
+            source(actor, p.source) // Actor guard applies even on recovery.
+            db.execSQL("INSERT OR REPLACE INTO dm_point(actor,source,point,start,quote,uuid,version,receipt) VALUES(?,?,?,?,?,?,?,?)",
+                arrayOf(actor, p.source, p.id, p.start, p.quote, uuid, version, id))
+        }
+        db.execSQL("UPDATE dm_operation SET state='saved',result=? WHERE actor=? AND id=?", arrayOf(result.toString(), actor, id))
+    }
+    fun markDraft(actor: String, id: String, expected: Int, state: String, result: JSONObject, after: Int = 0) = transaction {
+        require(state in setOf("published", "linked", "deferred", "discarded"))
+        val row = draft(actor, id)
+        require(row.getInt("version") == expected) { "池条目版本已变化，请重读后处理" }
+        require(row.getString("state") in setOf("pending", "deferred")) { "此条已处理，先读取原回执" }
+        if (state in setOf("published", "linked")) require(result.optBoolean("saved")) { "没有正式保存回执不能标已入库" }
+        else require(result.optString("reason").isNotBlank()) { "暂存或舍弃须说明原因；原来源仍保留" }
+        db.execSQL("UPDATE dm_draft SET state=?,version=version+1,result=?,review_after=? WHERE actor=? AND id=?",
+            arrayOf(state, result.toString(), after, actor, id))
+    }
+
+    fun interaction(actor: String, at: Long) {
+        val c = requireNotNull(config(actor))
+        db.execSQL("INSERT OR IGNORE INTO dm_interaction(actor,day) VALUES(?,?)", arrayOf(actor, DailyMemoryContract.day(at, c.getString("zone"))))
+    }
+    fun effectiveDays(actor: String) = count("SELECT count(*) FROM dm_interaction WHERE actor=?", actor)
+    fun status(actor: String): JSONObject = JSONObject().put("config", config(actor) ?: JSONObject.NULL)
+        .put("dirty_messages", count("SELECT count(*) FROM dm_dirty WHERE actor=?", actor))
+        .put("uncollected_segments", count("SELECT count(*) FROM dm_source WHERE actor=? AND status!='collected'", actor))
+        .put("pool_pending", count("SELECT count(*) FROM dm_draft WHERE actor=? AND state IN ('pending','deferred')", actor))
+        .put("publication_pending", count("SELECT count(*) FROM dm_operation WHERE actor=? AND state!='saved'", actor))
+        .put("effective_interaction_days", effectiveDays(actor))
+        .put("rules", DailyMemoryContract.instructions)
+
+    private fun canonical(value: Any?): String = when (value) {
+        is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(prefix = "{", postfix = "}") { JSONObject.quote(it) + ":" + canonical(value.get(it)) }
+        is JSONArray -> (0 until value.length()).joinToString(prefix = "[", postfix = "]") { canonical(value.get(it)) }
+        is String -> JSONObject.quote(value)
+        else -> value.toString()
+    }
+}
