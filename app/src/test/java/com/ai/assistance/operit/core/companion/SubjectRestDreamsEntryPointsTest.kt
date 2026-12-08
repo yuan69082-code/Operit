@@ -293,7 +293,9 @@ class SubjectRestDreamsEntryPointsTest {
                     assertTrue(SubjectMaterialBudget.estimate(material.toString()) <= SubjectMaterialBudget.DEFAULT_TOKENS)
                 }
                 JSONObject().put("actor", if (subject) "subject" else "environment").put("outcome", "continue")
-                    .put("text", if (subject) "我看着user，选择先坐下来。" else "user推开门走来，停在窗边。").toString()
+                    .put("text", if (subject) "我看着她，选择先坐下来。"
+                        else if (input.getInt("turn") == 1) "user推开门走来，停在窗边。" + "窗外的海面反射着柔和的光。".repeat(20)
+                        else "她看着你，坐到一旁。").toString()
             })
         assertEquals(3, subjectCalls)
         assertEquals(before, InternalStateStore(context).read(role).toString())

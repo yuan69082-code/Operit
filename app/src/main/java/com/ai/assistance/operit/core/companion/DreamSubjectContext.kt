@@ -12,6 +12,14 @@ internal class DreamSubjectContext(
     private val chat: String,
 ) {
     private val records = InnerRows(data, false)
+    private val encountered = mutableSetOf<String>()
+
+    fun observeScene(actualScene: String) {
+        // Names often turn into pronouns after the first scene. Remember recognized people
+        // within this dream; a resumed run reconstructs this only from completed text.
+        encountered += people.filter { (id, name) -> actualScene.contains(id) ||
+            name.isNotBlank() && actualScene.contains(name) || id == "user" && actualScene.contains("用户") }.keys
+    }
     private fun activeFamily(family: String, limit: Int): List<JSONObject> {
         val selected = mutableListOf<JSONObject>()
         var offset = 0
@@ -38,8 +46,8 @@ internal class DreamSubjectContext(
     fun material(actualScene: String, budget: Int, now: Long, stimulus: JSONObject?): JSONObject {
         // Match only things already experienced. The preset and the environment's future
         // ledger must never be used as a subject retrieval query.
-        val mentioned = people.filter { (id, name) -> actualScene.contains(id) ||
-            name.isNotBlank() && actualScene.contains(name) || id == "user" && actualScene.contains("用户") }.keys
+        observeScene(actualScene)
+        val mentioned = encountered.toSet()
         val relationships = mentioned.mapNotNull(::relation).distinctBy { it.getString("id") }.take(4)
         val query = actualScene + " " + mentioned.joinToString(" ")
         val feelings = (mentioned.flatMap { records.relevant(it, "other") } + records.relevant(query, "other")).filter {

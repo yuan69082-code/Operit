@@ -147,6 +147,7 @@ internal class ParticipatoryDreams(private val context: Context) {
                     for (index in 0 until cursor) {
                         val completed = store.activityRead(role, "dream_step", "${work.id}:$index") ?: continue
                         if (completed.optString("status") != "completed") continue
+                        if (!isEnvironment) subjectContext.observeScene(completed.getString("text"))
                         // Original excerpts also support already-published three-field responses.
                         val note = JSONObject().put("actual_excerpt", completed.getString("text").takeLast(120))
                         if (isEnvironment) completed.optJSONObject("continuity")?.let { ledger ->
