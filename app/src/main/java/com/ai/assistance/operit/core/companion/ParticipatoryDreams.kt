@@ -7,10 +7,12 @@ import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.data.model.CharacterCardChatModelBindingMode
 import com.ai.assistance.operit.data.model.FunctionType
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
+import com.ai.assistance.operit.data.preferences.DisplayPreferencesManager
 import com.ai.assistance.operit.data.preferences.FunctionalConfigManager
 import com.ai.assistance.operit.data.preferences.ModelConfigManager
 import com.ai.assistance.operit.util.ChatUtils
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 
 /** Only tool-free function-model calls. Even model-emitted tool syntax is inert dream text. */
@@ -33,7 +35,19 @@ internal class ParticipatoryDreams(private val context: Context) {
         val plan = previous?.getJSONObject("plan") ?: JSONObject(work.text)
         val steps = plan.getInt("steps")
         require(steps in 1..6)
-        val budget = InternalStateStore(context).read(role).optInt("material_budget_tokens", SubjectMaterialBudget.DEFAULT_TOKENS)
+        // Keep only the archive reader and the clock needed by adopted time rules. Do not
+        // retain the full state history for the duration of a multi-turn dream.
+        val ownState = InternalStateStore(context).read(role).let { snapshot ->
+            InternalStateStore(context).readRestMaterials(role).apply {
+                put("material_budget_tokens", snapshot.optInt("material_budget_tokens", SubjectMaterialBudget.DEFAULT_TOKENS))
+                snapshot.optJSONObject("foundation_state")?.let { clock ->
+                    put("foundation_state", JSONObject().apply {
+                        listOf("paused_elapsed", "paused_at").forEach { key -> if (clock.has(key)) put(key, clock.get(key)) }
+                    })
+                }
+            }
+        }
+        val budget = ownState.getInt("material_budget_tokens")
         fun saveProcess(status: String, next: Int, reason: String? = null) = store.activityWrite(role, "dream_process", work.id, "pending") { old ->
             (old ?: JSONObject().put("id", work.id).put("owner", role).put("source_chat", work.chat)
                 .put("at", System.currentTimeMillis()).put("plan", plan).put("rest_version", rest.getInt("version"))
@@ -49,6 +63,11 @@ internal class ParticipatoryDreams(private val context: Context) {
         var failureStatus = "failed"
         try {
             val card = CharacterCardManager.getInstance(context).getCharacterCard(role)
+            val cards = CharacterCardManager.getInstance(context)
+            val people = cards.getAllCharacterCards().filter { it.id != role }.associate { it.id to it.name } +
+                ("user" to DisplayPreferencesManager.getInstance(context).globalUserName.first().orEmpty())
+            val subjectContext = DreamSubjectContext(ownState,
+                cards.combinePrompts(role, labelInitialConfiguration = false), people, work.chat)
             val subjectBinding = if (card.chatModelBindingMode == CharacterCardChatModelBindingMode.FIXED_CONFIG)
                 DreamSettings.Binding(requireNotNull(card.chatModelConfigId), card.chatModelIndex)
             else FunctionalConfigManager(context).getConfigMappingForFunction(FunctionType.CHAT).let { DreamSettings.Binding(it.configId, it.modelIndex) }
@@ -115,19 +134,23 @@ internal class ParticipatoryDreams(private val context: Context) {
                         throw CancellationException("已到休息结束条件或有约定的打扰；在梦境步骤边界保存并暂停")
                     val isEnvironment = cursor % 2 == 0
                     val actor = if (isEnvironment) "environment" else "subject"
-                    val input = JSONObject().put("dream_design", DreamProjection.design(design)).put("previous_fragment", last)
-                        .put("turn", cursor / 2 + 1).put("total_turns", interactions)
-                    design.optJSONArray("pace")?.let { input.put("pace", it.getString(cursor / 2)) }
-                    design.optJSONArray("interludes")?.let { input.put("interlude_themes", it.getJSONArray(cursor / 2)) }
+                    val input = JSONObject().put("previous_fragment", last).put("turn", cursor / 2 + 1)
+                    // Presets are scenery directions, not knowledge or obligations of the subject.
+                    if (isEnvironment) {
+                        input.put("dream_design", DreamProjection.design(design)).put("total_turns", interactions)
+                        design.optJSONArray("pace")?.let { input.put("pace", it.getString(cursor / 2)) }
+                        design.optJSONArray("interludes")?.let { input.put("interlude_themes", it.getJSONArray(cursor / 2)) }
+                    }
                     if (cursor >= 2) input.put("previous_own_fragment",
                         requireNotNull(store.activityRead(role, "dream_step", "${work.id}:${cursor - 2}")).getString("text"))
                     val progress = org.json.JSONArray()
                     for (index in 0 until cursor) {
                         val completed = store.activityRead(role, "dream_step", "${work.id}:$index") ?: continue
                         if (completed.optString("status") != "completed") continue
+                        if (!isEnvironment) subjectContext.observeScene(completed.getString("text"))
                         // Original excerpts also support already-published three-field responses.
                         val note = JSONObject().put("actual_excerpt", completed.getString("text").takeLast(120))
-                        completed.optJSONObject("continuity")?.let { ledger ->
+                        if (isEnvironment) completed.optJSONObject("continuity")?.let { ledger ->
                             note.put("happened", ledger.getString("happened").take(120))
                             if (index >= cursor - 2) note.put("unresolved", ledger.getString("unresolved"))
                                 .put("next", ledger.getString("next"))
@@ -140,13 +163,17 @@ internal class ParticipatoryDreams(private val context: Context) {
                     // actual provider window/output reservation is checked before sending.
                     // Fixed excerpts and the bounded plot ledger have their own allowance;
                     // they must not be silently dropped by the random-material lane.
-                    val contextBudget = budget + 8192 + SubjectMaterialBudget.estimate(input.getJSONObject("dream_design").toString()).toInt() +
+                    val contextBudget = budget + 8192 + SubjectMaterialBudget.estimate(input.optJSONObject("dream_design")?.toString().orEmpty()).toInt() +
                         SubjectMaterialBudget.estimate(progress.toString()).toInt()
                     val available = minOf(budget, contextBudget - SubjectMaterialBudget.estimate(input.toString()).toInt() - 96)
                     require(available > 0) { "梦境片段已占满上下文预算，保留原文等待明确续接" }
-                    val selected = DreamDesign.fit(ingredients, available)
-                    input.put(if (isEnvironment) "dream_ingredients" else "subject_material", DreamProjection.ingredients(selected))
-                    if (!isEnvironment) input.put("subject_name", card.name)
+                    val selected = if (isEnvironment) DreamDesign.fit(ingredients, available) else JSONObject()
+                    if (isEnvironment) input.put("dream_ingredients", DreamProjection.ingredients(selected))
+                    else input.put("subject_name", card.name).put("subject_material", subjectContext.material(
+                        last + "\n" + progress.toString(), available, System.currentTimeMillis(),
+                        rest.getJSONObject("content").optJSONObject("dream_stimulus")))
+                    val sourceRegions = if (isEnvironment) DreamProjection.regions(design, selected)
+                        else org.json.JSONArray(listOf("自身状态", "梦中已发生场景"))
                     check(SubjectMaterialBudget.estimate(input.toString()) <= contextBudget) { "梦境超出上下文预算，原文保留，未发送" }
                     val stepId = "${work.id}:$cursor"
                     val oldStep = store.activityRead(role, "dream_step", stepId)
@@ -156,7 +183,7 @@ internal class ParticipatoryDreams(private val context: Context) {
                             .put("at", System.currentTimeMillis()).put("actor", actor).put("step", cursor)
                             .put("reality", "DREAM_NOT_REALITY")).put("input_hash", InnerStructure.hash(input)).put("input", input)
                             .put("protocol_version", 1).put("model_binding", (if (isEnvironment) environmentBinding else subjectBinding).json())
-                            .put("text", text).put("status", status).put("source_regions", DreamProjection.regions(design, selected)).apply {
+                            .put("text", text).put("status", status).put("source_regions", sourceRegions).apply {
                                 if (continuity != null) put("continuity", continuity)
                                 if (raw != null) put("raw_response", raw) else if (status == "requested") remove("raw_response")
                             }

@@ -67,7 +67,7 @@ internal fun DreamNightPresetPanel(role: String) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("下次梦境预定", style = MaterialTheme.typography.titleMedium)
-            Text("默认等待下一次实际做梦，跨天保留，用一次后结束。主线与固定片段贯穿整场梦；不向主体附带你的预定操作记录。",
+            Text("默认等待下一次实际做梦，跨天保留，用一次后结束。主线与固定片段只交给辅助模型生成梦境；主体只经历实际场景，自行感受和回应。",
                 style = MaterialTheme.typography.bodySmall)
             saved?.let { row ->
                 val label = when {
@@ -112,7 +112,7 @@ internal fun DreamNightPresetPanel(role: String) {
             }
             OutlinedTextField(value = material, onValueChange = { material = it }, enabled = ready && !busy,
                 label = { Text("贯穿整场梦的主线（选填）") }, placeholder = { Text("写下情境、人物关系或持续发展的主线；可以只选资料，不手写") },
-                supportingText = { Text("${material.length} / 1200 字 · 主线与固定原文每轮完整带入，手写部分标为梦境原创素材") },
+                supportingText = { Text("${material.length} / 1200 字 · 主线与固定原文每轮只带给辅助模型，手写部分标为梦境原创素材") },
                 isError = material.length > 1200, minLines = 3, maxLines = 7, modifier = Modifier.fillMaxWidth())
             Text("主梦主题")
             DreamDesign.themes.chunked(3).forEach { row ->

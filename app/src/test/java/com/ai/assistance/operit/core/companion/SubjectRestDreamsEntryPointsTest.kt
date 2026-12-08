@@ -149,7 +149,7 @@ class SubjectRestDreamsEntryPointsTest {
         assertEquals(1, item("dream_understanding", "first-understanding").getInt("version"))
     }
 
-    @Test fun forcedPresetUsesExistingSleepRunnerAndKeepsMainlineAcrossEveryTurn(): Unit = runBlocking {
+    @Test fun forcedPresetGuidesOnlyEnvironmentAndSubjectReceivesActualScenes(): Unit = runBlocking {
         DreamSettings(context).saveTrigger(role, DreamTrigger.SUBJECT)
         val fixed = JSONObject().put("id", "memory:private-id:0").put("record_id", "private-id")
             .put("owner", role).put("kind", "memory").put("title", "private-title")
@@ -165,14 +165,25 @@ class SubjectRestDreamsEntryPointsTest {
         var calls = 0
         ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { system, raw, _ ->
             val input = JSONObject(raw)
-            val anchor = input.getJSONObject("dream_design").getJSONObject("anchor")
-            assertEquals("沿着旧书店里的线索寻找失散的人", anchor.getString("material"))
-            assertEquals(fixed.getString("text"), anchor.getJSONArray("fixed_materials").getJSONObject(0).getString("text"))
+            if (input.has("subject_material")) {
+                assertFalse(input.has("dream_design")); assertFalse(input.has("pace"))
+                assertFalse(input.has("interlude_themes")); assertFalse(input.has("total_turns"))
+                assertFalse(raw.contains("沿着旧书店里的线索寻找失散的人"))
+                assertFalse(raw.contains(fixed.getString("text")))
+                assertFalse(raw.contains("查看下一条线索"))
+                assertFalse(system.contains("贯穿整场梦"))
+                assertFalse(system.contains("数个完整段落"))
+                assertTrue(raw.contains("初始参考"))
+            } else {
+                val anchor = input.getJSONObject("dream_design").getJSONObject("anchor")
+                assertEquals("沿着旧书店里的线索寻找失散的人", anchor.getString("material"))
+                assertEquals(fixed.getString("text"), anchor.getJSONArray("fixed_materials").getJSONObject(0).getString("text"))
+                assertTrue(system.contains("贯穿整场梦"))
+            }
             assertFalse(raw.contains("private-id")); assertFalse(raw.contains("private-title"))
             assertFalse(raw.contains("force_dream")); assertFalse(raw.contains("saved_at"))
             assertEquals(calls, input.getJSONArray("story_so_far").length())
             if (calls > 0) assertTrue(raw.contains("已走到第${calls - 1}处"))
-            assertTrue(system.contains("贯穿整场梦"))
             val n = calls++
             JSONObject().put("actor", if (input.has("subject_material")) "subject" else "environment")
                 .put("outcome", "continue").put("text", "已走到第${n}处，沿着书店里的线索继续找人。")
@@ -183,15 +194,20 @@ class SubjectRestDreamsEntryPointsTest {
         val process = requireNotNull(store.activityRead(role, "dream_process", work.id))
         assertEquals("completed", process.getString("status"))
         assertTrue(process.toString().contains("private-id")) // host audit retains exact provenance
+        val subjectSources = store.activityRead(role, "dream_step", "${work.id}:1")!!.getJSONArray("source_regions")
+        assertEquals(setOf("自身状态", "梦中已发生场景"),
+            (0 until subjectSources.length()).map { subjectSources.getString(it) }.toSet())
         val publicProcess = SubjectLife(context).page(role, "dream_process", 0, work.id).toString()
         val publicSteps = SubjectLife(context).page(role, "dream_step", 0, work.id).toString()
         assertFalse(publicProcess.contains("private-id")); assertFalse(publicSteps.contains("private-id"))
+        assertFalse(publicProcess.contains("沿着旧书店里的线索寻找失散的人"))
+        assertFalse(publicSteps.contains("查看下一条线索"))
         assertTrue(publicSteps.contains("记忆")); assertTrue(publicSteps.contains("梦境原创素材"))
         assertNull(SubjectLife(context).next(role, chat, System.currentTimeMillis()))
         assertEquals("used", DreamNightPreset(context).read(role)!!.getString("status"))
         submit(request().internalStateFrame!!, JSONObject().put("rest", rest("awake", 1)))
         val recall = requireNotNull(DreamRecall(context).pending(role, item("rest", "current")))
-        assertTrue(recall.toString().contains("记忆")); assertFalse(recall.toString().contains("private-id"))
+        assertTrue(recall.toString().contains("source_regions")); assertFalse(recall.toString().contains("private-id"))
     }
 
     @Test fun strongEpisodeFromTodayTriggersSleepWithoutAnExplicitPlan() = runBlocking {
@@ -223,6 +239,69 @@ class SubjectRestDreamsEntryPointsTest {
         assertTrue(sawStimulus)
         val archive = DreamArchive(context).detail(role, "dream_process", work.id)!!.getJSONArray("segments")
         assertEquals(2, archive.length())
+    }
+
+    @Test fun dreamSubjectKeepsAdoptedSelfAndActualFeelingsForThePersonInTheScene(): Unit = runBlocking {
+        suspend fun adopt(record: JSONObject) {
+            val candidate = "candidate:${record.getString("id")}"
+            submit(request().internalStateFrame!!, JSONObject().put("inner", JSONArray().put(JSONObject()
+                .put("op", "propose").put("id", candidate).put("record", record).put("expected_version", 0)
+                .put("origin", "initial_configuration").put("evidence", JSONArray().put("config:role_prompt"))
+                .put("reason", "保存自己的明确认识"))))
+            val pending = InnerStructure.candidate(InternalStateStore(context).read(role), candidate)!!
+            val action = JSONObject().put("op", "adopt").put("id", candidate).put("reason", "明确采用")
+            if (record.getString("family") in InnerStructure.identityFamilies) action.put("development", JSONObject()
+                .put("account", "采用这份自我认识").put("before", pending.get("before")).put("after", record)
+                .put("anchors", JSONArray().put(JSONObject().put("ref", "config:role_prompt").put("quote", "初始参考")
+                    .put("interpretation", "以原配置为来源，由自己明确采用"))))
+            val frame = nativeInnerRead(context, request().internalStateFrame!!, "inner_pending", candidate)
+            submit(frame, JSONObject().put("inner", JSONArray().put(action)))
+        }
+        fun record(id: String, family: String, description: String) = JSONObject().put("id", id)
+            .put("family", family).put("kind", id).put("description", description).put("status", "active")
+        adopt(record("dream-personality", "personality", "我习惯先观察再自主决定"))
+        adopt(record("dream-self", "self_knowledge", "我是持续保有自己的经历和立场的梦测试"))
+        adopt(record("dream-relation", "relation", "这是我与她的既有关系").put("object_ref", "user")
+            .put("label", "亲近的人").put("understanding", "熟悉且信任，但也会意见不同").put("feeling", "牵挂和亲近"))
+        adopt(record("dream-feeling", "feeling", "之前的分歧还在心里").put("object_ref", "user")
+            .put("unresolved", true).put("current_state", "想靠近也有一点委屈"))
+        val f = request().internalStateFrame!!
+        submit(f, JSONObject().put("episodes", JSONArray().put(JSONObject().put("op", "appraise").put("id", "dream-worry")
+            .put("expected_version", 0).put("category_ref", "foundation:emotion:sadness")
+            .put("objects", JSONArray().put("user")).put("goals", JSONArray()).put("intensity", 0.6)
+            .put("attention", "foreground").put("status", "unresolved").put("importance", "在意这段关系")
+            .put("long_term_impact", "仍想理解她").put("understanding", "我对user还有一点委屈")
+            .put("basis", "input").put("reason", "当时的感受").put("evidence", JSONArray().put(f.eventIds.last())))))
+        DreamNightPreset(context).save(role, null, "未来剧情不可提前告知主体", "日常", "normal", "short",
+            now = System.currentTimeMillis() - 1, forceDream = true, sourceKinds = emptySet())
+        submit(request().internalStateFrame!!, JSONObject().put("rest", rest("resting", 0)
+            .put("mode", "sleep").put("until", System.currentTimeMillis() + 3_600_000)))
+        val before = InternalStateStore(context).read(role).toString()
+        var subjectCalls = 0
+        ParticipatoryDreams(context).run(SubjectLife(context).next(role, chat, System.currentTimeMillis())!!,
+            ParticipatoryDreams.Model { _, raw, _ ->
+                val input = JSONObject(raw)
+                val subject = input.has("subject_material")
+                if (subject) {
+                    subjectCalls++
+                    val material = input.getJSONObject("subject_material")
+                    assertTrue(material.getBoolean("identity_established"))
+                    assertTrue(raw.contains("我习惯先观察再自主决定"))
+                    assertTrue(raw.contains("持续保有自己的经历"))
+                    assertTrue(raw.contains("牵挂和亲近")); assertTrue(raw.contains("想靠近也有一点委屈"))
+                    assertFalse(raw.contains("初始参考")); assertFalse(raw.contains("未来剧情不可提前告知主体"))
+                    val episode = material.getJSONArray("episodes").getJSONObject(0)
+                    assertEquals("unresolved", episode.getString("status"))
+                    assertTrue(episode.getJSONObject("time_projection").getDouble("intensity") <= 0.6)
+                    assertTrue(SubjectMaterialBudget.estimate(material.toString()) <= SubjectMaterialBudget.DEFAULT_TOKENS)
+                }
+                JSONObject().put("actor", if (subject) "subject" else "environment").put("outcome", "continue")
+                    .put("text", if (subject) "我看着她，选择先坐下来。"
+                        else if (input.getInt("turn") == 1) "user推开门走来，停在窗边。" + "窗外的海面反射着柔和的光。".repeat(20)
+                        else "她看着你，坐到一旁。").toString()
+            })
+        assertEquals(3, subjectCalls)
+        assertEquals(before, InternalStateStore(context).read(role).toString())
     }
 
     @Test fun normalPrivateDreamThenWakingUnderstandingSurvivesWindowsAndReopen(): Unit = runBlocking {

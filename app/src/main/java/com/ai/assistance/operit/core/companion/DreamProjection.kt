@@ -39,6 +39,7 @@ internal object DreamProjection {
         // Inputs include host audit/continuity details; retrieval is of actual dream text, not request logs.
         remove("input"); remove("input_hash"); remove("model_binding"); remove("raw_response")
         remove("ingredients")
-        raw.optJSONObject("design")?.let { put("design", design(it)) }
+        // A subject recalls lived fragments, never the unplayed screenplay or future ledger.
+        remove("design"); remove("plan"); remove("continuity")
     }
 }
