@@ -52,9 +52,8 @@ object MemoryHistory {
             .put("meaning", "聊天范围仅定位；message_keys是提取器引用的实际消息版本，仍须核实是否支持具体结论")
     }
 
-    fun version(memory: Memory): Int = memory.properties.count {
-        it.key.startsWith("$REVISION${memory.uuid}:")
-    } + 1
+    fun version(memory: Memory): Int = memory.properties.firstOrNull { it.key == "daily:version" }?.value?.toInt()
+        ?: (memory.properties.count { it.key.startsWith("$REVISION${memory.uuid}:") } + 1)
 
     fun sources(memory: Memory) = JSONArray(memory.properties.filter { it.key.startsWith(SOURCE) }
         .map { JSONObject(it.value) })
@@ -138,6 +137,10 @@ object MemoryHistory {
             .put("created_at", memory.createdAt.time).put("updated_at", memory.updatedAt.time)
             .put("credibility", memory.credibility).put("importance", memory.importance)
             .put("reason", reason).put("replaced_by_kind", replacementKind).put("source_windows", sources(memory))
+            .apply {
+                val metadata = memory.properties.filter { it.key.startsWith("daily:") && !it.key.startsWith("daily:source:") }
+                if (metadata.isNotEmpty()) put("daily_metadata", JSONObject().apply { metadata.forEach { put(it.key, it.value) } })
+            }
             .put("source_keys", JSONArray(sourceKeys(memory))).put("source_status", provenanceStatus(memory)).toString()
     )
 

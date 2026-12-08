@@ -6,6 +6,7 @@ import com.ai.assistance.operit.R
 import com.ai.assistance.operit.data.db.ObjectBoxManager
 import com.ai.assistance.operit.data.model.Memory
 import com.ai.assistance.operit.data.model.MemoryLink
+import com.ai.assistance.operit.data.model.MemoryLink_
 import com.ai.assistance.operit.data.model.MemoryProperty
 import com.ai.assistance.operit.data.model.MemoryProperty_
 import com.ai.assistance.operit.data.model.MemoryTag
@@ -57,7 +58,7 @@ import kotlin.math.sqrt
  * Repository for handling Memory data operations. It abstracts the data source (ObjectBox) from the
  * rest of the application.
  */
-class MemoryRepository(private val context: Context, profileId: String) {
+class MemoryRepository(private val context: Context, private val profileId: String) {
 
     companion object {
         /** Represents a strong link, e.g., "A is a B". */
@@ -823,13 +824,42 @@ class MemoryRepository(private val context: Context, profileId: String) {
         MemoryProperty_.key.equal("continuity:batch:$receipt", QueryBuilder.StringOrder.CASE_SENSITIVE)
     ).build().use { it.count() > 0 }
 
+    internal fun extractionReceipt(receipt: String): JSONObject? = propertyBox.query(
+        MemoryProperty_.key.equal("continuity:batch:$receipt", QueryBuilder.StringOrder.CASE_SENSITIVE)
+    ).build().use { it.findUnique() }?.let { JSONObject(it.value) }
+
+    /** Daily revisions are independent rows, not an ever-growing ToMany relation
+     * loaded whenever one current memory is read. The write stays in its ObjectBox transaction. */
+    internal fun dailyHistory(uuid: String, offset: Int, revision: Int? = null): JSONObject {
+        require(offset >= 0)
+        val prefix = "daily:revision:$uuid:"
+        val condition = if (revision == null) MemoryProperty_.key.startsWith(prefix, QueryBuilder.StringOrder.CASE_SENSITIVE)
+            else MemoryProperty_.key.equal(prefix + revision.toString().padStart(10, '0'), QueryBuilder.StringOrder.CASE_SENSITIVE)
+        return propertyBox.query(condition).order(MemoryProperty_.key, QueryBuilder.DESCENDING).build().use { query ->
+            val rows = query.find(offset.toLong(), 4).map { JSONObject(it.value) }
+            JSONObject().put("uuid", uuid).put("items", JSONArray(rows.take(3))).put("total", query.count())
+                .put("next_offset", if (rows.size > 3) offset + 3 else JSONObject.NULL)
+                .put("rules", "旧版是当时记录；纠错替代的旧结论不再作为事实，不恢复旧权限或执行旧动作。")
+        }
+    }
+
     internal suspend fun finishExtractionIndexes(receipt: String) = withContext(Dispatchers.IO) {
         val record = propertyBox.query(MemoryProperty_.key.equal("continuity:batch:$receipt", QueryBuilder.StringOrder.CASE_SENSITIVE))
             .build().use { it.findUnique() } ?: error("记忆批次尚未提交")
         val status = JSONObject(record.value)
         if (!status.getBoolean("index_ready")) {
-            val dimensions = status.getJSONArray("index_dimensions")
-            rebuildAffectedMemoryVectorIndices((0 until dimensions.length()).map { dimensions.getInt(it) })
+            if (status.optBoolean("bounded_daily_index")) {
+                val ids = status.getJSONArray("records")
+                require(ids.length() <= 12)
+                for (i in 0 until ids.length()) {
+                    val row = requireNotNull(findMemoryByUuid(ids.getString(i)))
+                    val model = requireNotNull(row.properties.firstOrNull { it.key == "daily:embedding_model" }?.value)
+                    com.ai.assistance.operit.core.memory.DailyMemoryIndex(context).publish(row, model)
+                }
+            } else {
+                val dimensions = status.getJSONArray("index_dimensions")
+                rebuildAffectedMemoryVectorIndices((0 until dimensions.length()).map { dimensions.getInt(it) })
+            }
             record.value = status.put("index_ready", true).toString()
             propertyBox.put(record)
         }
@@ -884,6 +914,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
             require(node.content.isNotBlank() && node.reason.isNotBlank()) { "整理内容和修改原因不能为空" }
             require(node.change in setOf("development", "correction", "explanation", "repair", "recall", "uncertain")) { "未知记忆变化类型" }
             val row = previous?.copy(id = 0, content = node.content, title = node.title) ?: Memory(title = node.title, content = node.content, source = "memory_analysis")
+            node.dailyUuid?.let { uuid -> require(previous == null || previous.uuid == uuid); row.uuid = uuid }
             // ObjectBox relation properties are not data-class constructor fields.
             if (previous != null) {
                 // Initialize relations while the detached copy is new; then restore the ID.
@@ -895,7 +926,7 @@ class MemoryRepository(private val context: Context, profileId: String) {
             row.folderPath = normalizeFolderPath(node.folder ?: previous?.folderPath)
             node.credibility?.let { row.credibility = it.coerceIn(0f, 1f) }
             node.importance?.let { row.importance = it.coerceIn(0f, 1f) }
-            row.embedding = generateEmbedding(generateTextForEmbedding(row), cloudConfig)
+            row.embedding = if (plan.replica) null else generateEmbedding(generateTextForEmbedding(row), cloudConfig)
             prepared[node.title] = row
         }
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -914,12 +945,22 @@ class MemoryRepository(private val context: Context, profileId: String) {
                     val existing = memoryBox.query(Memory_.title.equal(node.title, QueryBuilder.StringOrder.CASE_SENSITIVE)).build().use { it.find() }
                     require(existing.all { it.title in node.replaceTitles }) { "新标题已存在，需读取后明确修改：${node.title}" }
                     val row = prepared.getValue(node.title)
+                    var dailyVersion = node.replaceTitles.singleOrNull()?.let { MemoryHistory.version(targets.getValue(it)) } ?: 1
                     for (title in node.replaceTitles) {
                         val old = targets.getValue(title)
                         require(!old.isDocumentNode) { "文档节点不能通过聊天提取覆盖或合并" }
-                        MemoryHistory.copyMissing(row, old.properties)
-                        if (old.uuid != row.uuid || MemoryHistory.changed(old, row)) {
-                            MemoryHistory.copyMissing(row, listOf(MemoryHistory.snapshot(old, node.reason, node.change)))
+                        if (!plan.boundedDailyIndex) MemoryHistory.copyMissing(row, old.properties)
+                        if (old.uuid != row.uuid || MemoryHistory.changed(old, row) || node.dailyVersion?.let { it != dailyVersion } == true || node.dailyProperties.any { (key, value) ->
+                                old.properties.firstOrNull { it.key == key }?.value != value } ||
+                            node.tags?.toSet()?.let { it != old.tags.map { tag -> tag.name }.toSet() } == true) {
+                            val snapshot = MemoryHistory.snapshot(old, node.reason, node.change)
+                            if (plan.boundedDailyIndex) {
+                                snapshot.key = "daily:revision:${old.uuid}:${dailyVersion.toString().padStart(10, '0')}"
+                                snapshot.value = JSONObject(snapshot.value).put("evidence", JSONArray(old.properties
+                                    .filter { it.key.startsWith("daily:source:") }.map { JSONObject(it.value) })).toString()
+                                propertyBox.put(snapshot)
+                                dailyVersion = Math.addExact(dailyVersion, 1)
+                            } else MemoryHistory.copyMissing(row, listOf(snapshot))
                         }
                         if (old.uuid != row.uuid) {
                             MemoryHistory.copyMissing(row, listOf(MemoryProperty(key = MemoryHistory.ORIGIN + old.uuid, value = old.title)))
@@ -928,13 +969,38 @@ class MemoryRepository(private val context: Context, profileId: String) {
                     }
                     val selectedSource = sourceByTitle[node.title]
                     MemoryHistory.addSource(row, selectedSource)
-                    MemoryHistory.copyMissing(row, listOf(MemoryProperty(
+                    if (plan.boundedDailyIndex) {
+                        node.dailyVersion?.let { require(it == dailyVersion) { "正式版本与云端已确认版本不一致" } }
+                        val detached = row.properties.filter { it.key.startsWith("daily:source:") || it.key.startsWith(MemoryHistory.CHANGE) }
+                        row.properties.removeAll(detached.toSet())
+                        propertyBox.removeByIds(detached.map { it.id }.filter { it > 0 })
+                    }
+                    // Host-owned daily provenance joins the same formal-memory transaction.
+                    // Pool/model payloads never select arbitrary property keys.
+                    require(node.dailyProperties.size <= 24 && node.dailyProperties.keys.all { it.startsWith("daily:") })
+                    for ((key, value) in node.dailyProperties) {
+                        require(value.length <= 8000)
+                        val property = row.properties.firstOrNull { it.key == key }
+                        if (property == null) row.properties.add(MemoryProperty(key = key, value = value))
+                        else { property.value = value; propertyBox.put(property) }
+                    }
+                    if (plan.boundedDailyIndex) {
+                        val key = "daily:embedding_model"
+                        val value = com.ai.assistance.operit.core.memory.DailyMemoryIndex.fingerprint(cloudConfig)
+                        val property = row.properties.firstOrNull { it.key == key }
+                        if (property == null) row.properties.add(MemoryProperty(key = key, value = value))
+                        else { property.value = value; propertyBox.put(property) }
+                        val versionProperty = row.properties.firstOrNull { it.key == "daily:version" }
+                        if (versionProperty == null) row.properties.add(MemoryProperty(key = "daily:version", value = dailyVersion.toString()))
+                        else { versionProperty.value = dailyVersion.toString(); propertyBox.put(versionProperty) }
+                    }
+                    if (!plan.boundedDailyIndex) MemoryHistory.copyMissing(row, listOf(MemoryProperty(
                         key = MemoryHistory.CHANGE + plan.receipt,
                         value = JSONObject().put("reason", node.reason).put("kind", node.change)
                             .put("recorded_at", System.currentTimeMillis()).put("evidence", JSONArray(node.evidence))
                             .put("supersedes", JSONArray(node.replaceTitles.map { targets.getValue(it).uuid }))
                             .put("source_status", MemoryHistory.provenanceStatus(row)).toString())))
-                    row.updatedAt = Date()
+                    row.updatedAt = Date(node.recordedAt ?: System.currentTimeMillis())
                     node.tags?.let { names ->
                         row.tags.clear()
                         names.distinct().forEach { name ->
@@ -972,6 +1038,8 @@ class MemoryRepository(private val context: Context, profileId: String) {
                 memoryBox.removeByIds(removed.map { it.id })
                 propertyBox.put(MemoryProperty(key = "continuity:batch:${plan.receipt}", value = JSONObject()
                     .put("committed_at", System.currentTimeMillis()).put("records", JSONArray(changed.map { it.uuid }))
+                    .put("bounded_daily_index", plan.boundedDailyIndex)
+                    .put("record_versions", JSONObject().apply { changed.forEach { put(it.uuid, MemoryHistory.version(it)) } })
                     .put("index_ready", false).put("index_dimensions", JSONArray((targets.values + changed)
                         .mapNotNull { it.embedding?.vector?.size }.distinct())).toString()))
             }
@@ -1319,6 +1387,96 @@ class MemoryRepository(private val context: Context, profileId: String) {
     }
 
     // --- Complex Queries ---
+
+    internal suspend fun repairDailyEmbedding(actor: String, uuid: String) {
+        val old=requireNotNull(findMemoryByUuid(uuid))
+        require(old.properties.any { it.key=="daily:actor" && it.value==actor })
+        val version=MemoryHistory.version(old)
+        val config=searchSettingsPreferences.loadCloudEmbedding(); require(config.isReady())
+        val embedding=cloudEmbeddingService.generateEmbeddingOrThrow(config,generateTextForEmbedding(old))
+        require(embedding.vector.size<=com.ai.assistance.operit.core.memory.DailyMemoryIndex.VECTOR_DIMENSIONS && embedding.vector.all { it.isFinite() })
+        val model=com.ai.assistance.operit.core.memory.DailyMemoryIndex.fingerprint(config)
+        store.runInTx {
+            val current=requireNotNull(memoryBox.get(old.id)); require(MemoryHistory.version(current)==version) { "记忆已经变化，索引下次重建" }
+            current.embedding=embedding
+            val property=current.properties.firstOrNull { it.key=="daily:embedding_model" }
+            if(property==null) current.properties.add(MemoryProperty(key="daily:embedding_model",value=model))
+            else { property.value=model; propertyBox.put(property) }
+            memoryBox.put(current)
+        }
+        com.ai.assistance.operit.core.memory.DailyMemoryIndex(context).publish(requireNotNull(findMemoryByUuid(uuid)),model)
+    }
+
+    internal suspend fun legacyTransferPage(offset: Int): List<JSONObject> = withContext(Dispatchers.IO) {
+        require(offset >= 0)
+        memoryBox.query(Memory_.isDocumentNode.equal(false)).order(Memory_.id).build().use { query ->
+            query.find(offset.toLong(), 8).map { row ->
+                JSONObject().put("uuid", row.uuid).put("title", row.title).put("content", row.content)
+                    .put("contentType", row.contentType).put("source", row.source).put("credibility", row.credibility)
+                    .put("importance", row.importance).put("folderPath", row.folderPath ?: "")
+                    .put("createdAt", row.createdAt.time).put("updatedAt", row.updatedAt.time)
+                    .put("tagNames", JSONArray(row.tags.map { it.name }))
+                    .put("original_profile", profileId)
+            }
+        }
+    }
+    internal fun legacyExtraPage(uuid: String, category: String, offset: Int): List<JSONObject> {
+        require(offset >= 0)
+        return when(category) {
+            "properties" -> {
+                val q=propertyBox.query(); q.backlink(Memory_.properties).equal(Memory_.uuid,uuid,QueryBuilder.StringOrder.CASE_SENSITIVE)
+                q.order(MemoryProperty_.id).build().use { it.find(offset.toLong(),4).map { value -> JSONObject().put("id",value.id).put("key",value.key).put("value",value.value) } }
+            }
+            "links" -> {
+                val q=linkBox.query(); q.link(MemoryLink_.source).equal(Memory_.uuid,uuid,QueryBuilder.StringOrder.CASE_SENSITIVE)
+                q.order(MemoryLink_.id).build().use { it.find(offset.toLong(),4).map { value -> JSONObject().put("id",value.id)
+                    .put("sourceUuid",uuid).put("targetUuid",value.target.target?.uuid ?: JSONObject.NULL).put("type",value.type).put("description",value.description).put("weight",value.weight) } }
+            }
+            else -> error("未知历史分类")
+        }
+    }
+    /** Backup restore only creates a missing record. Existing current records win;
+     * no old snapshot can overwrite an adopted version, permission or action. */
+    internal fun restoreDailyRecord(actor: String, meta: JSONObject, request: JSONObject): Boolean = synchronized(store) {
+        val uuid = meta.getString("uuid")
+        val existing = memoryBox.query(Memory_.uuid.equal(uuid)).build().use { it.findFirst() }
+        if (existing != null) return@synchronized false
+        val data = request.getJSONObject("memory")
+        val sameTitle = memoryBox.query(Memory_.title.equal(data.getString("title"), QueryBuilder.StringOrder.CASE_SENSITIVE)).build().use { it.count() }
+        require(sameTitle == 0L) { "恢复标题与当前记录冲突，保留在历史区核对" }
+        val row = Memory(uuid = uuid, title = data.getString("title"), content = data.getString("text"), source = "memory_backup_restore",
+            importance = data.getDouble("importance").toFloat(), folderPath = "daily/" + data.getString("kind"),
+            createdAt = Date(meta.getLong("source_at")), updatedAt = Date(meta.getLong("recorded_at")))
+        val properties = linkedMapOf("actor" to actor, "version" to meta.getInt("version").toString(), "kind" to meta.getString("kind"),
+            "layer" to meta.getInt("layer").toString(), "protected" to (meta.getInt("protected") == 1).toString(), "state" to meta.getString("state"),
+            "source_at" to meta.getLong("source_at").toString(), "retention" to meta.optString("retention", "active"),
+            "links" to (request.optJSONArray("links") ?: JSONArray()).toString(), "state_refs" to (request.optJSONArray("state_refs") ?: JSONArray()).toString(),
+            "embedding_model" to "restore:needs_rebuild")
+        properties.forEach { (key, value) -> row.properties.add(MemoryProperty(key = "daily:" + key, value = value)) }
+        val evidence = request.getJSONArray("evidence")
+        for(i in 0 until minOf(12,evidence.length())) {
+            val value=evidence.getJSONObject(i)
+            val point=com.ai.assistance.operit.core.memory.DailyMemoryContract.Point(value.getString("source"),value.getInt("start"),value.getString("quote"))
+            row.properties.add(MemoryProperty(key="daily:source:"+point.id,value=point.json().toString()))
+        }
+        store.runInTx {
+            val tags = data.getJSONArray("tags")
+            for(i in 0 until tags.length()) {
+                val name = tags.getString(i)
+                val tag = tagBox.query(MemoryTag_.name.equal(name, QueryBuilder.StringOrder.CASE_SENSITIVE)).build().use { it.findFirst() }
+                    ?: MemoryTag(name = name).also { tagBox.put(it) }
+                row.tags.add(tag)
+            }
+            memoryBox.put(row)
+        }
+        true
+    }
+    internal fun restoreDailyHistory(uuid: String, version: Int, request: JSONObject, result: JSONObject) {
+        val key = "daily:revision:$uuid:" + version.toString().padStart(10, '0')
+        if(propertyBox.query(MemoryProperty_.key.equal(key)).build().use { it.count() } > 0) return
+        propertyBox.put(MemoryProperty(key = key, value = JSONObject().put("version", version).put("memory", request.getJSONObject("memory"))
+            .put("reason", request.getString("reason")).put("evidence", request.getJSONArray("evidence")).put("receipt", result).put("historical", true).toString()))
+    }
 
     /** Dream browsing has no importance cutoff and never materializes the whole graph. */
     suspend fun dreamMaterialPage(text: String, from: Long, until: Long, offset: Int, limit: Int = 12): Pair<Long, List<Memory>> = withContext(Dispatchers.IO) {

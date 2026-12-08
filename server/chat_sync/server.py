@@ -17,6 +17,7 @@ import sqlite3
 import time
 import tempfile
 import shutil
+import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -46,6 +47,7 @@ class Store:
     def __init__(self, path, subject):
         require(bool(ID.fullmatch(subject)), "invalid_subject")
         self.path, self.subject = str(path), subject
+        self.memory_clock = time.monotonic
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -64,10 +66,30 @@ class Store:
                     device TEXT NOT NULL, op TEXT NOT NULL, kind TEXT NOT NULL,
                     key TEXT NOT NULL, local_payload TEXT, remote_payload TEXT,
                     created_at INTEGER NOT NULL, PRIMARY KEY(device,op));
+                CREATE TABLE IF NOT EXISTS memory_lease(
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), device TEXT NOT NULL,
+                    generation INTEGER NOT NULL, token TEXT NOT NULL, expires REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS memory_events(
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+                    key TEXT NOT NULL, payload TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS memory_records(
+                    kind TEXT NOT NULL,key TEXT NOT NULL,revision INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(kind,key));
+                CREATE TABLE IF NOT EXISTS memory_receipts(
+                    id TEXT PRIMARY KEY,digest TEXT NOT NULL,result TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS memory_source_coverage(id TEXT PRIMARY KEY,batch TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS memory_threads(id TEXT PRIMARY KEY,version INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS memory_drafts(id TEXT PRIMARY KEY,version INTEGER NOT NULL,state TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS memory_heads(uuid TEXT PRIMARY KEY,version INTEGER NOT NULL,title TEXT NOT NULL UNIQUE);
+                CREATE TABLE IF NOT EXISTS memory_quarantine(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,device TEXT NOT NULL,generation INTEGER NOT NULL,reason TEXT NOT NULL,payload TEXT NOT NULL);
             """)
             db.execute("INSERT OR IGNORE INTO meta VALUES('subject',?)", (subject,))
             require(db.execute("SELECT value FROM meta WHERE key='subject'").fetchone()[0] == subject,
                     "database_subject_mismatch", 409)
+            db.execute("INSERT OR IGNORE INTO memory_lease VALUES(1,'',0,'',0)")
+            # Restart/DR never restores an execution lease. The fresh opaque token
+            # also rejects a pre-restore generation that happens to have the same number.
+            db.execute("UPDATE memory_lease SET device='',generation=generation+1,token=?,expires=0 WHERE singleton=1", (secrets.token_hex(32),))
 
     @contextmanager
     def connect(self):
@@ -233,6 +255,138 @@ class Store:
             cursor = records[-1]["revision"] if records else after
             return dict(records=records, cursor=cursor, more=cursor < high)
 
+    def memory_lease(self, device, takeover=False, fence=None):
+        require(isinstance(device, str) and bool(ID.fullmatch(device)))
+        require(type(takeover) is bool)
+        now = self.memory_clock()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            require(db.execute("SELECT 1 FROM devices WHERE id=?", (device,)).fetchone() is not None, "unknown_device", 403)
+            old = db.execute("SELECT * FROM memory_lease WHERE singleton=1").fetchone()
+            if fence is not None:
+                require(self.valid_memory_fence(old, device, fence, now), "stale_memory_executor", 409)
+                generation, token = old["generation"], old["token"]
+            elif old["device"] == device and old["expires"] > now and not takeover:
+                # A polling old phone must possess its lease token to renew it.
+                raise SyncError(409, "memory_lease_token_required")
+            else:
+                require(takeover or old["expires"] <= now, "memory_executor_elsewhere", 409)
+                generation, token = old["generation"] + 1, secrets.token_hex(32)
+            db.execute("UPDATE memory_lease SET device=?,generation=?,token=?,expires=? WHERE singleton=1",
+                       (device, generation, token, now + 90))
+        return dict(protocol=1, generation=generation, token=token, valid_for_seconds=90)
+
+    @staticmethod
+    def valid_memory_fence(lease, device, fence, now):
+        return (isinstance(fence, dict) and set(fence) == {"generation", "token"}
+                and type(fence["generation"]) is int and isinstance(fence["token"], str)
+                and lease["device"] == device and lease["generation"] == fence["generation"]
+                and hmac.compare_digest(lease["token"], fence["token"]) and lease["expires"] > now)
+
+    def memory_commit(self, device, fence, operation):
+        require(isinstance(device, str) and bool(ID.fullmatch(device)))
+        require(isinstance(fence, dict) and set(fence) == {"generation", "token"}
+                and type(fence["generation"]) is int and isinstance(fence["token"], str))
+        require(isinstance(operation, dict) and set(operation) == {"id", "kind", "key", "base", "payload"})
+        require(all(isinstance(operation[k], str) and bool(ID.fullmatch(operation[k])) for k in ("id", "key")))
+        require(operation["kind"] in ("batch", "publication", "draft", "day", "maintenance", "interaction", "import"))
+        require(type(operation["base"]) is int and operation["base"] >= 0 and isinstance(operation["payload"], dict))
+        encoded = encode(operation)
+        require(len(encoded.encode()) <= 384 * 1024, "memory_batch_too_large", 413)
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            lease = db.execute("SELECT * FROM memory_lease WHERE singleton=1").fetchone()
+            if not self.valid_memory_fence(lease, device, fence, self.memory_clock()):
+                db.execute("INSERT INTO memory_quarantine(device,generation,reason,payload) VALUES(?,?,?,?)",
+                           (str(device)[:240], fence.get("generation", -1) if isinstance(fence, dict) else -1, "stale_memory_executor", encoded))
+                db.execute("DELETE FROM memory_quarantine WHERE id NOT IN (SELECT id FROM memory_quarantine ORDER BY id DESC LIMIT 20)")
+                db.commit()
+                raise SyncError(409, "stale_memory_executor")
+            previous = db.execute("SELECT digest,result FROM memory_receipts WHERE id=?", (operation["id"],)).fetchone()
+            if previous:
+                require(previous["digest"] == digest, "memory_operation_changed", 409)
+                return json.loads(previous["result"])
+            current = db.execute("SELECT revision FROM memory_records WHERE kind=? AND key=?", (operation["kind"], operation["key"])).fetchone()
+            require(operation["base"] == (current[0] if current else 0), "memory_version_changed", 409)
+            payload = operation["payload"]
+            if operation["kind"] == "import":
+                require(payload.get("type") in ("thread", "legacy"), "memory_import_schema")
+                if payload["type"] == "thread":
+                    require(isinstance(payload.get("id"), str) and 1 <= len(payload["id"]) <= 160)
+                    require(type(payload.get("version")) is int and isinstance(payload.get("details"), dict))
+                    require(isinstance(payload.get("sources"), list) and len(payload["sources"]) <= 12)
+                    previous_thread = db.execute("SELECT version FROM memory_threads WHERE id=?", (payload["id"],)).fetchone()
+                    previous_version = previous_thread["version"] if previous_thread else 0
+                    require(payload["version"] == previous_version + 1 and payload["details"].get("expected_version") == previous_version, "memory_thread_version_changed", 409)
+                    db.execute("INSERT OR REPLACE INTO memory_threads VALUES(?,?)", (payload["id"], payload["version"]))
+                else:
+                    require(set(payload) == {"type", "item", "category", "seq", "raw", "origin", "digest", "last"}, "memory_legacy_schema")
+                    require(isinstance(payload["item"], str) and len(payload["item"]) == 64)
+                    require(payload["category"] in ("original", "properties", "links", "mapping"))
+                    require(type(payload["seq"]) is int and payload["seq"] >= 0)
+                    require(isinstance(payload["raw"], str) and len(payload["raw"]) <= 4000)
+                    require(isinstance(payload["origin"], str) and len(payload["origin"]) <= 4000)
+                    require(type(payload["last"]) is int and payload["last"] in (0, 1))
+                    require(isinstance(payload["digest"], str) and len(payload["digest"]) == 64)
+            if operation["kind"] == "batch":
+                require(set(payload) == {"id", "day", "sources", "reply"}, "memory_batch_schema")
+                require(isinstance(payload["sources"], list) and 1 <= len(payload["sources"]) <= 4)
+                require(isinstance(payload["reply"], dict) and isinstance(payload["reply"].get("events"), list))
+                require(len(payload["reply"]["events"]) <= 12)
+                for source in payload["sources"]:
+                    require(isinstance(source, dict) and isinstance(source.get("id"), str))
+                    prior = db.execute("SELECT batch FROM memory_source_coverage WHERE id=?", (source["id"],)).fetchone()
+                    require(prior is None, "memory_source_already_collected", 409)
+                    db.execute("INSERT INTO memory_source_coverage VALUES(?,?)", (source["id"], payload["id"]))
+                for i, _ in enumerate(payload["reply"]["events"]):
+                    db.execute("INSERT INTO memory_drafts VALUES(?,1,'pending')", (str(payload["id"]) + ":" + str(i),))
+            if operation["kind"] == "draft":
+                require(set(payload) == {"action", "id", "details"} and payload["action"] in ("review", "edit"), "memory_draft_schema")
+                details = payload["details"]
+                require(isinstance(details, dict) and type(details.get("expected_version")) is int)
+                previous_draft = db.execute("SELECT version,state FROM memory_drafts WHERE id=?", (payload["id"],)).fetchone()
+                require(previous_draft is not None and previous_draft["version"] == details["expected_version"], "memory_draft_version_changed", 409)
+                require(previous_draft["state"] in ("pending", "defer"), "memory_draft_already_handled", 409)
+                state = "pending" if payload["action"] == "edit" else details.get("decision")
+                require(state in ("pending", "publish", "link", "discard", "defer"))
+                db.execute("UPDATE memory_drafts SET version=version+1,state=? WHERE id=?", (state, payload["id"]))
+            if operation["kind"] == "publication":
+                require(set(payload) == {"uuid", "version", "expected_version", "request", "sources"}, "memory_publication_schema")
+                require(isinstance(payload["uuid"], str) and bool(ID.fullmatch(payload["uuid"])))
+                require(type(payload["version"]) is int and type(payload["expected_version"]) is int)
+                require(isinstance(payload["request"], dict) and isinstance(payload["sources"], list) and len(payload["sources"]) <= 12)
+                memory = payload["request"].get("memory")
+                require(isinstance(memory, dict) and isinstance(memory.get("title"), str) and 0 < len(memory["title"]) <= 160)
+                head = db.execute("SELECT version FROM memory_heads WHERE uuid=?", (payload["uuid"],)).fetchone()
+                version = head[0] if head else 0
+                require(payload["expected_version"] == version and payload["version"] == version + 1, "memory_record_version_changed", 409)
+                other = db.execute("SELECT uuid FROM memory_heads WHERE title=? AND uuid!=?", (memory["title"], payload["uuid"])).fetchone()
+                require(other is None, "memory_title_already_exists", 409)
+                db.execute("INSERT INTO memory_heads(uuid,version,title) VALUES(?,?,?) ON CONFLICT(uuid) DO UPDATE SET version=excluded.version,title=excluded.title",
+                           (payload["uuid"], payload["version"], memory["title"]))
+            body = encode(payload)
+            revision = db.execute("INSERT INTO memory_events(kind,key,payload) VALUES(?,?,?)", (operation["kind"], operation["key"], body)).lastrowid
+            db.execute("INSERT OR REPLACE INTO memory_records VALUES(?,?,?,?)", (operation["kind"], operation["key"], revision, body))
+            result = dict(saved=True, revision=revision, kind=operation["kind"], key=operation["key"], payload=payload)
+            db.execute("INSERT INTO memory_receipts VALUES(?,?,?)", (operation["id"], digest, encode(result)))
+        return result
+
+    def memory_pull(self, after):
+        require(type(after) is int and after >= 0)
+        with self.connect() as db:
+            high = db.execute("SELECT COALESCE(MAX(seq),0) FROM memory_events").fetchone()[0]
+            require(after <= high, "memory_history_rewound", 409)
+            records, size = [], 0
+            for row in db.execute("SELECT seq,kind,key,payload FROM memory_events WHERE seq>? ORDER BY seq LIMIT 12", (after,)):
+                value = dict(revision=row["seq"], kind=row["kind"], key=row["key"], payload=json.loads(row["payload"]))
+                size += len(encode(value).encode())
+                if records and size > 1024 * 1024:
+                    break
+                records.append(value)
+            cursor = records[-1]["revision"] if records else after
+            return dict(records=records, cursor=cursor, more=cursor < high, protocol=1)
+
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
@@ -309,12 +463,16 @@ class Handler(BaseHTTPRequestHandler):
                             temporary.unlink(missing_ok=True)
                     return self.reply(200, dict(stored=True))
             if self.command == "GET" and url.path == "/v1/health":
-                return self.reply(200, dict(protocol=PROTOCOL, subject=self.server.store.subject))
+                return self.reply(200, dict(protocol=PROTOCOL, subject=self.server.store.subject, memory_protocol=1))
+            if self.command == "GET" and url.path == "/v1/memory/changes":
+                query = parse_qs(url.query, strict_parsing=True)
+                require(set(query) == {"after"} and len(query["after"]) == 1)
+                return self.reply(200, self.server.store.memory_pull(int(query["after"][0])))
             if self.command == "GET" and url.path == "/v1/changes":
                 query = parse_qs(url.query, strict_parsing=True)
                 require(set(query) == {"after"} and len(query["after"]) == 1)
                 return self.reply(200, self.server.store.pull(int(query["after"][0])))
-            if self.command == "POST" and url.path in ("/v1/push", "/v1/enroll", "/v1/ready"):
+            if self.command == "POST" and url.path in ("/v1/push", "/v1/enroll", "/v1/ready", "/v1/memory/lease", "/v1/memory/commit"):
                 require(self.headers.get("Transfer-Encoding") is None)
                 length = int(self.headers.get("Content-Length", "0"))
                 require(0 < length <= MAX_BODY, "request_too_large", 413)
@@ -322,6 +480,12 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.rfile.read(length)
                 require(len(data) == length)
                 body = json.loads(data)
+                if url.path == "/v1/memory/lease":
+                    require(isinstance(body, dict) and set(body) == {"device", "takeover", "fence"})
+                    return self.reply(200, self.server.store.memory_lease(body["device"], body["takeover"], body["fence"]))
+                if url.path == "/v1/memory/commit":
+                    require(isinstance(body, dict) and set(body) == {"device", "fence", "operation"})
+                    return self.reply(200, self.server.store.memory_commit(body["device"], body["fence"], body["operation"]))
                 if url.path == "/v1/enroll":
                     require(isinstance(body, dict) and set(body) == {"device", "first"})
                     return self.reply(200, self.server.store.enroll(body["device"], body["first"]))

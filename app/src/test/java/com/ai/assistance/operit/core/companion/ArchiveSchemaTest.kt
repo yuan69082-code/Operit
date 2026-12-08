@@ -16,6 +16,23 @@ import java.io.File
 class ArchiveSchemaTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun memoryDependenciesArePagedLocatorsAndDoNotCrossOwners() {
+        val file=File(temporary.newFolder(),"dependencies.sqlite")
+        InternalStateArchive(file,"owner").use { archive ->
+            repeat(10) { n -> archive.activityWrite("private_time_essence","e$n","private") {
+                JSONObject().put("id","e$n").put("parent","private").put("source","memory-uuid").put("draft","long body ".repeat(4000))
+            } }
+        }
+        InternalStateArchive(file,"owner").use { archive ->
+            val first=archive.memoryDependencyPage("memory-uuid",0)
+            assertEquals(9,first.size)
+            assertEquals(2,archive.memoryDependencyPage("memory-uuid",8).size)
+            assertTrue(first.all { it.keys().asSequence().toSet()==setOf("kind","id") })
+            assertEquals("essence",first.first().getString("kind"))
+        }
+        InternalStateArchive(file,"other").use { assertTrue(it.memoryDependencyPage("memory-uuid",0).isEmpty()) }
+    }
+
     @Test fun legacySchemaIsInitializedOnceAndExistingPagesRemainReadable() {
         val file = File(temporary.newFolder(), "history.sqlite")
         InternalStateArchive(file, "owner").use { archive ->
@@ -32,7 +49,7 @@ class ArchiveSchemaTest {
             }
         }
         SQLiteDatabase.openDatabase(file.path, null, 0).use { db ->
-            assertEquals(1, db.version)
+            assertEquals(2, db.version) // Memory outcome outbox is installed without rewriting archived pages.
             db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='index' AND name='category_recent'", null).use {
                 assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0))
             }

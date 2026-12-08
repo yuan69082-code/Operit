@@ -147,6 +147,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
                         db.execSQL("CREATE INDEX IF NOT EXISTS research_page_order ON research_current(scope,kind,priority,updated DESC,id)")
                         db.execSQL("CREATE INDEX IF NOT EXISTS research_recent ON research_current(scope,kind,updated DESC,id)")
                         db.execSQL("CREATE INDEX IF NOT EXISTS research_due ON research_current(scope,kind,state,due)")
+                        com.ai.assistance.operit.core.memory.DailyMemoryOutcomeFeed.install(db)
                         db.version = SCHEMA_VERSION
                         db.setTransactionSuccessful()
                     } finally { db.endTransaction() }
@@ -376,6 +377,17 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         commit()
     }
 
+    /** Find actual retained source references without loading the history or long bodies
+     * into Java memory. Results are locators, never a new authority to update the records. */
+    fun memoryDependencyPage(uuid: String, offset: Int): List<JSONObject> {
+        require(uuid.isNotBlank() && uuid.length<=200 && offset>=0)
+        if(!file.exists()) return emptyList()
+        return db().rawQuery("SELECT kind,id FROM category_current WHERE scope=? AND kind IN ('inner_record','episode','experience','direction','union','feedback','decision','dream_understanding','private_time_essence') AND instr(payload,?)>0 ORDER BY kind,id LIMIT 9 OFFSET ?",
+            arrayOf(scope,uuid,offset.toString())).use { c -> buildList {
+                while(c.moveToNext()) add(JSONObject().put("kind",when(c.getString(0)) { "inner_record"->"inner"; "private_time_essence"->"essence"; else->c.getString(0) }).put("id",c.getString(1)))
+            } }
+    }
+
     fun categoryRow(kind: String, id: String): JSONObject? {
         if (!file.exists()) return null
         return db().rawQuery("SELECT payload FROM category_current WHERE scope=? AND kind=? AND id=?", arrayOf(scope, kind, id))
@@ -446,10 +458,15 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             head.optJSONObject("declaration")?.optJSONObject("capability")?.remove("source")
             db.execSQL("INSERT OR REPLACE INTO category_current(scope,kind,id,parent,payload) VALUES(?,?,?,?,?)",
                 arrayOf(scope, "action", id, row.getString("parent"), head.toString()))
+            com.ai.assistance.operit.core.memory.DailyMemoryOutcomeFeed.record(db, scope, row)
         }
         commit()
         return row
     }
+
+    internal fun memoryFeedEnabled(enabled: Boolean) = com.ai.assistance.operit.core.memory.DailyMemoryOutcomeFeed.enabled(db(), scope, enabled)
+    internal fun memoryFeedPage() = com.ai.assistance.operit.core.memory.DailyMemoryOutcomeFeed.page(db(), scope)
+    internal fun memoryFeedAcknowledge(id: String) = com.ai.assistance.operit.core.memory.DailyMemoryOutcomeFeed.acknowledge(db(), scope, id)
 
     fun actionPage(parent: String, offset: Int): List<JSONObject> {
         require(offset >= 0)
@@ -683,7 +700,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
 
     companion object {
         // Bump when adding archive tables/indexes; existing payloads are never rewritten.
-        private const val SCHEMA_VERSION = 1
+        private const val SCHEMA_VERSION = 2
         private val schemaLock = Any()
         private data class RecallIndex(val revision: Pair<Long, Long>, val entries: List<SubjectRecall.Entry>, val weight: Long)
         private val recallCache = object : LinkedHashMap<Pair<String, String>, LinkedHashMap<String, RecallIndex>>(4, 0.75f, true) {

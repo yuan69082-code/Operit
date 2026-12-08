@@ -158,7 +158,10 @@ class UnifiedAutonomyEntryPointsTest {
             assertEquals("failed", time.slot(role, work.id)!!.second.getString("status"))
             val next = claim(now + 3_600_000)
             assertEquals("later", time.slot(role, next.id)!!.second.getString("id"))
-            assertTrue(later.getJSONArray("items").length() >= 2)
+            // An hour later can be tomorrow in the configured zone. Its day plan need
+            // not contain the failed appointment; assert the actual saved identity.
+            val laterItems = later.getJSONArray("items")
+            assertTrue((0 until laterItems.length()).any { laterItems.getJSONObject(it).getString("id") == "later" })
         } finally {
             owners.set(oldOwner)
             explorationField.set(null, oldExploration)

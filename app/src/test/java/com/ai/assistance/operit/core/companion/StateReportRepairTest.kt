@@ -13,6 +13,42 @@ class StateReportRepairTest {
     private fun output(patch: JSONObject) = "<operit_state_report>$patch</operit_state_report>"
     private fun issue(rule: String, path: String) = InternalStateReportIssue("schema", path, rule)
 
+    @Test fun readUnionVersionIsAvailableToTheSameFrameWithoutNewAdoptionRights() {
+        val body=JSONObject().put("item",JSONObject().put("id","u").put("version",7)).toString()
+        val receipt=com.ai.assistance.operit.data.model.ToolResult(toolName="companion_internal_state",success=true,
+            result=com.ai.assistance.operit.core.tools.InternalStateReadResultData(body,frame.roleId,frame.chatId,"union",true))
+        val turns=com.ai.assistance.operit.core.chat.CurrentRequestContext.bindInternalStateFrame(com.ai.assistance.operit.core.chat.CurrentRequestContext.stage(listOf(
+            com.ai.assistance.operit.core.chat.hooks.PromptTurn(com.ai.assistance.operit.core.chat.hooks.PromptTurnKind.TOOL_RESULT,body,"companion_internal_state")),com.ai.assistance.operit.core.chat.RuntimeContextSections()),frame)
+        val next=requireNotNull(com.ai.assistance.operit.core.chat.CurrentRequestContext.internalStateFrame(SubjectToolMaterials.attach(turns,2,listOf(receipt))))
+        assertEquals(7,next.interactionMembers["union:u"])
+        assertEquals(frame.id,next.id); assertEquals(frame.eventSequence,next.eventSequence)
+        assertEquals(frame.innerPending,next.innerPending)
+    }
+
+    @Test fun submissionRetriesStopWithoutReplayingOtherSuccessfulWork() {
+        val budget=SubjectSubmissionRetryBudget()
+        val a=JSONObject().put("retry_key","operation-a")
+        val b=JSONObject().put("retry_key","operation-b")
+        assertFalse(budget.rejected(a)); assertFalse(budget.rejected(b))
+        assertFalse(budget.rejected(a)); assertTrue(budget.rejected(a))
+        assertFalse(budget.rejected(b))
+        assertTrue(SubjectSubmissionRetryBudget().rejected(JSONObject().put("stop_repair",true)))
+    }
+
+    @Test fun repairLookupCannotExecuteActionsOrSmuggleAnExtraResponse() {
+        assertEquals("source",StateReportRepairReader.lookup("<operit_state_lookup>{\"section\":\"source\",\"id\":\"input:current\",\"offset\":0}</operit_state_lookup>")!!.getString("section"))
+        assertEquals("contract",StateReportRepairReader.lookup("<think>private</think><operit_state_lookup>{\"section\":\"contract\"}</operit_state_lookup>")!!.getString("section"))
+        assertNull(StateReportRepairReader.lookup(output(report())))
+        assertThrows(IllegalArgumentException::class.java) { StateReportRepairReader.lookup("<operit_state_lookup>{\"section\":\"save\"}</operit_state_lookup>") }
+        assertThrows(IllegalArgumentException::class.java) { StateReportRepairReader.lookup("<operit_state_lookup>{\"section\":\"source\"}</operit_state_lookup>execute") }
+    }
+    @Test fun truncatedPrivateDraftRemainsAvailableWithoutLeakingIntoPublicText() {
+        val stream=InternalStateReportStream()
+        assertEquals("hello",stream.appendDeferringFailure("hello<operit_state_report>{\"frame_id\":\"state-frame:current\",\"updates\":["))
+        assertThrows(InternalStateReportStream.ProtocolException::class.java) { stream.finish() }
+        assertTrue(stream.rejectedDraft().contains("state-frame:current"))
+        assertNull(stream.report)
+    }
     @Test fun frameCorrectionRequiresHostValueAndPreservesAllOtherFields() {
         for (wrong in listOf("", "1796440889028", "prediction-ticket")) {
             val original = report().put("frame_id", wrong)

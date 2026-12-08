@@ -176,6 +176,14 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
 
     override fun invoke(tool: AITool): ToolResult {
         return kotlinx.coroutines.runBlocking {
+            if (tool.name !in setOf("update_user_profile", "update_user_preferences")) {
+                val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(context)
+                val caller = resolveCallerCardId(tool)
+                if (caller != null && daily.config(caller) != null) return@runBlocking executeDaily(tool, caller)
+                if (daily.actorForProfile(resolveActiveProfileId(tool)) != null)
+                    return@runBlocking ToolResult(toolName = tool.name, success = false, result = StringResultData(""),
+                        error = "当日记忆库只能由它绑定的助手查阅或提交；请在对应助手的窗口操作。")
+            }
             return@runBlocking when (tool.name) {
                 "query_memory" -> executeQueryMemory(tool)
                 "get_memory_by_title" -> executeGetMemoryByTitle(tool)
@@ -198,6 +206,38 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
             }
         }
     }
+
+    /** Preserve query_memory's structured result used by the extra-info hook.
+     * Legacy mutators cannot bypass exact-source receipts after takeover. */
+    private suspend fun executeDaily(tool: AITool, actor: String): ToolResult = try {
+        fun value(name: String) = tool.parameters.firstOrNull { it.name == name }?.value
+        val index = com.ai.assistance.operit.core.memory.DailyMemoryIndex(context)
+        val result: com.ai.assistance.operit.core.tools.ToolResultData = when (tool.name) {
+            "query_memory" -> {
+                val from = value("start_time")?.let { requireNotNull(parseTimeBoundary(it, false)) { "start_time格式错误" } } ?: 0L
+                val until = value("end_time")?.let { requireNotNull(parseTimeBoundary(it, true)) { "end_time格式错误" } } ?: Long.MAX_VALUE
+                val found = index.recall(context, actor, value("query").orEmpty(), (value("limit")?.toIntOrNull() ?: 6).coerceIn(1, 12), from, until)
+                val rows = found.getJSONArray("items")
+                MemoryQueryResultData(memories = (0 until rows.length()).map { i ->
+                    val row = rows.getJSONObject(i)
+                    MemoryQueryResultData.MemoryInfo(title = row.getString("title"), content = row.getString("text").take(600), source = "daily_memory:${row.getString("kind")}",
+                        tags = emptyList(), createdAt = java.time.Instant.ofEpochMilli(row.getLong("source_at")).toString(),
+                        uuid = row.getString("uuid"), revision = row.getInt("version"), isExcerpt = true,
+                        sourceWindows = listOf("来源时间不等于整理时间；companion_memory get/source查原话，timeline查发展"))
+                }, retrievalStatus = "${found.getString("semantic_status")}; semantic_complete=${found.getBoolean("semantic_complete")}; lexical_limited=${found.getBoolean("lexical_limited")}")
+            }
+            "get_memory_by_title" -> {
+                val uuid = requireNotNull(value("uuid")?.takeIf { it.isNotBlank() }) { "新库使用UUID防止同名串记；先query_memory取得UUID" }
+                val action = if (value("history") == "true") "history" else "get"
+                StringResultData(com.ai.assistance.operit.core.memory.DailyMemoryTool.execute(context, actor, "", action, uuid,
+                    org.json.JSONObject().apply { value("revision")?.let { put("revision",requireNotNull(it.toIntOrNull()) { "revision须为整数" }) } }, value("offset")?.toIntOrNull() ?: 0).toString())
+            }
+            "query_memory_links" -> StringResultData(index.edges(actor, requireNotNull(value("uuid")) { "请用companion_memory action=links id=UUID查询" }, value("offset")?.toIntOrNull() ?: 0).toString())
+            else -> throw IllegalArgumentException("本助手已接管为当日记忆库。先读companion_memory action=contract，再按save固定格式提交来源、版本和操作ID；旧增删改接口不会绕过回执或修改旧库。")
+        }
+        ToolResult(toolName = tool.name, success = true, result = result)
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (e: Exception) { ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = e.message) }
 
     private suspend fun executeQueryMemory(tool: AITool): ToolResult {
         val profileId = resolveActiveProfileId(tool)

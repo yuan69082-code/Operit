@@ -53,6 +53,7 @@ abstract class AppDatabase : RoomDatabase() {
                 // Sync triggers outlive the sync worker and its credentials. Upgrade them
                 // before the first chat write, including when transport is paused.
                 com.ai.assistance.operit.data.sync.CloudSyncStore.repairInstalledSchema(db)
+                com.ai.assistance.operit.core.memory.DailyMemoryStore.install(db)
             }
         }
 

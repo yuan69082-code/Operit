@@ -242,6 +242,7 @@ fun SettingsScreen(
 
                 // ======= 数据和权限 =======
                 CloudSyncSettingsButton()
+                DailyMemorySettingsButton()
                 SettingsSection(
                         title = stringResource(id = R.string.settings_data_permissions),
                         icon = Icons.Default.Security,

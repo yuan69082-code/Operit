@@ -87,6 +87,9 @@ class InternalStateReportStream(private val maxReportChars: Int = SubjectContrac
     val report: JSONObject?
         get() = if (failure == null) reportJson?.let(::JSONObject) else null
 
+    /** Private bounded recovery draft; never expose in UI, public errors or logcat. */
+    internal fun rejectedDraft(): String = (reportJson ?: (payload.toString()+closingProbe.toString())).take(maxReportChars)
+
     fun append(chunk: String): String {
         requireUsable()
         val output = StringBuilder()

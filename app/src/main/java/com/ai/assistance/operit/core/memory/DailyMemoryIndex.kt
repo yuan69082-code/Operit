@@ -1,0 +1,273 @@
+package com.ai.assistance.operit.core.memory
+
+import android.content.Context
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.ai.assistance.operit.data.db.AppDatabase
+import com.ai.assistance.operit.data.model.CloudEmbeddingConfig
+import com.ai.assistance.operit.data.model.Memory
+import com.ai.assistance.operit.data.preferences.MemorySearchSettingsPreferences
+import com.ai.assistance.operit.data.repository.MemoryHistory
+import com.ai.assistance.operit.services.CloudEmbeddingService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.text.Normalizer
+import java.util.Locale
+import java.util.PriorityQueue
+import kotlin.math.sqrt
+
+/** Rebuildable projection, not a second authority. Reads join the acknowledged
+ * record version. No all-record ObjectBox/HNSW load is needed for daily recall. */
+internal class DailyMemoryIndex(private val db: SupportSQLiteDatabase) {
+    constructor(context: Context) : this(AppDatabase.getDatabase(context).openHelper.writableDatabase)
+    private val store = DailyMemoryStore(db)
+    companion object {
+        const val VECTOR_DIMENSIONS = 8192
+        val relations = setOf("about", "participant", "experience", "part_of", "updates", "contradicts", "causes", "related")
+        fun install(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS dm_vector_job(actor TEXT NOT NULL,uuid TEXT NOT NULL,version INTEGER NOT NULL,model TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '',PRIMARY KEY(actor,uuid))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS dm_search (id INTEGER PRIMARY KEY, actor TEXT NOT NULL, uuid TEXT NOT NULL, version INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, recorded INTEGER NOT NULL, model TEXT NOT NULL, vector BLOB, UNIQUE(actor,uuid))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS dm_search_actor ON dm_search(actor,uuid,version)")
+            db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS dm_fts USING fts4(terms)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS dm_edge (actor TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL, type TEXT NOT NULL, description TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(actor,source,target,type))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS dm_edge_target ON dm_edge(actor,target,type,source)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS dm_binding (actor TEXT NOT NULL, uuid TEXT NOT NULL, refs TEXT NOT NULL, PRIMARY KEY(actor,uuid))")
+        }
+        fun fingerprint(config: CloudEmbeddingConfig): String = DailyMemoryContract.hash(
+            config.normalized().let { "${it.endpoint}|${it.model}" }) // Never persist the credential.
+
+        /** CJK bigrams allow 牛奶/乳糖 to match inside unspaced Chinese sentences.
+         * ASCII tokens remain whole words; raw user text never becomes FTS syntax. */
+        fun tokens(text: String): List<String> {
+            val normalized = Normalizer.normalize(text.take(6000), Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+            return Regex("[\\p{IsHan}]+|[\\p{L}\\p{N}]+").findAll(normalized).flatMap { match ->
+                val word = match.value
+                if (word.first().code in 0x3400..0x9fff && word.length > 1)
+                    (sequenceOf(word.take(80)) + word.windowed(2).asSequence())
+                else sequenceOf(word.take(80))
+            }.distinct().take(2400).toList()
+        }
+        private fun encode(vector: FloatArray?): ByteArray? {
+            if (vector == null || vector.isEmpty()) return null
+            require(vector.size <= VECTOR_DIMENSIONS && vector.all { it.isFinite() }) { "向量维度或数值超出当前资源预算，正文仍保留待建索引" }
+            return ByteBuffer.allocate(vector.size * 4).order(ByteOrder.LITTLE_ENDIAN).apply { vector.forEach { putFloat(it) } }.array()
+        }
+        private fun cosine(query: FloatArray, bytes: ByteArray): Double {
+            if (bytes.size != query.size * 4) return -1.0
+            val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            var dot = 0.0; var a = 0.0; var b = 0.0
+            query.forEach { x -> val y = input.float; dot += x.toDouble() * y; a += x.toDouble() * x; b += y.toDouble() * y }
+            return if (a > 0 && b > 0) dot / sqrt(a * b) else -1.0
+        }
+    }
+
+    fun publish(row: Memory, model: String) {
+        fun property(key: String) = row.properties.firstOrNull { it.key == "daily:$key" }?.value
+        val actor = requireNotNull(property("actor"))
+        val links = JSONArray(property("links") ?: "[]")
+        val version = MemoryHistory.version(row)
+        val at = requireNotNull(property("source_at")).toLong()
+        put(actor, row.uuid, version, row.title, row.content, row.tags.map { it.name }, requireNotNull(property("kind")),
+            at, row.updatedAt.time, model, row.embedding?.vector, links, JSONArray(property("state_refs") ?: "[]"))
+    }
+
+    internal fun put(actor: String, uuid: String, version: Int, title: String, body: String, tags: List<String>, kind: String,
+                     at: Long, recorded: Long, model: String, vector: FloatArray?, links: JSONArray, refs: JSONArray = JSONArray()) = store.transaction {
+        require(title.length <= 160 && body.length <= 2400 && tags.size <= 8 && links.length() <= 8)
+        val old = db.query("SELECT id,version FROM dm_search WHERE actor=? AND uuid=?", arrayOf<Any>(actor, uuid)).use {
+            if (it.moveToFirst()) it.getLong(0) to it.getInt(1) else null
+        }
+        if (old != null && old.second > version) return@transaction
+        if(version>1 && (old==null || old.second<version)) {
+            val combined=linkedMapOf<String,JSONObject>()
+            for(array in listOf(bindings(actor,uuid),refs)) for(i in 0 until array.length()) {
+                val r=array.getJSONObject(i); val key=r.getString("kind")+":"+r.getString("id")
+                if(key !in combined || combined.getValue(key).getInt("version")<r.getInt("version")) combined[key]=r
+            }
+            val priorLinks=db.query("SELECT target,type,description FROM dm_edge WHERE actor=? AND source=? LIMIT 8",arrayOf<Any>(actor,uuid)).use { c ->
+                JSONArray().apply { while(c.moveToNext()) put(JSONObject().put("target_uuid",c.getString(0)).put("type",c.getString(1)).put("description",c.getString(2))) }
+            }
+            DailyMemoryRevisionReview(db).enqueue(actor,uuid,version,JSONArray(combined.values.toList()),priorLinks)
+        }
+        db.execSQL("INSERT OR REPLACE INTO dm_binding(actor,uuid,refs) VALUES(?,?,?)", arrayOf<Any>(actor, uuid, refs.toString()))
+        val bytes = encode(vector)
+        if (old == null) db.execSQL("INSERT INTO dm_search(actor,uuid,version,title,body,tags,kind,at,recorded,model,vector) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            arrayOf(actor, uuid, version, title, body, JSONArray(tags).toString(), kind, at, recorded, model, bytes))
+        else db.execSQL("UPDATE dm_search SET version=?,title=?,body=?,tags=?,kind=?,at=?,recorded=?,model=?,vector=? WHERE id=?",
+            arrayOf(version, title, body, JSONArray(tags).toString(), kind, at, recorded, model, bytes, old.first))
+        val id = db.query("SELECT id FROM dm_search WHERE actor=? AND uuid=?", arrayOf<Any>(actor, uuid)).use { it.moveToFirst(); it.getLong(0) }
+        db.execSQL("DELETE FROM dm_fts WHERE rowid=?", arrayOf<Any>(id))
+        db.execSQL("INSERT INTO dm_fts(rowid,terms) VALUES(?,?)", arrayOf<Any>(id, tokens("$title ${tags.joinToString(" ")} $body").joinToString(" ")))
+        db.execSQL("DELETE FROM dm_edge WHERE actor=? AND source=?", arrayOf<Any>(actor, uuid))
+        for (i in 0 until links.length()) {
+            val edge = links.getJSONObject(i)
+            db.execSQL("INSERT INTO dm_edge(actor,source,target,type,description,version) VALUES(?,?,?,?,?,?)",
+                arrayOf<Any>(actor, uuid, edge.getString("target_uuid"), edge.getString("type"), edge.getString("description"), version))
+        }
+    }
+
+    suspend fun repairNextVector(context: Context, actor: String) {
+        val config=MemorySearchSettingsPreferences(context,store.profile(actor)).loadCloudEmbedding()
+        if(!config.isReady()) return
+        val model=fingerprint(config)
+        val pending=db.query("SELECT s.uuid,s.version FROM dm_search s JOIN dm_record r ON r.actor=s.actor AND r.uuid=s.uuid AND r.version=s.version LEFT JOIN dm_vector_job j ON j.actor=s.actor AND j.uuid=s.uuid WHERE s.actor=? AND (s.vector IS NULL OR s.model!=?) AND (j.uuid IS NULL OR j.version!=s.version OR j.model!=? OR (j.attempts<3 AND j.retry_at<=?)) ORDER BY s.uuid LIMIT 1",arrayOf<Any>(actor,model,model,System.currentTimeMillis())).use { if(it.moveToFirst()) it.getString(0) to it.getInt(1) else null } ?: return
+        try {
+            DailyMemoryResources.requireSpace(context)
+            com.ai.assistance.operit.data.repository.MemoryRepository(context,store.profile(actor)).repairDailyEmbedding(actor,pending.first)
+            db.execSQL("DELETE FROM dm_vector_job WHERE actor=? AND uuid=?",arrayOf<Any>(actor,pending.first))
+        } catch(cancelled: CancellationException) { throw cancelled }
+        catch(e: Exception) {
+            val previous=db.query("SELECT attempts FROM dm_vector_job WHERE actor=? AND uuid=? AND version=? AND model=?",arrayOf<Any>(actor,pending.first,pending.second,model)).use { if(it.moveToFirst()) it.getInt(0) else 0 }
+            db.execSQL("INSERT OR REPLACE INTO dm_vector_job(actor,uuid,version,model,attempts,retry_at,error) VALUES(?,?,?,?,?,?,?)",arrayOf<Any>(actor,pending.first,pending.second,model,previous+1,System.currentTimeMillis()+30*60_000L,e.message.orEmpty().take(800)))
+        }
+    }
+    fun resumeVectors(actor: String) = db.execSQL("DELETE FROM dm_vector_job WHERE actor=?",arrayOf<Any>(actor))
+
+    private val visible = "s JOIN dm_record r ON r.actor=s.actor AND r.uuid=s.uuid AND r.version=s.version"
+    private fun row(actor: String, uuid: String): JSONObject? = db.query(
+        "SELECT s.uuid,s.version,s.title,s.body,s.kind,s.at,s.recorded,r.layer,r.importance,r.protected,r.state,s.tags,r.retention FROM dm_search $visible WHERE s.actor=? AND s.uuid=?", arrayOf<Any>(actor, uuid)).use { c ->
+        if (!c.moveToFirst()) null else JSONObject().put("uuid", c.getString(0)).put("version", c.getInt(1)).put("title", c.getString(2))
+            .put("text", c.getString(3)).put("kind", c.getString(4)).put("source_at", c.getLong(5)).put("recorded_at", c.getLong(6))
+            .put("layer", c.getInt(7)).put("importance", c.getDouble(8)).put("protected", c.getInt(9) == 1).put("state", c.getString(10))
+            .put("tags", JSONArray(c.getString(11))).put("retention", c.getString(12))
+    }
+    fun detail(actor: String, uuid: String, offset: Int): JSONObject {
+        require(offset >= 0)
+        val result = requireNotNull(row(actor, uuid)) { "没有本助手已确认发布的此条记忆；先核对operations/index状态" }
+        val evidence = db.query("SELECT source,point,start,quote,version FROM dm_point WHERE actor=? AND uuid=? ORDER BY point LIMIT 13 OFFSET ?",
+            arrayOf<Any>(actor, uuid, offset)).use { c -> buildList {
+                while (c.moveToNext()) add(JSONObject().put("source", c.getString(0)).put("point_id", c.getString(1)).put("start", c.getInt(2))
+                    .put("quote", c.getString(3)).put("saved_version", c.getInt(4)))
+            } }
+        return result.put("evidence", JSONArray(evidence.take(12))).put("next_offset", if (evidence.size > 12) offset + 12 else JSONObject.NULL)
+            .put("not_new_occurrence", true).put("state_refs", bindings(actor, uuid)).put("links", edges(actor, uuid, 0))
+    }
+    fun bindings(actor: String, uuid: String): JSONArray = db.query("SELECT refs FROM dm_binding WHERE actor=? AND uuid=?", arrayOf<Any>(actor, uuid)).use {
+        if (it.moveToFirst()) JSONArray(it.getString(0)) else JSONArray()
+    }
+    fun edges(actor: String, uuid: String, offset: Int): JSONObject {
+        require(offset >= 0 && row(actor, uuid) != null) { "请先读取当前助手的已发布记忆" }
+        val items = db.query("""SELECT e.source,e.target,e.type,e.description FROM dm_edge e
+            JOIN dm_record a ON a.actor=e.actor AND a.uuid=e.source AND a.version=e.version
+            JOIN dm_record b ON b.actor=e.actor AND b.uuid=e.target
+            WHERE e.actor=? AND (e.source=? OR e.target=?) ORDER BY e.source,e.target,e.type LIMIT 13 OFFSET ?""",
+            arrayOf<Any>(actor, uuid, uuid, offset)).use { c -> buildList {
+                while (c.moveToNext()) add(JSONObject().put("source", c.getString(0)).put("target", c.getString(1)).put("type", c.getString(2)).put("description", c.getString(3)))
+            } }
+        return JSONObject().put("items", JSONArray(items.take(12))).put("next_offset", if (items.size > 12) offset + 12 else JSONObject.NULL)
+    }
+    fun timeline(actor: String, topic: String, offset: Int): JSONObject {
+        require(offset >= 0 && row(actor, topic) != null)
+        val ids = db.query("""SELECT DISTINCT s.uuid FROM dm_search $visible JOIN dm_edge e ON e.actor=s.actor AND e.source=s.uuid AND e.version=s.version
+            WHERE s.actor=? AND e.target=? ORDER BY s.at DESC,s.uuid LIMIT 13 OFFSET ?""", arrayOf<Any>(actor, topic, offset)).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+        return JSONObject().put("topic", topic).put("items", JSONArray(ids.take(12).mapNotNull { row(actor, it) }))
+            .put("next_offset", if (ids.size > 12) offset + 12 else JSONObject.NULL)
+            .put("meaning", "按来源时间展示各自经历；最新自述不抹除旧经历，updates/contradicts表示明确发展或分歧，不自动作医学或事实确认。")
+    }
+
+    /** Exact cosine over disk pages, with an explicit scan budget. This bounds RAM
+     * without lossy quantization or silently claiming a complete semantic search. */
+    internal suspend fun search(actor: String, input: String, queryVector: FloatArray? = null, model: String = "",
+                                semanticStatus: String = "not_configured", limit: Int = 6, from: Long = 0, until: Long = Long.MAX_VALUE): JSONObject {
+        require(input.length <= 2000 && limit in 1..12 && from <= until)
+        require(queryVector == null || queryVector.size in 1..VECTOR_DIMENSIONS && queryVector.all { it.isFinite() })
+        val terms = tokens(input).take(16)
+        val scores = linkedMapOf<String, Double>()
+        var lexicalLimited = false
+        if (terms.isNotEmpty()) {
+            val match = terms.joinToString(" OR ") { "\"$it\"" }
+            db.query("SELECT s.uuid,s.title,s.body,r.retention FROM dm_search $visible JOIN dm_fts ON s.id=dm_fts.rowid WHERE dm_fts MATCH ? AND s.actor=? AND s.at BETWEEN ? AND ? ORDER BY s.at DESC LIMIT 97",
+                arrayOf<Any>(match, actor, from, until)).use { c ->
+                var count = 0
+                while (c.moveToNext()) {
+                    if (++count > 96) { lexicalLimited = true; break }
+                    val title = c.getString(1).lowercase(Locale.ROOT); val text = c.getString(2).lowercase(Locale.ROOT)
+                    scores[c.getString(0)] = (terms.count { title.contains(it) } * 2.0 + terms.count { text.contains(it) }.toDouble()) * if (c.getString(3) == "cold") 0.2 else 1.0
+                }
+            }
+        }
+        var scanned = 0; var semanticComplete = true
+        if (queryVector != null) {
+            val top = PriorityQueue<Pair<String, Double>>(compareBy { it.second })
+            val started = System.nanoTime()
+            var after = ""
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                var read = 0
+                db.query("SELECT s.uuid,s.vector,r.retention FROM dm_search $visible WHERE s.actor=? AND s.model=? AND s.vector IS NOT NULL AND s.uuid>? AND s.at BETWEEN ? AND ? ORDER BY s.uuid LIMIT 64",
+                    arrayOf<Any>(actor, model, after, from, until)).use { c ->
+                    while (c.moveToNext()) {
+                        read++; scanned++; after = c.getString(0)
+                        val value = cosine(queryVector, c.getBlob(1))
+                        if (value >= 0.35) { top.add(after to value * if (c.getString(2) == "cold") 0.2 else 1.0); if (top.size > 16) top.remove() }
+                    }
+                }
+                if (read < 64) break
+                if (scanned >= 8192 || System.nanoTime() - started > 250_000_000) { semanticComplete = false; break }
+            }
+            top.forEach { (id, score) -> scores[id] = (scores[id] ?: 0.0) + score * 3.0 }
+        }
+        val direct = scores.entries.sortedByDescending { it.value }.take(12).map { it.key }
+        // At most three seeds / one hop. Prefer latest related developments.
+        direct.take(3).forEach { seed ->
+            val related = timeline(actor, seed, 0).getJSONArray("items")
+            for (i in 0 until minOf(3, related.length())) scores.putIfAbsent(related.getJSONObject(i).getString("uuid"), 0.5)
+            val outgoing = edges(actor, seed, 0).getJSONArray("items")
+            for (i in 0 until minOf(3, outgoing.length())) {
+                val e = outgoing.getJSONObject(i)
+                val id = if (e.getString("source") == seed) e.getString("target") else e.getString("source")
+                scores.putIfAbsent(id, 0.4)
+            }
+        }
+        val ranked = scores.entries.sortedByDescending { it.value }
+        val order = (ranked.filter { it.key in direct }.take((limit - 2).coerceAtLeast(1)) +
+            ranked.filter { it.key !in direct }.take(2) + ranked).distinctBy { it.key }
+        val chosen = order.mapNotNull { (id, score) -> row(actor, id)?.takeIf { it.getLong("source_at") in from..until }?.put("score", score)
+            ?.put("selection_reason", if (id in direct) "keyword_or_semantic" else "one_hop_association") }.take(limit)
+        val coverage = db.query("SELECT count(*),sum(CASE WHEN s.model=? AND s.vector IS NOT NULL THEN 1 ELSE 0 END) FROM dm_search $visible WHERE s.actor=?",
+            arrayOf<Any>(model, actor)).use { it.moveToFirst(); JSONObject().put("published", it.getLong(0)).put("vectors_for_current_model", it.getLong(1)) }
+        return JSONObject().put("items", JSONArray(chosen)).put("lexical_limited", lexicalLimited)
+            .put("semantic_status", semanticStatus).put("semantic_scanned", scanned).put("semantic_complete", queryVector != null && semanticComplete)
+            .put("semantic_coverage", coverage).put("candidate_budget", 96).put("graph_hops", 1).put("not_new_occurrence", true)
+    }
+
+    suspend fun recall(context: Context, actor: String, input: String, limit: Int = 6, from: Long = 0, until: Long = Long.MAX_VALUE): JSONObject = withContext(Dispatchers.IO) {
+        val config = MemorySearchSettingsPreferences(context, store.profile(actor)).loadCloudEmbedding()
+        var status = "not_configured"
+        val vector = if (!config.isReady() || input.isBlank()) null else try {
+            CloudEmbeddingService(context).generateEmbeddingOrThrow(config, input.take(2000)).vector.also { status = "ready" }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (e: Exception) {
+            com.ai.assistance.operit.util.AppLogger.w("DailyMemory", "Query embedding unavailable: ${e.javaClass.simpleName}")
+            status = "unavailable_keyword_only"; null
+        }
+        search(actor, input.take(2000), vector, fingerprint(config), status, limit, from, until)
+    }
+
+    suspend fun materials(context: Context, actor: String, input: String): List<JSONObject> {
+        val response = recall(context, actor, input)
+        val items = response.getJSONArray("items")
+        var remaining = 3900
+        val output = mutableListOf<JSONObject>()
+        for (i in 0 until items.length()) {
+            val source = items.getJSONObject(i); val uuid = source.getString("uuid")
+            val points = db.query("SELECT point FROM dm_point WHERE actor=? AND uuid=? ORDER BY point LIMIT 6", arrayOf<Any>(actor, uuid)).use { c ->
+                JSONArray().apply { while (c.moveToNext()) put("daily-point:" + c.getString(0)) }
+            }
+            val item = JSONObject().put("id", "material:daily:$actor:$uuid:${source.getInt("version")}").put("type", "memory_record").put("owner", actor)
+                .put("title", source.getString("title")).put("text", source.getString("text").take(600)).put("kind", source.getString("kind"))
+                .put("at", source.getLong("source_at")).put("recorded_at", source.getLong("recorded_at")).put("state", source.getString("state"))
+                .put("evidence_keys", points).put("excerpt", true).put("not_new_occurrence", true).put("selection_reason", source.getString("selection_reason"))
+                .put("locator", JSONObject().put("tool", "companion_memory").put("action", "get").put("uuid", uuid).put("revision", source.getInt("version")))
+            if (i == 0) item.put("retrieval_status", response.getString("semantic_status")).put("semantic_complete", response.getBoolean("semantic_complete"))
+            if (item.toString().length <= remaining) { output.add(item); remaining -= item.toString().length }
+        }
+        return output
+    }
+}

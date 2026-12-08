@@ -12,14 +12,24 @@ class MemoryAutoSaveCandidateRepository(
     context: Context,
     profileId: String
 ) {
-    private val store = ObjectBoxManager.get(context, profileId)
-    private val candidateBox: Box<MemoryAutoSaveCandidate> = store.boxFor()
+    private val appContext = context.applicationContext
+    private val store by lazy { ObjectBoxManager.get(appContext, profileId) }
+    private val candidateBox: Box<MemoryAutoSaveCandidate> by lazy { store.boxFor() }
 
     fun enqueue(
         chatId: String,
         triggerMessageTimestamp: Long,
         sourceType: String = MemoryAutoSaveCandidate.SOURCE_TYPE_REPLY_FINALIZED_AUTO
     ): Long {
+        val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(appContext)
+        daily.routesChat(chatId)?.let { actor ->
+            if (MemoryAutoSaveCandidate.isSelectedUserMessageSource(sourceType))
+                com.ai.assistance.operit.core.memory.DailyMemoryCapture(appContext)
+                    .select(actor, chatId, triggerMessageTimestamp, System.currentTimeMillis())
+            // Automatic capture is already part of the durable message save.
+            // Zero is the documented routed result, not a formal-memory receipt.
+            return 0L
+        }
         val now = Date()
         val candidate =
             MemoryAutoSaveCandidate(

@@ -10,6 +10,15 @@ import org.json.JSONObject
 /** Reads the existing memory space. Results are source material, never new real-world events. */
 internal object SubjectMaterials {
     suspend fun read(context: Context, role: String, input: String): List<JSONObject> {
+        if (com.ai.assistance.operit.core.memory.DailyMemoryStore(context).config(role) != null) {
+            return try { com.ai.assistance.operit.core.memory.DailyMemoryIndex(context).materials(context, role, input) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                com.ai.assistance.operit.util.AppLogger.w("SubjectMaterials", "Daily recall unavailable: ${e.javaClass.simpleName}")
+                listOf(JSONObject().put("id", "material:daily_query_failure").put("type", "retrieval_status")
+                    .put("text", "记忆检索未成功，请查companion_memory/status；不能将此次无结果当成已经遗忘。").put("status", "failed"))
+            }
+        }
         val card = CharacterCardManager.getInstance(context).getCharacterCard(role)
         if (CharacterCardMemoryProfileBindingMode.normalize(card.memoryProfileBindingMode) !=
             CharacterCardMemoryProfileBindingMode.FIXED_PROFILE || card.memoryProfileId.isNullOrBlank()) return emptyList()
