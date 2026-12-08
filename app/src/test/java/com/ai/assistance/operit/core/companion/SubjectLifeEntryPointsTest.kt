@@ -248,14 +248,20 @@ class SubjectLifeEntryPointsTest {
         var subjectTurns = 0
         ParticipatoryDreams(context).run(work, model = ParticipatoryDreams.Model { system, raw, _ ->
             val input = JSONObject(raw)
-            val design = input.getJSONObject("dream_design")
-            assertEquals(6, input.getInt("total_turns"))
-            assertEquals(material, design.getJSONObject("anchor").getString("material"))
-            assertEquals("long", design.getString("rhythm"))
-            assertEquals("heavy", design.getString("intensity"))
+            if (input.has("subject_material")) {
+                subjectTurns++
+                assertFalse(input.has("dream_design"))
+                assertFalse(input.has("total_turns"))
+                assertFalse(raw.contains(material))
+            } else {
+                val design = input.getJSONObject("dream_design")
+                assertEquals(6, input.getInt("total_turns"))
+                assertEquals(material, design.getJSONObject("anchor").getString("material"))
+                assertEquals("long", design.getString("rhythm"))
+                assertEquals("heavy", design.getString("intensity"))
+            }
             assertFalse((system + raw).contains("预定"))
             assertFalse(raw.contains("saved_at"))
-            if (input.has("subject_material")) subjectTurns++
             dreamResponse(raw, "灯光映着潮湿窗框，茶香飘过来，我听见翻书的声音。")
         })
         assertEquals(6, subjectTurns)
