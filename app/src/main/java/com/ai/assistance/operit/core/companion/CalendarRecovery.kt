@@ -67,7 +67,8 @@ internal class CalendarRecovery(private val context: Context) {
         if (item.optString("status") in PrivateTimePolicy.terminal) {
             if (prior != null) {
                 write(role, prior.put("reason", item.optString("progress")), "done")
-                if (item.optString("status") == "completed" && item.has("recovery_root")) {
+                if (item.optString("status") == "completed" && item.has("recovery_root") &&
+                    time.planItem(role, prior.getString("date"), prior.getString("slot_id"))?.optString("status") !in PrivateTimePolicy.terminal) {
                     time.updateItem(role, prior.getString("date"), prior.getString("slot_id")) { original ->
                         if (original.optString("status") !in PrivateTimePolicy.terminal &&
                             (!deliberatePause(original) || manualResumeAllowed(prior, original))) {

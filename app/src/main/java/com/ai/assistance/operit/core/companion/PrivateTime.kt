@@ -160,7 +160,9 @@ internal class PrivateTime(private val context: Context) {
             }
         try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
         catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "安排已保存，后台服务刷新失败", failure, role = role) }
-        return row
+        // Completion can also update the original slot on this same day. Return the
+        // version after that propagation, so the tool's successful receipt is current.
+        return requireNotNull(plan(role, date))
     }
 
     /** User-facing edits reuse the plan reducer and the same archive transaction/version check. */

@@ -288,7 +288,8 @@ class CalendarAutomationTest {
         assertEquals("补做：只核对余下两段", child.getString("goal"))
         assertEquals("A", child.getJSONObject("recovery_previous").getString("id"))
         assertEquals("$date:A", child.getString("recovery_root"))
-        progress(child.getString("id"), "completed")
+        val completed = progress(child.getString("id"), "completed")
+        assertEquals(plan().getInt("version"), completed.getInt("version"))
         time.finishAttempt(role, continued.id, "completed", now = at + 22 * minute)
         val original = time.planItem(role, date, "A")!!
         assertEquals("completed", original.getString("status"))
