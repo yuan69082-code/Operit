@@ -2429,8 +2429,7 @@ class JsEngine(private val context: Context) {
         /** 同步工具调用 */
         @JavascriptInterface
         fun callTool(toolType: String, toolName: String, paramsJson: String): String {
-            return kotlinx.coroutines.runBlocking(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(promptHookAssistantId)) {
-                JsNativeInterfaceDelegates.callToolSync(
+            fun execute() = JsNativeInterfaceDelegates.callToolSync(
                     toolHandler = toolHandler,
                     toolType = toolType,
                     toolName = toolName,
@@ -2439,6 +2438,11 @@ class JsEngine(private val context: Context) {
                     binaryHandlePrefix = BINARY_HANDLE_PREFIX,
                     binaryDataThreshold = BINARY_DATA_THRESHOLD
                 )
+            // Only the dedicated input-hook engine overrides identity. Other
+            // engines retain the caller context their existing entry point set.
+            val actor = promptHookAssistantId ?: return execute()
+            return kotlinx.coroutines.runBlocking(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(actor)) {
+                execute()
             }
         }
 
