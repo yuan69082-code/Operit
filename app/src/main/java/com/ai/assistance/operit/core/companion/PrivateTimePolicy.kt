@@ -101,7 +101,7 @@ internal object PrivateTimePolicy {
             val result = JSONObject(a.toString()).put("checks", checks).put("targets", selected)
             if (previous != null) {
                 // Decisions and checkpoints survive schedule edits. A new time is not a new task.
-                for (key in listOf("status", "progress", "notice_keys", "started", "review_results", "activity_ids", "author", "message", "failure", "failure_at", "failure_pending", "reservation_source", "repeat_date", "pause_reason", "recovery_root", "recovery_attempt", "recovery_previous", "recovered_by"))
+                for (key in listOf("status", "progress", "notice_keys", "started", "review_results", "activity_ids", "author", "message", "failure", "failure_at", "failure_pending", "reservation_source", "repeat_date", "pause_reason", "recovery_root", "recovery_attempt", "recovery_previous", "recovered_by", "manual_resume_requested", "original_goal", "original_message", "last_edited_by", "last_edited_at", "user_comment_count", "annotation_thread"))
                     if (previous.has(key)) result.put(key, previous.get(key))
                 require(previous.optString("status") !in terminal ||
                     listOf("start", "end", "activity", "goal", "targets").all { result.opt(it)?.toString() == previous.opt(it)?.toString() }) {
@@ -194,6 +194,7 @@ internal object PrivateTimePolicy {
         item.put("status", status).put("progress", note).put("failure_pending", false)
             .put("pause_reason", if (status == "paused") "explicit" else "")
         if (status in setOf("paused", "cancelled", "declined", "completed")) {
+            item.remove("manual_resume_requested")
             for (key in listOf("pending_notice", "pending_invitation"))
                 if (plan.optJSONObject(key)?.optString("slot_id") == item.getString("id")) plan.remove(key)
         }

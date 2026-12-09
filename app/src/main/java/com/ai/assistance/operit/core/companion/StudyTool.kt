@@ -17,6 +17,7 @@ internal object StudyTool {
                 val note = book.getJSONArray("notes").objects().firstOrNull { it.getString("id") == data.getString("note_id") }
                     ?: error("此书目中不存在指定批注或回复")
                 JSONObject(note.toString()).put("book", bookId()).put("saved", true)
+                    .put("awaiting_user_reminder", StudyAnnotations.awaitingReminder(book, note.getString("id")))
             }
             "list" -> page(store.books().filter { (data.optString("section").isEmpty() || it.getString("section") == data.getString("section")) &&
                 (data.optString("category").isEmpty() || it.getString("category") == data.getString("category")) }.map {
@@ -24,12 +25,14 @@ internal object StudyTool {
                     .put("chapters", it.getJSONArray("chapters").length()).put("ai_read", it.optJSONObject("ai_read")) })
             "get" -> store.book(bookId()).let { book -> JSONObject().put("id", bookId()).put("title", book.getString("title"))
                 .put("section", book.getString("section")).put("category", book.getString("category")).put("source", book.getString("source"))
-                .put("chapters", page(book.getJSONArray("chapters").objects())).put("ai_read", book.optJSONObject("ai_read")) }
+                .put("chapters", page(book.getJSONArray("chapters").objects())).put("ai_read", book.optJSONObject("ai_read"))
+                .put("auto_annotation_replies", store.autoAnnotationReplies()) }
             "create" -> store.create(data.getString("title"), data.getString("section"), data.getString("category"), role, data.optString("source"))
             "read" -> store.readForAI(bookId(), data.getString("version"), offset)
-            "notes" -> page(store.book(bookId()).getJSONArray("notes").objects().filter { !data.has("version") || it.optString("version") == data.getString("version") }.map {
-                JSONObject(it.toString()).apply { remove("lines"); put("quote", it.getString("quote").take(500)); put("quote_preview_only", it.getString("quote").length > 500) }
-            }, 3)
+            "notes" -> store.book(bookId()).let { book -> page(book.getJSONArray("notes").objects().filter { !data.has("version") || it.optString("version") == data.getString("version") }.map {
+                JSONObject(it.toString()).apply { remove("lines"); put("quote", it.getString("quote").take(500)); put("quote_preview_only", it.getString("quote").length > 500)
+                    put("awaiting_user_reminder", StudyAnnotations.awaitingReminder(book, it.getString("id"))) }
+            }, 3) }
             "write" -> {
                 val book = store.book(bookId()); check(book.getString("section") == "writing") { "共读原文不可被助手改写，请在写作区创作" }
                 val saved = store.write(bookId(), data.optString("chapter").ifEmpty { null }, data.optString("expected_version").ifEmpty { null },

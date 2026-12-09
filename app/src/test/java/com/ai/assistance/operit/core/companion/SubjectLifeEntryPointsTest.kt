@@ -630,13 +630,17 @@ class SubjectLifeEntryPointsTest {
             assertEquals(2, life.toolsUsed(role, ref.id))
         } finally { ActivityNotes.release(ref) }
     }
-    private fun privateLifeTool(action: String, details: JSONObject): JSONObject {
+    private fun privateLifeTool(action: String, details: JSONObject, extra: Map<String, String> = emptyMap()): JSONObject {
         val handler = com.ai.assistance.operit.core.tools.AIToolHandler.getInstance(context)
         RoomTools.register(handler, context)
         val args = mapOf("action" to action, "details" to details.toString(),
-            "__operit_package_chat_id" to chat, "__operit_package_caller_card_id" to role)
-        val result = handler.executeTool(com.ai.assistance.operit.data.model.AITool("companion_life",
-            args.map { com.ai.assistance.operit.data.model.ToolParameter(it.key, it.value) }))
+            "__operit_package_chat_id" to chat, "__operit_package_caller_card_id" to role) + extra
+        // Match ToolExecutionManager.executeTool: hidden routing parameters alone are not
+        // an executing assistant identity. RoomTools inherits this context onto its IO bridge.
+        val result = runBlocking(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(role)) {
+            handler.executeTool(com.ai.assistance.operit.data.model.AITool("companion_life",
+                args.map { com.ai.assistance.operit.data.model.ToolParameter(it.key, it.value) }))
+        }
         assertTrue(result.error, result.success)
         return JSONObject(result.result.toString())
     }
@@ -644,6 +648,30 @@ class SubjectLifeEntryPointsTest {
     private fun privateConfig() = JSONObject().put("expected_version", 0).put("enabled", true)
         .put("start", "01:00").put("end", "07:00").put("zone", "Asia/Shanghai")
     private fun privateWindow() = PrivateTimePolicy.window(privateConfig(), java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).plusDays(2))
+
+    @Test fun calendarCommentsContentFormsAndResumeAreReachableThroughActualAITools() = runBlocking {
+        val time = PrivateTime(context); val w = privateWindow()
+        privateLifeTool("free_config", privateConfig())
+        privateLifeTool("free_plan", JSONObject().put("date", w.date).put("expected_version", 0).put("items", JSONArray().put(
+            JSONObject().put("id", "reading").put("start", w.start).put("end", w.start + 900_000L)
+                .put("activity", "other").put("goal", "读取资料").put("checks", JSONArray()).put("targets", JSONArray()))))
+        fun version() = time.status(role, w.date, false).getJSONObject("plan").getInt("version")
+        CalendarComments(context).add(role, w.date, "reading", version(), 0, 2, "读取", "先看后半段")
+        val loc = JSONObject().put("date", w.date).put("slot_id", "reading")
+        val comments = privateLifeTool("free_comments", loc).getJSONArray("items")
+        assertEquals("user", comments.getJSONObject(0).getString("author"))
+        assertTrue(CalendarComments(context).reminder(role).isBlank())
+        val form = privateLifeTool("form", JSONObject().put("date", w.date), mapOf("operation" to "free_edit_content", "id" to "reading"))
+        assertTrue(form.getJSONObject("template").isNull("goal"))
+        privateLifeTool("free_edit_content", form.getJSONObject("template").put("goal", "先核对后半段"))
+        assertEquals("先核对后半段", time.planItem(role, w.date, "reading")!!.getString("goal"))
+        privateLifeTool("free_progress", JSONObject(loc.toString()).put("expected_version", version()).put("status", "paused").put("note", "已读一半，稍后继续"))
+        assertEquals("paused", privateLifeTool("free_recovery", JSONObject()).getJSONArray("items").getJSONObject(0).getString("parent"))
+        val resumed = privateLifeTool("free_resume", loc)
+        assertTrue(resumed.getBoolean("saved")); assertFalse(resumed.getBoolean("completed"))
+        assertEquals("paused", time.planItem(role, w.date, "reading")!!.getString("status"))
+        assertTrue(requireNotNull(SubjectLife(context).next(role, chat, w.start + 120_000L)).text.contains("你明确选择"))
+    }
 
     @Test fun privateTimePersistsPlanningAndProgressAcrossIndependentActivities() = runBlocking {
         val time = PrivateTime(context)

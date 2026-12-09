@@ -171,9 +171,9 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
         for (pending in recovery) {
             Text(pending.getJSONObject("item").getString("goal"), style = MaterialTheme.typography.titleMedium)
             Text(pending.optString("reason"), style = MaterialTheme.typography.bodySmall)
-            if (pending.getString("parent") == "blocked") TextButton(enabled = !busy, onClick = { run {
-                withContext(Dispatchers.IO) { CalendarRecovery(context).retry(role, pending.getString("id")) }; load()
-            } }) { Text("重新尝试补做") }
+            TextButton(enabled = !busy, onClick = { run {
+                withContext(Dispatchers.IO) { CalendarRecovery(context).request(role, pending.getString("date"), pending.getString("slot_id")) }; load()
+            } }) { Text("提醒续做") }
         }
         TextButton(enabled = !busy, onClick = { run { load() } }) { Text("刷新安排状态") }
     }

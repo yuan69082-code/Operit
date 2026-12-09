@@ -397,14 +397,14 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     /** Activity facts reuse the archive. They are not psychological state changes. */
     fun activityWrite(kind: String, id: String, parent: String, change: (JSONObject?) -> JSONObject): JSONObject {
         require(kind in setOf("activity", "activity_part", "activity_contact", "waking_note", "inner_read", "thought", "thought_meta",
-            "life_event", "life_activity", "life_run", "runtime_run", "runtime_failure", "calendar_failure", "calendar_repeats", "calendar_repeat_cursor", "calendar_recovery", "calendar_open_day", "episode_repair", "dream_process", "dream_step", "message_inbox", "private_time_config", "private_time_plan", "private_time_sleep", "private_time_essence"))
+            "life_event", "life_activity", "life_run", "runtime_run", "runtime_failure", "calendar_failure", "calendar_repeats", "calendar_repeat_cursor", "calendar_recovery", "calendar_open_day", "calendar_comment", "calendar_comment_pending", "episode_repair", "dream_process", "dream_step", "message_inbox", "private_time_config", "private_time_plan", "private_time_sleep", "private_time_essence"))
         val db = db()
         if (!writing) { db.beginTransaction(); writing = true }
         val old = categoryRow(kind, id)
         val before = old?.toString()
         val oldVersion = old?.getInt("version") ?: 0
         val row = change(old)
-        if (kind.startsWith("private_time_") || kind in setOf("life_event", "message_inbox", "life_activity", "dream_process", "dream_step", "life_run", "runtime_run", "runtime_failure", "calendar_failure", "calendar_repeats", "calendar_repeat_cursor", "calendar_recovery", "calendar_open_day", "episode_repair")) {
+        if (kind.startsWith("private_time_") || kind in setOf("life_event", "message_inbox", "life_activity", "dream_process", "dream_step", "life_run", "runtime_run", "runtime_failure", "calendar_failure", "calendar_repeats", "calendar_repeat_cursor", "calendar_recovery", "calendar_open_day", "calendar_comment", "calendar_comment_pending", "episode_repair")) {
             // The archive's version lookup uses kind:id. Bind the host-owned kind here,
             // so technical receipts cannot lose their history identity at any entry point.
             require(!row.has("storage_kind") || row.getString("storage_kind") == kind)
@@ -423,7 +423,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             }.toString()
             val calendarDeliveryOnly = kind == "private_time_plan" && before != null &&
                 calendarMeaning(before) == calendarMeaning(row.toString())
-            val checkpoint = kind in setOf("runtime_run", "calendar_repeat_cursor", "calendar_open_day") || calendarDeliveryOnly || (kind == "dream_step" && row.optString("status") in setOf("requested", "partial")) ||
+            val checkpoint = kind in setOf("runtime_run", "calendar_repeat_cursor", "calendar_open_day", "calendar_comment_pending") || calendarDeliveryOnly || (kind == "dream_step" && row.optString("status") in setOf("requested", "partial")) ||
                 (kind == "dream_process" && row.optString("status") == "running")
             if (!checkpoint) put("category_versions", row)
             if (old != null && (kind.startsWith("private_time_") || kind in setOf("life_event", "message_inbox", "life_activity", "dream_process", "dream_step", "life_run"))) {

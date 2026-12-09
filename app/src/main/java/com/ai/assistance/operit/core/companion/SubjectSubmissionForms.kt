@@ -134,7 +134,7 @@ internal object SubjectSubmissionForms {
             "正文与判断由你填写；来源须逐字对应，save正文最多2400字符。review_decision引用实际成功回执，不能只因有重叠就宣布整条已入库。详见contract。")
     }
     private fun life(context: Context, actor: String, op: String?, target: String?, options: JSONObject): JSONObject {
-        val names=listOf("free_config","free_plan","free_progress","free_edit","free_repeat_save","free_repeat_delete","ack","activity","dream","runtime_wait","sleep_choice","essence_save","essence_confirm")
+        val names=listOf("free_config","free_plan","free_progress","free_edit","free_edit_content","free_resume","free_repeat_save","free_repeat_delete","ack","activity","dream","runtime_wait","sleep_choice","essence_save","essence_confirm")
         if(op==null) return JSONObject().put("operations",JSONArray(names))
         require(op in names)
         val private=PrivateTime(context); val status=private.status(actor,options.optString("date").takeIf(String::isNotBlank),false)
@@ -147,6 +147,9 @@ internal object SubjectSubmissionForms {
                 .put("slot_id",requireNotNull(target))
             "free_edit" -> obj("start","end","scope").put("date",status.getString("date"))
                 .put("slot_id",requireNotNull(target)).put("expected_version",requireNotNull(plan) { "先读取原日期计划" }.getInt("version"))
+            "free_edit_content" -> obj("goal").put("date",status.getString("date"))
+                .put("slot_id",requireNotNull(target)).put("expected_version",requireNotNull(plan) { "先读取原日期计划" }.getInt("version"))
+            "free_resume" -> JSONObject().put("date",status.getString("date")).put("slot_id",requireNotNull(target))
             "free_repeat_save" -> JSONObject().put("expected_version",CalendarRepeats(context).read(actor).getInt("version"))
                 .put("rule",obj("from","start","end","zone","frequency","message").put("id",target ?: id()))
             "free_repeat_delete" -> JSONObject().put("expected_version",CalendarRepeats(context).read(actor).getInt("version")).put("id",requireNotNull(target))
@@ -162,7 +165,7 @@ internal object SubjectSubmissionForms {
             }
             else->error("未知生活表操作")
         }
-        return answer(template,"companion_life action=$op；template填入details；原记录id=${target.orEmpty()}",PrivateTimePolicy.help+"\n"+CalendarAppointmentChanges.instructions+
+        return answer(template,"companion_life action=$op；template填入details；原记录id=${target.orEmpty()}",PrivateTimePolicy.help+"\n"+CalendarAppointmentChanges.instructions+"\n"+CalendarEventEdits.instructions+
             "\nactivity.choice=continue|pause|end；dream.choice=resume|retry_step|end；ack.ids只填实际处理过的事件；runtime_wait.minutes=1..10080或null暂停。")
     }
     private fun simple(context: Context, actor: String, tool: String, op: String?, target: String?): JSONObject {

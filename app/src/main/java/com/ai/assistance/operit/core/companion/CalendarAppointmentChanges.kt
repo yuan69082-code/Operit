@@ -19,6 +19,9 @@ internal class CalendarAppointmentChanges(private val context: Context) {
         require(plan.getInt("version") == a.getInt("expected_version")) { "安排已变化，请先free_status读取" }
         val item = plan.getJSONArray("items").objects().firstOrNull { it.getString("id") == id }
             ?: error("安排不存在")
+        require(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() != null || item.optString("author") == "user") {
+            "助手安排的内容请划线留言，由助手决定如何修改"
+        }
         require(PrivateTimePolicy.editableAppointment(item, System.currentTimeMillis())) { "只能修改尚未开始的安排" }
         val source = item.optString("reservation_source")
         val repeated = source.startsWith("repeat:")
