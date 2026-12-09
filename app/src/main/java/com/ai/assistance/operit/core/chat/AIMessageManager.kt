@@ -1438,7 +1438,7 @@ object AIMessageManager {
                         message,
                         isRoleScopedMode,
                         groupOrchestrationMode
-                    )
+                    ).copy(metadata = mapOf(PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY to message.timestamp))
                     "summary" ->
                         PromptTurn(
                             kind = PromptTurnKind.SUMMARY,

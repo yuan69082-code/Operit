@@ -87,4 +87,11 @@ class SummaryTriggerPolicyTest {
         assertFalse(shouldCompress(history))
         assertTrue(shouldCompress(history, tokens = 950))
     }
+    @Test fun smallProjectedWindowStillConsolidatesLargeSavedSources() {
+        val history = compress((1..12).flatMap(::turn)) + listOf(
+            ChatMessage("user", "新的话题", timestamp = 1_300),
+            ChatMessage("ai", "工具结果".repeat(5000), timestamp = 1_310, sentAt = 1_300))
+        assertTrue(shouldCompress(history, tokens = 100))
+    }
+
 }

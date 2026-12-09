@@ -755,14 +755,20 @@ class ConversationService(
             // Only project where the existing history tool can retrieve the exact saved source.
             // Live follow-ups use normalizeConversationHistoryForModel and remain verbatim.
             if (includeConversationIdentity && enableTools && chatId != null &&
-                effectiveRoleCardId != null && roleCardToolAccess.isBuiltinToolAllowed("group_chat") &&
-                HistoricalToolResultContext.hasCandidates(preparedHistory)) {
+                effectiveRoleCardId != null && roleCardToolAccess.isBuiltinToolAllowed("group_chat")) {
                 val chat = ChatHistoryManager.getInstance(context).getChatMetadata(chatId)
                 if (chat != null && chat.characterGroupId.isNullOrBlank() &&
                     chat.characterCardId == effectiveRoleCardId) {
                     val projected = HistoricalToolResultContext.compact(preparedHistory, chatId)
                     preparedHistory.clear()
-                    preparedHistory.addAll(projected)
+                    preparedHistory.addAll(projected.map { turn ->
+                        // Budget projection may only offer locators after the owning private
+                        // chat and the enabled read tool have been checked here.
+                        if ((turn.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY] as? Long ?: 0L) > 0L)
+                            turn.copy(metadata = turn.metadata +
+                                (com.ai.assistance.operit.core.chat.SavedHistoryBudget.LOOKUP_CHAT to chatId))
+                        else turn
+                    })
                 }
             }
         }

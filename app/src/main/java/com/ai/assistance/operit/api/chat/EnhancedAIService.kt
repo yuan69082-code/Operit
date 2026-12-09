@@ -808,6 +808,26 @@ class EnhancedAIService private constructor(private val context: Context) {
         com.ai.assistance.operit.core.experience.RecallEvidence(context).selected(frame)
     }
 
+    private suspend fun boundSavedHistory(
+        history: List<PromptTurn>, service: AIService, tools: List<ToolPrompt>?,
+        parameters: List<ModelParameter<*>>, window: Int, threshold: Double
+    ): List<PromptTurn> {
+        if (window <= 0 || history.none {
+                it.metadata[com.ai.assistance.operit.core.chat.SavedHistoryBudget.LOOKUP_CHAT] is String
+            }) return history
+        val input = service.calculateInputTokens(chatHistory = history, availableTools = tools)
+        val reserve = com.ai.assistance.operit.core.companion.SubjectRequestWindow.check(0, parameters, window).outputReserve ?: 0L
+        val budget = ((window * threshold.coerceIn(0.1, 0.95)).toLong() - reserve).coerceAtLeast(1L)
+        val projected = com.ai.assistance.operit.core.chat.SavedHistoryBudget.project(
+            history, input, budget, ChatUtils::estimateTokenCount)
+        if (projected !== history) {
+            AppLogger.d(TAG, "Saved history budget: input=$input target=$budget turns=${history.size}->${projected.size}; originals retained")
+        }
+        // The final request is measured again by the caller. Mandatory current input/state or
+        // an active tool chain may exceed this target; never silently truncate those to fit.
+        return projected
+    }
+
     private suspend fun estimatePreparedRequestWindow(
         serviceForFunction: AIService,
         preparedHistory: List<PromptTurn>,
@@ -1006,8 +1026,13 @@ class EnhancedAIService private constructor(private val context: Context) {
             ).let(CurrentPerceptionContext::retainLatest).let(HistoricalPackageContext::compact).let(SegmentedSummary::promptTurns).mergeAdjacentTurns { previous, current ->
                 previous.kind == PromptTurnKind.USER &&
                     current.kind == PromptTurnKind.USER &&
-                    previous.toolName == current.toolName
-            }.let { CurrentRequestContext.project(it, finalProcessedInput) }
+                    previous.toolName == current.toolName &&
+                    previous.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY] == current.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY]
+            }.let { CurrentRequestContext.project(it, finalProcessedInput) }.let {
+                boundSavedHistory(it, serviceForFunction, availableTools, modelParameters,
+                    (((if (modelConfig.enableMaxContextMode) modelConfig.maxContextLength else modelConfig.contextLength) * 1024)
+                        .toLong().coerceIn(0L, Int.MAX_VALUE.toLong())).toInt(), modelConfig.summaryTokenThreshold.toDouble())
+            }
 
         val window = estimatePreparedRequestWindow(
             serviceForFunction = serviceForFunction,
@@ -1237,8 +1262,10 @@ class EnhancedAIService private constructor(private val context: Context) {
                         ).let(CurrentPerceptionContext::retainLatest).let(HistoricalPackageContext::compact).let(SegmentedSummary::promptTurns).mergeAdjacentTurns { previous, current ->
                             previous.kind == PromptTurnKind.USER &&
                                 current.kind == PromptTurnKind.USER &&
-                                previous.toolName == current.toolName
+                                previous.toolName == current.toolName &&
+                                previous.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY] == current.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY]
                         }.let { CurrentRequestContext.finalizeBoundRequest(it, finalProcessedInput, execContext.internalStateFrame, execContext.failureFeedback) }
+                            .let { boundSavedHistory(it, serviceForFunction, availableTools, modelParameters, maxTokens, tokenUsageThreshold) }
                     // Hooks may remove visible text, but must never acknowledge unseen notices.
                     execContext.failureFeedback = execContext.failureFeedback?.takeIf { batch ->
                         requestHistory.any { it.content.contains(batch.text) }

@@ -34,9 +34,15 @@ internal object SummaryTriggerPolicy {
         val newTurns = if (newUsers > 0) newUsers else fresh.asSequence()
             .filter { it.sender == "ai" }.map { it.sentAt }.distinct().count()
         if (newTurns == 0) return false
+        // Request-only excerpts must not suppress consolidation indefinitely. The provider's
+        // projected window can be small while the unsummarized saved source keeps growing.
+        val sourceTokens = SummaryContextSlice.activeHistory(messages).sumOf {
+            com.ai.assistance.operit.util.ChatUtils.estimateTokenCount(it.content)
+        }
+        val pressure = maxOf(currentTokens, sourceTokens)
         val hasSummary = messages.any { it.sender == "summary" }
-        if (hasSummary && newTurns < 3 && maxTokens > 0 && currentTokens < maxTokens * 0.95) return false
-        if (maxTokens > 0 && currentTokens.toDouble() / maxTokens >= tokenUsageThreshold) return true
+        if (hasSummary && newTurns < 3 && maxTokens > 0 && pressure < maxTokens * 0.95) return false
+        if (maxTokens > 0 && pressure.toDouble() / maxTokens >= tokenUsageThreshold) return true
         return enableSummaryByMessageCount && newUsers >= summaryMessageCountThreshold
     }
 }

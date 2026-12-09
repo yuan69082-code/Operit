@@ -60,15 +60,15 @@ class DailyMemoryThreadsTest {
         assertEquals(5,threads.list("a").getJSONArray("items").length())
         assertEquals(0,store.effectiveDays("a"))
     }
-    @Test fun rollingWindowKeepsMidnightConversationAndOnlyBoundedBoundaryTurns(): Unit=runBlocking {
+    @Test fun calendarDateDoesNotDiscardUncompressedConversation(): Unit=runBlocking {
         val cut=midnight-86_400_000L
         val times=listOf(cut-40*60_000,cut-8*60_000,cut-2*60_000,cut+60_000,midnight-2*60_000,midnight+60_000)
         times.forEachIndexed { index,time -> database.messageDao().insertMessage(MessageEntity(chatId="chat",sender="user",content="片段$index",timestamp=time,orderIndex=index)) }
         val context=DailyMemoryContext(db)
-        assertEquals(cut-8*60_000,context.boundary("chat",midnight))
+        assertEquals(0L,context.boundary("chat",midnight))
         val rows=times.map { ChatMessage(sender="user",content="保留原话",timestamp=it) }
         val result=context.filter("chat",rows,context.boundary("chat",midnight+60_000))
-        assertFalse(result.any { it.timestamp==times.first() }); assertTrue(result.any { it.timestamp==midnight-2*60_000 })
-        assertEquals(midnight+86_400_000L,context.boundary("chat",midnight+2*86_400_000L))
+        assertEquals(rows, result)
+        assertEquals(0L,context.boundary("chat",midnight+2*86_400_000L))
     }
 }
