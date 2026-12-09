@@ -977,11 +977,18 @@ internal class PackageManagerToolPkgFacade(
 
             val getExecutionEngineStartTime = if (shouldLogTiming) messageTimingNow() else 0L
             val resolvedExecutionContextKey = resolveToolPkgExecutionContextKey(runtime.packageName, params)
+            val promptActor = if (event == TOOLPKG_EVENT_PROMPT_INPUT)
+                com.ai.assistance.operit.data.preferences.AssistantScope.callerId() else null
+            // A persistent hook engine must not borrow the foreground assistant or
+            // another concurrent window's scope when query_memory crosses into Java.
+            val hookContextKey = if (promptActor == null) resolvedExecutionContextKey
+                else "$resolvedExecutionContextKey:prompt-owner:${android.net.Uri.encode(promptActor)}"
             val executionEngine =
                 packageManager.getToolPkgExecutionEngine(
-                    contextKey = resolvedExecutionContextKey,
+                    contextKey = hookContextKey,
                     containerPackageName = runtime.packageName
                 )
+            if (promptActor != null) executionEngine.bindPromptHookAssistant(promptActor)
             if (shouldLogTiming) {
                 logMessageTiming(
                     stage = "toolpkg.runMainHook.getExecutionEngine",

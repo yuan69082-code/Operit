@@ -61,17 +61,16 @@ internal object DailyMemoryContract {
             val id = text(p, "source", 200)
             val source = available[id] ?: throw Issue("evidence[$i].source", "未读取此助手的来源；先用 sources/source 查询")
             val quote = text(p, "quote", 1000)
-            val start = integer(p, "start", 0, SOURCE_CHARS.toLong()).toInt()
             val raw = source.getString("text")
-            val literal = start.toLong() + quote.length <= raw.length && raw.regionMatches(start, quote, 0, quote.length)
-            if (!literal) {
-                val found = raw.indexOf(quote)
-                val hint = when {
-                    found < 0 -> "quote未出现在该来源，请复制实际原话；不要把总结当原话"
-                    raw.indexOf(quote, found + 1) < 0 -> "quote在该来源唯一匹配的位置为start=$found（UTF-16），请修正start"
-                    else -> "quote有多处匹配；请读原文后选择对应位置，不能猜测start"
-                }
-                throw Issue("evidence[$i]", hint)
+            val found = raw.indexOf(quote)
+            expect(found >= 0, "evidence[$i].quote", "quote未出现在该来源，请复制实际原话；不要把总结当原话")
+            // The host owns character arithmetic. Only ambiguous repeated quotes
+            // need a model-supplied offset; no paraphrase or fuzzy match is accepted.
+            val start = if (raw.indexOf(quote, found + 1) < 0) found else {
+                val selected = integer(p, "start", 0, SOURCE_CHARS.toLong()).toInt()
+                expect(selected.toLong() + quote.length <= raw.length && raw.regionMatches(selected, quote, 0, quote.length),
+                    "evidence[$i].start", "quote有多处匹配；请读原文后选择对应位置，不能猜测start")
+                selected
             }
             Point(id, start, quote)
         }

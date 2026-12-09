@@ -150,6 +150,11 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
     fun markHistoricalSource(actor: String,id: String) = db.execSQL("UPDATE dm_source SET status='collected' WHERE actor=? AND id=? AND author='legacy_record'",arrayOf<Any>(actor,id))
 
     fun nextBatch(actor: String, now: Long): JSONObject? = transaction {
+        // Old clients blocked exact, unique quotes solely on model arithmetic.
+        // Reopen only that obsolete failure once; clearing it makes subsequent
+        // real failures keep their normal bounded retry/blocked lifecycle.
+        db.execSQL("UPDATE dm_batch SET state='retry',attempts=0,retry_at=0,error='' WHERE actor=? AND state IN ('retry','blocked') AND error LIKE ?",
+            arrayOf<Any>(actor, "evidence[%]: quote在该来源唯一匹配的位置为start=%（UTF-16），请修正start"))
         one("SELECT * FROM dm_batch WHERE actor=? AND state IN ('pending','retry') AND retry_at<=? ORDER BY day,id LIMIT 1", actor, now)?.let { return@transaction it }
         val first = one("SELECT day FROM dm_source WHERE actor=? AND status='pending' ORDER BY day,at,id LIMIT 1", actor) ?: return@transaction null
         val day = first.getString("day")

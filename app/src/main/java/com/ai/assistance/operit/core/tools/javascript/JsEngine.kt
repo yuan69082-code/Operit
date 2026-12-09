@@ -47,6 +47,18 @@ import org.json.JSONTokener
  * JavaScript 引擎 - 通过 QuickJS 执行 JavaScript 脚本并提供与 Android 原生代码的交互机制
  */
 class JsEngine(private val context: Context) {
+    @Volatile private var promptHookAssistantId: String? = null
+
+    /** Prompt-input engines are keyed by the host's assistant, never script arguments.
+     * Their native callbacks run on another thread after the initial scope has left. */
+    internal fun bindPromptHookAssistant(actor: String) {
+        synchronized(executionStartLock) {
+            check(promptHookAssistantId == null || promptHookAssistantId == actor)
+            check(activeExecutionSessions.isEmpty() || promptHookAssistantId == actor)
+            promptHookAssistantId = actor
+        }
+    }
+
     companion object {
         private const val TAG = "JsEngine"
         private const val TOOLPKG_TAG = "ToolPkg"
@@ -818,6 +830,10 @@ class JsEngine(private val context: Context) {
 
         val initQuickJsStartTime = if (shouldLogTiming) messageTimingNow() else 0L
         val dispatch = synchronized(executionStartLock) {
+            check(promptHookAssistantId == null || promptHookAssistantId ==
+                com.ai.assistance.operit.data.preferences.AssistantScope.callerId()) {
+                "输入插件运行环境只能由其绑定的助手使用"
+            }
             if (destroyed.get()) {
                 return buildJsExecutionErrorPayload("JsEngine already destroyed")
             }
@@ -2413,15 +2429,17 @@ class JsEngine(private val context: Context) {
         /** 同步工具调用 */
         @JavascriptInterface
         fun callTool(toolType: String, toolName: String, paramsJson: String): String {
-            return JsNativeInterfaceDelegates.callToolSync(
-                toolHandler = toolHandler,
-                toolType = toolType,
-                toolName = toolName,
-                paramsJson = paramsJson,
-                binaryDataRegistry = binaryDataRegistry,
-                binaryHandlePrefix = BINARY_HANDLE_PREFIX,
-                binaryDataThreshold = BINARY_DATA_THRESHOLD
-            )
+            return kotlinx.coroutines.runBlocking(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(promptHookAssistantId)) {
+                JsNativeInterfaceDelegates.callToolSync(
+                    toolHandler = toolHandler,
+                    toolType = toolType,
+                    toolName = toolName,
+                    paramsJson = paramsJson,
+                    binaryDataRegistry = binaryDataRegistry,
+                    binaryHandlePrefix = BINARY_HANDLE_PREFIX,
+                    binaryDataThreshold = BINARY_DATA_THRESHOLD
+                )
+            }
         }
 
         /** 异步工具调用（新版本，使用Promise） */
@@ -2441,6 +2459,7 @@ class JsEngine(private val context: Context) {
                 binaryDataRegistry = binaryDataRegistry,
                 binaryHandlePrefix = BINARY_HANDLE_PREFIX,
                 binaryDataThreshold = BINARY_DATA_THRESHOLD,
+                executionContext = com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(promptHookAssistantId),
                 sendToolResult = { callback, result, isError ->
                     sendToolResult(callback, result, isError)
                 }
@@ -2465,6 +2484,7 @@ class JsEngine(private val context: Context) {
                 binaryDataRegistry = binaryDataRegistry,
                 binaryHandlePrefix = BINARY_HANDLE_PREFIX,
                 binaryDataThreshold = BINARY_DATA_THRESHOLD,
+                executionContext = com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(promptHookAssistantId),
                 sendToolResult = { callback, result, isError ->
                     sendToolResult(callback, result, isError)
                 },

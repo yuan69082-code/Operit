@@ -89,13 +89,48 @@ class DailyMemoryStoreTest {
         assertEquals(0, store.source("a", "one").getJSONArray("already_saved").length())
         assertEquals("pending", draft.getString("state"))
     }
-    @Test fun wrongQuoteOffsetReportsTheExactUniqueCorrectionWithoutSilentlySaving() {
+    @Test fun hostLocatesUniqueLiteralQuotesWithoutAskingTheModelToCountUtf16() {
         source(text = "😀今天喝牛奶")
-        val error = assertThrows(DailyMemoryContract.Issue::class.java) {
-            DailyMemoryContract.points(JSONArray().put(point(quote = "牛奶", start = 3)), mapOf("one" to store.source("a", "one")))
-        }
-        assertTrue(error.rule.contains("start=5"))
+        val available = mapOf("one" to store.source("a", "one"))
+        val corrected = DailyMemoryContract.points(JSONArray().put(point(quote = "牛奶", start = 3)), available).single()
+        val withoutOffset = point(quote = "牛奶").apply { remove("start") }
+        assertEquals(5, corrected.start)
+        assertEquals(corrected.id, DailyMemoryContract.points(JSONArray().put(withoutOffset), available).single().id)
+        assertEquals(corrected.id, DailyMemoryContract.points(JSONArray().put(point(quote = "牛奶", start = 5)), available).single().id)
         assertEquals(0, store.source("a", "one").getJSONArray("already_saved").length())
+    }
+    @Test fun repeatedQuotesRequireTheSelectedOccurrenceAndCannotBorrowAnotherSource() {
+        source(text = "牛奶和牛奶")
+        val available = mapOf("one" to store.source("a", "one"))
+        assertThrows(DailyMemoryContract.Issue::class.java) {
+            DailyMemoryContract.points(JSONArray().put(point(quote = "牛奶", start = 1)), available)
+        }
+        val first = DailyMemoryContract.points(JSONArray().put(point(quote = "牛奶", start = 0)), available).single()
+        val second = DailyMemoryContract.points(JSONArray().put(point(quote = "牛奶", start = 3)), available).single()
+        assertNotEquals(first.id, second.id)
+        assertThrows(DailyMemoryContract.Issue::class.java) {
+            DailyMemoryContract.points(JSONArray().put(point(id = "unread", quote = "牛奶")), available)
+        }
+    }
+    @Test fun obsoleteOffsetBlockResumesOnceButOtherFailuresStayBlocked() = runBlocking {
+        source(text = "😀今天喝牛奶")
+        val id = requireNotNull(store.nextBatch("a", now)).getString("id")
+        repeat(3) { store.failBatch("a", id, "evidence[0]: quote在该来源唯一匹配的位置为start=5（UTF-16），请修正start", now) }
+        assertEquals(1, store.status("a").getInt("collection_blocked"))
+        var calls = 0
+        val result = DailyMemoryCollector.collect(store, "a", now) {
+            calls++
+            reply(event().put("evidence", JSONArray().put(point(quote = "牛奶", start = 3)))).toString()
+        }
+        assertEquals(1, calls); assertTrue(result.getBoolean("saved"))
+        val draftId = store.pool("a", null, 0).getJSONArray("items").getJSONObject(0).getString("id")
+        assertEquals(5, store.draft("a", draftId).getJSONObject("payload").getJSONArray("evidence").getJSONObject(0).getInt("start"))
+        assertTrue(DailyMemoryCollector.collect(store, "a", now) { error("already collected") }.getBoolean("idle"))
+        source("two")
+        val other = requireNotNull(store.nextBatch("a", now)).getString("id")
+        repeat(3) { store.failBatch("a", other, "quote未出现在该来源", now) }
+        assertNull(store.nextBatch("a", now + 99_000_000))
+        assertEquals(1, store.status("a").getInt("collection_blocked"))
     }
     @Test fun helperExhaustionRetainsCoverageAndStopsAutomaticTokenSpendingUntilExplicitRetry() = runBlocking {
         source()

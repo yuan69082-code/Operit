@@ -80,6 +80,14 @@ internal class StateReportRepair private constructor(
         }
         if (eventIndex == null) {
             require(patch.length() == 1 && patch.has(field)) { "状态纠错须只修改指定字段" }
+            if (field == "rest" && issue.rule == "ENUM_VALUE") {
+                val member = issue.path.removePrefix("rest.").substringBefore('[')
+                val before = JSONObject(report.getJSONObject("rest").toString()).apply { remove(member) }
+                val after = JSONObject(patch.getJSONObject("rest").toString()).apply { remove(member) }
+                require(InnerStructure.hash(before) == InnerStructure.hash(after)) {
+                    "睡眠纠错只可修改所报字段，须保留原意、版本、依据和其他睡眠安排"
+                }
+            }
             val grouped = report.optJSONObject(field)?.takeIf { field == "episodes" }?.optJSONArray("appraise")
             val oldRows = report.optJSONArray(field) ?: grouped
             if (oldRows != null) {

@@ -91,6 +91,70 @@ class SubjectRestDreamsEntryPointsTest {
         .put("expected_version", version).put("dream_source", source).put("meaning", "这是梦，不是她真的不认识我；我想把那一点失落记下来")
         .put("feeling", "醒后仍有一点失落").put("objects", JSONArray().put("user")).put("evidence", JSONArray().put(source))
 
+    private suspend fun repairSleepWithEndedPartialDream(withPlan: Boolean) {
+        DreamSettings(context).saveTrigger(role, DreamTrigger.SUBJECT)
+        val store = CompanionStore(context)
+        val oldId = "dream:previous-session"
+        store.activityWrite(role, "dream_process", oldId, "pending") {
+            JSONObject().put("id", oldId).put("owner", role).put("source_chat", chat)
+                .put("at", System.currentTimeMillis() - 86_400_000).put("rest_session", "previous-session")
+                .put("rest_version", 50).put("plan", JSONObject().put("steps", 6))
+                .put("status", "ended").put("next_step", 10).put("end_reason", "not_completed")
+        }
+        store.activityWrite(role, "dream_step", "$oldId:10", oldId) {
+            JSONObject().put("id", "$oldId:10").put("owner", role).put("at", System.currentTimeMillis())
+                .put("actor", "environment").put("step", 10).put("status", "partial").put("text", "")
+                .put("raw_response", "保留未完成的旧梦片段")
+        }
+        val oldProcess = store.activityRead(role, "dream_process", oldId).toString()
+        val oldStep = store.activityRead(role, "dream_step", "$oldId:10").toString()
+        val frame = requireNotNull(request().internalStateFrame)
+        val arrangement = rest("resting", 0).put("mode", "sleep").put("until", System.currentTimeMillis() + 3_600_000)
+            .put("wake_sources", JSONArray().put("user_message").put("schedule"))
+        if (withPlan) arrangement.put("dream_plan", JSONObject().put("steps", 4).put("theme_mode", "single"))
+        val report = JSONObject().put("frame_id", frame.id).put("updates", JSONArray()).put("create", JSONArray()).put("rest", arrangement)
+        val issue = try { submit(frame, JSONObject().put("rest", arrangement)); error("unsupported source accepted") }
+            catch (e: InternalStateReportIssue) { e }
+        assertEquals("rest.wake_sources[1]", issue.path)
+        assertTrue(issue.hint.contains("schedule"))
+        assertNull(SubjectLife(context).rest(role))
+        val repair = requireNotNull(StateReportRepair.plan(issue, report, frame))
+        val fixed = JSONObject(arrangement.toString()).put("wake_sources", JSONArray().put("user_message"))
+        val output = "<operit_state_report>${JSONObject().put("rest", fixed)}</operit_state_report>"
+        submit(frame, repair.apply(report, output))
+        val saved = item("rest", "current").getJSONObject("content")
+        assertEquals("resting", saved.getString("state")); assertEquals("sleep", saved.getString("mode"))
+        assertEquals(arrangement.getLong("until"), saved.getLong("until"))
+        assertEquals(withPlan, saved.has("dream_plan"))
+        if (withPlan) {
+            val work = requireNotNull(SubjectLife(context).next(role, chat, System.currentTimeMillis()))
+            assertTrue(work.dream); assertNotEquals(oldId, work.id)
+            var calls = 0
+            ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { _, raw, _ ->
+                calls++
+                val subject = JSONObject(raw).has("subject_material")
+                JSONObject().put("actor", if (subject) "subject" else "environment")
+                    .put("outcome", if (subject) "end" else "continue").put("text", "新梦里走到海边。").toString()
+            })
+            assertEquals(2, calls)
+            assertEquals("completed", store.activityRead(role, "dream_process", work.id)!!.getString("status"))
+            assertNull(SubjectLife(context).next(role, chat, System.currentTimeMillis()))
+        } else assertNull(SubjectLife(context).next(role, chat, System.currentTimeMillis()))
+        submit(request().internalStateFrame!!, JSONObject().put("rest", rest("awake", 1)))
+        assertEquals("awake", item("rest", "current").getJSONObject("content").getString("state"))
+        if (withPlan) assertNotNull(DreamRecall(context).pending(role, item("rest", "current")))
+        assertEquals(oldProcess, store.activityRead(role, "dream_process", oldId).toString())
+        assertEquals(oldStep, store.activityRead(role, "dream_step", "$oldId:10").toString())
+    }
+
+    @Test fun pureSleepRepairsUnsupportedWakeSourceWithoutTouchingEndedPartialDream(): Unit = runBlocking {
+        repairSleepWithEndedPartialDream(false)
+    }
+
+    @Test fun sleepDreamWakeAndRecallContinueAfterRepairWithEndedPartialDream(): Unit = runBlocking {
+        repairSleepWithEndedPartialDream(true)
+    }
+
     @Test fun privateArchiveProjectionSkipsUnrelatedStateAndReplaysInterruptedIndex(): Unit = runBlocking {
         val id = createDream()
         val store = CompanionStore(context)
