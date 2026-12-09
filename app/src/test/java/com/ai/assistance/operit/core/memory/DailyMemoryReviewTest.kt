@@ -70,7 +70,7 @@ class DailyMemoryReviewTest {
             review.decide("a", decision(id, "publish").put("operations", JSONArray().put("not-saved")))
         }
         assertEquals("pending", store.draft("a", id).getString("state"))
-        assertEquals(due - 86_400_000L, DailyMemoryContext(db).boundary("chat", due))
+        assertEquals(0L, DailyMemoryContext(db).boundary("chat", due))
     }
     @Test fun deferredJudgementKeepsItsLocatorAndWaitsForEffectiveInteractionsNotAbsence() {
         val id = collected(); review.next("a", "chat", due)
@@ -87,7 +87,7 @@ class DailyMemoryReviewTest {
         val id = collected(); source("two"); review.next("a", "chat", due)
         review.decide("a", decision(id, "discard"))
         assertFalse(review.seal("a", "2026-12-06"))
-        assertEquals(due - 86_400_000L, DailyMemoryContext(db).boundary("chat", due))
+        assertEquals(0L, DailyMemoryContext(db).boundary("chat", due))
     }
     @Test fun draftCorrectionsPreserveTheEarlierInterpretationAndRejectStaleVersions() {
         val id = collected()
@@ -98,7 +98,7 @@ class DailyMemoryReviewTest {
             assertTrue(it.moveToFirst()); assertEquals("event", JSONObject(it.getString(0)).getString("kind"))
         }
     }
-    @Test fun mixedOldSummaryIsExcludedAndEditedTrustedSummaryLosesItsCoverage() = runBlocking {
+    @Test fun unregisteredSummaryIsExcludedAndEditedTrustedSummaryLosesItsCoverage() = runBlocking {
         val id = collected(); review.next("a", "chat", due); review.decide("a", decision(id, "discard"))
         val day = time("2026-12-07T00:00:00+08:00")
         val projection = DailyMemoryContext(db)
@@ -140,11 +140,28 @@ class DailyMemoryReviewTest {
         assertTrue(requireNotNull(DailyMemoryContext(db).boundary("chat", day+60_000)) <= day-8*60_000)
         assertTrue(requireNotNull(DailyMemoryContext(db).boundary("chat", due)) <= day-8*60_000)
     }
-    @Test fun nextMorningStillIncludesThePreviousNightWithin24Hours() = runBlocking {
+    @Test fun nextMorningDoesNotDiscardUncompressedPreviousNight() = runBlocking {
         val id = collected(); review.next("a", "chat", due); review.decide("a", decision(id, "discard"))
         val day = time("2026-12-07T00:00:00+08:00")
         database.messageDao().insertMessage(MessageEntity(chatId="chat", sender="user", content="晚安", timestamp=day-2*60_000, orderIndex=0))
         database.messageDao().insertMessage(MessageEntity(chatId="chat", sender="user", content="早上好", timestamp=day+9*60*60_000, orderIndex=1))
-        assertEquals(day+9*60*60_000-86_400_000L, DailyMemoryContext(db).boundary("chat", day+9*60*60_000))
+        assertEquals(0L, DailyMemoryContext(db).boundary("chat", day+9*60*60_000))
     }
+    @Test fun committedSummarySurvivesMovingDayBoundaryAndLongAbsence() = runBlocking {
+        val projection = DailyMemoryContext(db)
+        val source = ChatMessage("user", "此前已经决定的事情", timestamp = at)
+        val saved = ChatMessage("summary", "核对过的衔接摘要", timestamp = at + 1)
+        database.messageDao().insertMessage(MessageEntity(chatId="chat", sender="summary",
+            content=saved.content, timestamp=saved.timestamp, orderIndex=1))
+        projection.summary("chat", saved, listOf(source))
+        for (now in listOf(due, at + 86_400_001L, at + 30 * 86_400_000L)) {
+            val cut = requireNotNull(projection.boundary("chat", now))
+            assertEquals(saved.timestamp, cut)
+            assertEquals(saved.timestamp, projection.latestSummary("chat", cut, now))
+            val next = ChatMessage("user", "接着聊", timestamp = now)
+            assertEquals(listOf(saved, next), projection.filter("chat", listOf(source, saved, next), cut))
+        }
+        assertNull(projection.latestSummary("chat", 0L, at))
+    }
+
 }
