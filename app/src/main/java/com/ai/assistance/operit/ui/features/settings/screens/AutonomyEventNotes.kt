@@ -56,9 +56,11 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onR
             val format = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(zone)
             Text("${format.format(Instant.ofEpochMilli(item.getLong("start")))} — ${format.format(Instant.ofEpochMilli(item.getLong("end")))}", style = MaterialTheme.typography.titleMedium)
             Text("安排", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
-            SelectionContainer { Text(item.getString("goal"), style = MaterialTheme.typography.bodyLarge, lineHeight = 29.sp) }
+            if (user) SelectionContainer { Text(item.getString("goal"), style = MaterialTheme.typography.bodyLarge, lineHeight = 29.sp) }
+            else AutonomyPlanAnnotations(role, item, onReservationChanged)
             if (user && item.optString("message") != item.getString("goal")) SelectionContainer { Text(item.optString("message")) }
             AutonomyReservationActions(role, item, zone, onReservationChanged)
+            AutonomyEventActions(role, item, onReservationChanged)
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
             Text("碎碎念", style = MaterialTheme.typography.titleMedium)
             val notes = heads.filter { it.optString("note_preview").isNotBlank() }

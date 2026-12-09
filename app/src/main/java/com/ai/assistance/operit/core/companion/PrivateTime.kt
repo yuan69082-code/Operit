@@ -71,7 +71,7 @@ internal class PrivateTime(private val context: Context) {
             .put("plan", selected?.let { plan(role, it) } ?: JSONObject.NULL)
             .put("grid_minutes", 15).put("grid_count", 96).put("grid_capacity", 2)
             .put("now", System.currentTimeMillis()).apply {
-                if (menu) put("menu", PrivateTimePolicy.menu).put("operations", PrivateTimePolicy.help + "\n" + CalendarAppointmentChanges.instructions)
+                if (menu) put("menu", PrivateTimePolicy.menu).put("operations", PrivateTimePolicy.help + "\n" + CalendarAppointmentChanges.instructions + "\n" + CalendarEventEdits.instructions)
             }
     }
     fun history(role: String, offset: Int): JSONObject {
@@ -150,6 +150,10 @@ internal class PrivateTime(private val context: Context) {
         }
         invalidate(role, date)
         val failureId = "$date:${a.getString("slot_id")}"
+        row.getJSONArray("items").objects().first { it.getString("id") == a.getString("slot_id") }.let { item ->
+            if (item.optString("status") in setOf("paused", "completed", "cancelled", "declined"))
+                CalendarRecovery(context).finished(role, date, item, System.currentTimeMillis())
+        }
         if (store.activityRead(role, "calendar_failure", failureId) != null)
             store.activityWrite(role, "calendar_failure", failureId, "acknowledged") { old ->
                 requireNotNull(old).put("parent", "acknowledged")
@@ -184,6 +188,9 @@ internal class PrivateTime(private val context: Context) {
             val changed = PrivateTimePolicy.plan(c, JSONObject().put("date", destination)
                 .put("expected_version", target?.getInt("version") ?: 0).put("items", JSONArray().put(input)), target, now)
                 .put("id", destination).put("parent", "calendar").put("owner", role).put("calendar_mode", "daily")
+            val destinationItem = changed.getJSONArray("items").objects().first { it.getString("id") == moved.getString("id") }
+            for (key in listOf("annotation_thread", "user_comment_count", "original_goal", "original_message", "last_edited_by", "last_edited_at"))
+                if (item.has(key)) destinationItem.put(key, item.get(key))
             if (item.optString("reservation_source").startsWith("repeat:"))
                 changed.getJSONArray("items").objects().first { it.getString("id") == moved.getString("id") }
                     .put("repeat_date", item.optString("repeat_date", date))
@@ -220,6 +227,9 @@ internal class PrivateTime(private val context: Context) {
 
     fun deleteAppointment(role: String, date: String, id: String, expectedVersion: Int): JSONObject =
         changeAppointment(role, date, id, expectedVersion) { _, current, now ->
+            require(current.getJSONArray("items").objects().first { it.getString("id") == id }.optString("author") == "user") {
+                "助手安排的内容请划线留言，由助手决定是否取消"
+            }
             // Removal means cancelling the reservation, not erasing its history or receipts.
             PrivateTimePolicy.progress(current, JSONObject().put("date", date).put("slot_id", id)
                 .put("expected_version", expectedVersion).put("status", "cancelled")
@@ -240,6 +250,7 @@ internal class PrivateTime(private val context: Context) {
             require(current.getInt("version") == expectedVersion) { "安排已发生变化，请重新打开便签后再修改" }
             val item = current.getJSONArray("items").objects().firstOrNull { it.getString("id") == id }
                 ?: error("这条安排已不存在，请刷新")
+            require(item.optString("author") == "user") { "助手安排的内容请划线留言，由助手决定如何修改" }
             val now = System.currentTimeMillis()
             // Check under the archive lock: a due notice may have started since the dialog opened.
             require(PrivateTimePolicy.editableAppointment(item, now)) { "这条安排已启动或结束，不能再当作未开始的预约修改" }
@@ -359,9 +370,10 @@ internal class PrivateTime(private val context: Context) {
                 it.getString("id") == ref.getString("slot_id") && it.optBoolean("failure_pending")
             }?.let { date to it }
         }
-        return failed.joinToString("\n") { (date, item) ->
+        val errors = failed.joinToString("\n") { (date, item) ->
             "未完成活动：$date / ${item.getString("id")} ${item.getString("goal").take(160)}；进度：${item.optString("progress").take(240)}；错误：${item.optString("failure").take(500)}。先处理当下活动，之后自行决定重试、改期、放弃或暂不处理；用free_status核对回执，不能重放未知操作。"
         }
+        return listOf(errors, CalendarRecovery(context).reminder(role), CalendarComments(context).reminder(role)).filter { it.isNotBlank() }.joinToString("\n")
     }
 
     internal fun planItem(role: String, date: String, id: String): JSONObject? =

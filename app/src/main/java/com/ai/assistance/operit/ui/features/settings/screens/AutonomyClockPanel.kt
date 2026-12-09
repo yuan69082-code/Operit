@@ -46,7 +46,7 @@ private val clockDate = DateTimeFormatter.ofPattern("M月d日")
 internal fun clockItemKey(item: JSONObject) = "${item.getLong("start")}:${item.getString("id")}"
 private fun eventColor(item: JSONObject) = clockPalette[Math.floorMod(item.getString("id").hashCode(), clockPalette.size)]
 internal fun autonomyEventStatus(item: JSONObject): String = when (item.optString("status")) {
-    "planned" -> "已安排"; "working" -> "进行中"; "paused" -> "已暂停"; "completed" -> "已完成"
+    "planned" -> "已安排"; "working" -> "进行中"; "paused" -> "已暂停"; "completed" -> if (item.has("recovered_by") || item.has("recovery_root") || item.optInt("recovery_attempt") > 0) "已补做" else "已完成"
     "cancelled" -> "已取消"; "declined" -> "已拒绝"; "failed" -> "未完成"; else -> "暂无进度"
 }
 

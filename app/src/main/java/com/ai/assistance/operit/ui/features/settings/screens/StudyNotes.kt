@@ -37,6 +37,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.ai.assistance.operit.core.companion.StudyAnnotations
 import coil.compose.AsyncImage
 import coil.ImageLoader
 import com.ai.assistance.operit.core.companion.ReadingRoom
@@ -95,10 +101,28 @@ private fun drawingPoints(array: JSONArray): List<List<Offset>> = (0 until array
 }
 
 @Composable
-internal fun StudyNote(note: JSONObject, name: String, reply: ((JSONObject) -> Unit)? = null) {
+internal fun StudyNote(note: JSONObject, name: String, reply: ((JSONObject) -> Unit)? = null,
+                       replyName: String? = null, unread: Boolean = false, seen: ((String) -> Unit)? = null) {
     val color = studyInk(note.getString("color"))
-    Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(if (note.getString("author") == "user") "你留下的话" else "$name 留下的话", style = MaterialTheme.typography.labelSmall, color = color)
+    val id = note.getString("id")
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val latestSeen by rememberUpdatedState(seen)
+    var visible by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(id, visible, unread, lifecycle) {
+        if (visible && unread && seen != null) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            kotlinx.coroutines.delay(400)
+            latestSeen?.invoke(id)
+            kotlinx.coroutines.awaitCancellation()
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp, bottom = 12.dp).onGloballyPositioned {
+        visible = it.isAttached && it.boundsInWindow().let { bounds -> bounds.width > 0 && bounds.height > 0 }
+    }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (unread) Text("●", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+            val author = if (note.getString("author") == "user") "你" else name
+            Text(if (replyName == null) "$author：" else "$author 回复 $replyName：", style = MaterialTheme.typography.labelMedium, color = color)
+        }
         if (note.getString("text").isNotEmpty()) Text(note.getString("text"), color = color, fontFamily = studyFont(note.getString("font")), fontSize = 19.sp)
         if (note.getJSONArray("lines").length() > 0) StudyDrawing(drawingPoints(note.getJSONArray("lines")), color)
         StudyPhotos(note.getJSONArray("photos"))
@@ -106,10 +130,21 @@ internal fun StudyNote(note: JSONObject, name: String, reply: ((JSONObject) -> U
     }
 }
 
+@Composable
+internal fun StudyThread(thread: StudyAnnotations.Thread, name: String, reply: ((JSONObject) -> Unit)?,
+                         unread: (JSONObject) -> Boolean = { false }, seen: ((String) -> Unit)? = null) {
+    val byId = thread.notes.associateBy { it.getString("id") }
+    thread.notes.forEach { note -> key(note.getString("id")) {
+        val parent = byId[note.optString("reply_to")]
+        StudyNote(note, name, reply, parent?.let { if (it.getString("author") == "user") "你" else name }, unread(note), seen)
+    } }
+}
+
 /** Each paragraph keeps its original UTF-16 offset; notes sit directly below their quoted text. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun StudyAnnotatedText(body: String, version: String, notes: List<JSONObject>, size: Int, name: String, baseOffset: Int = 0, focusStart: Int? = null, focusEnd: Int? = null, reply: ((JSONObject) -> Unit)? = null, annotate: (Int, Int, String) -> Unit) {
+internal fun StudyAnnotatedText(body: String, version: String, notes: List<JSONObject>, size: Int, name: String, baseOffset: Int = 0, focusStart: Int? = null, focusEnd: Int? = null, reply: ((JSONObject) -> Unit)? = null,
+                               unread: (JSONObject) -> Boolean = { false }, seen: ((String) -> Unit)? = null, annotate: (Int, Int, String) -> Unit) {
     val paragraphs = remember(body) { Regex("[^\\n]+(?:\\n|$)").findAll(body).toList() }
     paragraphs.forEach { paragraph -> key(version, paragraph.range.first) {
         val start = baseOffset + paragraph.range.first
@@ -144,7 +179,9 @@ internal fun StudyAnnotatedText(body: String, version: String, notes: List<JSONO
             val from = minOf(selection.start, selection.end); val end = maxOf(selection.start, selection.end)
             annotate(start + from, start + end, text.substring(from, end))
         }) { Text("给选中文字划线留言") }
-        active.filter { it.getInt("end") <= start + text.length }.forEach { StudyNote(it, name, reply) }
+        StudyAnnotations.threads(active.filter { it.getInt("end") <= start + text.length }).forEach {
+            StudyThread(it, name, reply, unread, seen)
+        }
     } }
 }
 
@@ -182,7 +219,7 @@ internal fun StudyNoteEditor(store: StudyStore, book: String, version: String?, 
                 }
                 StudyPhotos(JSONArray(photos))
                 if (photos.isNotEmpty()) TextButton(onClick = { photos = photos.dropLast(1) }) { Text("移除最后一张照片") }
-                Text("保存后会提醒并唤醒这本书所属的助手", style = MaterialTheme.typography.labelSmall)
+                Text(if (store.autoAnnotationReplies()) "保存后会逐条提醒这本书所属的助手" else "当前只保存；点击统一提醒或开启自动回复后才提醒他", style = MaterialTheme.typography.labelSmall)
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Row { TextButton(onClick = dismiss, enabled = !busy) { Text("取消") }
@@ -190,7 +227,7 @@ internal fun StudyNoteEditor(store: StudyStore, book: String, version: String?, 
                         val strokes = JSONArray(lines.map { line -> JSONArray(line.map { JSONArray(listOf(it.x.toDouble(), it.y.toDouble())) }) })
                         store.annotate(book, version, start, end, quote, text, font, color, strokes, JSONArray(photos), "user", operation, replyTo)
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { dismiss() }
-                    } }) { Text("保存并提醒他") } }
+                    } }) { Text(if (store.autoAnnotationReplies()) "保存并提醒他" else "保存批注") } }
             }
         } }
     }

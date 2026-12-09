@@ -11,6 +11,8 @@ import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.core.companion.PrivateTime
 import com.ai.assistance.operit.core.companion.PrivateTimePolicy
 import com.ai.assistance.operit.core.companion.CalendarAppointmentChanges
+import com.ai.assistance.operit.core.companion.CalendarEventEdits
+import com.ai.assistance.operit.core.companion.CalendarRecovery
 import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -23,6 +25,7 @@ import java.time.format.ResolverStyle
 
 @Composable
 internal fun AutonomyReservationActions(role: String, item: JSONObject, zone: ZoneId, onChanged: () -> Unit) {
+    if (item.optString("author") != "user") return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var target by remember(role, item.getString("id")) { mutableStateOf<JSONObject?>(null) }
@@ -112,6 +115,62 @@ internal fun AutonomyReservationActions(role: String, item: JSONObject, zone: Zo
                 }) { Text(if (deleting) "删除安排" else "保存时间") }
             },
             dismissButton = { TextButton(enabled = !busy, onClick = { target = null }) { Text("返回") } })
+    }
+}
+
+@Composable
+internal fun AutonomyEventActions(role: String, item: JSONObject, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val slot = item.getString("id")
+    val date = item.getString("_calendar_date")
+    var editing by remember(role, date, slot) { mutableStateOf<JSONObject?>(null) }
+    var goal by remember(role, date, slot) { mutableStateOf("") }
+    var message by remember(role, date, slot) { mutableStateOf("") }
+    var busy by remember(role, date, slot) { mutableStateOf(false) }
+    var error by remember(role, date, slot) { mutableStateOf("") }
+    var notice by remember(role, date, slot) { mutableStateOf("") }
+    fun perform(action: () -> Unit) {
+        if (busy) return
+        busy = true; error = ""
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { action() }
+                editing = null; onChanged()
+                try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
+                catch (failure: Exception) { AppLogger.w("AutonomyEvent", "事件操作已保存，后台服务刷新失败", failure) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { AppLogger.e("AutonomyEvent", "事件操作未保存", failure); error = failure.message.orEmpty() }
+            finally { busy = false }
+        }
+    }
+    val open = item.optString("status") !in PrivateTimePolicy.terminal
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (open && item.optString("author") == "user") TextButton(enabled = !busy, onClick = {
+            editing = JSONObject(item.toString()); goal = item.getString("goal"); message = item.optString("message"); error = ""
+        }) { Text("编辑内容") }
+        if (open && item.getString("activity") != "sleep" &&
+            (item.optString("status") in setOf("paused", "failed") || item.getLong("end") <= System.currentTimeMillis())) {
+            TextButton(enabled = !busy, onClick = { perform {
+                CalendarRecovery(context).request(role, date, slot)
+            }; notice = "提醒保存后会核对原进度续做；当前忙时先排队。" }) { Text("提醒续做") }
+        }
+    }
+    if (notice.isNotBlank() && error.isBlank()) Text(notice, style = MaterialTheme.typography.bodySmall)
+    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+    editing?.let { original ->
+        AlertDialog(onDismissRequest = { if (!busy) editing = null }, title = { Text("编辑本次安排内容") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(goal, { goal = it }, label = { Text("安排内容") }, enabled = !busy)
+                OutlinedTextField(message, { message = it }, label = { Text("你的安排留言") }, enabled = !busy)
+                Text("保留已做进度与执行记录。日期和时间通过“修改时间”调整；重复安排这里只改本次内容。", style = MaterialTheme.typography.bodySmall)
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            } },
+            confirmButton = { TextButton(enabled = !busy && goal.isNotBlank() && message.isNotBlank(), onClick = { perform {
+                CalendarEventEdits(context).edit(role, JSONObject().put("date", date).put("slot_id", slot)
+                    .put("expected_version", original.getInt("_calendar_version")).put("goal", goal).put("message", message))
+            } }) { Text("保存") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { editing = null }) { Text("返回") } })
     }
 }
 

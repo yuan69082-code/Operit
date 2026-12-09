@@ -16,6 +16,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ai.assistance.operit.core.companion.StudyImport
 import com.ai.assistance.operit.core.companion.StudyStore
+import com.ai.assistance.operit.core.companion.StudyAnnotations
 import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -52,6 +53,7 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
         catch (failure: Exception) { AppLogger.e("StudyPanel", "书架读取失败", failure); error = failure.message.orEmpty() }
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        StudyReplyControls(store, books, busy, run)
         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(category == "daily", { category = "daily" }, label = { Text("日常") })
             FilterChip(category == "sex", { category = "sex" }, label = { Text("Sex") })
@@ -68,7 +70,10 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
             selectedId = it.getString("id")
         }
         items.filter { it.optInt("unread") > 0 }.forEach { item ->
-            TextButton(onClick = { selectedId = item.getString("id") }) { Text("${item.getString("title")} · ${item.optInt("unread")} 条未读") }
+            TextButton(onClick = { selectedId = item.getString("id") }) {
+                Text("● ", color = MaterialTheme.colorScheme.error)
+                Text("${item.getString("title")} · ${item.optInt("unread")} 条未读")
+            }
         }
     }
     if (create) StudyCreateDialog(store, role, section, category, busy, error, run, { create = false }) { id -> create = false; selectedId = id }
@@ -87,6 +92,25 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
     val selected = books.firstOrNull { it.getString("id") == selectedId }
     if (selected != null) key(role, selected.getString("id")) {
         StudyBook(store, selected, name, busy, error, run) { selectedId = null }
+    }
+}
+
+@Composable
+private fun StudyReplyControls(store: StudyStore, books: List<JSONObject>, busy: Boolean,
+                               run: (suspend () -> Unit) -> Unit, bookId: String? = null) {
+    val auto = store.autoAnnotationReplies()
+    val waiting = books.sumOf { book -> studyObjects(book.getJSONArray("events")).count {
+        StudyAnnotations.isAnnotation(it) && it.optString("state") in setOf("held", "pending", "deferred")
+    } }
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("批注自动回复", Modifier.weight(1f))
+            Switch(checked = auto, enabled = !busy, onCheckedChange = { enabled -> run { store.setAutoAnnotationReplies(enabled) } })
+        }
+        Text(if (auto) "当前助手的书房逐条提醒、逐条回复。" else "批注先保存；点提醒或重新开启，才交给他处理。", style = MaterialTheme.typography.bodySmall)
+        TextButton(enabled = !busy && waiting > 0, onClick = { run { store.remindAnnotations(bookId) } }) {
+            Text("一键提醒${if (bookId == null) "书房" else "本书"}批注 · $waiting 条待处理")
+        }
     }
 }
 
@@ -151,6 +175,12 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
     var editing by remember { mutableStateOf(false) }
     var newChapter by remember { mutableStateOf(false) }
     var annotation by remember { mutableStateOf<StudyAnchor?>(null) }
+    val readScope = rememberCoroutineScope()
+    val seen: (String) -> Unit = { noteId -> readScope.launch {
+        try { withContext(Dispatchers.IO) { store.acknowledgeNotes(id, setOf(noteId)) } }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { AppLogger.e("StudyBook", "批注已读状态保存失败", failure); loadingError = "已读状态未保存，请重新查看" }
+    } }
     val body = chapter?.getString("text").orEmpty()
     val pages = remember(body) { com.ai.assistance.operit.core.companion.StudyReaderPolicy.pages(body) }
     val safePage = page.coerceIn(0, pages.lastIndex)
@@ -183,6 +213,13 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
     LaunchedEffect(chapter, target, paged, jumpSequence) {
         if (paged && target != null && chapter != null) page = com.ai.assistance.operit.core.companion.StudyReaderPolicy.pageAt(pages, target!!.start)
     }
+    LaunchedEffect(screen, chapter?.optString("version")) {
+        val opened = chapter
+        if (screen == "chapter" && opened != null) try {
+            withContext(Dispatchers.IO) { store.viewedChapter(id, opened.getString("version")) }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { AppLogger.e("StudyBook", "章节阅读标记保存失败", failure); loadingError = "阅读标记未保存" }
+    }
     val index = chapters.indexOfFirst { it.getString("id") == chapterId }
     ReadingBookDialog(book.getString("title"), "${if (book.getString("section") == "reading") "共读" else "写作"} · ${if (book.getString("category") == "sex") "Sex" else "日常"}", dismiss,
         navigationKey = "$screen:$version:$paged:$safePage:$jumpSequence",
@@ -197,7 +234,10 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     if (screen == "chapter") TextButton(enabled = index > 0, onClick = { openChapter(index - 1) }) { Text("上一章") }
                     TextButton(onClick = { screen = "contents"; target = null }) { Text("目录") }
-                    TextButton(onClick = { screen = "notes"; target = null }) { Text("批注与回复") }
+                    TextButton(onClick = { screen = "notes"; target = null }) {
+                        if (notes.any { StudyAnnotations.unread(book, it) }) Text("● ", color = MaterialTheme.colorScheme.error)
+                        Text("批注与回复")
+                    }
                     if (screen == "chapter") TextButton(enabled = index >= 0 && index < chapters.lastIndex, onClick = { openChapter(index + 1) }) { Text("下一章") }
                 }
             }
@@ -210,7 +250,14 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                 Text("目录 · ${chapters.size} 章", style = MaterialTheme.typography.titleLarge)
                 if (book.optInt("unread") > 0) TextButton(onClick = { screen = "notes" }) { Text("查看 ${book.optInt("unread")} 条更新与留言") }
                 chapters.forEachIndexed { i, item ->
-                    OutlinedButton(onClick = { openChapter(i) }, modifier = Modifier.fillMaxWidth()) { Text("${i + 1}. ${item.getString("title")}" + if (!item.optBoolean("published")) " · 草稿" else "") }
+                    val viewed = StudyAnnotations.viewed(book, item.getString("version"))
+                    val newNotes = notes.any { it.optString("version") == item.getString("version") && StudyAnnotations.unread(book, it) }
+                    OutlinedButton(onClick = { openChapter(i) }, modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = if (viewed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                            containerColor = if (viewed) MaterialTheme.colorScheme.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent)) {
+                        if (newNotes) Text("● ", color = MaterialTheme.colorScheme.error)
+                        Text("${i + 1}. ${item.getString("title")}" + (if (!item.optBoolean("published")) " · 草稿" else "") + if (viewed) " · 已看" else "")
+                    }
                 }
                 if (chapters.isEmpty()) Text("还没有章节，可以开始写第一篇。")
                 if (book.getString("section") == "writing") Button(enabled = !busy, onClick = { newChapter = true; editing = true }) { Text("写新章节／短篇") }
@@ -225,19 +272,19 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                 if (pending > 0) Text("$pending 条消息等待助手处理")
             }
             "notes" -> {
+                StudyReplyControls(store, listOf(book), busy, run, id)
                 Text("批注、回复与读后感 · ${notes.size} 条", style = MaterialTheme.typography.titleMedium)
                 if (book.optInt("unread") > 0) TextButton(enabled = !busy, onClick = { run { store.acknowledge(id) } }) { Text("标记已读") }
                 if (notes.isEmpty()) Text("还没有留言，读到有意思的地方可以划线。")
-                notes.sortedByDescending { it.optLong("at") }.forEach { note ->
+                StudyAnnotations.threads(notes).forEach { thread -> key(thread.root.getString("id")) {
+                    val note = thread.root
                     Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
-                        val parent = notes.firstOrNull { it.getString("id") == note.optString("reply_to") }
-                        if (parent != null) Text("回复：${parent.optString("text").take(160)}", style = MaterialTheme.typography.labelMedium)
-                        if (note.optString("quote").isNotBlank()) Text("原文：${note.getString("quote").take(250)}", style = MaterialTheme.typography.bodySmall)
-                        StudyNote(note, name, ::reply)
+                        if (note.optString("quote").isNotBlank()) Text("原文：${note.getString("quote")}", style = MaterialTheme.typography.bodySmall)
+                        StudyThread(thread, name, ::reply, { StudyAnnotations.unread(book, it) }, seen)
                         if (!note.isNull("version")) TextButton(onClick = { locate(note) }) { Text("回到原文这一段") }
                         else Text("全书读后感", style = MaterialTheme.typography.labelSmall)
                     } }
-                }
+                } }
             }
             "chapter" -> {
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -255,7 +302,8 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                     Text("长按选中文字可划线留言", style = MaterialTheme.typography.labelSmall)
                     key(version, safePage, paged, jumpSequence) {
                         StudyAnnotatedText(if (paged) body.substring(span.start, span.end) else body, record.getString("version"), notes, size, name,
-                            baseOffset = if (paged) span.start else 0, focusStart = target?.start, focusEnd = target?.end, reply = ::reply) { start, end, quote ->
+                            baseOffset = if (paged) span.start else 0, focusStart = target?.start, focusEnd = target?.end, reply = ::reply,
+                            unread = { StudyAnnotations.unread(book, it) }, seen = seen) { start, end, quote ->
                             annotation = StudyAnchor(record.getString("version"), start, end, quote)
                         }
                     }
