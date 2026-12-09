@@ -1,0 +1,37 @@
+package com.ai.assistance.operit.core.companion
+
+import org.json.JSONObject
+
+/** Retry receipts belong to one sleep, never to the next night's queue. */
+internal object DreamContinuation {
+    const val RETRY_DELAY = 180_000L
+    val paused = setOf("failed", "interrupted", "refused", "invalid_response")
+
+    fun sameSleep(process: JSONObject, rest: JSONObject?): Boolean = rest != null &&
+        rest.optString("state") == "resting" && rest.optString("session_id").isNotBlank() &&
+        process.optString("rest_session") == rest.optString("session_id")
+
+    fun canResume(process: JSONObject, rest: JSONObject?, now: Long): Boolean =
+        process.optString("status") in paused && sameSleep(process, rest) && !SubjectRestPolicy.due(rest, now)
+
+    fun retryDue(process: JSONObject, rest: JSONObject?, now: Long): Boolean =
+        canResume(process, rest, now) && process.optLong("next_retry_at") > 0 && process.getLong("next_retry_at") <= now
+
+    fun reasonLabel(reason: String): String = when (reason) {
+        "planned_turns_reached", "drawn_rhythm_reached", "planned_steps_reached" -> "已完成计划次数"
+        "subject_ended" -> "主体主动结束整个梦"
+        "environment_ended" -> "旧版场景模型结束了梦"
+        "sleep_time_reached" -> "本次睡眠已到安排时间"
+        "sleep_ended" -> "主体已醒来"
+        "sleep_replaced" -> "已进入另一次休息，旧梦不再续接"
+        "wake_interrupt" -> "收到本次休息允许的打扰或唤醒请求"
+        "model_error" -> "模型调用或梦境处理报错"
+        "invalid_response" -> "模型返回格式不符合梦境要求"
+        "model_unavailable" -> "模型未生成本步梦境内容"
+        "process_recreated" -> "应用进程中断，已恢复断点"
+        "interrupted" -> "运行被中断，已有片段保留"
+        "user_ended" -> "已手动结束续梦"
+        "not_completed", "" -> "旧记录未保存具体停止原因"
+        else -> reason
+    }
+}

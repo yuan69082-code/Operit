@@ -14,7 +14,9 @@ internal class DreamRecall(private val context: Context) {
         if (store.activityRead(role, "life_run", receipt(session)) != null) return null
         val archive = DreamArchive(context)
         val process = store.activityRead(role, "dream_process", "dream:$session")
-        val supportedProcess = process?.takeUnless { it.optString("status") in setOf("running", "resume_authorized") }
+        // Awake is the boundary. A timeout/crash or queued retry can leave an old
+        // process status behind; that must not hide its committed dream fragments.
+        val supportedProcess = process
         val processSegments = supportedProcess?.let { archive.segments(role, it) }.orEmpty()
         val dream = supportedProcess?.takeIf { processSegments.isNotEmpty() }
             ?: store.activityPage(role, "dream", null, 0).firstOrNull { row ->

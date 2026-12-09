@@ -23,38 +23,31 @@ internal class ParticipatoryDreams(private val context: Context) {
     private val store = CompanionStore(context)
 
     suspend fun run(work: SubjectLife.Work, model: Model? = null, environmentModel: Model? = null,
-                    random: kotlin.random.Random = kotlin.random.Random.Default) {
+                    random: kotlin.random.Random = kotlin.random.Random.Default,
+                    clock: () -> Long = System::currentTimeMillis) {
         val role = work.role
         val rest = requireNotNull(SubjectLife(context).rest(role))
         check(rest.getJSONObject("content").getString("state") == "resting")
         check(!InternalStateStore(context).requireRecipient(role, work.chat)) { "梦境只能在本助手私域运行" }
         val previous = store.activityRead(role, "dream_process", work.id)
-        check(previous == null || previous.optString("status") == "resume_authorized") {
-            "此梦已开始；仅明确恢复可以续接，不自动重复调用"
+        check(previous == null || previous.optString("status") in setOf("resume_authorized", "resume_claimed")) {
+            "此梦已开始；只能从已排队的续接断点继续"
         }
+        check(previous == null || DreamContinuation.sameSleep(previous, rest.getJSONObject("content"))) { "旧梦不能在另一场睡眠中继续" }
         val plan = previous?.getJSONObject("plan") ?: JSONObject(work.text)
-        val steps = plan.getInt("steps")
-        require(steps in 1..6)
-        // Keep only the archive reader and the clock needed by adopted time rules. Do not
-        // retain the full state history for the duration of a multi-turn dream.
-        val ownState = InternalStateStore(context).read(role).let { snapshot ->
-            InternalStateStore(context).readRestMaterials(role).apply {
-                put("material_budget_tokens", snapshot.optInt("material_budget_tokens", SubjectMaterialBudget.DEFAULT_TOKENS))
-                snapshot.optJSONObject("foundation_state")?.let { clock ->
-                    put("foundation_state", JSONObject().apply {
-                        listOf("paused_elapsed", "paused_at").forEach { key -> if (clock.has(key)) put(key, clock.get(key)) }
-                    })
-                }
-            }
-        }
-        val budget = ownState.getInt("material_budget_tokens")
+        val steps = plan.optInt("steps", 6)
+        val sleepSession = rest.getJSONObject("content").getString("session_id")
         fun saveProcess(status: String, next: Int, reason: String? = null) = store.activityWrite(role, "dream_process", work.id, "pending") { old ->
             (old ?: JSONObject().put("id", work.id).put("owner", role).put("source_chat", work.chat)
-                .put("at", System.currentTimeMillis()).put("plan", plan).put("rest_version", rest.getInt("version"))
-                .put("design_version", 3)
+                .put("at", clock()).put("plan", plan).put("rest_version", rest.getInt("version"))
+                .put("design_version", 4)
                 .put("rest_session", rest.getJSONObject("content").optString("session_id"))
                 .put("reality", "DREAM_NOT_REALITY")).put("status", status).put("next_step", next)
-                .put("parent", "pending").apply { if (reason != null) put("end_reason", reason) }
+                .put("parent", "pending").apply {
+                    remove("next_retry_at")
+                    if (reason != null) put("end_reason", reason)
+                    if (status == "completed") remove("last_error")
+                }
         }
         var cursor = previous?.optInt("next_step") ?: 0
         saveProcess("running", cursor)
@@ -62,6 +55,19 @@ internal class ParticipatoryDreams(private val context: Context) {
         val keys = mutableSetOf<String>()
         var failureStatus = "failed"
         try {
+            // Persist the process before reading model/state configuration so failures
+            // there also receive the same retry receipt.
+            val ownState = InternalStateStore(context).read(role).let { snapshot ->
+                InternalStateStore(context).readRestMaterials(role).apply {
+                    put("material_budget_tokens", snapshot.optInt("material_budget_tokens", SubjectMaterialBudget.DEFAULT_TOKENS))
+                    snapshot.optJSONObject("foundation_state")?.let { clock ->
+                        put("foundation_state", JSONObject().apply {
+                            listOf("paused_elapsed", "paused_at").forEach { key -> if (clock.has(key)) put(key, clock.get(key)) }
+                        })
+                    }
+                }
+            }
+            val budget = ownState.getInt("material_budget_tokens")
             val card = CharacterCardManager.getInstance(context).getCharacterCard(role)
             val cards = CharacterCardManager.getInstance(context)
             val people = cards.getAllCharacterCards().filter { it.id != role }.associate { it.id to it.name } +
@@ -103,7 +109,38 @@ internal class ParticipatoryDreams(private val context: Context) {
             }
             val design = session.getJSONObject("design")
             val interactions = design.optInt("interactions", steps)
-            require(interactions in 1..6)
+            require(interactions in 1..Int.MAX_VALUE / 2)
+            fun endedBy(completed: JSONObject): String? {
+                val outcome = if (completed.has("outcome")) completed.getString("outcome")
+                    else if (completed.has("raw_response")) JSONObject(completed.getString("raw_response")).optString("outcome") else "continue"
+                return if (outcome == "end" && (completed.optString("actor") == "subject" || design.optInt("version") < 3))
+                    "${completed.getString("actor")}_ended" else null
+            }
+            if (cursor > 0) store.activityRead(role, "dream_step", "${work.id}:${cursor - 1}")?.let { completed ->
+                if (completed.optString("status") == "completed") endedBy(completed)?.let {
+                    saveProcess("completed", cursor, it)
+                    return
+                }
+            }
+            // A process can die between committing a step and advancing its cursor.
+            // Reconcile saved success first; never replay it or lose an explicit end.
+            while (cursor < interactions * 2) {
+                val completed = store.activityRead(role, "dream_step", "${work.id}:$cursor") ?: break
+                if (completed.optString("status") != "completed") break
+                cursor++
+                saveProcess("running", cursor)
+                endedBy(completed)?.let {
+                    saveProcess("completed", cursor, it)
+                    return
+                }
+            }
+            if (cursor == interactions * 2) {
+                saveProcess("completed", cursor, "planned_turns_reached")
+                return
+            }
+            for (index in 0 until cursor) store.activityRead(role, "dream_step", "${work.id}:$index")?.let {
+                if (it.optString("status") == "completed") subjectContext.observeScene(it.getString("text"))
+            }
             if (!session.has("ingredients")) {
                 val sections = InnerStructureContext.prepare(context, role, work.chat, false, true, input = "梦境当前状态")
                 val seed = JSONObject(sections.state.substringAfter("\n[Internal State 本轮名录与选择]\n"))
@@ -119,32 +156,34 @@ internal class ParticipatoryDreams(private val context: Context) {
                 val ingredients = DreamDesign.select(design, seed, materials + actions, (budget - 512).coerceAtLeast(256),
                     random, restContent.optJSONObject("dream_stimulus"))
                 session = store.activityWrite(role, "dream_process", work.id, "pending") {
-                    requireNotNull(it).put("ingredients", ingredients).put("materials_selected_at", System.currentTimeMillis())
+                    requireNotNull(it).put("ingredients", ingredients).put("materials_selected_at", clock())
                 }
             }
             val ingredients = session.getJSONObject("ingredients")
             var last = if (cursor > 0) requireNotNull(store.activityRead(role, "dream_step", "${work.id}:${cursor - 1}")).getString("text") else ""
             val scheduledEnd = rest.getJSONObject("content").optLong("until")
-            val remaining = if (scheduledEnd > 0) (scheduledEnd - System.currentTimeMillis()).coerceAtLeast(1) else 600_000L
-            var endReason = if (design.has("interactions")) "drawn_rhythm_reached" else "planned_steps_reached"
-            withTimeout(minOf(600_000L, remaining)) {
+            var endReason = "planned_turns_reached"
+            suspend fun executeSteps() {
                 while (cursor < interactions * 2) {
-                    ensureActive()
-                    if (SubjectLife(context).shouldPauseDream(role, System.currentTimeMillis()))
-                        throw CancellationException("已到休息结束条件或有约定的打扰；在梦境步骤边界保存并暂停")
+                    currentCoroutineContext().ensureActive()
+                    SubjectLife(context).dreamStopReason(role, sleepSession, clock())?.let {
+                        throw CancellationException(DreamContinuation.reasonLabel(it))
+                    }
                     val isEnvironment = cursor % 2 == 0
                     val actor = if (isEnvironment) "environment" else "subject"
                     val input = JSONObject().put("previous_fragment", last).put("turn", cursor / 2 + 1)
                     // Presets are scenery directions, not knowledge or obligations of the subject.
                     if (isEnvironment) {
                         input.put("dream_design", DreamProjection.design(design)).put("total_turns", interactions)
-                        design.optJSONArray("pace")?.let { input.put("pace", it.getString(cursor / 2)) }
-                        design.optJSONArray("interludes")?.let { input.put("interlude_themes", it.getJSONArray(cursor / 2)) }
+                        if (design.has("pace") || design.has("pace_seed")) input.put("pace", DreamDesign.pace(design, cursor / 2))
+                        input.put("interlude_themes", DreamDesign.interludes(design, cursor / 2))
                     }
                     if (cursor >= 2) input.put("previous_own_fragment",
                         requireNotNull(store.activityRead(role, "dream_step", "${work.id}:${cursor - 2}")).getString("text"))
                     val progress = org.json.JSONArray()
-                    for (index in 0 until cursor) {
+                    // Keep the complete archive; only the recent plot ledger travels
+                    // with each call, so a large count cannot grow every request forever.
+                    for (index in maxOf(0, cursor - 20) until cursor) {
                         val completed = store.activityRead(role, "dream_step", "${work.id}:$index") ?: continue
                         if (completed.optString("status") != "completed") continue
                         if (!isEnvironment) subjectContext.observeScene(completed.getString("text"))
@@ -170,21 +209,23 @@ internal class ParticipatoryDreams(private val context: Context) {
                     val selected = if (isEnvironment) DreamDesign.fit(ingredients, available) else JSONObject()
                     if (isEnvironment) input.put("dream_ingredients", DreamProjection.ingredients(selected))
                     else input.put("subject_name", card.name).put("subject_material", subjectContext.material(
-                        last + "\n" + progress.toString(), available, System.currentTimeMillis(),
+                        last + "\n" + progress.toString(), available, clock(),
                         rest.getJSONObject("content").optJSONObject("dream_stimulus")))
                     val sourceRegions = if (isEnvironment) DreamProjection.regions(design, selected)
                         else org.json.JSONArray(listOf("自身状态", "梦中已发生场景"))
                     check(SubjectMaterialBudget.estimate(input.toString()) <= contextBudget) { "梦境超出上下文预算，原文保留，未发送" }
                     val stepId = "${work.id}:$cursor"
                     val oldStep = store.activityRead(role, "dream_step", stepId)
-                    check(oldStep == null || oldStep.optString("status") == "retry_authorized") { "此步骤结果未确认，须先明确续接选择" }
-                    fun saveStep(text: String, status: String, raw: String? = null, continuity: JSONObject? = null) = store.activityWrite(role, "dream_step", stepId, work.id) { old ->
+                    check(oldStep == null || oldStep.optString("status") != "completed") { "已完成步骤不能重放" }
+                    fun saveStep(text: String, status: String, raw: String? = null, continuity: JSONObject? = null, outcome: String? = null) = store.activityWrite(role, "dream_step", stepId, work.id) { old ->
                         (old ?: JSONObject().put("id", stepId).put("parent", work.id).put("owner", role)
-                            .put("at", System.currentTimeMillis()).put("actor", actor).put("step", cursor)
+                            .put("at", clock()).put("actor", actor).put("step", cursor)
                             .put("reality", "DREAM_NOT_REALITY")).put("input_hash", InnerStructure.hash(input)).put("input", input)
                             .put("protocol_version", 1).put("model_binding", (if (isEnvironment) environmentBinding else subjectBinding).json())
                             .put("text", text).put("status", status).put("source_regions", sourceRegions).apply {
                                 if (continuity != null) put("continuity", continuity)
+                                if (outcome != null) put("outcome", outcome)
+                                if (status == "requested") put("attempts", (old?.optInt("attempts") ?: 0) + 1)
                                 if (raw != null) put("raw_response", raw) else if (status == "requested") remove("raw_response")
                             }
                     }
@@ -210,7 +251,8 @@ internal class ParticipatoryDreams(private val context: Context) {
                         failureStatus = "refused"; saveStep("", failureStatus, visible)
                         throw IllegalStateException("梦境模型未参与本步；原始说明已保存，未计作梦境完成")
                     }
-                    saveStep(response.text, "completed", visible, response.continuity)
+                    saveStep(response.text, "completed", visible, response.continuity, response.outcome)
+                    subjectContext.observeScene(response.text)
                     store.activityWrite(role, "dream_process", work.id, "pending") {
                         requireNotNull(it).put("index_text", response.text.take(120))
                     }
@@ -224,10 +266,31 @@ internal class ParticipatoryDreams(private val context: Context) {
                     }
                 }
             }
+            // Only the actual sleep deadline bounds the whole dream. Per-request
+            // provider timeouts still report errors and may be retried from this step.
+            if (scheduledEnd > 0) withTimeout((scheduledEnd - clock()).coerceAtLeast(1)) { executeSteps() }
+            else executeSteps()
             saveProcess("completed", cursor, endReason)
         } catch (failure: Throwable) {
             withContext(NonCancellable + Dispatchers.IO) {
-                saveProcess(if (failure is CancellationException) "interrupted" else failureStatus, cursor, "not_completed")
+                val now = clock()
+                val stop = SubjectLife(context).dreamStopReason(role, sleepSession, now)
+                val technical = failure !is CancellationException || failure is TimeoutCancellationException
+                val reason = stop ?: when {
+                    failureStatus == "refused" -> "model_unavailable"
+                    failureStatus == "invalid_response" -> "invalid_response"
+                    technical -> "model_error"
+                    else -> "interrupted"
+                }
+                saveProcess(if (failure is CancellationException) "interrupted" else failureStatus, cursor, reason)
+                store.activityWrite(role, "dream_process", work.id, "pending") {
+                    requireNotNull(it).put("stopped_at", now).apply {
+                        if (technical && stop == null) {
+                            put("last_error", "${failure.javaClass.simpleName}: ${failure.message.orEmpty()}".take(1000))
+                            put("next_retry_at", now + DreamContinuation.RETRY_DELAY)
+                        }
+                    }
+                }
             }
             throw failure
         } finally {

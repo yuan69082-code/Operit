@@ -48,7 +48,7 @@ internal object SubjectRestPolicy {
             .put("defer_internal", change.optBoolean("defer_internal", true))
         change.optJSONObject("dream_plan")?.let { plan ->
             require(plan.keys().asSequence().all { it in setOf("steps", "theme", "tone", "form", "recall", "theme_mode", "theme_count") })
-            require(plan.getInt("steps") in 1..6) { "rest.dream_plan.steps: use 3..6 interactions; legacy 1..2 plans remain readable" }
+            if (plan.has("steps")) require(SubjectContracts.integer(plan, "steps") in 1..Int.MAX_VALUE / 2) { "rest.dream_plan.steps须为正整数；旧字段仅兼容保存，新梦次数由用户预设或系统随机决定" }
             if (plan.has("theme_mode")) require(plan.get("theme_mode") in setOf("single", "multiple", "random")) { "dream_plan.theme_mode: single|multiple|random" }
             if (plan.has("theme_count")) {
                 val count = SubjectContracts.integer(plan, "theme_count")

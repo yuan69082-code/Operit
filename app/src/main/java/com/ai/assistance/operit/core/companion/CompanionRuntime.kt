@@ -279,7 +279,7 @@ object CompanionRuntime {
                                     val end = PrivateTime(app).slot(work.role, work.id)?.second?.getLong("end")
                                     val budget = if (end != null && end > System.currentTimeMillis())
                                         minOf(600_000L, end - System.currentTimeMillis()) else if (end != null) 60_000L else 600_000L
-                                    withTimeout(if (work.id.startsWith("wake:")) 120_000L else budget) {
+                                    suspend fun executeLifeWork() {
                                         if (work.input != null) {
                                             val input = work.input
                                             val core = taskHolder.getCore(ChatRuntimeSlot.MAIN)
@@ -301,16 +301,21 @@ object CompanionRuntime {
                                                 triggerId = work.id, lifeAdmission = true, resumeActivity = work.activity)
                                         }
                                     }
+                                    // Dreams own their sleep deadline and step retry receipts.
+                                    // Do not apply the ordinary activity's ten-minute cap to them.
+                                    if (work.dream) executeLifeWork()
+                                    else withTimeout(if (work.id.startsWith("wake:")) 120_000L else budget) { executeLifeWork() }
                                     outcome = "completed"
                                     SubjectLife.clearFailure(app, work.role)
                                 } catch (timeout: TimeoutCancellationException) {
                                     currentCoroutineContext().ensureActive()
-                                    val expired = PrivateTime(app).slot(work.role, work.id)?.second?.getLong("end")?.let { it <= System.currentTimeMillis() } == true
+                                    val expired = if (work.dream) SubjectRestPolicy.due(life.rest(work.role)?.getJSONObject("content"), System.currentTimeMillis())
+                                        else PrivateTime(app).slot(work.role, work.id)?.second?.getLong("end")?.let { it <= System.currentTimeMillis() } == true
                                     outcome = if (expired) "paused" else "failed"
                                     attemptError = if (expired) "本次执行到达时间边界，已保存进度并暂停" else "模型或工具执行超时，结果未确认；请核对已保存的步骤和回执"
                                     if (!expired) com.ai.assistance.operit.util.BugNotebook.capture(app, "Calendar", "活动执行超时", timeout,
                                         role = work.role, chat = work.chat, event = work.id)
-                                    store.log(work.chat, "生活续接超时", "保留已完成片段与回执，没有自动重试")
+                                    store.log(work.chat, "生活续接超时", if (work.dream && !expired) "保留梦境断点，同次睡眠约三分钟后重试" else "保留已完成片段与回执")
                                 } catch (cancelled: CancellationException) {
                                     outcome = "interrupted"
                                     throw cancelled

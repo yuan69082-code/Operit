@@ -25,7 +25,8 @@ internal class DreamNightPreset(context: Context) {
     fun save(role: String, date: LocalDate?, material: String, theme: String, intensity: String, rhythm: String,
              now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault(),
              forceDream: Boolean = false, selected: List<JSONObject> = emptyList(),
-             sourceKinds: Set<String> = DreamMaterialCatalog.kinds.keys, expectedId: String? = null): JSONObject {
+             sourceKinds: Set<String> = DreamMaterialCatalog.kinds.keys, expectedId: String? = null,
+             interactions: Int? = null): JSONObject {
         require(AssistantScope.callerId() == null) { "梦境预定仅供用户设置" }
         require(material.length <= 1200) { "主线最多1200字，原文会完整保留" }
         require(sourceKinds.all { it in DreamMaterialCatalog.kinds })
@@ -36,7 +37,9 @@ internal class DreamNightPreset(context: Context) {
             require(it.getString("text").isNotBlank() && it.getString("text").length <= 1200)
             require(it.has("locator") && it.has("source_hash"))
         }
-        require(theme in DreamDesign.themes && intensity in DreamDesign.intensities && rhythm in DreamDesign.rhythms)
+        require(theme in DreamDesign.themes && intensity in DreamDesign.intensities && rhythm in listOf("short", "medium", "long", "custom"))
+        require(interactions == null || interactions in 1..Int.MAX_VALUE / 2) { "梦境次数须为可用的正整数" }
+        require(rhythm != "custom" || interactions != null) { "请填写梦境次数" }
         val from = date?.atTime(12, 0)?.atZone(zone)?.toInstant()?.toEpochMilli()
         val until = date?.plusDays(1)?.atTime(12, 0)?.atZone(zone)?.toInstant()?.toEpochMilli()
         require(until == null || until > now) { "这个夜晚已结束，请选择新的日期" }
@@ -45,7 +48,9 @@ internal class DreamNightPreset(context: Context) {
             .put("saved_at", now).put("status", "pending")
             .put("selection", JSONObject().put("material", material).put("theme", theme)
                 .put("intensity", intensity).put("rhythm", rhythm).put("selected", JSONArray(selected))
-                .put("source_kinds", JSONArray(sourceKinds.toList())))
+                .put("source_kinds", JSONArray(sourceKinds.toList())).apply {
+                    if (interactions != null) put("interactions", interactions)
+                })
         if (from != null) preset.put("valid_from", from).put("expires_at", until)
         store.update(scope(role)) { data ->
             val current = data.optJSONObject("preset")
