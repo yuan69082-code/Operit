@@ -715,7 +715,8 @@ internal object JsNativeInterfaceDelegates {
         binaryDataRegistry: ConcurrentHashMap<String, ByteArray>,
         binaryHandlePrefix: String,
         binaryDataThreshold: Int,
-        sendToolResult: (callbackId: String, result: String, isError: Boolean) -> Unit
+        sendToolResult: (callbackId: String, result: String, isError: Boolean) -> Unit,
+        executionContext: kotlin.coroutines.CoroutineContext = kotlin.coroutines.EmptyCoroutineContext
     ) {
         val parsed =
             try {
@@ -732,7 +733,7 @@ internal object JsNativeInterfaceDelegates {
 
         Thread {
             try {
-                val result = toolHandler.executeTool(parsed.aiTool)
+                val result = runBlocking(executionContext) { toolHandler.executeTool(parsed.aiTool) }
 
                 if (!result.success) {
                     AppLogger.e(TAG, "[Async] Tool execution failed: ${result.error}")
@@ -768,7 +769,8 @@ internal object JsNativeInterfaceDelegates {
         binaryHandlePrefix: String,
         binaryDataThreshold: Int,
         sendToolResult: (callbackId: String, result: String, isError: Boolean) -> Unit,
-        sendIntermediateResult: (callbackId: String, result: String, isError: Boolean) -> Unit
+        sendIntermediateResult: (callbackId: String, result: String, isError: Boolean) -> Unit,
+        executionContext: kotlin.coroutines.CoroutineContext = kotlin.coroutines.EmptyCoroutineContext
     ) {
         val parsed =
             try {
@@ -786,7 +788,7 @@ internal object JsNativeInterfaceDelegates {
         Thread {
             try {
                 var pendingFinalResult: ToolResult? = null
-                runBlocking {
+                runBlocking(executionContext) {
                     toolHandler.executeToolAndStream(parsed.aiTool).collect { result ->
                         val previous = pendingFinalResult
                         pendingFinalResult = result

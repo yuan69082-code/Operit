@@ -83,7 +83,7 @@ internal class DailyMemoryCollector(private val context: Context) {
             明确说还要继续、等结果或这一段已经结束，可为事件附continuation:{state:open|ended|unknown,thread_id:已知卡片编号或空字符串,reason:不超过240字的原话依据}。这里只是待核实线索，不能凭暂时没有回复认定未结；不编造卡片编号，不合并跨日原话。没有依据可省略。
             严格返回一个JSON对象，不要说明或代码块：{"events":[{"title":"标题","text":"事件总结","kind":"event","tags":["主题"],"evidence":[{"source":"输入ID","start":0,"quote":"逐字引用"}]}],"empty_sources":[]}。
             kind只允许event|fact|interpretation|commitment|account|self_experience。每批最多12事件，每项title<=160、text<=1600、tags<=8且每词<=40、evidence1..12、quote<=1000。
-            start是来源text中UTF-16字符位置，原话逐字一致；不得引用系统字段或自己生成的话。只输出上述字段，时间、说话者和已入库标记由系统补全。
+            quote须逐字出现在来源text中；唯一匹配由宿主计算start，可省略start。同一句出现多次时必须给出对应的UTF-16 start位置。不得引用系统字段或自己生成的话。只输出上述字段，时间、说话者和已入库标记由系统补全。
         """.trimIndent()
 
         /** Injectable provider keeps correction, timeout and restart tests real

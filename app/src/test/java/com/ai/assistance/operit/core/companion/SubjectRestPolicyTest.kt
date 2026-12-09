@@ -47,4 +47,17 @@ class SubjectRestPolicyTest {
         try { SubjectRestPolicy.adopt(arrangement.put("interruption", "buffer"), null, 100, "f"); fail() }
         catch (_: IllegalArgumentException) { }
     }
+
+    @Test fun wakeSourceRepairCannotTurnSleepIntoQuietOrRewriteItsMeaning() {
+        val rest = change().put("mode", "sleep").put("until", 200).put("meaning", "入睡")
+            .put("wake_sources", JSONArray().put("schedule"))
+        val issue = assertThrows(InternalStateReportIssue::class.java) { SubjectRestPolicy.adopt(rest, null, 100, "f") }
+        assertEquals("rest.wake_sources[0]", issue.path)
+        val report = JSONObject().put("rest", rest)
+        val repair = requireNotNull(StateReportRepair.plan(issue, report))
+        val changed = JSONObject(rest.toString()).put("wake_sources", JSONArray()).put("mode", "quiet")
+        assertThrows(IllegalArgumentException::class.java) {
+            repair.apply(report, "<operit_state_report>${JSONObject().put("rest", changed)}</operit_state_report>")
+        }
+    }
 }

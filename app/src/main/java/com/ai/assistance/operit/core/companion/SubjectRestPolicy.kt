@@ -5,6 +5,10 @@ import org.json.JSONObject
 
 /** A chosen arrangement, not a biological sleep model or an idle scheduler. */
 internal object SubjectRestPolicy {
+    private val wakeSources = setOf("user_message", "study", "phone", "software", "task", "notification")
+    private fun invalid(path: String, rule: String, hint: String): Nothing =
+        throw InternalStateReportIssue("rest_dream", path, rule, hint)
+
     fun adopt(change: JSONObject, prior: JSONObject?, now: Long, frame: String): JSONObject {
         val state = change.getString("state")
         val result = JSONObject().put("state", state)
@@ -15,17 +19,24 @@ internal object SubjectRestPolicy {
             return result
         }
         val mode = change.optString("mode", "quiet") // Published resting means quiet rest, not an invented bedtime.
-        require(mode in setOf("quiet", "sleep")) { "rest.mode: quiet|sleep" }
+        if (mode !in setOf("quiet", "sleep")) invalid("rest.mode", "ENUM_VALUE", "休息模式只可填quiet或sleep。")
         val until = if (change.has("until")) change.getLong("until") else 0L
-        val wake = change.optJSONArray("wake_sources") ?: JSONArray()
-        val sources = CategoryEvents.strings(wake, 16)
-        require(sources.all { it in setOf("user_message", "study", "phone", "software", "task", "notification") }) {
-            "rest.wake_sources: use source kinds, not keywords or psychological scores"
+        val wake = if (!change.has("wake_sources")) JSONArray() else change.optJSONArray("wake_sources")
+            ?: invalid("rest.wake_sources", "EXPECTED_ARRAY", "wake_sources须为唤醒来源数组，可选${wakeSources.joinToString("/")}。")
+        // Name the failing field so the existing same-turn repair can correct the
+        // arrangement. A generic rest_dream error stranded otherwise valid sleep.
+        for (index in 0 until wake.length()) {
+            if (wake.opt(index) !is String || wake.getString(index) !in wakeSources)
+                invalid("rest.wake_sources[$index]", "ENUM_VALUE",
+                    "wake_sources只接受${wakeSources.joinToString("/")}。schedule不是唤醒来源；定时醒来填写rest.until，自身预约是否延后使用defer_internal。保留原入睡意图、时间和梦境计划，只修正此来源字段。")
         }
-        require(until == 0L || until > now) { "rest.until: expected end must be in the future" }
-        require(mode != "sleep" || until > now || sources.isNotEmpty()) { "rest: sleep needs an end time or a wake condition" }
-        val interruption = change.optString("interruption", if (sources.isNotEmpty()) "judge" else "buffer")
-        require(interruption in setOf("buffer", "judge", "wake")) { "rest.interruption: buffer|judge|wake" }
+        if (wake.length() > 16) invalid("rest.wake_sources", "ENUM_VALUE", "唤醒来源最多16项，只填写实际选择的来源。")
+        if (until != 0L && until <= now) invalid("rest.until", "ENUM_VALUE", "结束时间已过去；根据当前时间重新选择未来的毫秒时间，不原样重交旧时间。")
+        if (mode == "sleep" && until <= now && wake.length() == 0)
+            invalid("rest.until", "ENUM_VALUE", "睡眠须有未来的until结束时间或明确的wake_sources唤醒条件。")
+        val interruption = change.optString("interruption", if (wake.length() > 0) "judge" else "buffer")
+        if (interruption !in setOf("buffer", "judge", "wake"))
+            invalid("rest.interruption", "ENUM_VALUE", "interruption只可填buffer、judge或wake。")
         require(mode != "sleep" || until > now || interruption != "buffer") {
             "rest: sleep without a time must admit its chosen wake condition; use quiet for open-ended rest"
         }
