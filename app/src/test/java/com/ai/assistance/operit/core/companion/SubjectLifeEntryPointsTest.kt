@@ -1006,7 +1006,14 @@ class SubjectLifeEntryPointsTest {
         commit(frame, JSONObject().put("dream_understanding", JSONArray().put(JSONObject().put("id", "unfinished-recall")
             .put("expected_version", 0).put("dream_source", recall.key).put("meaning", "只记住已经经历的海风")
             .put("feeling", "梦没有做完，但片段还在").put("objects", JSONArray()).put("evidence", JSONArray().put(recall.key)))))
-        assertNotNull(store.activityRead(role, "dream_understanding", "unfinished-recall"))
+        // Report adoption commits the category journal first. Use the public read
+        // path to replay it before inspecting the persisted interpretation.
+        val understanding = InternalStateStore(context)
+            .inspectCategory(role, chat, "dream_understanding", "unfinished-recall", 0)
+            .getJSONObject("item")
+        assertEquals(1, understanding.getInt("version"))
+        assertEquals(work.id, understanding.getJSONObject("content").getString("dream_id"))
+        assertEquals("只记住已经经历的海风", understanding.getJSONObject("content").getString("meaning"))
         store.activityWrite(role, "dream_process", work.id, "ready") { it!!.put("status", "resume_authorized").put("parent", "ready") }
         val nextRest = rest(JSONObject().put("steps", 6))
         nextRest.getJSONObject("rest").put("expected_version", 2)
