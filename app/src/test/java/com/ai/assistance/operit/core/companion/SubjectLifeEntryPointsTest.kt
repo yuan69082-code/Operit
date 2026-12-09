@@ -272,6 +272,61 @@ class SubjectLifeEntryPointsTest {
         assertNull(settings.claim(role, "another-process", now, now))
         assertNull(SubjectLife(context).next(role, chat, now))
     }
+    @Test fun roundDirectionsStayPrivateAndResumeTheSameBoxWithoutRewritingSubjectChoices() = runBlocking {
+        val directions = mapOf(1 to "节点一：温暖的日常，自由发挥", 2 to "节点二：依据主体实际行动，写完三天经过", 4 to "未启用的隐藏草稿")
+        val settings = DreamNightPreset(context)
+        settings.save(role, null, "", "日常", "normal", "custom", interactions = 3, roundDirections = directions)
+        adopt(rest(JSONObject().put("theme_mode", "single")))
+        val life = SubjectLife(context)
+        val store = CompanionStore(context)
+        val work = life.next(role, chat, System.currentTimeMillis())!!
+        var now = System.currentTimeMillis()
+        var failOnce = true
+        val sceneTurns = mutableListOf<Int>()
+        var subjectTurns = 0
+        val model = ParticipatoryDreams.Model { _, raw, _ ->
+            val input = JSONObject(raw)
+            val turn = input.getInt("turn")
+            if (input.has("subject_material")) {
+                subjectTurns++
+                assertFalse(input.has("dream_design"))
+                directions.values.forEach { assertFalse(raw.contains(it)) }
+                dreamResponse(raw, if (turn == 1) "我不等了，已经回家，开门见到她还活着。" else "我感受着眼前发生的事。")
+            } else {
+                sceneTurns += turn
+                val projected = input.getJSONObject("dream_design")
+                val direction = projected.getString("round_direction")
+                assertFalse(projected.getJSONObject("anchor").has(DreamRoundDirections.FIELD))
+                if (turn <= 2) assertEquals(directions.getValue(turn), direction)
+                else assertTrue(direction.startsWith("自由发挥"))
+                directions.filterKeys { it != turn }.values.forEach { assertFalse(raw.contains(it)) }
+                assertFalse(raw.contains("已替换的下次安排"))
+                if (turn == 2) {
+                    assertEquals("我不等了，已经回家，开门见到她还活着。", input.getString("previous_fragment"))
+                    if (failOnce) { failOnce = false; error("临时断网") }
+                }
+                dreamResponse(raw, "窗外的光线发生了变化。")
+            }
+        }
+        try { ParticipatoryDreams(context).run(work, model, clock = { now }); fail("应在第二轮场景暂停") }
+        catch (_: IllegalStateException) { }
+        val stopped = store.activityRead(role, "dream_process", work.id)!!
+        assertEquals(2, stopped.getInt("next_step"))
+        val originalReply = store.activityRead(role, "dream_step", work.id + ":1").toString()
+        settings.save(role, null, "", "日常", "normal", "custom", interactions = 1,
+            roundDirections = mapOf(1 to "已替换的下次安排"))
+        now = stopped.getLong("next_retry_at")
+        ParticipatoryDreams(context).run(life.next(role, chat, now)!!, model, clock = { now })
+        assertEquals(listOf(1, 2, 2, 3), sceneTurns)
+        assertEquals(3, subjectTurns)
+        assertEquals(originalReply, store.activityRead(role, "dream_step", work.id + ":1").toString())
+        val completed = store.activityRead(role, "dream_process", work.id)!!
+        assertEquals("planned_turns_reached", completed.getString("end_reason"))
+        assertEquals(6, completed.getInt("next_step"))
+        assertFalse(DreamProjection.subjectRecord(completed).toString().contains("节点二"))
+        assertEquals("pending", settings.read(role)!!.getString("status"))
+    }
+
     @Test fun refusalIsNotCompletedAndExplicitRetryRetainsTheDrawAndIngredients() = runBlocking {
         adopt(rest(JSONObject().put("steps", 2).put("theme_mode", "multiple").put("theme_count", 2)))
         val life = SubjectLife(context)

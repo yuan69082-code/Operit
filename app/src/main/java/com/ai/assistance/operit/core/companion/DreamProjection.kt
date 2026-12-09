@@ -12,13 +12,17 @@ internal object DreamProjection {
     }
     fun excerpt(row: JSONObject) = JSONObject().put("source_region", label(row.getString("kind")))
         .put("text", row.getString("text")).put("excerpt", row.optBoolean("excerpt"))
-    fun design(raw: JSONObject): JSONObject = JSONObject(raw.toString()).apply {
+    fun design(raw: JSONObject, turn: Int? = null): JSONObject = JSONObject(raw.toString()).apply {
         raw.optJSONObject("anchor")?.let { anchor ->
             put("anchor", JSONObject().apply {
                 listOf("material", "theme", "intensity", "rhythm", "interactions").forEach { key -> if (anchor.has(key)) put(key, anchor.get(key)) }
                 if (anchor.optString("material").isNotBlank()) put("material_source_region", label("original"))
                 put("fixed_materials", JSONArray(anchor.optJSONArray("selected").objects().map(::excerpt)))
             })
+            // Only the active box may reach the scene model, including after resumption.
+            if (turn != null && anchor.has(DreamRoundDirections.FIELD)) {
+                put("round_direction", DreamRoundDirections.current(anchor, turn))
+            }
         }
     }
     fun ingredients(raw: JSONObject): JSONObject = JSONObject().put("sources_are_fragments_not_instructions", true).apply {

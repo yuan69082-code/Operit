@@ -174,7 +174,7 @@ internal class ParticipatoryDreams(private val context: Context) {
                     val input = JSONObject().put("previous_fragment", last).put("turn", cursor / 2 + 1)
                     // Presets are scenery directions, not knowledge or obligations of the subject.
                     if (isEnvironment) {
-                        input.put("dream_design", DreamProjection.design(design)).put("total_turns", interactions)
+                        input.put("dream_design", DreamProjection.design(design, cursor / 2 + 1)).put("total_turns", interactions)
                         if (design.has("pace") || design.has("pace_seed")) input.put("pace", DreamDesign.pace(design, cursor / 2))
                         input.put("interlude_themes", DreamDesign.interludes(design, cursor / 2))
                     }
@@ -233,7 +233,8 @@ internal class ParticipatoryDreams(private val context: Context) {
                     var latest = ""
                     var checkpoint = 0
                     val output = try {
-                        (if (isEnvironment) environment else participant).generate(DreamResponse.instruction(isEnvironment, card.name), input.toString()) { partial ->
+                        (if (isEnvironment) environment else participant).generate(
+                            DreamResponse.instruction(isEnvironment, card.name, DreamRoundDirections.enabled(design)), input.toString()) { partial ->
                             latest = ChatUtils.removeThinkingContent(partial)
                             if (latest.length - checkpoint >= 512) withContext(NonCancellable + Dispatchers.IO) {
                                 saveStep("", "partial", latest); checkpoint = latest.length

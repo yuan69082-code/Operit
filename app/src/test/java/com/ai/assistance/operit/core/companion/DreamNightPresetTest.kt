@@ -102,6 +102,54 @@ class DreamNightPresetTest {
         assertEquals("主线", settings.claim("dream-owner", "running", evening, evening)!!.getString("material"))
     }
 
+    @Test fun switchDisablesPresetAndForcedAdmissionButKeepsDraftAndRunningReceipt() {
+        val settings = DreamNightPreset(context)
+        assertFalse(settings.isEnabled("dream-owner"))
+        settings.save("dream-owner", null, "保留的预设", "日常", "normal", "custom", evening, zone,
+            forceDream = true, interactions = 3, roundDirections = mapOf(1 to "第一轮"), enabled = false)
+        assertFalse(settings.isEnabled("dream-owner"))
+        assertFalse(settings.requiresDream("dream-owner", evening, evening))
+        assertNull(settings.claim("dream-owner", "ordinary-dream", evening, evening))
+        val reopened = DreamNightPreset(context)
+        assertFalse(reopened.isEnabled("dream-owner"))
+        assertEquals("pending", reopened.read("dream-owner")!!.getString("status"))
+        reopened.setEnabled("dream-owner", true)
+        assertTrue(reopened.requiresDream("dream-owner", evening, evening))
+        val frozen = reopened.claim("dream-owner", "running-dream", evening, evening)!!
+        reopened.setEnabled("dream-owner", false)
+        assertFalse(reopened.requiresDream("dream-owner", evening, evening))
+        assertEquals(frozen.toString(), reopened.claim("dream-owner", "running-dream", evening, evening + 1).toString())
+        assertNull(reopened.claim("dream-owner", "new-dream", evening, evening + 1))
+    }
+
+    @Test fun legacyPendingReservationRemainsEnabledUntilTheUserTurnsItOff() {
+        save()
+        CompanionStore(context).update("dream-night:dream-owner") { it.remove("enabled") }
+        val settings = DreamNightPreset(context)
+        assertTrue(settings.isEnabled("dream-owner"))
+        settings.setEnabled("dream-owner", false)
+        assertFalse(settings.isEnabled("dream-owner"))
+        assertNull(settings.claim("dream-owner", "ordinary-dream", evening, evening))
+    }
+
+    @Test fun shorterCountKeepsHiddenDirectionsAndClaimFreezesTheWholePreset() {
+        val settings = DreamNightPreset(context)
+        val directions = mapOf(1 to "第一轮的节点", 10 to "第十轮的草稿")
+        val saved = settings.save("dream-owner", null, "", "日常", "normal", "custom", evening, zone,
+            sourceKinds = emptySet(), interactions = 6, roundDirections = directions)
+        val reopened = DreamNightPreset(context)
+        assertEquals(directions, DreamRoundDirections.read(reopened.read("dream-owner")!!.getJSONObject("selection")))
+        val longer = reopened.save("dream-owner", null, "", "日常", "normal", "custom", evening, zone,
+            sourceKinds = emptySet(), expectedId = saved.getString("id"), interactions = 10,
+            roundDirections = DreamRoundDirections.read(saved.getJSONObject("selection")))
+        assertEquals("第十轮的草稿", DreamRoundDirections.read(longer.getJSONObject("selection"))[10])
+        val frozen = reopened.claim("dream-owner", "running", evening, evening)!!
+        reopened.save("dream-owner", null, "下一场", "日常", "normal", "custom", evening, zone,
+            interactions = 1, roundDirections = mapOf(1 to "新的安排"))
+        assertEquals(frozen.toString(), reopened.claim("dream-owner", "running", evening, evening + 1).toString())
+        assertEquals(directions, DreamRoundDirections.read(frozen))
+    }
+
     @Test fun afterMidnightBelongsToThePreviousNightAndExpiredNightsCannotBeSaved() {
         assertEquals(date, DreamNightPreset.tonight(date.plusDays(1).atTime(2, 0).atZone(zone).toInstant().toEpochMilli(), zone))
         assertThrows(IllegalArgumentException::class.java) {

@@ -86,6 +86,24 @@ class DreamDesignTest {
         }
         assertTrue(DreamResponse.instruction(false, "主体").contains("不能因为本轮文字写完就end"))
     }
+    @Test fun projectionExposesOnlyTheCurrentBoxAndPreservesLegacyAndSubjectPrompts() {
+        val anchor = JSONObject().put("material", "人物背景").put("theme", "日常").put("intensity", "normal")
+            .put("rhythm", "custom").put("interactions", 3)
+            .put(DreamRoundDirections.FIELD, DreamRoundDirections.json(mapOf(1 to "首轮指令", 2 to "未来指令", 10 to "隐藏草稿")))
+        val design = DreamDesign.draw(JSONObject(), Random(7), anchor)
+        val original = design.toString()
+        val current = DreamProjection.design(design, 1)
+        assertEquals("首轮指令", current.getString("round_direction"))
+        assertFalse(current.toString().contains("未来指令"))
+        assertFalse(current.toString().contains("隐藏草稿"))
+        assertFalse(current.getJSONObject("anchor").has(DreamRoundDirections.FIELD))
+        assertTrue(DreamProjection.design(design, 3).getString("round_direction").startsWith("自由发挥"))
+        assertFalse(DreamProjection.design(design).has("round_direction"))
+        assertEquals(original, design.toString())
+        assertEquals(DreamResponse.instruction(false, "主体"), DreamResponse.instruction(false, "主体", true))
+        assertFalse(DreamProjection.design(DreamDesign.draw(JSONObject(), Random(8)), 1).has("round_direction"))
+    }
+
     @Test fun materialsAreBoundedShuffledAndDoNotMutateTheirOrigins() {
         val source = JSONObject().put("states", JSONArray((0..15).map { JSONObject().put("id", "state$it").put("value", it)
             .put("understanding", "当前具体的内在感受。".repeat(80)) }))
