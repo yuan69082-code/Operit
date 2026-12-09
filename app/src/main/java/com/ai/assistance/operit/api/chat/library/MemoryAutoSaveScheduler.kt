@@ -44,12 +44,42 @@ class MemoryAutoSaveScheduler(
     private val isRunning = AtomicBoolean(false)
     @Volatile
     private var loopJob: Job? = null
+    @Volatile
+    private var transferJob: Job? = null
+
     private val nextRunAtMsByProfileId = ConcurrentHashMap<String, Long>()
     private val dailyCollector = com.ai.assistance.operit.core.memory.DailyMemoryCollector(context)
 
     fun start() {
         if (loopJob?.isActive == true) return
         instance = this
+        // Imports do not invoke the model. Do not put them behind helper generation,
+        // index repair or the minute-long collection sleep; all use the same app lifetime.
+        if (transferJob?.isActive != true) transferJob = scope.launch(Dispatchers.IO) {
+            val transfer = com.ai.assistance.operit.core.memory.DailyMemoryTransfer(context)
+            val store = com.ai.assistance.operit.core.memory.DailyMemoryStore(context)
+            var actorOffset = 0
+            while (isActive) {
+                var progressed = false
+                try {
+                    var actors = store.actors(actorOffset)
+                    if (actors.isEmpty()) { actorOffset = 0; actors = store.actors() }
+                    for (config in actors) {
+                        actorOffset++
+                        try {
+                            if (transfer.runBatch(config.getString("actor")) > 0) progressed = true
+                        } catch (e: CancellationException) { throw e
+                        } catch (e: Exception) {
+                            AppLogger.e(TAG, "历史搬运暂缓，保留断点；其他助手仍可继续", e)
+                        }
+                    }
+                } catch (e: CancellationException) { throw e
+                } catch (e: Exception) {
+                    AppLogger.e(TAG, "历史搬运轮询未完成，保留已有进度", e)
+                }
+                delay(if (progressed) 1_000L else 15_000L)
+            }
+        }
         loopJob =
             scope.launch(Dispatchers.IO) {
                 AppLogger.d(TAG, "长期记忆自动保存轮询器已启动")

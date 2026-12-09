@@ -91,8 +91,8 @@ internal class DailyMemoryTransfer(private val context: Context) {
         require(previous==null || previous==raw) { "历史分片冲突，保留同步断点，不能覆盖原资料" }
         db.execSQL("INSERT OR IGNORE INTO dm_transfer_content(actor,item,category,seq,raw,origin,digest,last,acked) VALUES(?,?,?,?,?,?,?,?,1)",arrayOf<Any>(actor,id,category,seq,raw,origin,digest,DailyMemoryContract.integer(packet,"last",0,1)))
     }
-    private suspend fun syncOriginals(actor: String) {
-        if(DailyMemoryCloud(context).status(actor).optString("state")=="local") return
+    private suspend fun syncOriginals(actor: String): Boolean {
+        if(DailyMemoryCloud(context).status(actor).optString("state")=="local") return false
         val rows=db.query("SELECT c.* FROM dm_transfer_content c JOIN dm_transfer_item i ON i.actor=c.actor AND i.id=c.item JOIN dm_transfer_job j ON j.actor=i.actor AND j.id=i.job WHERE c.actor=? AND c.acked=0 AND j.state IN ('importing','done') ORDER BY j.created,c.item,c.category,c.seq LIMIT 4",arrayOf<Any>(actor)).use { c -> buildList { while(c.moveToNext()) add(row(c)) } }
         for(value in rows) {
             val packet=JSONObject(value.toString()); packet.remove("actor"); packet.remove("acked"); packet.put("type","legacy")
@@ -100,6 +100,7 @@ internal class DailyMemoryTransfer(private val context: Context) {
             withContext(AssistantScope.executionContext(actor)+DailyMemoryCloud.executionContext(actor)) { DailyMemoryCloud(context).commit(actor,"import",op,packet) }
             if(DailyMemoryCloud(context).status(actor).optString("state")!="local") db.execSQL("UPDATE dm_transfer_content SET acked=1 WHERE actor=? AND item=? AND category=? AND seq=?",arrayOf<Any>(actor,value.getString("item"),value.getString("category"),value.getInt("seq")))
         }
+        return rows.isNotEmpty()
     }
     fun ready(actor: String, job: String) = db.execSQL("UPDATE dm_transfer_job SET state='ready',error='' WHERE actor=? AND id=? AND state='staging'", arrayOf<Any>(actor, job))
     fun failed(actor: String, job: String, error: String) = db.execSQL("UPDATE dm_transfer_job SET state='failed',error=? WHERE actor=? AND id=?", arrayOf<Any>(error.take(800), actor, job))
@@ -172,13 +173,17 @@ internal class DailyMemoryTransfer(private val context: Context) {
             JSONObject().put("original_fragment",c.getString(0)).put("origin",c.getString(1)).put("digest",c.getString(2)).put("next_offset",if(c.getInt(3)==0) offset+1 else JSONObject.NULL).put("not_new_occurrence",true)
         }
     }
-    /** One fragment per tick; publication receipts survive a crash before position advances. */
-    suspend fun tick(actor: String) {
-        if(!store.enabled(actor) || !DailyMemoryCloud.mayWork(db, actor)) return
-        syncOriginals(actor)
+    /** Bounded sequential batches retain the exact fragment IDs/checkpoints used by old builds. */
+    suspend fun runBatch(actor: String): Int = DailyMemoryTransferBatch.run { tick(actor) }
+
+    /** One durable fragment, or an original-data page. True means real progress, not a retry. */
+    suspend fun tick(actor: String): Boolean {
+        if(!store.enabled(actor) || !DailyMemoryCloud.mayWork(db, actor)) return false
+        DailyMemoryResources.requireSpace(context)
+        val synced = syncOriginals(actor)
         val item = db.query("SELECT i.* FROM dm_transfer_item i JOIN dm_transfer_job j ON j.actor=i.actor AND j.id=i.job WHERE i.actor=? AND j.state='importing' AND i.state='pending' AND i.attempts<3 AND i.retry_at<=? ORDER BY j.created,i.id LIMIT 1", arrayOf<Any>(actor, System.currentTimeMillis())).use { if(it.moveToFirst()) row(it) else null }
         if(item == null) {
-            db.execSQL("UPDATE dm_transfer_job SET state='done' WHERE actor=? AND state='importing' AND NOT EXISTS(SELECT 1 FROM dm_transfer_item i WHERE i.actor=dm_transfer_job.actor AND i.job=dm_transfer_job.id AND i.state!='done')", arrayOf<Any>(actor)); return
+            db.execSQL("UPDATE dm_transfer_job SET state='done' WHERE actor=? AND state='importing' AND NOT EXISTS(SELECT 1 FROM dm_transfer_item i WHERE i.actor=dm_transfer_job.actor AND i.job=dm_transfer_job.id AND i.state!='done')", arrayOf<Any>(actor)); return synced
         }
         try {
             DailyMemoryResources.requireSpace(context)
@@ -212,9 +217,11 @@ internal class DailyMemoryTransfer(private val context: Context) {
                 content(actor,id,"mapping",JSONObject().put("start",start).put("end",end).put("uuid",result.getString("uuid")).put("receipt",op).toString(),item.getString("origin"),item.getString("digest"),start)
                 db.execSQL("UPDATE dm_transfer_item SET position=?,state=?,attempts=0,error='' WHERE actor=? AND id=?", arrayOf<Any>(end, if(end == text.length) "done" else "pending", actor,id))
             }
+            return true
         } catch(cancelled: CancellationException) { throw cancelled }
         catch(e: Exception) {
             db.execSQL("UPDATE dm_transfer_item SET attempts=attempts+1,retry_at=?,error=? WHERE actor=? AND id=?", arrayOf<Any>(System.currentTimeMillis()+30*60_000L,e.message.orEmpty().take(800),actor,item.getString("id")))
+            return false
         }
     }
 }
