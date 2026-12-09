@@ -229,7 +229,7 @@ class SubjectLifeEntryPointsTest {
                 assertEquals(subjectTurns, input.getInt("turn"))
                 dreamResponse(raw, "我听着雨声，走到窗边，伸手触到木窗框。")
             } else dreamResponse(raw, "雨声停了，窗外亮起一盏灯。", "end")
-        })
+        }, random = fullLength(JSONObject(work.text)))
         assertEquals(3, subjectTurns)
         val archived = DreamArchive(context).detail(role, "dream_process", work.id)!!
         assertEquals(6, archived.getJSONArray("segments").length())
@@ -910,6 +910,174 @@ class SubjectLifeEntryPointsTest {
             .put("slot_id", "invitation").put("status", "declined").put("note", "今天不想读"))
         assertEquals("declined", declined.getJSONArray("items").getJSONObject(0).getString("status"))
         assertEquals("想和你讨论这篇文章，你也可以不看", declined.getJSONArray("items").getJSONObject(0).getString("message"))
+    }
+
+    @Test fun numericDreamRunsPastTenMinutesAndArchivesMoreThanSixTurns() = kotlinx.coroutines.test.runTest {
+        DreamNightPreset(context).save(role, null, "海边的一条长路", "冒险", "normal", "custom", interactions = 12)
+        adopt(rest(JSONObject().put("theme_mode", "single")))
+        val work = SubjectLife(context).next(role, chat, System.currentTimeMillis())!!
+        val started = System.currentTimeMillis()
+        var calls = 0
+        ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { _, raw, _ ->
+            kotlinx.coroutines.delay(30_001)
+            calls++
+            dreamResponse(raw, "第" + calls + "段，沿着海岸继续走。")
+        }, clock = { started + testScheduler.currentTime })
+        assertEquals(24, calls)
+        assertTrue(testScheduler.currentTime > 600_000)
+        val archive = DreamArchive(context)
+        val first = archive.detail(role, "dream_process", work.id)!!
+        assertEquals(12, first.getInt("subject_turns"))
+        assertEquals("planned_turns_reached", first.getString("end_reason"))
+        assertEquals(20, first.getJSONArray("segments").length())
+        assertEquals(4, archive.detail(role, "dream_process", work.id, 20)!!.getJSONArray("segments").length())
+    }
+
+    @Test fun errorRetriesOnlyTheIncompleteStepEveryThreeMinutesWithinTheSameSleep() = runBlocking {
+        DreamNightPreset(context).save(role, null, "原来的场景", "日常", "normal", "custom", interactions = 6)
+        adopt(rest(JSONObject().put("steps", 6)))
+        val life = SubjectLife(context)
+        val store = CompanionStore(context)
+        val work = life.next(role, chat, System.currentTimeMillis())!!
+        var now = System.currentTimeMillis()
+        var calls = 0
+        try {
+            ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { _, raw, _ ->
+                calls++
+                if (calls == 4) error("临时断网")
+                dreamResponse(raw, "已完成片段" + calls)
+            }, clock = { now })
+            fail()
+        } catch (_: IllegalStateException) { }
+        val stopped = store.activityRead(role, "dream_process", work.id)!!
+        val design = stopped.getJSONObject("design").toString()
+        val first = store.activityRead(role, "dream_step", work.id + ":0").toString()
+        assertEquals(3, stopped.getInt("next_step"))
+        assertEquals(now + 180_000, stopped.getLong("next_retry_at"))
+        assertNull(life.next(role, chat, now + 179_999))
+        now += 180_000
+        val retry = life.next(role, chat, now)!!
+        assertNull(life.next(role, chat, now))
+        try {
+            ParticipatoryDreams(context).run(retry, ParticipatoryDreams.Model { _, raw, _ ->
+                assertEquals(2, JSONObject(raw).getInt("turn"))
+                assertTrue(JSONObject(raw).has("subject_material"))
+                error("尚未恢复")
+            }, clock = { now })
+            fail()
+        } catch (_: IllegalStateException) { }
+        assertEquals(now + 180_000, store.activityRead(role, "dream_process", work.id)!!.getLong("next_retry_at"))
+        now += 180_000
+        ParticipatoryDreams(context).run(life.next(role, chat, now)!!, ParticipatoryDreams.Model { _, raw, _ ->
+            dreamResponse(raw, "接着原来的梦往前走")
+        }, clock = { now })
+        val completed = store.activityRead(role, "dream_process", work.id)!!
+        assertEquals(12, completed.getInt("next_step"))
+        assertEquals(design, completed.getJSONObject("design").toString())
+        assertEquals(first, store.activityRead(role, "dream_step", work.id + ":0").toString())
+        assertFalse(completed.has("next_retry_at"))
+    }
+
+    // JUnit requires void; do not infer the Throwable returned by the final assertThrows.
+    @Test fun interruptedDreamStillSurfacesAfterWakingAndCannotOccupyTheNextSleep(): Unit = runBlocking {
+        adopt(rest(JSONObject().put("steps", 6)))
+        val life = SubjectLife(context)
+        val store = CompanionStore(context)
+        val work = life.next(role, chat, System.currentTimeMillis())!!
+        var calls = 0
+        try {
+            ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { _, raw, _ ->
+                calls++
+                if (calls == 3) error("梦中断了")
+                dreamResponse(raw, "窗边有海风，已经实际经历的片段。")
+            })
+            fail()
+        } catch (_: IllegalStateException) { }
+        adopt(JSONObject().put("rest", JSONObject().put("expected_version", 1).put("state", "awake")
+            .put("meaning", "到点醒来").put("evidence", JSONArray())))
+        for (status in listOf("interrupted", "failed", "resume_authorized", "resume_claimed", "running")) {
+            store.activityWrite(role, "dream_process", work.id, "pending") { it!!.put("status", status) }
+            val recall = DreamRecall(context).pending(role, life.rest(role))!!
+            assertTrue(recall.getString("text").contains("海风"))
+            assertEquals(work.id, recall.getJSONObject("locator").getString("id"))
+        }
+        val frame = InnerStructureContext.prepare(context, role, chat, true, input = "醒后的梦境随记").internalStateFrame!!
+        val recall = frame.materialSources.entries.single { JSONObject(it.value).optBoolean("waking_recall") }
+        commit(frame, JSONObject().put("dream_understanding", JSONArray().put(JSONObject().put("id", "unfinished-recall")
+            .put("expected_version", 0).put("dream_source", recall.key).put("meaning", "只记住已经经历的海风")
+            .put("feeling", "梦没有做完，但片段还在").put("objects", JSONArray()).put("evidence", JSONArray().put(recall.key)))))
+        // Report adoption commits the category journal first. Use the public read
+        // path to replay it before inspecting the persisted interpretation.
+        val understanding = InternalStateStore(context)
+            .inspectCategory(role, chat, "dream_understanding", "unfinished-recall", 0)
+            .getJSONObject("item")
+        assertEquals(1, understanding.getInt("version"))
+        assertEquals(work.id, understanding.getJSONObject("content").getString("dream_id"))
+        assertEquals("只记住已经经历的海风", understanding.getJSONObject("content").getString("meaning"))
+        store.activityWrite(role, "dream_process", work.id, "ready") { it!!.put("status", "resume_authorized").put("parent", "ready") }
+        val nextRest = rest(JSONObject().put("steps", 6))
+        nextRest.getJSONObject("rest").put("expected_version", 2)
+        adopt(nextRest)
+        val next = life.next(role, chat, System.currentTimeMillis())!!
+        assertTrue(next.dream)
+        assertNotEquals(work.id, next.id)
+        assertThrows(IllegalStateException::class.java) { life.dreamChoice(role, work.id, "resume", "不能跨睡眠") }
+    }
+
+    @Test fun recoveredCommittedStepIsNotGeneratedAgainAndSleepDeadlineStopsRetries() = runBlocking {
+        adopt(rest(JSONObject().put("steps", 6)))
+        val life = SubjectLife(context)
+        val store = CompanionStore(context)
+        val work = life.next(role, chat, System.currentTimeMillis())!!
+        try {
+            var calls = 0
+            ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { _, raw, _ ->
+                if (++calls == 2) error("断开")
+                dreamResponse(raw, "已经成功保存的场景")
+            })
+        } catch (_: IllegalStateException) { }
+        // Reproduce process death after saveStep but before advancing next_step.
+        store.activityWrite(role, "dream_process", work.id, "pending") { it!!.put("status", "running").put("next_step", 0) }
+        life.recover(role)
+        val retryAt = store.activityRead(role, "dream_process", work.id)!!.getLong("next_retry_at")
+        val retry = life.next(role, chat, retryAt)!!
+        var calls = 0
+        ParticipatoryDreams(context).run(retry, ParticipatoryDreams.Model { _, raw, _ ->
+            calls++
+            assertTrue(JSONObject(raw).has("subject_material"))
+            dreamResponse(raw, "我决定结束整个梦。", "end")
+        })
+        assertEquals(1, calls)
+        val ended = store.activityRead(role, "dream_process", work.id)!!
+        assertEquals("subject_ended", ended.getString("end_reason"))
+        assertNull(life.next(role, chat, retryAt + 180_000))
+        val restContent = life.rest(role)!!.getJSONObject("content")
+        val failed = JSONObject(ended.toString()).put("status", "failed").put("next_retry_at", restContent.getLong("until"))
+        assertFalse(DreamContinuation.retryDue(failed, restContent, restContent.getLong("until")))
+    }
+
+    @Test fun sleepDeadlineInterruptsAnUnfinishedCallButPreservesWakingRecall() = kotlinx.coroutines.test.runTest {
+        val started = System.currentTimeMillis()
+        val arrangement = rest(JSONObject().put("steps", 6))
+        arrangement.getJSONObject("rest").put("until", started + 5_000)
+        adopt(arrangement)
+        val life = SubjectLife(context)
+        val work = life.next(role, chat, started)!!
+        var calls = 0
+        try {
+            ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { _, raw, _ ->
+                if (++calls == 2) kotlinx.coroutines.delay(10_000)
+                dreamResponse(raw, "已经生成的海边场景")
+            }, clock = { started + testScheduler.currentTime })
+            fail("the sleep deadline must still stop the request")
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) { }
+        val stopped = CompanionStore(context).activityRead(role, "dream_process", work.id)!!
+        assertEquals("sleep_time_reached", stopped.getString("end_reason"))
+        assertFalse(stopped.has("next_retry_at"))
+        assertEquals(1, DreamArchive(context).segments(role, stopped).size)
+        adopt(JSONObject().put("rest", JSONObject().put("expected_version", 1).put("state", "awake")
+            .put("meaning", "按安排醒来").put("evidence", JSONArray())))
+        assertTrue(DreamRecall(context).pending(role, life.rest(role))!!.getString("text").contains("海边"))
     }
 
 }

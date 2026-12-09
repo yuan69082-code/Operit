@@ -28,19 +28,19 @@ class DreamDesignTest {
         assertTrue(result.getBoolean("not_a_sequence"))
         assertTrue(result.getBoolean("may_change_during_dream"))
     }
-    @Test fun rhythmVariesWithinTheExistingCallBudgetWithoutAssigningThemesToSlots() {
+    @Test fun randomShortAndLongDreamsCoverTheirOwnInclusiveRanges() {
         val lengths = mutableSetOf<Int>()
         val paces = mutableSetOf<String>()
-        repeat(100) { seed ->
+        repeat(500) { seed ->
             val d = DreamDesign.draw(JSONObject().put("steps", 6).put("theme_mode", "multiple"), Random(seed))
             lengths += d.getInt("interactions")
-            val pace = d.getJSONArray("pace")
-            assertEquals(d.getInt("interactions"), pace.length())
-            for (i in 0 until pace.length()) paces += pace.getString(i)
-            assertTrue(d.getInt("interactions") in 3..6)
+            for (i in 0 until d.getInt("interactions")) paces += DreamDesign.pace(d, i)
+            val range = if (d.getString("rhythm") == "short") 3..5 else 5..10
+            assertTrue(d.getInt("interactions") in range)
+            assertTrue(d.getString("rhythm") in setOf("short", "long"))
             assertTrue(d.getBoolean("not_a_sequence"))
         }
-        assertEquals(setOf(3, 4, 6), lengths)
+        assertEquals((3..10).toSet(), lengths)
         assertEquals(setOf("linger", "flow", "jump"), paces)
     }
     @Test fun intensityIsDrawnWithLengthAndLegacySmallBudgetsStillAllowThreeTurns() {
@@ -48,7 +48,7 @@ class DreamDesignTest {
         repeat(150) { seed ->
             for (steps in 1..6) {
                 val draw = DreamDesign.draw(JSONObject().put("steps", steps), Random(seed))
-                assertTrue(draw.getInt("interactions") in 3..6)
+                assertTrue(draw.getInt("interactions") in 3..10)
                 degrees += draw.getString("intensity")
             }
         }
@@ -65,14 +65,26 @@ class DreamDesignTest {
             assertEquals("heavy", draw.getString("intensity"))
             assertEquals(original, draw.getJSONObject("anchor").toString())
             assertEquals("日常", draw.getJSONArray("themes").getString(0))
-            val side = draw.getJSONArray("interludes")
-            assertEquals(0, side.getJSONArray(0).length())
-            assertEquals(0, side.getJSONArray(5).length())
-            assertEquals(3, (0 until side.length()).sumOf { side.getJSONArray(it).length() })
+            assertEquals(0, DreamDesign.interludes(draw, 0).length())
+            assertEquals(0, DreamDesign.interludes(draw, 5).length())
+            assertEquals(3, (0 until 6).sumOf { DreamDesign.interludes(draw, it).length() })
         }
         val single = DreamDesign.draw(JSONObject().put("theme_mode", "single"), Random(7), anchor)
         assertEquals(1, single.getJSONArray("themes").length())
         assertEquals(original, anchor.toString())
+    }
+    @Test fun numericPresetsKeepTheirExactCountWithoutAllocatingAnArrayForEveryTurn() {
+        for (turns in listOf(1, 2, 6, 12, 1000000)) {
+            val anchor = JSONObject().put("material", "海边").put("theme", "冒险").put("intensity", "normal")
+                .put("rhythm", "custom").put("interactions", turns)
+            val draw = DreamDesign.draw(JSONObject().put("theme_mode", "multiple").put("theme_count", 3), Random(10), anchor)
+            assertEquals(turns, draw.getInt("interactions"))
+            assertTrue(draw.toString().length < 2000)
+            assertEquals(DreamDesign.pace(draw, turns - 1), DreamDesign.pace(JSONObject(draw.toString()), turns - 1))
+            assertEquals(0, DreamDesign.interludes(draw, 0).length())
+            assertEquals(0, DreamDesign.interludes(draw, turns - 1).length())
+        }
+        assertTrue(DreamResponse.instruction(false, "主体").contains("不能因为本轮文字写完就end"))
     }
     @Test fun materialsAreBoundedShuffledAndDoNotMutateTheirOrigins() {
         val source = JSONObject().put("states", JSONArray((0..15).map { JSONObject().put("id", "state$it").put("value", it)

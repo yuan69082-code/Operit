@@ -15,7 +15,7 @@ internal object DreamProjection {
     fun design(raw: JSONObject): JSONObject = JSONObject(raw.toString()).apply {
         raw.optJSONObject("anchor")?.let { anchor ->
             put("anchor", JSONObject().apply {
-                listOf("material", "theme", "intensity", "rhythm").forEach { key -> if (anchor.has(key)) put(key, anchor.get(key)) }
+                listOf("material", "theme", "intensity", "rhythm", "interactions").forEach { key -> if (anchor.has(key)) put(key, anchor.get(key)) }
                 if (anchor.optString("material").isNotBlank()) put("material_source_region", label("original"))
                 put("fixed_materials", JSONArray(anchor.optJSONArray("selected").objects().map(::excerpt)))
             })

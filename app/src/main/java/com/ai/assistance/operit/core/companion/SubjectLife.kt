@@ -161,8 +161,8 @@ internal class SubjectLife(private val context: Context) {
                     ?: nextInterrupt(role, chat, r, now)
             }
             nextInterrupt(role, chat, r, now)?.let { return it }
-            val resumedDream = store.activityPage(role, "dream_process", "ready", 0).firstOrNull()
-            if (resumedDream != null) return Work(role, chat, resumedDream.getString("id"), resumedDream.getJSONObject("plan").toString(), dream = true)
+            // Look up this sleep directly: an old ready/retrying dream cannot take its slot.
+            claimDreamResume(role, chat, c, now)?.let { return it }
             if (c.has("dream_plan")) claim(role, chat, "dream:$session", c.getJSONObject("dream_plan").toString(), dream = true)?.let { return it }
             else if (c.optString("mode") == "sleep" && DreamNightPreset(context).requiresDream(role, c.getLong("started_at"), now)) {
                 // A user-enabled one-shot dream joins the same session claim and runner.
@@ -225,6 +225,38 @@ internal class SubjectLife(private val context: Context) {
         return c.optString("state") != "resting" || SubjectRestPolicy.due(c, now) || admittedInterrupt(role, r, now) != null
     }
 
+    fun dreamStopReason(role: String, session: String, now: Long): String? {
+        val r = rest(role) ?: return "sleep_ended"
+        val c = r.getJSONObject("content")
+        return when {
+            c.optString("state") != "resting" -> "sleep_ended"
+            c.optString("session_id") != session -> "sleep_replaced"
+            SubjectRestPolicy.due(c, now) -> "sleep_time_reached"
+            admittedInterrupt(role, r, now) != null -> "wake_interrupt"
+            else -> null
+        }
+    }
+
+    private fun claimDreamResume(role: String, chat: String, rest: JSONObject, now: Long): Work? {
+        val id = "dream:${rest.getString("session_id")}"
+        val row = store.activityRead(role, "dream_process", id) ?: return null
+        fun eligible(p: JSONObject) = DreamContinuation.sameSleep(p, rest) &&
+            (p.optString("status") == "resume_authorized" || DreamContinuation.retryDue(p, rest, now))
+        if (!eligible(row)) return null
+        var claimed = false
+        val process = store.activityWrite(role, "dream_process", id, "pending") { old ->
+            requireNotNull(old).apply {
+                if (eligible(this)) {
+                    claimed = true
+                    put("status", "resume_claimed").put("parent", "pending")
+                        .put("retry_count", optInt("retry_count") + 1).put("retry_started_at", now)
+                    remove("next_retry_at")
+                }
+            }
+        }
+        return if (claimed) Work(role, chat, id, process.getJSONObject("plan").toString(), dream = true) else null
+    }
+
     private fun nextInterrupt(role: String, chat: String, r: JSONObject, now: Long): Work? {
         val c = r.getJSONObject("content")
         val selected = admittedInterrupt(role, r, now) ?: return null
@@ -272,28 +304,35 @@ internal class SubjectLife(private val context: Context) {
     }
     fun dreamChoice(role: String, id: String, choice: String, note: String): JSONObject {
         require(choice in setOf("resume", "retry_step", "end") && note.isNotBlank())
-        check(rest(role)?.getJSONObject("content")?.optString("state") == "resting" || choice == "end") { "继续梦境须仍在主体选择的休息中" }
         val prior = SubjectContracts.dreamProcess(store.activityRead(role, "dream_process", id))
-        check(prior.getString("status") in setOf("failed", "interrupted", "refused", "invalid_response")) { "只有未完成的梦可以继续；不能重复已完成的梦" }
-        val step = prior.getInt("next_step")
-        val pending = store.activityRead(role, "dream_step", "$id:$step")
-        if (pending != null && choice == "resume") error("此步骤已发起且结果不完整；须明确选择retry_step重新生成该步骤或end保留片段")
-        if (pending != null && choice == "retry_step") store.activityWrite(role, "dream_step", "$id:$step", id) {
-            requireNotNull(it).put("status", "retry_authorized").put("retry_decision", note)
+        check(prior.getString("status") in DreamContinuation.paused) { "只有暂停的梦可以继续；不能重复已完成或正在运行的梦" }
+        check(choice == "end" || DreamContinuation.canResume(prior, rest(role)?.getJSONObject("content"), System.currentTimeMillis())) {
+            "这场梦所属的睡眠已结束；保留原片段，不带入下一次睡眠"
         }
         return DreamProjection.subjectRecord(store.activityWrite(role, "dream_process", id, if (choice == "end") "pending" else "ready") {
-            requireNotNull(it).put("status", if (choice == "end") "ended" else "resume_authorized")
+            val current = requireNotNull(it)
+            check(current.getInt("version") == prior.getInt("version")) { "梦境进度已变化，请刷新" }
+            current.put("status", if (choice == "end") "ended" else "resume_authorized")
                 .put("parent", if (choice == "end") "pending" else "ready")
                 .put("continuation_decision", note).put("decided_at", System.currentTimeMillis())
+                .apply {
+                    remove("next_retry_at")
+                    if (choice == "end") put("end_reason", "user_ended")
+                }
         })
     }
     fun recover(role: String) {
         var processOffset = 0
         while (true) {
             val rows = store.activityPage(role, "dream_process", "pending", processOffset)
-            rows.take(8).filter { it.optString("status") == "running" }.forEach { row ->
+            rows.take(8).filter { it.optString("status") in setOf("running", "resume_claimed") }.forEach { row ->
                 store.activityWrite(role, "dream_process", row.getString("id"), "pending") {
                     requireNotNull(it).put("status", "interrupted").put("interruption", "process_recreated")
+                        .put("end_reason", "process_recreated").apply {
+                            if (DreamContinuation.canResume(this, rest(role)?.getJSONObject("content"), System.currentTimeMillis()))
+                                put("next_retry_at", System.currentTimeMillis() + DreamContinuation.RETRY_DELAY)
+                            else remove("next_retry_at")
+                        }
                 }
             }
             if (rows.size <= 8) break

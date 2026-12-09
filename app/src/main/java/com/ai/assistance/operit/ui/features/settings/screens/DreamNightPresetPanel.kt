@@ -1,11 +1,13 @@
 package com.ai.assistance.operit.ui.features.settings.screens
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.KeyboardType
 import com.ai.assistance.operit.core.companion.DreamMaterialCatalog
 import com.ai.assistance.operit.core.companion.DreamDesign
 import com.ai.assistance.operit.core.companion.DreamNightPreset
@@ -30,7 +32,7 @@ internal fun DreamNightPresetPanel(role: String) {
     var material by remember(role) { mutableStateOf("") }
     var theme by remember(role) { mutableStateOf("日常") }
     var intensity by remember(role) { mutableStateOf("normal") }
-    var rhythm by remember(role) { mutableStateOf("short") }
+    var turns by remember(role) { mutableStateOf("6") }
     var ready by remember(role) { mutableStateOf(false) }
     var busy by remember(role) { mutableStateOf(false) }
     var error by remember(role) { mutableStateOf("") }
@@ -47,7 +49,7 @@ internal fun DreamNightPresetPanel(role: String) {
                 material = selection.getString("material")
                 theme = selection.getString("theme")
                 intensity = selection.getString("intensity")
-                rhythm = selection.getString("rhythm")
+                turns = DreamDesign.presetTurns(selection).toString()
                 selected = selection.optJSONArray("selected")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } }.orEmpty()
                 sourceKinds = selection.optJSONArray("source_kinds")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
                     ?: DreamMaterialCatalog.kinds.keys.toSet()
@@ -131,25 +133,23 @@ internal fun DreamNightPresetPanel(role: String) {
                 }
             }
             Text("重度表示更鲜明的感官和情绪张力，不强制主体的感受或选择。", style = MaterialTheme.typography.bodySmall)
-            Text("长短")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("short" to "短 · 3次", "medium" to "中 · 4次", "long" to "长 · 6次").forEach { (value, label) ->
-                    FilterChip(selected = rhythm == value, onClick = { rhythm = value }, enabled = ready && !busy,
-                        label = { Text(label) })
-                }
-            }
-            Text("次数指主体参与次数，每次另有一次场景生成。多梦会在主线中间穿插随机侧景，主梦参数保持；主体主动结束、醒来或报错时仍会停止。", style = MaterialTheme.typography.bodySmall)
+            val count = turns.toIntOrNull()?.takeIf { it in 1..Int.MAX_VALUE / 2 }
+            OutlinedTextField(value = turns, onValueChange = { turns = it }, enabled = ready && !busy,
+                label = { Text("梦境次数") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                isError = count == null, supportingText = { Text(if (count == null) "请输入正整数" else "$count 次主体参与，共 ${count.toLong() * 2} 次模型调用") },
+                modifier = Modifier.fillMaxWidth())
+            Text("每次包括一次场景生成和一次主体回应。主体主动结束、正常醒来或约定的打扰仍可停止；报错约三分钟后在同次睡眠续接。不预设时随机短梦3～5次、长梦5～10次。", style = MaterialTheme.typography.bodySmall)
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(enabled = ready && !busy && (material.isNotBlank() || selected.isNotEmpty() || sourceKinds.isNotEmpty()) && material.length <= 1200, onClick = {
+                Button(enabled = ready && !busy && count != null && (material.isNotBlank() || selected.isNotEmpty() || sourceKinds.isNotEmpty()) && material.length <= 1200, onClick = {
                     scope.launch {
                         busy = true
                         try {
                             val night = if (useDate) LocalDate.parse(date.trim()) else null
                             saved = withContext(Dispatchers.IO) {
-                                DreamNightPreset(context).save(role, night, material, theme, intensity, rhythm,
+                                DreamNightPreset(context).save(role, night, material, theme, intensity, "custom",
                                     forceDream = forceDream, selected = selected, sourceKinds = sourceKinds,
-                                    expectedId = saved?.takeIf { it.optString("status") == "pending" }?.getString("id"))
+                                    expectedId = saved?.takeIf { it.optString("status") == "pending" }?.getString("id"), interactions = requireNotNull(count))
                             }
                             error = ""
                         } catch (cancelled: CancellationException) { throw cancelled }
