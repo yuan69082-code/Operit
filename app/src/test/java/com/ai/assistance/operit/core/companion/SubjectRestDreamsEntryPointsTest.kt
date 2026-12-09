@@ -96,13 +96,13 @@ class SubjectRestDreamsEntryPointsTest {
         val store = CompanionStore(context)
         val oldId = "dream:previous-session"
         store.activityWrite(role, "dream_process", oldId, "pending") {
-            JSONObject().put("id", oldId).put("owner", role).put("source_chat", chat)
+            JSONObject().put("id", oldId).put("parent", "pending").put("owner", role).put("source_chat", chat)
                 .put("at", System.currentTimeMillis() - 86_400_000).put("rest_session", "previous-session")
                 .put("rest_version", 50).put("plan", JSONObject().put("steps", 6))
                 .put("status", "ended").put("next_step", 10).put("end_reason", "not_completed")
         }
         store.activityWrite(role, "dream_step", "$oldId:10", oldId) {
-            JSONObject().put("id", "$oldId:10").put("owner", role).put("at", System.currentTimeMillis())
+            JSONObject().put("id", "$oldId:10").put("parent", oldId).put("owner", role).put("at", System.currentTimeMillis())
                 .put("actor", "environment").put("step", 10).put("status", "partial").put("text", "")
                 .put("raw_response", "保留未完成的旧梦片段")
         }

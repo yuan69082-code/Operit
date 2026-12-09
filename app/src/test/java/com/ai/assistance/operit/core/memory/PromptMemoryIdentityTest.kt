@@ -11,10 +11,12 @@ import com.ai.assistance.operit.data.db.AppDatabase
 import com.ai.assistance.operit.data.model.CharacterCard
 import com.ai.assistance.operit.data.preferences.AssistantScope
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
+import com.ai.assistance.operit.data.repository.ChatHistoryManager
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
@@ -28,6 +30,14 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [28], application = Application::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class PromptMemoryIdentityTest {
+    @Before fun openDatabase() {
+        // Other native-storage fixtures close Room. Its cached DAOs must not be
+        // reused by createCharacterCard's legacy-owner migration in this fixture.
+        AppDatabase.closeDatabase()
+        ChatHistoryManager::class.java.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
+        CharacterCardManager::class.java.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
+    }
+
     @Test fun automaticRecallKeepsHostOwnerAcrossAsyncBridgeAndIgnoresSpoofedCaller(): Unit = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Application
         val cards = CharacterCardManager.getInstance(context)
