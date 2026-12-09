@@ -39,7 +39,6 @@ internal class DailyMemoryCollector(private val context: Context) {
                 DailyMemoryReview(context).sealReady(actor)
                 DailyMemoryPublisher(context).repairNextIndex(actor)
                 DailyMemoryIndex(context).repairNextVector(context, actor)
-                DailyMemoryTransfer(context).tick(actor)
                 DailyMemoryBackupSchedule(context).tick(actor)
                 store.interruptedOperation(actor)?.let { operation ->
                     try {

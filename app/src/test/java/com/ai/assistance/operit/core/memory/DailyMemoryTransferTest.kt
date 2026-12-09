@@ -40,6 +40,21 @@ class DailyMemoryTransferTest {
         assertEquals(count,db.query("SELECT count(*) FROM dm_record WHERE actor=?",arrayOf<Any>(actor)).use { it.moveToFirst(); it.getInt(0) })
         assertTrue(db.query("SELECT min(source_at) FROM dm_record WHERE actor=?",arrayOf<Any>(actor)).use { it.moveToFirst(); it.getLong(0)==1_700_000_000_000 })
     }
+    @Test fun batchImportsMultipleRecordsAndRespectsPauseWithoutReimport(): Unit=runBlocking {
+        val transfer=DailyMemoryTransfer(context)
+        val job=transfer.begin(actor,"ob:batch")
+        repeat(5) { n -> transfer.stage(actor,job,"ob:batch",JSONObject()
+            .put("id","bucket-$n").put("content","历史记录$n").put("createdAt",1_700_000_000_000)) }
+        transfer.ready(actor,job); transfer.adopt(actor,job); transfer.pause(actor,job)
+        assertEquals(0,transfer.runBatch(actor))
+        transfer.adopt(actor,job)
+        assertEquals(5,DailyMemoryTransferBatch.run(now={0L}) { transfer.tick(actor) })
+        assertEquals(0,transfer.runBatch(actor))
+        val db=AppDatabase.getDatabase(context).openHelper.writableDatabase
+        assertEquals(5,db.query("SELECT count(*) FROM dm_record WHERE actor=?",arrayOf<Any>(actor)).use { it.moveToFirst(); it.getInt(0) })
+        assertEquals(5,db.query("SELECT count(*) FROM dm_transfer_item WHERE actor=? AND state='done'",arrayOf<Any>(actor)).use { it.moveToFirst(); it.getInt(0) })
+        assertEquals(0,store.effectiveDays(actor))
+    }
     @Test fun obUnknownMetadataAndUnknownDateAreNotInvented() {
         val raw=DailyMemoryTransfer.obRecord("buckets/old.md","---\nid: old\nimportance: 9\npinned: true\ncustom: keep-me\ncreated_at: unknown\n---\n当时的摘要","Asia/Shanghai")
         assertEquals(0,raw.getLong("createdAt")); assertTrue(raw.getBoolean("protected")); assertEquals(.9,raw.getDouble("importance"),.0001)
