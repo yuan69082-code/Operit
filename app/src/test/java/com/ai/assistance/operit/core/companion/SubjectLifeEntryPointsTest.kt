@@ -978,7 +978,8 @@ class SubjectLifeEntryPointsTest {
         assertFalse(completed.has("next_retry_at"))
     }
 
-    @Test fun interruptedDreamStillSurfacesAfterWakingAndCannotOccupyTheNextSleep() = runBlocking {
+    // JUnit requires void; do not infer the Throwable returned by the final assertThrows.
+    @Test fun interruptedDreamStillSurfacesAfterWakingAndCannotOccupyTheNextSleep(): Unit = runBlocking {
         adopt(rest(JSONObject().put("steps", 6)))
         val life = SubjectLife(context)
         val store = CompanionStore(context)
