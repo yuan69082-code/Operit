@@ -635,8 +635,12 @@ class SubjectLifeEntryPointsTest {
         RoomTools.register(handler, context)
         val args = mapOf("action" to action, "details" to details.toString(),
             "__operit_package_chat_id" to chat, "__operit_package_caller_card_id" to role) + extra
-        val result = handler.executeTool(com.ai.assistance.operit.data.model.AITool("companion_life",
-            args.map { com.ai.assistance.operit.data.model.ToolParameter(it.key, it.value) }))
+        // Match ToolExecutionManager.executeTool: hidden routing parameters alone are not
+        // an executing assistant identity. RoomTools inherits this context onto its IO bridge.
+        val result = runBlocking(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(role)) {
+            handler.executeTool(com.ai.assistance.operit.data.model.AITool("companion_life",
+                args.map { com.ai.assistance.operit.data.model.ToolParameter(it.key, it.value) }))
+        }
         assertTrue(result.error, result.success)
         return JSONObject(result.result.toString())
     }
