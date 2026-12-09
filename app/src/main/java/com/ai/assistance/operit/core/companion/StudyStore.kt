@@ -28,7 +28,7 @@ class StudyStore(private val context: Context, val role: String) {
         check(wakePreferences.edit().putBoolean("study_annotation_auto:$role", enabled).commit())
         for (book in books()) store.update(bookKey(book.getString("id"))) { data ->
             data.getJSONArray("events").objects().filter { StudyAnnotations.isAnnotation(it) }.forEach { event ->
-                if (enabled && event.optString("state") == "held") event.put("state", "pending").put("delivery", "individual")
+                if (enabled && event.optString("state") in setOf("held", "deferred")) event.put("state", "pending").put("delivery", "individual")
                 if (!enabled && event.optString("state") == "pending" && event.optString("delivery") != "batch") event.put("state", "held")
             }
         }
@@ -172,11 +172,13 @@ class StudyStore(private val context: Context, val role: String) {
         if (end < text.length && Character.isLowSurrogate(text[end]) && Character.isHighSurrogate(text[end - 1])) end--
         store.update(bookKey(id)) { it.put("ai_read", JSONObject().put("version", version).put("offset", end).put("at", System.currentTimeMillis())) }
         changed(id)
+        val annotations = book(id)
         return JSONObject(record.toString()).put("text", text.substring(offset, end)).put("offset", offset).put("next_offset", if (end < text.length) end else JSONObject.NULL)
-            .put("total_chars", text.length).put("notes", JSONArray(book(id).getJSONArray("notes").objects()
+            .put("total_chars", text.length).put("notes", JSONArray(annotations.getJSONArray("notes").objects()
                 .filter { it.optString("version") == version && it.optInt("start") < end && it.optInt("end") > offset }.take(5).map { note ->
                     JSONObject().put("id", note.getString("id")).put("author", note.getString("author"))
                         .put("start", note.getInt("start")).put("end", note.getInt("end")).put("preview", note.getString("text").take(500))
+                        .put("awaiting_user_reminder", StudyAnnotations.awaitingReminder(annotations, note.getString("id")))
                         .put("drawing_image", note.optString("drawing_image"))
                 })).put("note_details", "完整留言、照片与手绘请用 notes 查询")
     }

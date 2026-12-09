@@ -235,7 +235,7 @@ class CalendarAutomationTest {
         time.finishAttempt(role, work.id, "interrupted", now = at + 3 * minute)
         assertNull(next(at + 8 * minute))
         assertNull(next(at + 20 * minute))
-        assertTrue(CalendarRecovery(context).status(role).isEmpty())
+        assertEquals("paused", CalendarRecovery(context).status(role).single().getString("parent"))
         assertEquals("explicit", time.planItem(role, date, "A")!!.getString("pause_reason"))
     }
 
@@ -250,6 +250,111 @@ class CalendarAutomationTest {
         assertNull(next(at + 20 * minute))
         CalendarRecovery(context).retry(role, blocked.getString("id"))
         assertNotNull(next(at + 25 * minute))
+    }
+
+    @Test fun reminderResumesPausedProgressOnceAndNewPauseCancelsTheRequest() {
+        save(item("A"))
+        val work = requireNotNull(next(at))
+        progress("A", "paused")
+        time.updateItem(role, date, "A") { it.put("activity_ids", JSONArray(listOf("saved-step"))).put("progress", "已读前三段") }
+        val recovery = CalendarRecovery(context)
+        assertTrue(recovery.reminder(role).contains("A"))
+        val first = recovery.request(role, date, "A")
+        val again = recovery.request(role, date, "A")
+        assertEquals(first.getString("manual_request_id"), again.getString("manual_request_id"))
+        // A late completion callback from the old turn must not swallow the new reminder.
+        time.finishAttempt(role, work.id, "interrupted", now = at + minute)
+        val continued = requireNotNull(next(at + 2 * minute))
+        assertTrue(continued.text.contains("先free_status"))
+        assertTrue(continued.text.contains("用户点击了提醒"))
+        assertEquals("saved-step", time.planItem(role, date, "A")!!.getJSONArray("activity_ids").getString(0))
+        assertEquals("已读前三段", time.planItem(role, date, "A")!!.getString("progress"))
+        progress("A", "paused")
+        time.finishAttempt(role, continued.id, "interrupted", now = at + 3 * minute)
+        assertNull(next(at + 10 * minute))
+        assertFalse(time.planItem(role, date, "A")!!.has("manual_resume_requested"))
+    }
+
+    @Test fun manualCatchupUsesEditedContentAndCompletesTheOriginalWithItsReceiptsIntact() {
+        save(item("A"))
+        requireNotNull(next(at))
+        progress("A", "paused")
+        time.updateItem(role, date, "A") { it.put("activity_ids", JSONArray(listOf("original-receipt"))).put("progress", "已完成前半段") }
+        CalendarEventEdits(context).edit(role, JSONObject().put("date", date).put("slot_id", "A")
+            .put("expected_version", plan().getInt("version")).put("goal", "只核对余下两段"))
+        CalendarRecovery(context).request(role, date, "A")
+        val continued = requireNotNull(next(at + 20 * minute))
+        val child = time.slot(role, continued.id)!!.second
+        assertEquals("补做：只核对余下两段", child.getString("goal"))
+        assertEquals("A", child.getJSONObject("recovery_previous").getString("id"))
+        assertEquals("$date:A", child.getString("recovery_root"))
+        progress(child.getString("id"), "completed")
+        time.finishAttempt(role, continued.id, "completed", now = at + 22 * minute)
+        val original = time.planItem(role, date, "A")!!
+        assertEquals("completed", original.getString("status"))
+        assertEquals(child.getString("id"), original.getJSONObject("recovered_by").getString("id"))
+        assertEquals("original-receipt", original.getJSONArray("activity_ids").getString(0))
+        assertTrue(CalendarRecovery(context).status(role).isEmpty())
+    }
+
+    @Test fun contentEditsEnforceOwnershipAndVersionWithoutClearingExecutionState() = runBlocking {
+        save(item("user"))
+        val assistantItem = item("assistant").apply { remove("message") }
+        time.savePlan(role, JSONObject().put("date", date).put("expected_version", plan().getInt("version"))
+            .put("items", JSONArray().put(assistantItem)))
+        val edits = CalendarEventEdits(context)
+        fun request(id: String) = JSONObject().put("date", date).put("slot_id", id).put("expected_version", plan().getInt("version")).put("goal", "新目标")
+        val before = plan().toString()
+        assertThrows(IllegalArgumentException::class.java) { edits.edit(role, request("assistant")) }
+        assertEquals(before, plan().toString())
+        time.updateItem(role, date, "user") { it.put("progress", "前半段已完成").put("activity_ids", JSONArray(listOf("receipt"))) }
+        val stale = request("user")
+        edits.edit(role, request("user"))
+        assertThrows(IllegalArgumentException::class.java) { edits.edit(role, stale) }
+        kotlinx.coroutines.withContext(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(role)) {
+            edits.edit(role, request("user").put("goal", "主体调整后的目标"))
+            edits.edit(role, request("assistant"))
+            assertThrows(IllegalArgumentException::class.java) { edits.edit(role, request("user").put("message", "伪造留言")) }
+        }
+        val updated = time.planItem(role, date, "user")!!
+        assertEquals("user", updated.getString("author"))
+        assertEquals("到点继续读资料", updated.getString("message"))
+        assertEquals("前半段已完成", updated.getString("progress"))
+        assertEquals("receipt", updated.getJSONArray("activity_ids").getString(0))
+    }
+
+    @Test fun commentsKeepSignedAnchorsAfterEditingAndMovingAndOnlyAIReadAcknowledgesThem() = runBlocking {
+        time.savePlan(role, JSONObject().put("date", date).put("expected_version", 0)
+            .put("items", JSONArray().put(item("A").apply { remove("message") })))
+        val comments = CalendarComments(context)
+        val expected = plan().getInt("version")
+        comments.add(role, date, "A", expected, 0, 2, "读取", "先看后半段")
+        assertThrows(IllegalArgumentException::class.java) { comments.add(role, date, "A", expected, 0, 2, "读取", "迟到的草稿") }
+        assertThrows(IllegalArgumentException::class.java) { comments.add(role, date, "A", plan().getInt("version"), 0, 2, "不符", "错误锚点") }
+        assertEquals("user", comments.page(role, date, "A", 0).getJSONArray("items").getJSONObject(0).getString("author"))
+        assertTrue(comments.reminder(role).isNotBlank())
+        kotlinx.coroutines.withContext(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(role)) {
+            assertThrows(IllegalStateException::class.java) { comments.add(role, date, "A", plan().getInt("version"), 0, 2, "读取", "冒写用户") }
+            CalendarEventEdits(context).edit(role, JSONObject().put("date", date).put("slot_id", "A")
+                .put("expected_version", plan().getInt("version")).put("goal", "核对后半段"))
+            val moved = CalendarAppointmentChanges(context).edit(role, JSONObject().put("date", date).put("slot_id", "A")
+                .put("expected_version", plan().getInt("version")).put("start", at + 86_400_000).put("end", at + 86_400_000 + 15 * minute))
+            val id = moved.getJSONArray("items").getJSONObject(0).getString("id")
+            val note = comments.page(role, moved.getString("date"), id, 0, true).getJSONArray("items").getJSONObject(0)
+            assertEquals("读取资料", note.getString("source_text"))
+            assertEquals("读取", note.getString("quote"))
+            assertTrue(comments.reminder(role).isBlank())
+        }
+    }
+
+    @Test fun assistantCanChooseToResumeWithoutImpersonatingAUser() = runBlocking {
+        save(item("A")); requireNotNull(next(at)); progress("A", "paused")
+        kotlinx.coroutines.withContext(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(role)) {
+            CalendarRecovery(context).request(role, date, "A")
+        }
+        val work = requireNotNull(next(at + 2 * minute))
+        assertTrue(work.text.contains("你明确选择"))
+        assertFalse(work.text.contains("用户点击了提醒"))
     }
 
     @Test fun catchupCompletionClosesOriginalAndRetainsReceiptLinks() {

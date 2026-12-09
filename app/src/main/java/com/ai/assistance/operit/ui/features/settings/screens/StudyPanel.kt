@@ -251,7 +251,8 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                 if (book.optInt("unread") > 0) TextButton(onClick = { screen = "notes" }) { Text("查看 ${book.optInt("unread")} 条更新与留言") }
                 chapters.forEachIndexed { i, item ->
                     val viewed = StudyAnnotations.viewed(book, item.getString("version"))
-                    val newNotes = notes.any { it.optString("version") == item.getString("version") && StudyAnnotations.unread(book, it) }
+                    val versions = (0 until item.getJSONArray("history").length()).map { item.getJSONArray("history").getString(it) } + item.getString("version")
+                    val newNotes = notes.any { it.optString("version") in versions && StudyAnnotations.unread(book, it) }
                     OutlinedButton(onClick = { openChapter(i) }, modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = if (viewed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                             containerColor = if (viewed) MaterialTheme.colorScheme.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent)) {
@@ -276,11 +277,12 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                 Text("批注、回复与读后感 · ${notes.size} 条", style = MaterialTheme.typography.titleMedium)
                 if (book.optInt("unread") > 0) TextButton(enabled = !busy, onClick = { run { store.acknowledge(id) } }) { Text("标记已读") }
                 if (notes.isEmpty()) Text("还没有留言，读到有意思的地方可以划线。")
-                StudyAnnotations.threads(notes).forEach { thread -> key(thread.root.getString("id")) {
-                    val note = thread.root
+                StudyAnnotations.threads(notes).groupBy { listOf(it.root.optString("version"), it.root.getInt("start"), it.root.getInt("end"), it.root.getString("quote")) }
+                    .forEach { (anchor, threads) -> key(anchor) {
+                    val note = threads.first().root
                     Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                         if (note.optString("quote").isNotBlank()) Text("原文：${note.getString("quote")}", style = MaterialTheme.typography.bodySmall)
-                        StudyThread(thread, name, ::reply, { StudyAnnotations.unread(book, it) }, seen)
+                        threads.forEach { thread -> StudyThread(thread, name, ::reply, { StudyAnnotations.unread(book, it) }, seen) }
                         if (!note.isNull("version")) TextButton(onClick = { locate(note) }) { Text("回到原文这一段") }
                         else Text("全书读后感", style = MaterialTheme.typography.labelSmall)
                     } }
