@@ -124,7 +124,14 @@ internal fun VioShell(
                         (navItems.filter { it != NavItem.AiChat && it !in toolItems && it != NavItem.MemoryBase } + listOf(NavItem.ChatHistorySettings, NavItem.TokenConfig)).distinct(),
                         emptyList(), ::openDestination, onOpenPlugin,
                         network = if (isNetworkAvailable) networkType else "网络未连接")
-                    VioTab.LIFE -> LifePage { openDestination(NavItem.MemoryBase) }
+                    VioTab.LIFE -> LifePage(
+                        onMemory = { openDestination(NavItem.MemoryBase) },
+                        onLedger = {
+                            origin = VioTab.LIFE
+                            tab = VioTab.DETAIL
+                            onOpenScreen(Screen.PersonalLedger)
+                        }
+                    )
                     VioTab.PRIVATE -> PrivatePage { onOpenScreen(Screen.FunctionalConfig) }
                     VioTab.CHAT, VioTab.DETAIL -> Unit
                 }
@@ -239,10 +246,16 @@ private fun PrivatePage(onOpenModelSettings: () -> Unit) {
 }
 
 @Composable
-private fun LifePage(onMemory: () -> Unit) {
+private fun LifePage(onMemory: () -> Unit, onLedger: () -> Unit) {
     val context = LocalContext.current
     PageFrame("生活", "安排今天，也留住走过的日子") {
         WeatherCard()
+        SpaceLinkCard(
+            stringResource(com.ai.assistance.operit.R.string.personal_ledger_title),
+            stringResource(com.ai.assistance.operit.R.string.personal_ledger_description),
+            Icons.Default.AccountBalanceWallet,
+            onClick = onLedger
+        )
         SpaceLinkCard("闹钟", "查看手机闹钟", Icons.Default.Alarm, onClick = { launch(context, Intent(AlarmClock.ACTION_SHOW_ALARMS)) })
         SpaceLinkCard("日历与提醒", "在日历中记录下一件事", Icons.Default.Event,
             onClick = { launch(context, Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI)) })

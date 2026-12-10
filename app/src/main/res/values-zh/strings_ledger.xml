@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="personal_ledger_title">记账本</string>
+    <string name="personal_ledger_description">每日收支、月度账单、债务与愿望清单</string>
+</resources>

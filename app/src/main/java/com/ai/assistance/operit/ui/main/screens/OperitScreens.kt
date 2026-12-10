@@ -31,6 +31,7 @@ import com.ai.assistance.operit.ui.features.chat.screens.AIChatScreen
 import com.ai.assistance.operit.ui.features.demo.screens.ShizukuDemoScreen
 import com.ai.assistance.operit.ui.features.help.screens.HelpScreen
 import com.ai.assistance.operit.ui.features.memory.screens.MemoryScreen
+import com.ai.assistance.operit.ui.features.ledger.PersonalLedgerScreen
 import com.ai.assistance.operit.ui.features.packages.screens.MarketHomeTab
 import com.ai.assistance.operit.ui.features.packages.screens.PackageManagerScreen
 import com.ai.assistance.operit.ui.features.packages.screens.ArtifactPublishScreen
@@ -585,6 +586,21 @@ sealed class Screen(
                 onGestureConsumed: (Boolean) -> Unit
         ) {
             ShizukuDemoScreen(navigateTo = navigateTo)
+        }
+    }
+
+    data object PersonalLedger : Screen(navItem = NavItem.Toolbox, titleRes = R.string.personal_ledger_title) {
+        @Composable
+        override fun Content(
+                navController: NavController,
+                navigateTo: ScreenNavigationHandler,
+                onGoBack: () -> Unit,
+                hasBackgroundImage: Boolean,
+                onLoading: (Boolean) -> Unit,
+                onError: (String) -> Unit,
+                onGestureConsumed: (Boolean) -> Unit
+        ) {
+            PersonalLedgerScreen(onBack = onGoBack)
         }
     }
 

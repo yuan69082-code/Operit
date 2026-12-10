@@ -3,6 +3,7 @@ package com.ai.assistance.operit.ui.main.screens
 import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Code
@@ -180,6 +181,15 @@ object ScreenRouteRegistry {
                 launchNavItem = NavItem.About,
                 icon = NavItem.About.icon,
                 order = 30
+            ),
+            hostEntryDefinition(
+                entryId = "toolbox.personal_ledger",
+                screen = Screen.PersonalLedger,
+                surface = NavigationSurface.TOOLBOX,
+                titleResId = R.string.personal_ledger_title,
+                descriptionResId = R.string.personal_ledger_description,
+                icon = Icons.Default.AccountBalanceWallet,
+                order = 5
             ),
             hostEntryDefinition(
                 entryId = "toolbox.tool_tester",
