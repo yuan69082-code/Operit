@@ -4,6 +4,7 @@ import android.app.DatePickerDialog
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,12 +29,12 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,11 +55,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.data.ledger.LedgerAccount
+import com.ai.assistance.operit.data.ledger.LedgerAnalytics
 import com.ai.assistance.operit.data.ledger.LedgerCodec
 import com.ai.assistance.operit.data.ledger.LedgerDebt
 import com.ai.assistance.operit.data.ledger.LedgerDocument
@@ -145,7 +148,7 @@ fun PersonalLedgerScreen(onBack: () -> Unit, initialDate: String? = null, initia
     }
 
     fun open(value: LedgerEditor) { actions.clear(); editor = value }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(ledgerWalletColors().background))) {
         if (actions.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         actions.error?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.error) }
         actions.notice?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.primary) }
@@ -183,9 +186,6 @@ fun PersonalLedgerScreen(onBack: () -> Unit, initialDate: String? = null, initia
                     else -> {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(enabled = !actions.busy, onClick = { page = "accounts" }) { Text(text.t("账户", "Accounts")) }
-                            TextButton(enabled = !actions.busy, onClick = { open(LedgerEditor.Participation(ready)) }) {
-                                Text(text.t("主体参与", "Assistant"))
-                            }
                             Spacer(Modifier.weight(1f))
                             TextButton(enabled = !actions.busy, onClick = { page = "wishes" }) {
                                 Icon(Icons.Default.StarBorder, null)
@@ -206,6 +206,7 @@ fun PersonalLedgerScreen(onBack: () -> Unit, initialDate: String? = null, initia
                         }
                         LedgerHome(ready, actions, initialDate, initialZoneId,
                             onAdd = { if (ready.document.accounts.isEmpty()) page = "accounts" else addEntry(LedgerEntryKind.EXPENSE, null, null) },
+                            onParticipation = { open(LedgerEditor.Participation(ready)) },
                             onDebt = { page = "debts" }, onAccount = { page = "accounts" }, onEdit = editEntry)
                     }
                 }
@@ -242,9 +243,10 @@ fun PersonalLedgerScreen(onBack: () -> Unit, initialDate: String? = null, initia
 
 @Composable
 private fun LedgerHome(ready: LedgerLoadState.Ready, actions: LedgerActions, initialDate: String?, initialZoneId: String?, onAdd: () -> Unit,
-                       onDebt: () -> Unit, onAccount: () -> Unit, onEdit: (LedgerEntry) -> Unit) {
+                       onParticipation: () -> Unit, onDebt: () -> Unit, onAccount: () -> Unit, onEdit: (LedgerEntry) -> Unit) {
     val context = LocalContext.current
     val text = ledgerTexts()
+    val colors = ledgerWalletColors()
     val zone = remember(initialZoneId) { if (initialZoneId == null) ZoneId.systemDefault() else ZoneId.of(initialZoneId) }
     val today = LocalDate.now(zone)
     var mode by rememberSaveable(initialDate, initialZoneId) { mutableStateOf(if (initialDate == null) "month" else "day") }
@@ -256,54 +258,57 @@ private fun LedgerHome(ready: LedgerLoadState.Ready, actions: LedgerActions, ini
     val period = remember(ready.document.revision, start, end) { ready.document.entries.filter { it.at >= start && it.at < end }.sortedByDescending { it.at } }
     val income = period.sumOf { it.incomeCents }
     val expenses = period.sumOf { it.expenseCents }
-    val entries = period.filter { when (filter) { "income" -> it.incomeCents > 0; "expense" -> it.expenseCents > 0; else -> true } }
-    val categoryRows = entries.filter { if (filter == "income") it.incomeCents > 0 else it.expenseCents > 0 }
-        .groupBy { entry -> if (entry.category.isBlank()) text.t("未分类", "Uncategorized") else entry.category }
-        .map { (name, rows) -> name to rows.sumOf { if (filter == "income") it.incomeCents else it.expenseCents } }
-        .sortedByDescending { it.second }
+    val incomeChart = filter == "income"
+    val categoryRows = remember(period, incomeChart) { LedgerAnalytics.categoryTotals(period, incomeChart) }
+    var selectedCategory by rememberSaveable(start, end, incomeChart) { mutableStateOf<String?>(null) }
+    val activeCategory = selectedCategory?.takeIf { key -> categoryRows.any { it.category == key } }
+    LaunchedEffect(categoryRows, selectedCategory) {
+        if (selectedCategory != null && activeCategory == null) selectedCategory = null
+    }
+    val entries = period.filter { entry ->
+        val matchesType = when (filter) { "income" -> entry.incomeCents > 0; "expense" -> entry.expenseCents > 0; else -> true }
+        matchesType && (activeCategory == null || LedgerAnalytics.categoryKey(entry) == activeCategory)
+    }
+    fun selectType(type: String) { selectedCategory = null; filter = type }
+    fun selectPeriod(nextMode: String, nextDay: LocalDate) {
+        selectedCategory = null; mode = nextMode; selectedDay = nextDay.toString()
+    }
     fun pick(asMonth: Boolean) {
         DatePickerDialog(context, { _, year, month, day ->
-            selectedDay = LocalDate.of(year, month + 1, day).toString()
-            mode = if (asMonth) "month" else "day"
+            selectPeriod(if (asMonth) "month" else "day", LocalDate.of(year, month + 1, day))
         }, date.year, date.monthValue - 1, date.dayOfMonth).apply {
             setTitle(text.t(if (asMonth) "选择要查看的月份（点该月任一天）" else "选择日期",
                 if (asMonth) "Choose any day in the month" else "Choose date"))
         }.show()
     }
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 100.dp),
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
-                Card(onClick = onAccount, enabled = !actions.busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                    Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(text.t("当前总余额", "Current balance"), style = MaterialTheme.typography.titleMedium)
-                        Text(ledgerAmount(ready.projection.totalBalance), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
-                        Text(text.t("愿望已预留 ${ledgerAmount(ready.projection.totalReserved)} · 未预留 ${ledgerAmount(ready.projection.availableBalance)}",
-                            "Reserved ${ledgerAmount(ready.projection.totalReserved)} · Unreserved ${ledgerAmount(ready.projection.availableBalance)}"), style = MaterialTheme.typography.bodyMedium)
-                        Text(text.t("各账户实际余额合计 · 点这里管理账户", "Cash held across accounts · Tap to manage"), style = MaterialTheme.typography.bodySmall)
+                LedgerBalanceCard(ready, !actions.busy, onAccount)
+            }
+            item {
+                LedgerSummaryCards(expenses, income, ready.projection.totalDebt, filter, !actions.busy,
+                    onExpense = { selectType("expense") }, onIncome = { selectType("income") }, onDebt = onDebt)
+            }
+            item { LedgerParticipationStrip(ready.participation, !actions.busy, onParticipation) }
+            item {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), border = BorderStroke(1.dp, colors.border),
+                    colors = CardDefaults.cardColors(containerColor = colors.card)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(mode == "day" && date == today, { selectPeriod("day", today) }, enabled = !actions.busy, label = { Text(text.t("今天", "Today")) })
+                            FilterChip(mode == "month" && YearMonth.from(date) == YearMonth.from(today), { selectPeriod("month", today) }, enabled = !actions.busy, label = { Text(text.t("本月", "This month")) })
+                            FilterChip(false, { pick(false) }, enabled = !actions.busy, label = { Text(text.t("选日", "Day")) })
+                            FilterChip(false, { pick(true) }, enabled = !actions.busy, label = { Text(text.t("选月", "Month")) })
+                        }
+                        Text(if (mode == "day") selectedDay else YearMonth.from(date).toString(), style = MaterialTheme.typography.titleMedium)
+                        if (zone != ZoneId.systemDefault()) Text(text.t("查看时区：${zone.id}", "Viewing time zone: ${zone.id}"),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(text.t("收支与圆环按所选时间；余额和债务显示当前金额。", "Income, expenses and the chart use this period. Balance and debt show current amounts."),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-            }
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LedgerStat(text.t("支出", "Expense"), expenses, filter == "expense", Modifier.weight(1f), !actions.busy) { filter = "expense" }
-                    LedgerStat(text.t("收入", "Income"), income, filter == "income", Modifier.weight(1f), !actions.busy) { filter = "income" }
-                    LedgerStat(text.t("当前债务", "Debt now"), ready.projection.totalDebt, false, Modifier.weight(1f), !actions.busy, onDebt)
-                }
-            }
-            item {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(mode == "day" && date == today, { mode = "day"; selectedDay = today.toString() }, label = { Text(text.t("今天", "Today")) })
-                    FilterChip(mode == "month" && YearMonth.from(date) == YearMonth.from(today), { mode = "month"; selectedDay = today.toString() }, label = { Text(text.t("本月", "This month")) })
-                    FilterChip(false, { pick(false) }, label = { Text(text.t("选日", "Day")) })
-                    FilterChip(false, { pick(true) }, label = { Text(text.t("选月", "Month")) })
-                }
-                Text(if (mode == "day") selectedDay else YearMonth.from(date).toString(), style = MaterialTheme.typography.titleMedium)
-                if (zone != ZoneId.systemDefault()) Text(text.t("查看时区：${zone.id}", "Viewing time zone: ${zone.id}"),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(text.t("上方收入、支出按所选日期统计；余额和债务始终显示当前金额。", "Income and expenses use this period. Balance and debt always show current amounts."),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (ready.document.accounts.isEmpty()) item {
                 Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -312,20 +317,19 @@ private fun LedgerHome(ready: LedgerLoadState.Ready, actions: LedgerActions, ini
                     Button(onClick = onAccount) { Text(text.t("添加账户", "Add account")) }
                 } }
             }
-            if (categoryRows.isNotEmpty()) item {
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (filter == "income") text.t("收入分类", "Income categories") else text.t("支出分类", "Expense categories"), style = MaterialTheme.typography.titleMedium)
-                    categoryRows.forEach { (name, amount) -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.width(8.dp)); Text(ledgerAmount(amount), style = MaterialTheme.typography.bodyMedium)
-                    } }
-                } }
+            item {
+                LedgerCategoryChart(categoryRows, incomeChart, activeCategory, !actions.busy) { category ->
+                    if (category != null) filter = if (incomeChart) "income" else "expense"
+                    selectedCategory = category
+                }
             }
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(text.t("明细", "Entries"), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = { filter = "all" }) { Text(text.t("全部类型", "All types")) }
+                    TextButton(enabled = !actions.busy, onClick = { selectType("all") }) { Text(text.t("全部明细", "All entries")) }
                 }
+                if (activeCategory != null) Text(text.t("只看：", "Showing: ") + ledgerCategoryLabel(activeCategory, text),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 if (entries.isEmpty()) Text(text.t("这段时间还没有对应记录。", "No matching entries in this period."), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(entries, key = { it.id }) { entry ->
@@ -334,19 +338,14 @@ private fun LedgerHome(ready: LedgerLoadState.Ready, actions: LedgerActions, ini
             item { Text(text.t("钱包数据保存在这台手机，可从右上角导出备份。", "Wallet data is stored on this phone. Export a backup from the top-right menu."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        ExtendedFloatingActionButton(onClick = { if (!actions.busy) onAdd() },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp), icon = { Icon(Icons.Default.Add, null) },
-            text = { Text(text.t("记一笔", "Add entry")) })
-    }
-}
-
-@Composable
-private fun LedgerStat(label: String, amount: Long, selected: Boolean, modifier: Modifier, enabled: Boolean, onClick: () -> Unit) {
-    Card(onClick = onClick, enabled = enabled, modifier = modifier, shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(label, style = MaterialTheme.typography.labelLarge)
-            Text(ledgerAmount(amount), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Button(onClick = onAdd, enabled = !actions.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                shape = RoundedCornerShape(28.dp), contentPadding = PaddingValues(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.action, contentColor = MaterialTheme.colorScheme.onSurface)) {
+                Icon(Icons.Default.Add, null)
+                Spacer(Modifier.width(8.dp))
+                Text(text.t("记一笔", "Add entry"), style = MaterialTheme.typography.titleMedium)
+            }
         }
     }
 }
