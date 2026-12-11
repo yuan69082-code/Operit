@@ -108,12 +108,13 @@ internal object WalletContract {
     }
     fun text(value: JSONObject, key: String): String {
         val field = value.get(key)
-        require(field is String) { "$key必须是文字" }
+        // Delimit the key: Kotlin otherwise treats the following Chinese text as part of its name.
+        require(field is String) { "${key}必须是文字" }
         return field
     }
     fun integer(value: JSONObject, key: String): Long {
         val field = value.get(key)
-        require(field is Int || field is Long) { "$key必须是整数，不能使用小数或数字字符串；金额单位为分" }
+        require(field is Int || field is Long) { "${key}必须是整数，不能使用小数或数字字符串；金额单位为分" }
         return (field as Number).toLong()
     }
     private fun nullableText(value: JSONObject, key: String): String? = if (value.isNull(key)) null else text(value, key)
