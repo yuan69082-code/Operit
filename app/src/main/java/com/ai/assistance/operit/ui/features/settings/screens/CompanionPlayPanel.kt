@@ -181,7 +181,7 @@ fun CompanionPlayPanel(role: String, section: String) {
                 Text("他的通知偏好", style = MaterialTheme.typography.titleMedium)
                 val categories = mapOf("coupon_draft" to "你新建但未赠送的券", "coupon_gift" to "已赠送的券",
                     "coupon_result" to "兑换结果", "games" to "新增游戏", "updates" to "软件更新",
-                    "gifts" to "礼物", "study" to "书房")
+                    "gifts" to "礼物", "study" to "书房", "wallet" to "钱包变动")
                 for ((category, label) in categories) {
                     Text("$label：${when (prefs.optString(category, "next")) {
                         "wake" -> "允许主动唤醒"

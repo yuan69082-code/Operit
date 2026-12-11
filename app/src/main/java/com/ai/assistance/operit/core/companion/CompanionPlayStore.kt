@@ -179,6 +179,38 @@ class CompanionPlayStore(context: Context) {
             arrayOf(roleId(role), validateOffset(offset).toString()), offset)
     }
 
+    /** A wallet outbox can be replayed after a process exit. Reuse the same notice instead
+     * of delivering one user batch twice; this method never changes the wallet itself. */
+    fun publishWalletNotification(role: String, batchId: String, body: String): Boolean = synchronized(lock) {
+        roleId(role)
+        require(batchId.length in 1..100 && body.length in 1..350)
+        val db = helper.writableDatabase
+        val exists = db.rawQuery(
+            "SELECT 1 FROM notices WHERE role=? AND category='wallet' AND reference=? LIMIT 1",
+            arrayOf(role, batchId)
+        ).use { it.moveToFirst() }
+        if (exists) return@synchronized false
+        notice(db, role, "wallet", batchId, body)
+        wake(role, "wallet")
+        true
+    }
+
+    /** Revoke not-yet-delivered wallet notices when the human disables or changes the
+     * recipient. Already surfaced receipts keep their historical delivery state. */
+    fun retainWalletNotifications(recipient: String?) = synchronized(lock) {
+        if (recipient == null) {
+            helper.writableDatabase.execSQL(
+                "UPDATE notices SET status='archived',wake_state='cancelled' WHERE category='wallet' AND status='new'"
+            )
+        } else {
+            roleId(recipient)
+            helper.writableDatabase.execSQL(
+                "UPDATE notices SET status='archived',wake_state='cancelled' WHERE category='wallet' AND status='new' AND role!=?",
+                arrayOf(recipient)
+            )
+        }
+    }
+
     fun markRead(role: String, noticeId: Long): JSONObject = synchronized(lock) {
         val notice = one("SELECT * FROM notices WHERE role=? AND id=?", arrayOf(roleId(role), noticeId.toString()), "通知不存在")
         helper.writableDatabase.execSQL("UPDATE notices SET status='read' WHERE role=? AND id=?",
@@ -239,7 +271,7 @@ class CompanionPlayStore(context: Context) {
         db.rawQuery(
             "SELECT n.id FROM notices n LEFT JOIN preferences p ON p.role=n.role AND p.category=n.category " +
                 "WHERE n.role=? AND n.status='new' AND n.wake_state='pending' " +
-                "AND COALESCE(p.mode,CASE WHEN n.category='coupon_gift' THEN 'wake' ELSE 'next' END)='wake' " +
+                "AND COALESCE(p.mode,CASE WHEN n.category IN ('coupon_gift','wallet') THEN 'wake' ELSE 'next' END)='wake' " +
                 "ORDER BY n.id DESC LIMIT 3",
             arrayOf(role)
         ).use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
@@ -301,7 +333,7 @@ class CompanionPlayStore(context: Context) {
     private fun mode(role: String, category: String): String =
         helper.readableDatabase.rawQuery("SELECT mode FROM preferences WHERE role=? AND category=?",
             arrayOf(role, category)).use { c ->
-            if (c.moveToFirst()) c.getString(0) else if (category == "coupon_gift") "wake" else "next"
+            if (c.moveToFirst()) c.getString(0) else if (category in setOf("coupon_gift", "wallet")) "wake" else "next"
         }
 
     private fun wake(role: String, category: String) {
@@ -374,6 +406,6 @@ class CompanionPlayStore(context: Context) {
         private val lock = Any()
         private var database: PlayDatabase? = null
         private val observedVersions = mutableMapOf<String, String>()
-        val categories = setOf("coupon_draft", "coupon_gift", "coupon_result", "games", "updates", "gifts", "study")
+        val categories = setOf("coupon_draft", "coupon_gift", "coupon_result", "games", "updates", "gifts", "study", "wallet")
     }
 }

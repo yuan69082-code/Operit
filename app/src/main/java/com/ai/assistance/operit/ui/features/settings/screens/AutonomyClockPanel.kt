@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ai.assistance.operit.core.companion.*
+import com.ai.assistance.operit.ui.features.ledger.LedgerCalendarCard
 import com.ai.assistance.operit.util.AppLogger
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -154,6 +155,7 @@ internal fun AutonomyDayPanel(role: String) {
             Text("${shown.date.format(clockDate)} · ${listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")[shown.date.dayOfWeek.value - 1]}", style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = { selected = shown.date.plusDays(1) }) { Text("›") }
         }
+        LedgerCalendarCard(date = shown.date, zone = shown.zone)
         val displayed = if (showCancelled) shown.items else shown.items.filter { it.optString("status") != "cancelled" }
         AutonomyClock(shown.copy(items = displayed), now, Modifier.fillMaxWidth()) { minute -> cell = minute / 15; picked = null }
         Text("一圈24小时 · 点一下色块，看看他的安排", style = MaterialTheme.typography.bodySmall,

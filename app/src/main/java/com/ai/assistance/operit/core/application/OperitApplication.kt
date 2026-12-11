@@ -161,6 +161,7 @@ class OperitApplication : Application(), ImageLoaderFactory, WorkConfiguration.P
 
         ensureWorkManagerInitialized()
         com.ai.assistance.operit.data.sync.CloudChatSync.get(this).start()
+        com.ai.assistance.operit.data.ledger.LedgerNotifications.schedule(this)
 
         if (isCrashReportRecoveryStartup) {
             AppLogger.w(TAG, "检测到崩溃报告启动，保留上一轮日志供崩溃页导出")
