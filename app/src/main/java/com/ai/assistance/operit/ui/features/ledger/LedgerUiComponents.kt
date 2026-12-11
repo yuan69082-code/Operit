@@ -102,8 +102,8 @@ internal class LedgerActions(private val scope: CoroutineScope, private val text
 
 internal fun ledgerAmount(cents: Long): String = "¥${LedgerMoney.format(cents)}"
 
-internal fun ledgerDate(at: Long, pattern: String = "yyyy-MM-dd HH:mm"): String =
-    Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern(pattern))
+internal fun ledgerDate(at: Long, pattern: String = "yyyy-MM-dd HH:mm", zone: ZoneId = ZoneId.systemDefault()): String =
+    Instant.ofEpochMilli(at).atZone(zone).format(DateTimeFormatter.ofPattern(pattern))
 
 @Composable
 internal fun LedgerForm(
@@ -112,6 +112,7 @@ internal fun LedgerForm(
     onClose: () -> Unit,
     onSave: () -> Unit,
     saveLabel: String? = null,
+    saveEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val text = ledgerTexts()
@@ -127,7 +128,7 @@ internal fun LedgerForm(
             }
         },
         dismissButton = { TextButton(onClick = onClose, enabled = !actions.busy) { Text(text.t("取消", "Cancel")) } },
-        confirmButton = { Button(onClick = onSave, enabled = !actions.busy) { Text(saveLabel ?: text.t("保存", "Save")) } },
+        confirmButton = { Button(onClick = onSave, enabled = !actions.busy && saveEnabled) { Text(saveLabel ?: text.t("保存", "Save")) } },
     )
 }
 

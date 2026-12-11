@@ -78,7 +78,11 @@ data class LedgerProjection(
 
 sealed interface LedgerLoadState {
     data object Loading : LedgerLoadState
-    data class Ready(val document: LedgerDocument, val projection: LedgerProjection) : LedgerLoadState
+    data class Ready(
+        val document: LedgerDocument,
+        val projection: LedgerProjection,
+        val participation: LedgerParticipation = LedgerParticipation()
+    ) : LedgerLoadState
     data class Failed(val message: String) : LedgerLoadState
 }
 

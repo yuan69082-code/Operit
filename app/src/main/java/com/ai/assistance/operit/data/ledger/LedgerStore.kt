@@ -2,6 +2,10 @@ package com.ai.assistance.operit.data.ledger
 
 import android.content.Context
 import android.util.AtomicFile
+import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
+import com.ai.assistance.operit.data.preferences.AssistantScope
+import com.ai.assistance.operit.data.preferences.CharacterCardManager
+import com.ai.assistance.operit.data.repository.ChatHistoryManager
 import com.ai.assistance.operit.util.AppLogger
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -18,8 +22,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** User-owned local ledger. It never enters an assistant prompt or chat sync binding. */
-class LedgerStore internal constructor(private val root: File) {
+/** User-owned money. Only the explicitly bound assistant can read it through authenticated tools. */
+class LedgerStore internal constructor(private val root: File, private val context: Context? = null) {
     private val source = AtomicFile(File(root, "ledger.json"))
     private val lock = locks.computeIfAbsent(root.absolutePath) { Mutex() }
     private val current = MutableStateFlow<LedgerLoadState>(LedgerLoadState.Loading)
@@ -31,11 +35,11 @@ class LedgerStore internal constructor(private val root: File) {
         @Volatile private var instance: LedgerStore? = null
 
         fun get(context: Context): LedgerStore = instance ?: synchronized(this) {
-            instance ?: LedgerStore(File(context.applicationContext.filesDir, "personal_ledger")).also { instance = it }
+            instance ?: LedgerStore(File(context.applicationContext.filesDir, "personal_ledger"), context.applicationContext).also { instance = it }
         }
     }
 
-    suspend fun reload() = withContext(Dispatchers.IO) {
+    suspend fun reload(): Unit = withContext(Dispatchers.IO) {
         lock.withLock {
             try {
                 publish(read())
@@ -47,112 +51,199 @@ class LedgerStore internal constructor(private val root: File) {
         }
     }
 
-    suspend fun saveAccount(account: LedgerAccount, expectedRevision: Long) = update(expectedRevision) { document ->
-        document.copy(accounts = replace(document.accounts, account, { it.id }))
+    suspend fun saveAccount(account: LedgerAccount, expectedRevision: Long) = update(expectedRevision, LedgerMutation.SaveAccount(account))
+    suspend fun saveDebt(debt: LedgerDebt, expectedRevision: Long) = update(expectedRevision, LedgerMutation.SaveDebt(debt))
+    suspend fun saveWish(wish: LedgerWish, expectedRevision: Long) = update(expectedRevision, LedgerMutation.SaveWish(wish))
+    suspend fun saveEntry(entry: LedgerEntry, expectedRevision: Long) = update(expectedRevision, LedgerMutation.SaveEntry(entry))
+    suspend fun deleteAccount(id: String, expectedRevision: Long) = update(expectedRevision, LedgerMutation.DeleteAccount(id))
+    suspend fun deleteDebt(id: String, expectedRevision: Long) = update(expectedRevision, LedgerMutation.DeleteDebt(id))
+    suspend fun deleteWish(id: String, expectedRevision: Long) = update(expectedRevision, LedgerMutation.DeleteWish(id))
+    suspend fun deleteEntry(id: String, expectedRevision: Long) = update(expectedRevision, LedgerMutation.DeleteEntry(id))
+
+    suspend fun setParticipation(participation: LedgerParticipation, expectedRevision: Long) = withContext(Dispatchers.IO) {
+        requireUserCall()
+        lock.withLock {
+            val previous = readChecked()
+            checkRevision(previous, expectedRevision)
+            participation.assistantId?.let { actor ->
+                LedgerStorageCodec.actor(actor)
+                context?.let { app ->
+                    require(CharacterCardManager.getInstance(app).getAllCharacterCards().any { it.id == actor }) { "所选助手已不存在" }
+                }
+            }
+            if (participation != previous.participation) {
+                commit(previous.copy(ledger = previous.ledger.copy(revision = Math.addExact(previous.ledger.revision, 1)),
+                    participation = participation, pending = null, delivering = null))
+                context?.let(LedgerNotifications::participationChanged)
+            } else publish(previous)
+        }
+        scheduleNotifications()
     }
 
-    suspend fun saveDebt(debt: LedgerDebt, expectedRevision: Long) = update(expectedRevision) { document ->
-        document.copy(debts = replace(document.debts, debt, { it.id }))
+    suspend fun snapshotForAssistant(actor: String, chat: String): LedgerLoadState.Ready = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val storage = readChecked()
+            requireAssistant(storage, actor, chat)
+            publish(storage)
+        }
     }
 
-    suspend fun saveWish(wish: LedgerWish, expectedRevision: Long) = update(expectedRevision) { document ->
-        document.copy(wishes = replace(document.wishes, wish, { it.id }))
+    suspend fun mutateForAssistant(
+        actor: String,
+        chat: String,
+        operationId: String,
+        expectedRevision: Long,
+        mutation: LedgerMutation
+    ): LedgerReceipt = withContext(Dispatchers.IO) {
+        val result = lock.withLock {
+            val previous = readChecked()
+            requireAssistant(previous, actor, chat)
+            publish(previous)
+            val update = previous.applyAssistantMutation(actor, operationId, expectedRevision, mutation, System.currentTimeMillis())
+            // The author and receipt commit with money. No notice is created for the
+            // same assistant's own edit, including after process death or a lost reply.
+            if (!update.receipt.replayed) commit(update.storage)
+            update.receipt
+        }
+        scheduleNotifications()
+        result
     }
 
-    suspend fun saveEntry(entry: LedgerEntry, expectedRevision: Long) = update(expectedRevision) { document ->
-        LedgerRules.validateEntryTime(entry)
-        document.copy(entries = replace(document.entries, entry, { it.id }))
+    suspend fun receiptForAssistant(actor: String, chat: String, operationId: String): LedgerReceipt? = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val storage = readChecked()
+            requireAssistant(storage, actor, chat)
+            LedgerStorageCodec.identity(operationId)
+            storage.receipts.firstOrNull { it.assistantId == actor && it.operationId == operationId }
+        }
     }
 
-    suspend fun deleteAccount(id: String, expectedRevision: Long) = update(expectedRevision) { document ->
-        require(document.accounts.any { it.id == id }) { "账户不存在" }
-        require(document.entries.none { it.accountId == id || it.toAccountId == id }) { "账户已有账单，请先处理关联账单后再删除" }
-        document.copy(accounts = document.accounts.filterNot { it.id == id })
+    suspend fun nextNoticeDueAt(): Long? = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val storage = readChecked()
+            publish(storage)
+            storage.delivering?.dueAt ?: storage.pending?.dueAt
+        }
     }
 
-    suspend fun deleteDebt(id: String, expectedRevision: Long) = update(expectedRevision) { document ->
-        require(document.debts.any { it.id == id }) { "债务不存在" }
-        require(document.entries.none { it.debtId == id }) { "债务已有借还记录，请先处理关联账单后再删除" }
-        document.copy(debts = document.debts.filterNot { it.id == id })
-    }
-
-    suspend fun deleteWish(id: String, expectedRevision: Long) = update(expectedRevision) { document ->
-        require(document.wishes.any { it.id == id }) { "愿望不存在" }
-        require(document.entries.none { it.wishId == id }) { "愿望已有存取记录，请先处理关联记录后再删除" }
-        document.copy(wishes = document.wishes.filterNot { it.id == id })
-    }
-
-    suspend fun deleteEntry(id: String, expectedRevision: Long) = update(expectedRevision) { document ->
-        require(document.entries.any { it.id == id }) { "账单不存在" }
-        document.copy(entries = document.entries.filterNot { it.id == id })
+    /** The synchronous publisher must deduplicate batchId and must not call LedgerStore.
+     * The lock serializes binding changes with publication, and the frozen batch is durable
+     * before publication. A publisher/ack failure retains that same batch for the next call. */
+    suspend fun deliverNotice(now: Long, publish: (LedgerNotice) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        lock.withLock {
+            var storage = readChecked()
+            val batch = storage.delivering ?: storage.pending?.takeIf { it.dueAt <= now } ?: return@withLock false
+            check(storage.participation.notifyChanges && storage.participation.assistantId == batch.assistantId) { "钱包提醒授权已变更" }
+            if (storage.delivering == null) {
+                storage = storage.copy(pending = null, delivering = batch)
+                commit(storage)
+            }
+            publish(batch.notice())
+            commit(storage.copy(delivering = null))
+            true
+        }
     }
 
     suspend fun exportJson(): String = withContext(Dispatchers.IO) {
         lock.withLock {
-            val document = readChecked()
-            publish(document)
-            LedgerCodec.encode(document)
+            requireUserCall()
+            val storage = readChecked()
+            publish(storage)
+            LedgerCodec.encode(storage.ledger)
         }
     }
 
     /** Caller confirms replacement first. Save the original document before changing it;
      * no merge, clearing of damaged input, or automatic restore is performed here. */
     suspend fun importJson(json: String, expectedRevision: Long) = withContext(Dispatchers.IO) {
+        requireUserCall()
         val imported = LedgerCodec.decode(json)
         val now = System.currentTimeMillis()
         imported.entries.forEach { LedgerRules.validateEntryTime(it, now) }
         lock.withLock {
             val previous = readChecked()
             checkRevision(previous, expectedRevision)
-            val next = imported.copy(revision = Math.addExact(previous.revision, 1))
-            val projection = LedgerRules.project(next)
-            val encoded = LedgerCodec.encode(next)
+            val next = imported.copy(revision = Math.addExact(previous.ledger.revision, 1))
+            val storage = previous.afterUserChange(next, now)
+            val encoded = LedgerStorageCodec.encode(storage)
             ensureDirectory(root)
             val history = File(root, "import_history")
             ensureDirectory(history)
             val archive = AtomicFile(File(history, "before-import-${UUID.randomUUID()}.json"))
-            write(archive, LedgerCodec.encode(previous))
+            write(archive, LedgerCodec.encode(previous.ledger))
             write(source, encoded)
-            current.value = LedgerLoadState.Ready(next, projection)
+            publish(storage)
         }
+        scheduleNotifications()
     }
 
-    private suspend fun update(expectedRevision: Long, transform: (LedgerDocument) -> LedgerDocument) = withContext(Dispatchers.IO) {
+    private suspend fun update(expectedRevision: Long, mutation: LedgerMutation) = withContext(Dispatchers.IO) {
+        requireUserCall()
         lock.withLock {
             val previous = readChecked()
             checkRevision(previous, expectedRevision)
-            val next = transform(previous).copy(revision = Math.addExact(previous.revision, 1))
-            val projection = LedgerRules.project(next)
-            val encoded = LedgerCodec.encode(next)
-            ensureDirectory(root)
-            write(source, encoded)
-            current.value = LedgerLoadState.Ready(next, projection)
+            val next = mutation.applyTo(previous.ledger).copy(revision = Math.addExact(previous.ledger.revision, 1))
+            commit(previous.afterUserChange(next, System.currentTimeMillis()))
+        }
+        scheduleNotifications()
+    }
+
+    private fun checkRevision(storage: LedgerStorage, expectedRevision: Long) {
+        if (storage.ledger.revision != expectedRevision) {
+            publish(storage)
+            throw IllegalStateException("账本已更新，请重新读取当前版本并核对后再保存，不要直接重放旧修改")
         }
     }
 
-    private fun checkRevision(document: LedgerDocument, expectedRevision: Long) {
-        if (document.revision != expectedRevision) {
-            publish(document)
-            throw IllegalStateException("账本已更新，请关闭编辑窗口后重新打开再保存")
+    private fun requireUserCall() {
+        require(ToolExecutionManager.currentToolRuntimeContext() == null && AssistantScope.callerId() == null) { "助手必须通过已授权的钱包工具操作，不能修改用户参与设置或整本导入导出" }
+    }
+
+    private suspend fun requireAssistant(storage: LedgerStorage, actor: String, chat: String) {
+        val runtime = ToolExecutionManager.currentToolRuntimeContext()
+        require(runtime != null && runtime.callerCardId == actor && runtime.callerChatId == chat) { "钱包身份必须由当前执行请求绑定" }
+        LedgerStorageCodec.actor(actor)
+        val app = requireNotNull(context) { "钱包工具缺少应用上下文" }
+        val metadata = ChatHistoryManager.getInstance(app).getChatMetadata(chat) ?: error("会话不存在")
+        require(metadata.characterGroupId.isNullOrBlank() && metadata.characterCardId == actor) { "钱包只能在所属助手的私聊中使用，群聊不可访问" }
+        require(CharacterCardManager.getInstance(app).getAllCharacterCards().any { it.id == actor }) { "助手已不存在" }
+        require(storage.participation.assistantId == actor) { "用户尚未在钱包中允许这位助手参与，不能读取或改动账本" }
+    }
+
+    private fun commit(storage: LedgerStorage) {
+        val encoded = LedgerStorageCodec.encode(storage)
+        ensureDirectory(root)
+        write(source, encoded)
+        publish(storage)
+    }
+
+    private fun scheduleNotifications() {
+        val app = context ?: return
+        try {
+            LedgerNotifications.schedule(app)
+        } catch (error: Exception) {
+            // Money is already durable. A notification scheduling error cannot report
+            // the successful financial edit as failed and invite a duplicate edit.
+            AppLogger.e(TAG, "Ledger notice scheduling failed: ${error.javaClass.simpleName}")
         }
     }
 
-    private fun readChecked(): LedgerDocument = try {
+    private fun readChecked(): LedgerStorage = try {
         read()
     } catch (error: Exception) {
         recordReadFailure(error)
         throw IOException("账本读取失败，原文件已保留；请重新载入或检查备份", error)
     }
 
-    private fun read(): LedgerDocument {
+    private fun read(): LedgerStorage {
         // Absence is a new ledger; an existing unreadable file is never an empty ledger.
-        if (!source.baseFile.exists() && !File(source.baseFile.path + ".bak").exists()) return LedgerDocument()
+        if (!source.baseFile.exists() && !File(source.baseFile.path + ".bak").exists()) return LedgerStorage()
         val bytes = readBytes(source)
         val text = Charsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
             .decode(ByteBuffer.wrap(bytes)).toString()
-        return LedgerCodec.decode(text)
+        return LedgerStorageCodec.decode(text)
     }
 
     private fun readBytes(target: AtomicFile): ByteArray = target.openRead().use { input ->
@@ -167,9 +258,8 @@ class LedgerStore internal constructor(private val root: File) {
         output.toByteArray()
     }
 
-    private fun publish(document: LedgerDocument) {
-        current.value = LedgerLoadState.Ready(document, LedgerRules.project(document))
-    }
+    private fun publish(storage: LedgerStorage): LedgerLoadState.Ready =
+        LedgerLoadState.Ready(storage.ledger, LedgerRules.project(storage.ledger), storage.participation).also { current.value = it }
 
     private fun recordReadFailure(error: Exception) {
         AppLogger.e(TAG, "Ledger read rejected: ${error.javaClass.simpleName}")
@@ -182,6 +272,7 @@ class LedgerStore internal constructor(private val root: File) {
 
     private fun write(target: AtomicFile, json: String) {
         val bytes = json.toByteArray(Charsets.UTF_8)
+        require(bytes.size <= LedgerCodec.MAX_IMPORT_BYTES) { "账本文件不能超过 8 MiB" }
         val stream = target.startWrite()
         var finished = false
         try {
@@ -199,9 +290,4 @@ class LedgerStore internal constructor(private val root: File) {
         }
     }
 
-    private fun <T> replace(rows: List<T>, value: T, id: (T) -> String): List<T> {
-        val position = rows.indexOfFirst { id(it) == id(value) }
-        if (position < 0) return rows + value
-        return rows.toMutableList().apply { this[position] = value }
-    }
 }
