@@ -153,6 +153,23 @@ class DailyMemoryStoreTest {
         assertNull(store.nextBatch("a", now + 99_000_000))
         assertEquals(1, store.status("a").getInt("collection_blocked"))
     }
+    @Test fun emptyHelperReplyDefersTheSameBatchWithoutImmediateResubmission() = runBlocking {
+        source()
+        val id = requireNotNull(store.nextBatch("a", now)).getString("id")
+        var calls = 0
+        val result = DailyMemoryCollector.collect(store, "a", now) {
+            assertEquals(1, ++calls)
+            "  <think>无结果</think>  "
+        }
+        assertTrue(result.getBoolean("retry_pending"))
+        assertEquals(id, result.getString("batch"))
+        assertNull(store.nextBatch("a", now))
+        assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
+        val resumed = DailyMemoryCollector.collect(store, "a", now + 31 * 60_000L) { reply(event()).toString() }
+        assertEquals(id, resumed.getString("batch"))
+        assertTrue(resumed.getBoolean("saved"))
+        assertEquals(1, store.pool("a", null, 0).getJSONArray("items").length())
+    }
     @Test fun providerFailureRetainsCoverageAndStopsAutomaticTokenSpendingUntilExplicitRetry() = runBlocking {
         source()
         var calls = 0

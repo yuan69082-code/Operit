@@ -2282,7 +2282,7 @@ class EnhancedAIService private constructor(private val context: Context) {
         }
     }
 
-    /** A bounded same-frame continuation. Only explicit read requests are interpreted;
+    /** Same-frame continuation with bounded history. Only explicit read requests are interpreted;
      * normal tool/action execution and visible replies never run in this channel. */
     private suspend fun requestStateReportRepair(
         execution: MessageExecutionContext,
@@ -2311,6 +2311,12 @@ class EnhancedAIService private constructor(private val context: Context) {
                     }
                     text.toString()
                 } ?: return null
+                // A completed stream with no answer has no fields to correct. Treating it
+                // as a schema error would request the same empty response indefinitely.
+                if (ChatUtils.removeThinkingContent(output).isBlank()) {
+                    AppLogger.w(TAG, "STATE_REPORT_REPAIR_STOPPED type=EmptyReply")
+                    return null
+                }
                 checkingReply = true
                 val lookup=com.ai.assistance.operit.core.companion.StateReportRepairReader.lookup(output)
                 if(lookup!=null) {

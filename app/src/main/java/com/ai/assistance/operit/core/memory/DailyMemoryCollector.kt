@@ -127,10 +127,13 @@ internal class DailyMemoryCollector(private val context: Context) {
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { reason = e.message.orEmpty().take(1000); break }
                 if (answer == null) { reason = "辅助调用超时，原批次等待重试"; break }
+                // No answer to correct. Leave the same batch pending for the scheduler.
+                val visibleAnswer = ChatUtils.removeThinkingContent(answer)
+                if (visibleAnswer.isBlank()) { reason = "辅助模型未返回内容，原批次等待重试"; break }
                 failed = answer.take(DailyMemoryContract.RESPONSE_CHARS)
                 val parsed = try {
                     require(answer.length <= DailyMemoryContract.RESPONSE_CHARS) { "辅助回复超过32000字符" }
-                    val reply = withSkipped(DailyMemoryContract.parse(ChatUtils.extractJson(ChatUtils.removeThinkingContent(answer))))
+                    val reply = withSkipped(DailyMemoryContract.parse(ChatUtils.extractJson(visibleAnswer)))
                     store.collect(actor, id, reply, validateOnly = true)
                     reply
                 } catch (e: CancellationException) { throw e }
