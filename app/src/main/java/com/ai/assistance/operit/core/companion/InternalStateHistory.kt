@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.core.companion
 
 import android.content.ContentValues
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
@@ -425,8 +426,12 @@ internal class InternalStateArchive(private val file: File, private val scope: S
 
     fun categoryRow(kind: String, id: String): JSONObject? {
         if (!file.exists()) return null
-        return db().rawQuery("SELECT payload FROM category_current WHERE scope=? AND kind=? AND id=?", arrayOf(scope, kind, id))
-            .use { if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
+        // A full activity record can exceed CursorWindow even with LIMIT 1. A scalar
+        // statement reads one snapshot directly. The outer SELECT maps a missing key to NULL.
+        val text: String? = DatabaseUtils.stringForQuery(db(),
+            "SELECT (SELECT payload FROM category_current WHERE scope=? AND kind=? AND id=?)",
+            arrayOf(scope, kind, id))
+        return text?.let { JSONObject(it) }
     }
 
     /** Activity facts reuse the archive. They are not psychological state changes. */
@@ -522,6 +527,23 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         }
     }
 
+    // The caller holds the subject lock. Keep normal pages at one query and pass only
+    // a rowid through the window for large bodies, including versions saved on receipt.
+    private fun payloadPage(table: String, clause: String, args: Array<String>): List<JSONObject> {
+        val db = db()
+        val sql = "SELECT rowid, CASE WHEN length(CAST(payload AS BLOB)) <= 262144 THEN payload END FROM $table $clause"
+        return db.rawQuery(sql, args).use { rows ->
+            buildList {
+                while (rows.moveToNext()) {
+                    val text = if (rows.isNull(1)) DatabaseUtils.stringForQuery(db,
+                        "SELECT payload FROM $table WHERE scope=? AND rowid=?", arrayOf(scope, rows.getString(0)))
+                    else rows.getString(1)
+                    add(JSONObject(requireNotNull(text)))
+                }
+            }
+        }
+    }
+
     fun categoryPage(kind: String, offset: Int, limit: Int, parent: String?): List<JSONObject> {
         require(offset >= 0 && limit in 1..21)
         if (!file.exists()) return emptyList()
@@ -534,8 +556,8 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         val orderedQueue = kind in setOf("life_event", "message_inbox", "life_activity", "dream_process", "dream_step", "episode_repair")
         val order = if (privateRecent) "rowid DESC" else if (orderedQueue) "rowid" else "id"
         val index = if (privateRecent || (orderedQueue && actualParent != null)) " INDEXED BY category_recent" else ""
-        return db().rawQuery("SELECT payload FROM category_current$index WHERE scope=? AND kind=?$filter ORDER BY $order LIMIT ? OFFSET ?",
-            args.toTypedArray()).use { c -> buildList { while (c.moveToNext()) add(JSONObject(c.getString(0))) } }
+        return payloadPage("category_current", "$index WHERE scope=? AND kind=?$filter ORDER BY $order LIMIT ? OFFSET ?",
+            args.toTypedArray())
     }
 
     fun activityQueuePage(kind: String, parents: List<String>, offset: Int): List<JSONObject> {
@@ -592,8 +614,8 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     fun categoryVersions(id: String, offset: Int): List<JSONObject> {
         require(offset >= 0)
         if (!file.exists()) return emptyList()
-        return db().rawQuery("SELECT payload FROM history WHERE scope=? AND kind='category_versions' AND lookup=? ORDER BY rowid DESC LIMIT 9 OFFSET ?",
-            arrayOf(scope, id, offset.toString())).use { c -> buildList { while (c.moveToNext()) add(JSONObject(c.getString(0))) } }
+        return payloadPage("history", "WHERE scope=? AND kind='category_versions' AND lookup=? ORDER BY rowid DESC LIMIT 9 OFFSET ?",
+            arrayOf(scope, id, offset.toString()))
     }
 
     fun experienceSource(fingerprint: String): JSONObject? {
