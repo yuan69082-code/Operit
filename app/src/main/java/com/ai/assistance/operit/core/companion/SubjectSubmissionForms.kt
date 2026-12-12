@@ -14,7 +14,7 @@ import java.util.UUID
 internal object SubjectSubmissionForms {
     val tools = setOf("companion_internal_state", "companion_memory", "companion_life", "companion_diary",
         "companion_library", "companion_todo", "companion_schedule", "companion_explore")
-    const val instructions = "填写前可用原工具action=form、operation=具体操作取得小表；id可指定原记录，details可给family/date。系统提供身份、编号和已读版本；填写template里的内容和真实依据，再按submit说明提交。空白/null是待填，不是默认事实；不要为了通过校验删除本意。表过期须重读，不能擅自抬高版本。"
+    const val instructions = "填写前可用原工具action=form、operation=具体操作取得小表；id可指定原记录，details可给family/date，life.experience可给situation=true。系统提供身份、编号和已读版本；填写template里的内容和真实依据，再按submit说明提交。空白/null是待填，不是默认事实；不要为了通过校验删除本意。表过期须重读，不能擅自抬高版本。"
 
     fun decorate(prompts: List<ToolPrompt>): List<ToolPrompt> = prompts.map { p ->
         if (p.name !in tools) p else p.copy(
@@ -22,7 +22,7 @@ internal object SubjectSubmissionForms {
                 if(parameter.name=="action") parameter.copy(description=parameter.description+"；form按operation取得待填小表和规则") else parameter
             } + listOf(
                 ToolParameterSchema(name="operation",type="string",description="action=form时选择本工具的具体操作；不填返回表目录",required=false),
-                ToolParameterSchema(name="details",type="string",description="form可选JSON：family/date；原操作按其契约填写",required=false)
+                ToolParameterSchema(name="details",type="string",description="form可选JSON：family/date/situation；原操作按其契约填写",required=false)
             ).filter { extra -> p.parametersStructured.orEmpty().none { it.name==extra.name } })
     }
     private fun obj(vararg keys: String) = JSONObject().apply { keys.forEach { put(it,JSONObject.NULL) } }
@@ -103,6 +103,12 @@ internal object SubjectSubmissionForms {
             "dream" -> obj("title","content").put("sources",JSONArray())
             "dream_understanding" -> obj("dream_source","meaning","feeling").put("id",key).put("expected_version",version("dream_understanding")).put("objects",JSONArray()).put("evidence",JSONArray())
             else -> error("未知状态表操作")
+        }
+        if (op == "life.experience" && options.optBoolean("situation")) {
+            val original = target?.let { CategoryEvents.row(InternalStateStore(context).read(actor), "experience", it) }
+            val tracked = original?.getJSONObject("content")?.has("situation_summary") == true
+            if (!tracked) row.put("situation", JSONObject.NULL)
+            row.put("development", obj("kind", "event_id", "observation", "bearing"))
         }
         val report=JSONObject().put("frame_id",frame.id).put("updates",JSONArray()).put("create",JSONArray())
             .put(section,if(section in setOf("rest","dream","attention_config")) row else JSONArray().put(row))

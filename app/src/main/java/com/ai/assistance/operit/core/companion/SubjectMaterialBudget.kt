@@ -62,6 +62,7 @@ internal object SubjectMaterialBudget {
         lane(inner, "selected", "inner_structure.selected")
         lane(result.getJSONObject("category_events"), "episodes", "category_events.episodes")
         lane(result.getJSONObject("category_events"), "focus", "category_events.focus")
+        lane(result.getJSONObject("category_events"), "residuals", "category_events.residuals")
         lane(result.getJSONObject("unions"), "items", "unions.items")
         lane(result, "retrieved_materials", "retrieved_materials")
         lane(result, "host_materials", "host_materials")
@@ -171,6 +172,19 @@ internal object SubjectMaterialBudget {
                 val index = (cursor % drives.rows.size).toInt()
                 include(drives, drives.rows[index])
                 prioritized += drives.path to index
+            }
+        }
+        // These are opportunities within the original envelope. Only delivered raw
+        // episodes count as reads, never the derived overview of their current values.
+        lanes.firstOrNull { it.path == "category_events.residuals" && it.rows.isNotEmpty() }?.let { lane ->
+            if (prioritized.add(lane.path to 0)) include(lane, lane.rows.first())
+        }
+        for (lane in lanes) {
+            if (lane.path !in setOf("retrieved_materials", "thoughts", "candidates")) continue
+            val index = lane.rows.indexOfFirst { it is JSONObject && it.optString("selection_reason") == "AUTONOMOUS_CHOICE" }
+            if (index >= 0) {
+                if (prioritized.add(lane.path to index)) include(lane, lane.rows[index])
+                break
             }
         }
         for (id in priority) {

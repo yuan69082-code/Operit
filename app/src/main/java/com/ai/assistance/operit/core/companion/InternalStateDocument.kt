@@ -12,10 +12,12 @@ internal interface InternalStateHistoryAccess {
     fun contacts(chat: String?, after: Long, until: Long): Sequence<Long>
     fun categoryRow(kind: String, id: String): JSONObject? = null
     fun categoryPage(kind: String, offset: Int, limit: Int, parent: String? = null): List<JSONObject> = emptyList()
+    fun episodeResidue(data: JSONObject, now: Long, chat: String): JSONArray = JSONArray()
     fun strongDreamEpisode(start: Long, now: Long): JSONObject? = null
     fun categoryCount(kind: String, parent: String? = null): Long = 0L
     fun latestCategoryRow(kind: String, parent: String): JSONObject? = null
     fun experienceOccurrence(id: String, eventId: String): JSONObject? = error("Experience occurrence archive is unavailable")
+    fun experienceClassification(id: String, eventId: String): JSONObject? = null
     fun experienceSource(fingerprint: String): JSONObject? = null
     fun relevantInnerRows(input: String, parent: String, limit: Int): List<JSONObject> = emptyList()
     fun relevantSubjectRows(kind: String, input: String, chat: String, limit: Int): List<JSONObject> = emptyList()

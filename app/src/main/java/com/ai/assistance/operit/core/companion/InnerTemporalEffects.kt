@@ -16,7 +16,7 @@ internal object InnerTemporalEffects {
             (now - clock.getLong("paused_at")).coerceAtLeast(0) else 0L
     }
 
-    private fun profile(data: JSONObject, target: String): JSONObject? {
+    internal fun profile(data: JSONObject, target: String): JSONObject? {
         val journal = data.optJSONObject("category_commit")?.optJSONArray("rows")
         if (journal != null) for (i in journal.length() - 1 downTo 0) {
             val row = journal.getJSONObject(i)
@@ -26,8 +26,12 @@ internal object InnerTemporalEffects {
     }
 
     fun projection(data: JSONObject, target: String, version: Int, now: Long,
-                   natural: (Double, Double) -> Double): JSONObject? {
-        val saved = profile(data, target) ?: return null
+                   natural: (Double, Double) -> Double): JSONObject? =
+        projectRule(data, profile(data, target), version, now, natural)
+
+    internal fun projectRule(data: JSONObject, saved: JSONObject?, version: Int, now: Long,
+                             natural: (Double, Double) -> Double): JSONObject? {
+        if (saved == null) return null
         val rule = saved.getJSONObject("content")
         // A later member appraisal supersedes its old union anchor, including after restart.
         if (rule.getInt("member_version") != version) return null

@@ -22,7 +22,11 @@ internal class DailyMemoryCapture(private val db: SupportSQLiteDatabase) {
                 columns.filterKeys { it !in existing }.forEach { (key, type) -> db.execSQL("ALTER TABLE $table ADD COLUMN $key $type") }
             }
             add("dm_config", mapOf("source_floor" to "INTEGER NOT NULL DEFAULT 0", "legacy_profile" to "TEXT NOT NULL DEFAULT ''"))
-            add("dm_dirty", mapOf("captured" to "INTEGER NOT NULL DEFAULT 0", "position" to "INTEGER NOT NULL DEFAULT 0", "parser" to "TEXT NOT NULL DEFAULT ''", "retry_at" to "INTEGER NOT NULL DEFAULT 0", "error" to "TEXT NOT NULL DEFAULT ''"))
+            // Local completion only. Edits advance generation, invalidating this marker. Neither
+            // cloud/imported drafts nor a cancelled stream may authorize personal task capture.
+            add("dm_dirty", mapOf("captured" to "INTEGER NOT NULL DEFAULT 0", "position" to "INTEGER NOT NULL DEFAULT 0",
+                "parser" to "TEXT NOT NULL DEFAULT ''", "retry_at" to "INTEGER NOT NULL DEFAULT 0",
+                "error" to "TEXT NOT NULL DEFAULT ''", "reply_generation" to "INTEGER NOT NULL DEFAULT 0"))
             db.execSQL("CREATE INDEX IF NOT EXISTS dm_dirty_queue ON dm_dirty(actor,retry_at,changed,message) WHERE captured<generation")
             for ((name, event, table, condition, selection) in listOf(
                 listOf("insert", "INSERT", "messages", "1", "m.messageId=NEW.messageId"),

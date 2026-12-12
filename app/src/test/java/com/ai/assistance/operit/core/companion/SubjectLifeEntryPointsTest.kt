@@ -693,6 +693,38 @@ class SubjectLifeEntryPointsTest {
         assertEquals(before, InternalStateStore(context).read(role).toString())
     }
 
+    @Test fun onlyAnActuallyOfferedAutonomousThoughtRotatesOutOfPriority() = runBlocking {
+        val states = InternalStateStore(context)
+        val thought = ThoughtPool.save(context, role, null, "为什么这两段旋律听起来像？", "sink", 1,
+            now = System.currentTimeMillis() - 120_000L)
+        val budget = JSONObject().put("subject_material_tokens", 8192)
+        suspend fun opportunity(id: String, respond: Boolean): Boolean {
+            val ref = ActivityNotes.begin(context, role, chat, "wake:idle:$id", "空闲")
+            val choice = AutonomousChoiceMaterials.Opportunity(null)
+            ref.opportunity = choice
+            try {
+                val preview = states.prepare(role, chat, false, wake = true, capabilities = budget)
+                assertFalse(preview.state.contains(AutonomousChoiceMaterials.REASON))
+                val prepared = states.prepare(role, chat, true, wake = true, capabilities = budget)
+                val frame = requireNotNull(prepared.internalStateFrame)
+                val selected = frame.materialDecisions.any { raw ->
+                    val row = JSONObject(raw)
+                    row.optString("id") == thought.getString("id") && row.optBoolean("selected") &&
+                        row.optString("selection_reason") == AutonomousChoiceMaterials.REASON
+                }
+                if (respond) choice.delivered(frame)
+                ActivityNotes.finish(context, ref, if (respond) "completed" else "interrupted")
+                val saved = requireNotNull(CompanionStore(context).activityRead(role, "activity", ref.id))
+                assertEquals(respond && selected, saved.has("choice_shown"))
+                return selected
+            } finally { ActivityNotes.release(ref) }
+        }
+        assertTrue(opportunity("prepared", false))
+        assertTrue(opportunity("delivered", true))
+        assertFalse(opportunity("unchanged", true))
+        assertEquals("sink", ThoughtPool.selected(context, role).single().getString("state"))
+    }
+
     @Test fun resumedActivityKeepsDistinctRequestVersionsAndOriginalNotes() = runBlocking {
         val ref = ActivityNotes.begin(context, role, chat, "same-trigger", "exploration")
         try {

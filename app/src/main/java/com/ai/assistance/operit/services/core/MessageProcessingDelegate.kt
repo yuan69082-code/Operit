@@ -9,6 +9,7 @@ import com.ai.assistance.operit.api.chat.EnhancedAIService
 import com.ai.assistance.operit.core.chat.AIMessageManager
 import com.ai.assistance.operit.core.chat.logMessageTiming
 import com.ai.assistance.operit.core.chat.messageTimingNow
+import com.ai.assistance.operit.core.companion.DecisionCapture
 import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.agent.PhoneAgentJobRegistry
 import com.ai.assistance.operit.data.model.*
@@ -1893,6 +1894,17 @@ class MessageProcessingDelegate(
                             },
                             turnOptions = turnOptions
                         )
+                        // Only successful local turns reach this point. A database observer would
+                        // also see imported messages, streaming revisions and cancelled fragments.
+                        if (shouldNotifyTurnComplete && effectivePersistTurn && humanInput &&
+                            aiMessage.content.isNotBlank()) {
+                            coroutineContext.ensureActive()
+                            // All segments are now durable. One lookup by the last real timestamp
+                            // lets capture check the whole turn, including a later change of mind.
+                            val saved = if (isWaifuModeEnabled) waifuEmittedMessages.lastOrNull() else aiMessage
+                            if (saved != null) DecisionCapture.onReply(
+                                context, effectiveRoleCardId, chatId, saved.timestamp, saved.content)
+                        }
                     } else {
                         AppLogger.d(TAG, "失败或取消回合不执行成功收尾: chatId=$activeChatId")
                     }
@@ -2236,6 +2248,11 @@ class MessageProcessingDelegate(
                     completedAt = completedAt,
                 )
             )
+            if (!groupOrchestrationMode && finalContent.isNotBlank()) {
+                withContext(Dispatchers.IO + com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId)) {
+                    DecisionCapture.onReply(context, roleCardId, chatId, targetMessageTimestamp, finalContent)
+                }
+            }
             terminalState = EnhancedInputProcessingState.Completed
             shouldResetInputStateToIdle = true
         } catch (e: Exception) {

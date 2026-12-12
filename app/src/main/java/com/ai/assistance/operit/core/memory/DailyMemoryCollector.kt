@@ -4,6 +4,7 @@ import android.content.Context
 import com.ai.assistance.operit.api.chat.ChatRuntimeHolder
 import com.ai.assistance.operit.api.chat.EnhancedAIService
 import com.ai.assistance.operit.core.chat.hooks.toPromptTurns
+import com.ai.assistance.operit.core.companion.DecisionCapture
 import com.ai.assistance.operit.data.model.FunctionType
 import com.ai.assistance.operit.data.preferences.AssistantScope
 import com.ai.assistance.operit.data.preferences.MemorySearchSettingsPreferences
@@ -62,6 +63,11 @@ internal class DailyMemoryCollector(private val context: Context) {
                     }
                 }
                 if (!result.optBoolean("idle")) batches++
+                if (result.optBoolean("saved") && !result.optBoolean("replayed")) {
+                    withContext(AssistantScope.executionContext(actor)) {
+                        DecisionCapture.onBatch(context, actor, result.getString("batch"), result.getInt("draft_count"))
+                    }
+                }
                 store.collectionResult(actor, System.currentTimeMillis() + interval, result.optString("error"))
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
@@ -83,7 +89,7 @@ internal class DailyMemoryCollector(private val context: Context) {
             严格返回一个JSON对象，不要说明或代码块：{"events":[{"title":"标题","text":"事件总结","kind":"event","tags":["主题"],"evidence":[{"source":"输入ID","start":0,"quote":"逐字引用"}]}],"empty_sources":[]}。
             kind只允许event|fact|interpretation|commitment|account|self_experience。每批最多12事件，每项title<=160、text<=1600、tags<=8且每词<=40、evidence1..12、quote<=1000。
             quote须逐字出现在来源text中；唯一匹配由宿主计算start，可省略start。同一句出现多次时必须给出对应的UTF-16 start位置。不得引用系统字段或自己生成的话。只输出上述字段，时间、说话者和已入库标记由系统补全。
-        """.trimIndent()
+        """.trimIndent() + "\n" + DecisionCapture.collectionInstructions
 
         /** Injectable provider keeps correction, timeout and restart tests real
          * without spending API tokens. Never retain more than one failed reply. */

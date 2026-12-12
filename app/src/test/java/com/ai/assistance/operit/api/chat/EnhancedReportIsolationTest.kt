@@ -13,6 +13,7 @@ import com.ai.assistance.operit.core.chat.CurrentRequestContext
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.core.companion.*
+import com.ai.assistance.operit.core.tasks.TaskBoard
 import com.ai.assistance.operit.core.tools.*
 import com.ai.assistance.operit.data.model.*
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
@@ -298,6 +299,43 @@ class EnhancedReportIsolationTest {
             fun report(f: InternalStateFrame) = "<operit_state_report>" + JSONObject().put("frame_id", f.id)
                 .put("updates", JSONArray()).put("create", JSONArray()) + "</operit_state_report>"
         }
+    }
+
+    @Test fun onlyLocalCompletedReplyCanSupplyAnUnscheduledPrivateDecision(): Unit = runBlocking {
+        val f = Fixture(RuntimeEnvironment.getApplication()); f.init()
+        try {
+            val errors = CopyOnWriteArrayList<String>()
+            val completed = AtomicInteger()
+            val delegate = f.delegate(errors, completed)
+            val history = ChatHistoryManager.getInstance(f.app)
+            val board = TaskBoard(f.app, "role:${f.role}", false)
+            // A completed row inserted outside the local send path (import or sync)
+            // must not register a decision on this device.
+            val previous = System.currentTimeMillis() - 10_000L
+            history.addMessage(f.chat, ChatMessage(sender = "user", content = "这本书怎么样？",
+                timestamp = previous, sentAt = previous))
+            history.addMessage(f.chat, ChatMessage(sender = "ai", content = "我决定今晚读完这本书。",
+                timestamp = previous + 1L, sentAt = previous, completedAt = previous + 2L))
+            assertTrue(board.list().isEmpty())
+
+            val statement = "我决定今晚把这两段分别听一遍，找出差别。"
+            f.output = { _, frame -> emit(statement + Fixture.report(frame)) }
+            f.sendThroughDelegate(delegate, "private decision", input = "这两段音乐有区别吗？")
+            val evidence = "errors=$errors\n${f.failureDiagnostics()}"
+            assertEquals(evidence, 1, f.calls)
+            assertEquals(evidence, 1, completed.get())
+            val saved = history.loadChatMessages(f.chat).single { it.sender == "ai" && it.content.contains(statement) }
+            val tasks = board.list()
+            assertEquals(evidence, 1, tasks.size)
+            val task = board.get(tasks.single().getString("id"))
+            assertEquals("open", task.getString("status"))
+            assertFalse(task.has("dispatch"))
+            val source = task.getJSONObject("chat_capture")
+            assertEquals(f.chat, source.getString("chat"))
+            assertEquals(saved.timestamp, source.getLong("at"))
+            assertTrue(source.getString("quote").contains("找出差别"))
+            assertFalse(source.getString("quote").contains("operit_state_report"))
+        } finally { f.close() }
     }
 
     @Test fun receivedInputAndLifeReportCrossRealStreamDelegateAndNextRequest(): Unit = runBlocking {

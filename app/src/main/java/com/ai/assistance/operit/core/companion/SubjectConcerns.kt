@@ -136,6 +136,7 @@ internal object SubjectConcerns {
             .put("horizon", a.getString("horizon")).put("pinned", a.getBoolean("pinned")).put("protected", a.getBoolean("protected"))
         for (key in listOf("importance", "focus", "progress", "waiting")) if (a.has(key)) view.put(key, a.getString(key).take(120))
         ExperienceContinuity.brief(c).takeIf { it.isNotEmpty() }?.let { view.put("development", JSONObject(it)) }
+        if (c.has("situation_summary")) view.put("situation", ExperienceSituation.brief(c).take(320))
         val kind = row.getString("storage_kind"); val id = row.getString("id")
         return JSONObject().put("id", "material:$kind:$id:${row.getInt("version")}")
             .put("type", "subject_$kind").put("owner", row.getString("owner")).put("author", row.getString("owner"))

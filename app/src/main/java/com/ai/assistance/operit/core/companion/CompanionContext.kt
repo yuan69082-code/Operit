@@ -197,11 +197,12 @@ object CompanionContext {
         }
         instructions.append("聊天中有了想留住的感受或心情，顺手用 companion_todo action=feel 记一两句原话；事件目录只放简短原话节选；完整感受用 group_chat feelings 按 chat_id/from/end 读取，没记就空着。\n")
         instructions.append("companion_todo 是你自己的待办与私人打算，可以自主创建、批注(comment)、安排继续(submit)、暂缓或完成，不必事事等用户审批。可保存优先级、结论、下一步、共同计划和参考；只有确实需要用户决定才填写 needs_decision。完成后可沉淀到资料库或归档。\n")
-        if (!internalEnabled) {
-            val open = store.todos(scope).filter { it.optString("status") !in setOf("done", "archived") }
+        // Exploration already receives progress and IDs from the dispatcher.
+        if (!internalEnabled && !CompanionRuntime.isExplorationWake(chatId)) {
+            val open = store.todos(scope).filter { AutonomousChoiceMaterials.availableTask(it, roleId.orEmpty()) }
             val reminders = open.takeLast(3)
             instructions.append("未完成私人事项简报只是最近的候选，不自动获得优先级；是否继续、暂缓或改方向由你结合当下判断。\n")
-            if (reminders.isNotEmpty()) state.append("你有${open.size}项未完成的私人事项，最近的候选：" +
+            if (reminders.isNotEmpty()) state.append("有${open.size}项可以考虑的私人事项，最近的候选：" +
                 reminders.joinToString("；") { it.optString("title") } + "。\n")
         }
         if (!internalEnabled && !roleId.isNullOrBlank()) {

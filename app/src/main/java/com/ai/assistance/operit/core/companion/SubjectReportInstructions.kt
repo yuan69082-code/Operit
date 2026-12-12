@@ -43,6 +43,7 @@ internal object SubjectReportInstructions {
 
     private val life = """
         [经验、方向与便签]
+        反复遇到具体情境时，life.experience表可带details={situation:true}，用situation、development.bearing分清同类和反例，expectation保留可修正的预期。回看上次和上上次先核实来源与发生时间，别把对一个人的全部经历算成同一种事。担心、回避和回忆不证明事情又发生。residuals为同类感受余波，sample列各自的事件ID和当前强度，partial表示局部，overlap是重叠参考，不是总强度或新发生。感受、理解和表达可以不同，不必立即想通或归因给最后一件事。
         取材按本次需要提供细节、人物概况、跨时变化或进度；recall_need是宿主选择提示，不是对用户意图的裁决。excerpt是节选，title_index_only没读正文。来源不清时不要补猜；需核实时沿locator读原消息或版本。人物/偏好/长期事情可用life的subject身份及trajectory承接变化；具体格式查contract id=life。确认occurrence时以实际消息为依据，一条消息多件事用source_anchor逐字定位；旧事再次提到仍是recall。
         ${SubjectConcerns.PROGRESS_REPORT_INSTRUCTIONS}
         新建理解或正式修订原文的完整格式用get section=contract id=life查看。experience/direction保留形成的理解与原文，复查时间不产生预约。可用当前版本关联联合、决定与真实回执，反过来更新理解。稳定人格仍走inner。

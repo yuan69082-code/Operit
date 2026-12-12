@@ -53,7 +53,8 @@ internal object CategoryEvents {
         }
     }
 
-    internal fun timeView(data: JSONObject, source: JSONObject, now: Long): JSONObject {
+    internal fun timeView(data: JSONObject, source: JSONObject, now: Long,
+                          profile: (String) -> JSONObject? = { InnerTemporalEffects.profile(data, it) }): JSONObject {
         val content = source.optJSONObject("content") ?: return source
         val type = InnerFoundations.find(content.optString("category_ref"))
         val seconds = when (type?.key) {
@@ -77,7 +78,7 @@ internal object CategoryEvents {
             inheritsEmotion -> anchor * exp(-age / seconds)
             else -> anchor
         }
-        val adopted = InnerTemporalEffects.projection(data, "episode:" + source.getString("id"),
+        val adopted = InnerTemporalEffects.projectRule(data, profile("episode:" + source.getString("id")),
             source.getInt("version"), now, ::natural)
         if (adopted != null) return JSONObject(source.toString()).put("time_projection", adopted)
         if (!inheritsEmotion && rule == null) return source
@@ -192,6 +193,10 @@ internal object CategoryEvents {
                     val source = InnerStructure.source(data, evidenceFrame, ref)
                     SubjectContracts.expect(source.getString("source") !in setOf("state_report", "time"),
                         "evidence[$index]", "EPISODE_EXPERIENCE_SOURCE", "状态报告或时间投影不是新的现实经历；引用原事实，用basis说明回忆或重新理解。")
+                    if (source.optString("source") == "user_message") {
+                        val input = InternalStateEngine.rows(data, "events").lastOrNull { it.getString("id") == ref }
+                        ExperienceContinuity.messageKey(input)?.let { source.put("message_key", it) }
+                    }
                     bindings.put(ref, source)
                 }
                 if (definition != null) InnerStructure.registerEventCategory(data, frame, definition, id,
@@ -305,6 +310,7 @@ internal object CategoryEvents {
         feeling 类别的 intensity 可明确为 null，表示未知或没有确定分数，不等于0；其他类别仍需非负有限数。感受以后可由主体重新理解并明确强度，旧版本原话与未知事实保留。related 可省略。回忆/重新理解引用原事实；不创建第二次现实发生。不同类别可引用同一个事实。关联修正保留版本和原始来源；不会删除原事件。
         {op:"focus",id:"类别ID",expected_version:0或当前重点版本,capacity:3到6,events:["按你决定的次序排列的事件ID"],reason:"本次安排或替换理由"}。可以不足3件或为空，不凑数。重点外的事件完整保留。
         强度、重要性、注意力、解决状态相互独立。放到背景不是原谅或解决；重新关注不自动回升强度。执念/不甘心不意味着必须行动或不能放下。
+        residuals 是同类感受按不同来源汇集的只读余波。overlap 是各自相对最近评价的剩余比例（至多一份）平方和开根，表示几份余波同时在场，不是总强度或发生次数。sample 给出部分事件ID和各自此刻强度，null 是未知，partial 表示没有覆盖全部。需要时用 get section=episode 按 ID 查原记录。汇集本身不能作证据或再次加回。小事可能触及此前积累，不能让最后一个人承担全部原因；不同类别可同时存在。可暂不清楚原因，回忆、修复和新经历可改变理解；感受、表达、行动分别决定，不按次数强制爆发。
         基础九情绪在读取时附 time_projection：愤怒的默认参数12小时，惊讶30秒，其余默认2小时。当前关系亲近分量未核实则不虚构关系修正；该投影不是新经历，也不写回强度或把未解决改为解决，主体仍可明确重新评价。
         愿望事件可另带 phase:"arising|strengthening|weakening|sustaining|suppressed|suppression_failed|disappeared|reappeared|conflicted|transformed|acted|abandoned" 以及 supporting/opposing 字符串数组。阶段由主体对实际经历判断，不要求按顺序走完；其他类别不得伪称愿望阶段。
         inner.record 可带 experience_refs:["已有心理事件ID"]，不设额外关联条数上限；只在通过原采用规则后关联，之前的关联另存并保留，可查询。它们不替代人格采用所需的原文依据。

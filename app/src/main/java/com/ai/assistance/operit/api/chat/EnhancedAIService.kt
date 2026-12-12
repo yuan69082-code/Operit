@@ -549,7 +549,11 @@ class EnhancedAIService private constructor(private val context: Context) {
         val frame = execution.internalStateFrame ?: return
         try {
             val provided = CurrentRequestContext.subjectMaterial(history)
-            if (provided != null) com.ai.assistance.operit.core.companion.DreamRecall(context).delivered(frame)
+            if (provided != null) {
+                // Do not consume an opportunity on preview or a response without its supplied frame.
+                execution.activity?.opportunity?.delivered(frame)
+                com.ai.assistance.operit.core.companion.DreamRecall(context).delivered(frame)
+            }
             execution.activity?.let { ref ->
                 com.ai.assistance.operit.core.companion.SubjectLife(context).recordRequest(ref, frame, execution.activityRound)
             }

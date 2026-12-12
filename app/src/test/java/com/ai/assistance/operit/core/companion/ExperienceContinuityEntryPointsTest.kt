@@ -213,4 +213,83 @@ class ExperienceContinuityEntryPointsTest {
         } catch (issue: InternalStateReportIssue) { assertEquals("SUBJECT_IDENTITY_CHANGED", issue.rule) }
         assertEquals(2, saved().getInt("version"))
     }
+
+    @Test fun sameSituationCountsOnlyVerifiedMatchesAndLetsCounterexamplesReviseExpectations(): Unit = runBlocking {
+        val whenSharing = "认真分享研究受挫时被取笑"
+        suspend fun record(version: Int, event: String, message: String, kind: String, bearing: String? = null,
+                           happenedAt: Long? = null, prediction: String? = null) {
+            val f = frame(message, read = version > 0, window = if (version % 2 == 0) chat else otherWindow)
+            val report = life(f, version, kind, "我的理解仍可调整", event)
+            if (version == 0) report.put("situation", whenSharing)
+            if (prediction != null) report.put("expectation", prediction)
+            val development = report.getJSONObject("development").put("observation", message)
+            if (bearing != null) development.put("bearing", bearing)
+            if (happenedAt != null) development.put("happened_at", happenedAt)
+            submit(f, report)
+        }
+        fun summary() = saved().getJSONObject("content").getJSONObject("situation_summary")
+        val times = listOf(100L, 500L, 200L, 400L, 300L)
+        times.forEachIndexed { index, at ->
+            record(index, "event-$index", "第${index + 1}条独立原话", "occurrence", "similar", at)
+        }
+        record(5, "event-2", "我想起那次了", "recall", prediction = "下次可能会犹豫要不要分享")
+        record(6, "event-2", "我没开口，并不知道她会怎么回应", "uncertain")
+        record(7, "joke", "开玩笑时都能接受的称呼", "occurrence", "other", 600L)
+        assertEquals(5, summary().getInt("similar"))
+        assertEquals(6, saved().getJSONObject("content").getInt("recorded_occurrences"))
+        val recent = summary().getJSONArray("similar_examples")
+        assertEquals(listOf(500L, 400L, 300L), (0 until recent.length()).map { recent.getJSONObject(it).getLong("happened_at") })
+        record(8, "support", "这次她耐心听我说完", "occurrence", "contrast", 700L)
+        assertTrue(summary().getBoolean("review_needed"))
+        assertEquals(1, summary().getInt("contrast"))
+        record(9, "event-1", "那次后来道歉了", "repair", prediction = "我可以再试着分享")
+        assertFalse(summary().has("review_needed"))
+        val next = frame("分享研究受挫", window = otherWindow)
+        val visible = next.materialSources.values.joinToString()
+        assertTrue(visible, visible.contains("我可以再试着分享"))
+        assertTrue(visible, visible.contains("这次她耐心听我说完"))
+        assertTrue(visible, visible.contains("那次后来道歉了"))
+        assertEquals(5, summary().getInt("similar"))
+        // Simulate an offline device receiving only the current version through sync.
+        val copy = java.io.File(context.cacheDir, "received-${java.util.UUID.randomUUID()}.sqlite")
+        InternalStateArchive(copy, "internal-state:$role").use { other ->
+            other.receiveCurrent("experience", "participation", null, saved())
+            assertNotNull(other.experienceOccurrence("participation", "event-1"))
+            val point = requireNotNull(other.experienceClassification("participation", "event-1"))
+            assertEquals("similar", point.getString("bearing"))
+            assertNotNull(other.experienceSource(point.getString("event_fingerprint")))
+            assertNull(other.experienceClassification("participation", "absent"))
+        }
+        // Correct an old occurrence that has rotated out of the brief. Reapplying
+        // a correction cannot subtract twice, and restoring it uses the last classification.
+        record(10, "event-0", "核实为重复记载", "correction", "duplicate")
+        record(11, "event-0", "仍是那次重复记载", "correction", "duplicate")
+        assertEquals(4, summary().getInt("similar"))
+        assertEquals(6, saved().getJSONObject("content").getInt("recorded_occurrences"))
+        record(12, "event-0", "新材料确认另有其事，但不是取笑", "correction", "other")
+        assertEquals(4, summary().getInt("similar"))
+        assertEquals(7, saved().getJSONObject("content").getInt("recorded_occurrences"))
+    }
+
+    @Test fun noFabricatedOccurrenceFromAConcernOrRegeneratedReply(): Unit = runBlocking {
+        val original = "今天分享研究时我确实又开了这个玩笑"
+        val timestamp = System.currentTimeMillis() - 200
+        states.event(role, chat, "message:$chat:user:$timestamp", "user_message", original, contactAt = timestamp)
+        val first = frame(original)
+        val row = life(first, 0, "occurrence", "我在意这个玩笑").put("situation", "分享研究时的玩笑")
+        row.getJSONObject("development").put("bearing", "similar")
+        submit(first, row)
+        val replay = frame(original, true)
+        try {
+            submit(replay, life(replay, 1, "occurrence", "重复生成时换了编号", "new-id"))
+            fail("one stored input became two occurrences")
+        } catch (issue: InternalStateReportIssue) { assertEquals("EVENT_SOURCE_ALREADY_RECORDED", issue.rule) }
+        val worry = frame("担心还会发生", true)
+        val hypothetical = life(worry, 1, "uncertain", "猜测").apply { getJSONObject("development").put("bearing", "similar") }
+        try {
+            submit(worry, hypothetical)
+            fail("an uncertainty was classified as another occurrence")
+        } catch (issue: InternalStateReportIssue) { assertEquals("CLASSIFY_OCCURRENCE", issue.rule) }
+        assertEquals(1, saved().getJSONObject("content").getJSONObject("situation_summary").getInt("similar"))
+    }
 }

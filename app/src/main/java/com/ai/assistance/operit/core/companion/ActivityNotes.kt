@@ -16,6 +16,7 @@ internal object ActivityNotes {
     data class Ref(val role: String, val chat: String, val id: String) {
         internal val released = kotlinx.coroutines.CompletableDeferred<Unit>()
         internal var ownerCompletion: kotlinx.coroutines.DisposableHandle? = null
+        @Volatile internal var opportunity: AutonomousChoiceMaterials.Opportunity? = null
     }
     private val active = ConcurrentHashMap<String, Ref>()
     fun current(chat: String?): Ref? = chat?.let { active[it] }
@@ -184,6 +185,7 @@ internal object ActivityNotes {
     suspend fun finish(context: Context, ref: Ref, status: String) = withContext(Dispatchers.IO) {
         CompanionStore(context).activityWrite(ref.role, "activity", ref.id, "private") { old ->
             requireNotNull(old).put("status", status).put("finished_at", System.currentTimeMillis())
+                .apply { ref.opportunity?.shown?.let { put("choice_shown", it) } }
         }
     }
 
