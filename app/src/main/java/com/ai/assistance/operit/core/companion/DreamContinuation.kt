@@ -19,6 +19,8 @@ internal object DreamContinuation {
 
     fun reasonLabel(reason: String): String = when (reason) {
         "planned_turns_reached", "drawn_rhythm_reached", "planned_steps_reached" -> "已完成计划次数"
+        "startled_awake" -> "惊醒"
+        "struggled_awake" -> "挣扎醒"
         "subject_ended" -> "主体主动结束整个梦"
         "environment_ended" -> "旧版场景模型结束了梦"
         "sleep_time_reached" -> "本次睡眠已到安排时间"

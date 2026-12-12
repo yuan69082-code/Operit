@@ -423,6 +423,21 @@ internal class PrivateTime(private val context: Context) {
         return row
     }
 
+    fun dailyPlan(role: String, now: Long, claim: (String, String) -> SubjectLife.Work?): SubjectLife.Work? {
+        val c = config(role) ?: return null
+        if (!c.getBoolean("enabled") || !com.ai.assistance.operit.data.sync.CloudChatSync.get(context).runsSharedWork(role)) return null
+        val today = Instant.ofEpochMilli(now).atZone(ZoneId.of(c.getString("zone"))).toLocalDate()
+        // Midnight opens a single opportunity. The caller gates chat, calls and sleep.
+        val planKey = "daily-plan:$today"
+        if (store.activityRead(role, "life_run", planKey) == null) {
+            // Without a date, free_status can select a different day's activity window.
+            return claim(planKey, "今天是$today（${c.getString("zone")}）。要不要给今天安排点什么？" +
+                "先用 companion_life action=free_status details={\"date\":\"$today\"} 核对今天的安排和空档。" +
+                "保留已有安排，想加时再用 free_plan 增补，也可以不加。是否给园园留言由你决定。")
+        }
+        return null
+    }
+
     fun next(role: String, chat: String, now: Long, invitationsOnly: Boolean = false, automatic: Boolean = true, claim: (String, String) -> SubjectLife.Work?): SubjectLife.Work? {
         val c = config(role) ?: return null
         if (!c.getBoolean("enabled")) return null
@@ -430,11 +445,6 @@ internal class PrivateTime(private val context: Context) {
         if (automatic) {
             CalendarRepeats(context).prepare(role, now)
             CalendarRecovery(context).sweep(role, now)
-        }
-        val w = PrivateTimePolicy.upcoming(c, now)
-        if (!invitationsOnly && now >= w.start - 3_600_000 && now < w.end && plan(role, w.date) == null) {
-            claim("free-prep:${w.date}", "你的自由时间快到了或已经开始，范围${c.getString("start")}～${c.getString("end")}（${c.getString("zone")}），日期${w.date}。" +
-                "先companion_life free_status读取活动菜单和配置，再自己决定本次做什么，free_plan保存时间表。可以留空、取消，不必把时段填满。异常停止时会有限续接；明确暂停不会自动恢复。" + "可以探索、回顾整理提炼、写日记/书房作品、睡觉做梦、随兴趣逛世界或HY；不是必须学习，也可以随时给园园留言。完整活动范围和操作格式先从free_status读取。")?.let { return it }
         }
         val pendingKey = if (invitationsOnly) "pending_invitation" else "pending_notice"
         // Include the just-ended window so the last slot gets one wrap-up opportunity.

@@ -111,9 +111,14 @@ internal object SubjectSubmissionForms {
             SubjectContracts.query(topic).getString("contract"),JSONObject().put("frame_id",frame.id).put("generated_id",key))
     }
     private fun memory(context: Context, actor: String, op: String?, target: String?): JSONObject {
-        if(op==null) return JSONObject().put("operations",JSONArray(listOf("save","update","review_decision","thread_save")))
+        if(op==null) return JSONObject().put("operations",JSONArray(listOf("save","quick_save","update","review_decision","discard_batch","thread_save")))
         val store=com.ai.assistance.operit.core.memory.DailyMemoryStore(context)
         val template=when(op) {
+            "quick_save" -> return answer(obj("quote"), "companion_memory action=save，template填入details",
+                "填当前用户消息中唯一的逐字原话，系统自动定位并保存。歧义时延长引文。")
+            "discard_batch" -> return answer(obj("reason").put("decision","discard").put("draft_ids",JSONArray()),
+                "companion_memory action=review_decision，template填入details",
+                "先review_batch用compact=true核对，draft_ids填1到100个原版草稿ID或包含draft_id和expected_version的对象。")
             "save","update" -> {
                 val data=if(op=="update") com.ai.assistance.operit.core.memory.DailyMemoryIndex(context).detail(actor,requireNotNull(target),0) else null
                 JSONObject().put("operation_id",id()).put("memory",obj("title","text","kind","importance","layer","protected","state").put("tags",JSONArray()).also { m ->

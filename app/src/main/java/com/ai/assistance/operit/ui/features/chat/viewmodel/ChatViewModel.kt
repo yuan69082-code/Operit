@@ -1538,11 +1538,12 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 item = item.copy(status = label, failed = false, completed = completed, total = total)
                 voiceOutbox.update(item)
             }
+            val cpu = com.ai.assistance.operit.api.chat.ActiveSendPower.acquire(context)
             try {
                 val app = context.applicationContext
                 val history = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(app)
                 // Reconcile a process death between history commit and outbox acknowledgement.
-                if (history.loadChatMessages(item.chatId).any { it.timestamp == item.id && it.sender == "user" }) {
+                if (history.loadChatMessagesWindow(item.chatId, item.id, item.id).any { it.timestamp == item.id && it.sender == "user" }) {
                     voiceOutbox.sent(id)
                     return@launch
                 }
@@ -1564,7 +1565,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 }
                 if (item.acoustic.isBlank() && !item.sendWithoutAnalysis) {
                     val acoustic = try {
-                        com.ai.assistance.operit.ui.features.chat.voice.VoiceLocalAnalysis(app).analyze(item.archive) { stage(it) }
+                        com.ai.assistance.operit.ui.features.chat.voice.VoiceLocalAnalysis(app).analyze(file) { stage(it) }
                     } catch (error: Exception) {
                         if (error is kotlinx.coroutines.CancellationException) throw error
                         com.ai.assistance.operit.util.AppLogger.e("VoiceMessage", "Supplemental analysis failed", error)
@@ -1597,7 +1598,10 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 com.ai.assistance.operit.util.AppLogger.e("VoiceMessage", "Voice message failed", error)
                 if (voiceOutbox.items.value.any { it.id == id }) voiceOutbox.update(item.copy(
                     status = "发送失败 · 录音已保存，点按重试：" + error.message.orEmpty(), failed = true))
-            } finally { voiceSendMutex.unlock() }
+            } finally {
+                voiceSendMutex.unlock()
+                cpu?.let { if (it.isHeld) it.release() }
+            }
         }
     }
 
@@ -1661,10 +1665,18 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                                 }
                             }
                         },
+                        onUserMessageRejected = { response.completeExceptionally(IllegalStateException(it)) },
                         onVoiceCallComplete = { response.complete(it) },
                     ),
                 )
-                kotlinx.coroutines.withTimeout(30_000) { started.await() }
+                // StateFlow can conflate a short busy -> idle transition. A callback
+                // from this specific turn is also definitive proof of its start.
+                kotlinx.coroutines.withTimeout(30_000) {
+                    kotlinx.coroutines.selects.select<Unit> {
+                        started.onAwait { Unit }
+                        response.onAwait { Unit }
+                    }
+                }
                 kotlinx.coroutines.withTimeout(180_000) {
                     // The completion callback precedes typing animation and history cleanup.
                     // Waiting for chat idle here unnecessarily keeps the microphone closed.

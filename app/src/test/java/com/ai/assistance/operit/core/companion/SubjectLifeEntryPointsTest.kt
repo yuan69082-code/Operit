@@ -218,6 +218,35 @@ class SubjectLifeEntryPointsTest {
         assertEquals(0, InternalStateStore(context).inspectCategory(role, chat, "action", null, 0).getJSONArray("items").length())
     }
 
+    @Test fun startledAwakeningShowsAllCompletedScenesWithoutWaitingForThePlan() = runBlocking {
+        adopt(rest(JSONObject().put("steps", 3)))
+        val life = SubjectLife(context)
+        val work = requireNotNull(life.next(role, chat, System.currentTimeMillis()))
+        ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { _, raw, _ ->
+            if (JSONObject(raw).has("subject_material")) dreamResponse(raw, "我惊醒了。", "startled_awake")
+            else dreamResponse(raw, "山上忽然传来一声响雷。")
+        })
+        val awake = requireNotNull(life.rest(role))
+        assertEquals("awake", awake.getJSONObject("content").getString("state"))
+        val recall = requireNotNull(DreamRecall(context).pending(role, awake))
+        assertEquals("full", recall.getString("recall_mode"))
+        assertTrue(recall.getString("text").contains("一声响雷"))
+        assertTrue(recall.getString("text").contains("我惊醒了"))
+        assertFalse(recall.getBoolean("more"))
+    }
+
+    @Test fun fullRecallAdvancesAcrossUnicodePageBoundariesWithoutRepeatingText() {
+        val full = "雨🌧️".repeat(13000)
+        val result = StringBuilder()
+        while (result.length < full.length) {
+            val page = DreamRecall.page(full, result.length)
+            assertTrue(page.isNotEmpty())
+            assertFalse(Character.isHighSurrogate(page.last()))
+            result.append(page)
+        }
+        assertEquals(full, result.toString())
+    }
+
     @Test fun shortDreamGivesThreeSubjectTurnsEvenWhenEachEnvironmentSceneEnds() = runBlocking {
         adopt(rest(JSONObject().put("steps", 1).put("theme_mode", "single")))
         val work = SubjectLife(context).next(role, chat, System.currentTimeMillis())!!
@@ -734,7 +763,9 @@ class SubjectLifeEntryPointsTest {
         assertNull(SubjectLife(context).next(role, chat, w.start - 3_600_000))
         privateLifeTool("free_config", privateConfig())
         val invitation = SubjectLife(context).next(role, chat, w.start - 3_600_000)!!
+        assertEquals("daily-plan:${w.date}", invitation.id)
         assertTrue(invitation.text.contains("free_status"))
+        assertTrue(invitation.text.contains("\"date\":\"${w.date}\""))
         assertTrue(time.status(role, w.date).getString("menu").contains("memory"))
         assertTrue(invitation.text.contains("园园"))
         SubjectLife(context).finish(invitation, "completed")
@@ -947,7 +978,16 @@ class SubjectLifeEntryPointsTest {
         assertFalse(life.defer(role, chat, "ordinary-user", "user_message", "园园的消息"))
         time.progress(role, JSONObject().put("date", date.toString()).put("expected_version", saved.getInt("version"))
             .put("slot_id", "focus").put("status", "cancelled").put("note", "现在结束安排"))
-        assertTrue(requireNotNull(life.next(role, chat, now)).id.startsWith("event:calendar-blocked-"))
+        val deferred = requireNotNull(life.next(role, chat, now))
+        assertTrue(deferred.id.startsWith("event:calendar-blocked-"))
+        assertNull(CompanionStore(context).activityRead(role, "life_run", "daily-plan:$date"))
+        life.finish(deferred, "completed")
+        val invitation = requireNotNull(SubjectLife(context).next(role, chat, now + 1))
+        assertEquals("daily-plan:$date", invitation.id)
+        life.finish(invitation, "completed")
+        assertNull(SubjectLife(context).next(role, chat, now + 2))
+        // The invitation never acknowledges the six original events on the subject's behalf.
+        assertEquals(6L, CompanionStore(context).activityCount(role, "life_event", "offered"))
     }
 
     @Test fun calendarUserInvitationRequiresAndPreservesOriginalMessage() {

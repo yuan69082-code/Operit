@@ -130,6 +130,10 @@ class DreamDesignTest {
         assertThrows(DreamResponse.Invalid::class.java) { DreamResponse.parse(response("subject", "completed"), "subject") }
         assertEquals("unavailable", DreamResponse.parse(response("subject", "unavailable"), "subject").outcome)
         assertEquals("end", DreamResponse.parse(response("subject", "end"), "subject").outcome)
+        for (outcome in listOf("startled_awake", "struggled_awake")) {
+            assertEquals(outcome, DreamResponse.parse(response("subject", outcome), "subject").outcome)
+            assertThrows(DreamResponse.Invalid::class.java) { DreamResponse.parse(response("environment", outcome), "environment") }
+        }
     }
     @Test fun adoptedLongRecordFragmentsRemainAvailableWithoutPendingCandidates() {
         val record = JSONObject().put("record_id", "self-long").put("version", 3).put("offset", 400)

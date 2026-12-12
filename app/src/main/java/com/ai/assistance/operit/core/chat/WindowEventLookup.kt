@@ -44,7 +44,7 @@ internal object WindowEventLookup {
             val parsed = SegmentedSummary.parse(summary)
             (parsed.closed + parsed.open).forEach event@{ block ->
                 val index = SegmentedSummary.index(block) ?: return@event
-                val state = if (block.lineSequence().first().contains("悬着")) "悬着" else "已结束"
+                val state = if (SegmentedSummary.isOpen(block)) "悬着" else "已结束"
                 if (from != null && index.to < from || end != null && index.from > end) return@event
                 if (status != null && state != status) return@event
                 if (!terms.all { (chat.title + "\n" + block).contains(it, ignoreCase = true) }) return@event

@@ -25,6 +25,18 @@ class CurrentPerceptionContextTest {
         assertTrue(turns[0].content.contains("old screen"))
     }
 
+    @Test fun onlyIdenticalTaggedExcerptsDisappearFromEarlierAutoBundles() {
+        val first = "[[operit-memory:m:1]]喝过牛奶[[/operit-memory]]"
+        val second = "[[operit-memory:m:1]]喜欢热的[[/operit-memory]]"
+        val last = user(snapshot(2, "【相关记忆】\n$first"))
+        val result = CurrentPerceptionContext.retainLatest(listOf(
+            user("继续聊" + snapshot(1, "【相关记忆】\n$first\n$second")), last))
+        assertTrue(result.first().content.contains("继续聊"))
+        assertTrue(result.first().content.contains(second))
+        assertFalse(result.first().content.contains(first))
+        assertEquals(last, result.last())
+    }
+
     @Test fun currentWakeRemainsVisibleAcrossToolContinuations() {
         val current = user(snapshot(1, "[Screen Text]\ncurrent screen"))
         val tool = PromptTurn(kind = PromptTurnKind.TOOL_RESULT, content = "tool output")

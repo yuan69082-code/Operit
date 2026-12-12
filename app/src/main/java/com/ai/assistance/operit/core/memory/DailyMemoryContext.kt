@@ -59,7 +59,8 @@ internal class DailyMemoryContext(private val db: SupportSQLiteDatabase) {
             JSONArray().apply { while (c.moveToNext()) put(JSONObject().put("chat", c.getString(0)).put("message", c.getLong(1)).put("at", c.getLong(2))) }
         }
         return RuntimeContextSections(
-            instructions = "\n[记忆使用规则]\n" + DailyMemoryContract.instructions + "\n" + DailyMemoryThreads.rules + "\n" + DailyMemoryRevisionReview.rules +
+            instructions = "\n[记忆使用规则]\n" + DailyMemoryContract.instructions +
+                "\n跨日衔接沿用thread_id，复核到期不等于解决；关联修订用revision_reviews。完整表格与复核规则按需查companion_memory contract。" +
                 "\n聊天携带最新有效摘要、最近原话及按需检索材料，受本轮总预算约束，不按24小时重装全文。需要旧细节先用companion_memory/source或原消息索引核对；未整理的原话也可查，不能凭索引标题猜测。前日未决索引只表示待核实，不能当已确认事实；当日池不默认注入。\n",
             state = "\n记忆交接：" + JSONObject().put("today", today).put("context_from", cut ?: JSONObject.NULL)
                 .put("handoff", if (cut == null) "尚未接管" else "有效摘要加近期原话，按篇幅携带；跨日保留话题衔接，旧原话按需回查")

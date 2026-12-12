@@ -61,7 +61,12 @@ class VoiceCallService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
                 (if (intent?.action == ACTION_CAMERA_ON || controller.cameraEnabled) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0) else 0)
         } catch (error: SecurityException) {
-            if (intent?.action != ACTION_CAMERA_ON) throw error
+            if (intent?.action != ACTION_CAMERA_ON) {
+                com.ai.assistance.operit.util.AppLogger.e("VoiceCall", "Microphone foreground access rejected", error)
+                controller.reportServiceError("系统未允许启动通话，请在应用前台确认麦克风权限后重试。")
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
             com.ai.assistance.operit.util.AppLogger.e("VoiceCall", "Camera foreground access rejected", error)
             controller.reportCameraError("请在 Vio Life 前台开启摄像头，再切到小窗使用。")
             return START_NOT_STICKY

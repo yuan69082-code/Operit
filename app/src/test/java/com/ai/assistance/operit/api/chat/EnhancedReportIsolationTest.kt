@@ -80,7 +80,11 @@ class EnhancedReportIsolationTest {
         val frames = CopyOnWriteArrayList<InternalStateFrame>()
         var output: suspend StreamCollector<String>.(Int, InternalStateFrame) -> Unit = { _, f -> emit("下一条正常回复。" + report(f)) }
         var requestStream: ((List<PromptTurn>, Int) -> Stream<String>)? = null
-        var repairOutput: (List<PromptTurn>, Int) -> String = { _, _ -> "" }
+        // Never let an unexpected request loop in the mock until the worker runs out of heap.
+        var repairOutput: (List<PromptTurn>, Int) -> String = { _, attempt ->
+            assertEquals("Empty repair response must end this attempt", 1, attempt)
+            ""
+        }
         val uncaught = CopyOnWriteArrayList<Throwable>()
         val warnings = CopyOnWriteArrayList<String>()
         val host = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> uncaught.add(e) })
@@ -403,7 +407,7 @@ class EnhancedReportIsolationTest {
             assertTrue(f.frames.last().materialText.contains("foundation[0].value"))
             assertNotNull(f.savedReport(f.frames.last()))
             assertEquals(2, f.calls)
-            assertEquals(3, f.repairCalls)
+            assertEquals(1, f.repairCalls)
             assertEquals(0, f.executions)
             assertTrue(f.uncaught.isEmpty())
         } finally { f.close() }
@@ -549,10 +553,17 @@ class EnhancedReportIsolationTest {
     @Test fun malformedFirstAndToolContinuationKeepFactsAndNextMessageStillRuns(): Unit = runBlocking {
         val f = Fixture(RuntimeEnvironment.getApplication()); f.init()
         try {
+            f.repairOutput = { _, attempt ->
+                when (attempt) {
+                    1 -> ""
+                    2 -> "  <think>没有可提交的回复</think>  "
+                    else -> throw AssertionError("Repeated blank repair request")
+                }
+            }
             f.output = { _, _ -> emit("已经生成的正文。<operit_state_report broken><activity_note>坏报告里的内容不能变成随记</activity_note></operit_state_report>") }
             val first = f.send()
             assertNull(first.second)
-            assertEquals(3, f.repairCalls)
+            assertEquals(1, f.repairCalls)
             assertTrue(first.first.contains("已经生成的正文。")); assertEquals(1, f.calls)
             assertNull(f.savedReport(f.frames.last()))
             val failedActivity = ActivityNotes.page(f.app, f.role, "activity", null, 0).getJSONArray("items").getJSONObject(0)
@@ -566,7 +577,7 @@ class EnhancedReportIsolationTest {
             assertTrue(second.first.contains("已拿到工具结果。"))
             assertFalse(second.first.contains("operit_state_report"))
             assertTrue(f.warnings.any { it.contains("本轮未修复成功") })
-            assertEquals(6, f.repairCalls)
+            assertEquals(2, f.repairCalls)
             assertEquals(3, f.calls); assertEquals(1, f.executions)
             assertNull(f.savedReport(f.frames.last()))
             val partialActivity = ActivityNotes.page(f.app, f.role, "activity", null, 0).getJSONArray("items").getJSONObject(0)
@@ -605,12 +616,19 @@ class EnhancedReportIsolationTest {
 
             f.output = { n, _ -> if (n == 2) emit("<tool name=\"sleep\"><param name=\"duration_ms\">0</param></tool>")
                 else emit("工具完成后的正文。<operit_state_report>{") }
-            f.repairOutput = { _, _ -> Fixture.report(f.frames.last()) }
+            // The previous three-write limit must not stop real, nonempty corrections.
+            f.repairOutput = { _, attempt ->
+                when (attempt) {
+                    in 3..6 -> "<operit_state_report>{"
+                    7 -> Fixture.report(f.frames.last())
+                    else -> throw AssertionError("Request after successful repair")
+                }
+            }
             val second = f.send()
             assertNull(second.second); assertTrue(second.first.contains("工具完成后的正文。"))
             assertFalse(second.first.contains("operit_state_report"))
             assertNotNull(f.savedReport(f.frames.last()))
-            assertEquals(3, f.calls); assertEquals(3, f.repairCalls); assertEquals(1, f.executions)
+            assertEquals(3, f.calls); assertEquals(7, f.repairCalls); assertEquals(1, f.executions)
             assertTrue(f.warnings.isEmpty()); assertTrue(f.uncaught.isEmpty())
         } finally { f.close() }
     }

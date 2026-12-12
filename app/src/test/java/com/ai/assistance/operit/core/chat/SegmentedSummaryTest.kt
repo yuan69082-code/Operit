@@ -89,6 +89,21 @@ class SegmentedSummaryTest {
         assertEquals(2000L, SegmentedSummary.index(once)!!.to)
     }
 
+    @Test fun paraphrasedResolutionOnlyRetiresTheSelectedTopicEvenWhenTheyStartedTogether() {
+        val open = listOf(
+            "§ 悬着｜买牛奶\n索引：chat_id=c from=1000 to=2000\n内容：待买牛奶",
+            "§ 悬着｜取快递\n索引：chat_id=c from=1000 to=2000\n内容：待取件"
+        )
+        val references = mutableMapOf<Int, Int>()
+        val fresh = SegmentedSummary.segments("§ 起#1 止#2 续接=@2｜已结束｜悬着的包裹\n内容：包裹刚从驿站拿回来了",
+            "c", msgs.drop(4), open, references)
+        assertEquals(mapOf(0 to 1), references)
+        val result = SegmentedSummary.parse(SegmentedSummary.render(listOf(open.first()), fresh))
+        assertTrue(result.open.single().contains("牛奶"))
+        assertTrue(result.closed.single().contains("驿站"))
+        assertEquals(1000L, SegmentedSummary.index(result.closed.single())!!.from)
+    }
+
     @Test fun multipleOpenEventsUseTheirOwnContinuationIndex() {
         val open = listOf(
             "§ 悬着｜甲\n索引：chat_id=c from=1000 to=2000\n内容：甲未完成",

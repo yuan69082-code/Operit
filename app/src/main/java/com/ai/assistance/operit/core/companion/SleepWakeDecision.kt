@@ -39,12 +39,24 @@ internal class SleepWakeDecision(private val context: Context) {
                 check(it.has("content")) { "休息安排已经变化，旧选择未执行；请读取当前rest记录" }
             }
     }
-    private fun apply(role: String, chat: String, version: Int, minutes: Int?, reason: String): JSONObject {
+    fun fromDream(role: String, chat: String, session: String, outcome: String) {
+        require(outcome in DreamResponse.awakenings && session.isNotBlank())
+        val rest = SubjectLife(context).rest(role) ?: return
+        apply(role, chat, rest.getInt("version"), null, outcome, session)
+    }
+
+    private fun apply(role: String, chat: String, version: Int, minutes: Int?, reason: String, dreamSession: String? = null): JSONObject {
         val now = System.currentTimeMillis()
         var saved = JSONObject().put("changed", false)
         store.updateSubject(role, "internal-state", "scheduled_sleep_decision") { data ->
             val old = CategoryEvents.row(data, "rest", "current") ?: return@updateSubject
-            val content = SleepWakeDecisionPolicy.apply(old, version, now, minutes) ?: return@updateSubject
+            val content = if (dreamSession != null) {
+                val prior = old.getJSONObject("content")
+                if (prior.optString("state") != "resting" || prior.optString("session_id") != dreamSession ||
+                    old.getInt("version") != version) return@updateSubject
+                SubjectRestPolicy.adopt(JSONObject().put("state", "awake"), prior, now, "dream-wake")
+                    .put("previous_rest_version", version)
+            } else SleepWakeDecisionPolicy.apply(old, version, now, minutes) ?: return@updateSubject
             content.put("device_state_inference", false).put("schedule_decision", reason)
             val frame = InternalStateFrame("scheduled-wake:$version:$now", role, chat, SubjectStateBoundary.revision(data), now, emptySet(), emptyMap(), data.optLong("sequence"))
             saved = JSONObject().put("storage_kind", "rest").put("id", "current").put("parent", "private")

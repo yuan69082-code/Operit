@@ -21,7 +21,7 @@ internal class DailyMemoryThreads(private val db: SupportSQLiteDatabase) {
             db.execSQL("CREATE TABLE IF NOT EXISTS dm_thread_run(actor TEXT NOT NULL,day TEXT NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(actor,day))")
         }
         val rules="""[跨日未结事项]
-            上下文是最近24小时加少量话题衔接；记忆池仍按自然日期。23:59开始、00:09结束的同一话题用同一thread_id关联两日来源/池条目，不另造一次经历，也不等结束才保存原话。
+            上下文是最新有效摘要、近期原话和少量话题衔接；记忆池仍按自然日期。23:59开始、00:09结束的同一话题用同一thread_id关联两日来源/池条目，不另造一次经历，也不等结束才保存原话。
             thread_list分页查未结，thread_get读一张卡和分页原文/池索引。先核对后续原话或上下文，不能把用户暂时没回复自动认定为没聊完；不反复问已经能查到的事。
             thread_save按固定格式提交。kind=conversation是话未聊完，affair是事未解决；affair的目标、便签、安排仍走原工具，用state_refs关联已有记录，不在这里执行/替换它们。
             state=open|waiting|ready|closed：open继续中，waiting等待用户/外部，ready这一段已结束待一起筛选，closed本轮已妥当收尾。关闭前关联池条目必须都有明确处理决定。不同日期来源保留原时间。

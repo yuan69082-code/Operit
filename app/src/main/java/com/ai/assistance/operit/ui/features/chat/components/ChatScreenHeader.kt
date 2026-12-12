@@ -93,7 +93,6 @@ fun ChatScreenHeader(
         try {
             check(request.id == answerRequestId) { "刚才的来电已结束，请重新选择接听" }
             check(request.expiresAt > System.currentTimeMillis()) { "来电已超时" }
-            check(!streamingCallChats.contains(request.chatId)) { "来电会话仍在处理，请稍后接听" }
             if (analyze) com.ai.assistance.operit.ui.features.chat.voice.VoiceCallAudioAnalysis(context).requireConfigured()
             VoiceCallRuntime.open(context, actualViewModel, request.chatId, nativeAudio = false,
                 audioAnalysis = analyze, callerRoleCardId = request.roleCardId, incoming = true)
@@ -124,12 +123,12 @@ fun ChatScreenHeader(
                     Text(incomingCall.reason.ifBlank { "想和你说说话" })
                     val ringtoneError = com.ai.assistance.operit.ui.features.chat.voice.VoiceCallIncoming.ringtoneError
                     if (ringtoneError.isNotBlank()) Text(ringtoneError, color = MaterialTheme.colorScheme.error)
-                    if (streamingCallChats.contains(incomingCall.chatId)) Text("正在结束当前回复，稍后可以接听。")
+                    if (streamingCallChats.contains(incomingCall.chatId)) Text("可以先接听，当前回复结束后自动接通。")
                     com.ai.assistance.operit.ui.features.settings.screens.VoiceCallAnalysisSettingsButton()
-                    TextButton(onClick = { acceptIncoming(false) }, enabled = !streamingCallChats.contains(incomingCall.chatId)) { Text("使用普通转写接听") }
+                    TextButton(onClick = { acceptIncoming(false) }) { Text("使用普通转写接听") }
                 }
             },
-            confirmButton = { TextButton(onClick = { acceptIncoming(true) }, enabled = !streamingCallChats.contains(incomingCall.chatId)) { Text("接听（音频分析）") } },
+            confirmButton = { TextButton(onClick = { acceptIncoming(true) }) { Text("接听（音频分析）") } },
             dismissButton = { TextButton(onClick = { com.ai.assistance.operit.ui.features.chat.voice.VoiceCallIncoming.reject(context, incomingCall.id) }) { Text("拒接") } },
         )
     }

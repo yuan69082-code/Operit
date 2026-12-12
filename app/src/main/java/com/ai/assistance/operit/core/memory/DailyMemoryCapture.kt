@@ -98,7 +98,7 @@ internal class DailyMemoryCapture(private val db: SupportSQLiteDatabase) {
             val position = row.getInt("position")
             val result = DailyMemorySourceFilter.read(part, position, row.getString("parser"), end)
             result.spans.forEach { span ->
-                if (span.text.isBlank()) return@forEach
+                if (span.text.isBlank() || DailyMemorySourceFilter.mechanical(row.getString("sender"), span.text)) return@forEach
                 // The stable message identity, literal range and content digest
                 // survive stream rewrites and replays without duplicating a point.
                 val identity = "${row.getString("chatId")}:${row.getLong("timestamp")}:${row.getString("sender")}:${row.getInt("selectedVariantIndex")}:${span.start}:${DailyMemoryContract.hash(span.text)}"
@@ -119,6 +119,29 @@ internal class DailyMemoryCapture(private val db: SupportSQLiteDatabase) {
 
     /** Explicit same-turn memory writes can cite the already persisted user input
      * immediately, without waiting for the helper's polling interval. */
+    /** Resolve a literal against the selected, persisted variant of this turn only. */
+    fun currentQuote(actor: String, chat: String, quote: String): JSONObject {
+        val captured = current(actor, chat, null, 0)
+        require(!captured.getBoolean("capture_pending")) { "本条长消息还在分段，请继续capture_current后再核对" }
+        val sql = """SELECT s.id,s.text FROM dm_source s
+            JOIN messages m ON m.messageId=s.message AND m.chatId=s.chat AND m.selectedVariantIndex=s.variant
+            JOIN dm_dirty d ON d.actor=s.actor AND d.message=s.message AND d.captured=d.generation
+            LEFT JOIN message_variants v ON v.chatId=m.chatId AND v.messageTimestamp=m.timestamp AND v.variantIndex=m.selectedVariantIndex
+            WHERE s.actor=? AND s.chat=? AND s.at=? AND s.author='user' AND instr(s.text,?)>0
+            AND m.sender='user' AND m.timestamp=s.at AND m.displayMode='NORMAL'
+            AND substr(CASE WHEN m.selectedVariantIndex=0 THEN m.content ELSE v.content END,s.start+1,length(s.text))=s.text LIMIT 2"""
+        return db.query(sql, arrayOf<Any>(actor, chat, captured.getLong("message_at"), quote)).use { cursor ->
+            require(cursor.moveToFirst()) { "当前用户原话未找到，请逐字引用；旧消息用sources核对来源" }
+            val id = cursor.getString(0)
+            val text = cursor.getString(1)
+            val start = text.indexOf(quote)
+            require(start >= 0 && text.indexOf(quote, start + 1) < 0 && !cursor.moveToNext()) {
+                "原话不唯一，请多引用几个字，或用source和start指定位置"
+            }
+            JSONObject().put("source", id).put("start", start).put("quote", quote)
+        }
+    }
+
     fun current(actor: String, chat: String, at: Long?, offset: Int, now: Long = System.currentTimeMillis()): JSONObject {
         require(store.routesChat(chat) == actor && offset >= 0)
         val selector = if (at == null) "sender='user'" else "timestamp=?"

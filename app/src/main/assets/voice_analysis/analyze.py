@@ -39,7 +39,7 @@ def transcribe(source):
         samples, language="zh",
         initial_prompt="以下是普通话。阿屿，沈知屿，园园，哎呀。",
         word_timestamps=True, beam_size=5, vad_filter=True,
-        vad_parameters={"speech_pad_ms": 200},
+        vad_parameters={"speech_pad_ms": 200, "threshold": 0.35, "min_speech_duration_ms": 100},
         condition_on_previous_text=False,
     )
     # Force decoding of the lazy segment generator before accepting a result.
@@ -132,7 +132,7 @@ def align(source):
     # Full measurements stay beside the WAV; AI gets a compact, bounded excerpt.
     context = "\n".join(lines[:400])
     if len(lines) > 400:
-        context += f"\n其余{len(lines) - 400}个词的测量已保存到录音旁的 analysis.json。"
+        context += f"\n其余{len(lines) - 400}个词的测量已保存在本地声学报告中。"
     save(str(source) + ".analysis.json", {"words": aligned, "context": context})
 
 

@@ -25,7 +25,7 @@ class VoiceCallContinuousAudio(
     private val onProgress: suspend (Float, Long, Boolean) -> Unit,
     private val onSpeechState: suspend (Boolean) -> Unit,
     private val onSkipped: suspend (Int) -> Unit,
-    private val onInvalidAnalysis: suspend () -> Unit,
+    private val onInvalidAnalysis: suspend (String) -> Unit,
     private val onAnalysis: suspend (VoiceCallAnalysisResult, VoiceCallAudioRecorder.Clip) -> Unit,
 ) {
     suspend fun run(): Unit = coroutineScope {
@@ -74,12 +74,15 @@ class VoiceCallContinuousAudio(
                     val analysis = try {
                         analyzer.analyze(clip.file, reference, clip.quietIntervals,
                             continuous = true, playbackText = clip.playbackText)
-                    } catch (error: VoiceCallAudioAnalysis.InvalidAnalysisResult) {
+                    } catch (error: VoiceCallAudioAnalysis.AnalysisFailure) {
                         currentCoroutineContext().ensureActive()
+                        if (error !is VoiceCallAudioAnalysis.InvalidAnalysisResult &&
+                            error !is VoiceCallAudioAnalysis.TransientFailure) throw error
                         AppLogger.e("VoiceCall", "Rejected incomplete audio analysis window", error)
                         // Reject only this result. Letting it escape cancels live capture and playback.
                         // Never invent missing speaker/sound fields or deliver partial text to the model.
-                        if (!isMuted() && clip.inputEpoch == inputEpoch()) onInvalidAnalysis()
+                        if (!isMuted() && clip.inputEpoch == inputEpoch()) onInvalidAnalysis(error.message.orEmpty())
+                        if (error is VoiceCallAudioAnalysis.TransientFailure) delay(1500)
                         continue
                     }
                     currentCoroutineContext().ensureActive()

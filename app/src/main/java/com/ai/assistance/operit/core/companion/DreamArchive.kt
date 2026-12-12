@@ -12,14 +12,20 @@ internal class DreamArchive(private val context: Context) {
         fun json() = JSONObject().put("actor", actor).put("text", text).apply { if (regions.isNotEmpty()) put("source_regions", JSONArray(regions)) }
     }
 
+    fun completedEnd(role: String, dream: JSONObject): Int {
+        val id = dream.getString("id")
+        // Include a committed tail even if a crash preceded the process cursor update.
+        var completedEnd = dream.optInt("next_step")
+        while (store.activityRead(role, "dream_step", "$id:$completedEnd")?.optString("status") == "completed") completedEnd++
+        return completedEnd
+    }
+
     fun segments(role: String, dream: JSONObject, offset: Int = 0, limit: Int = Int.MAX_VALUE): List<Segment> {
         if (dream.getString("storage_kind") == "dream") {
             return listOf(Segment("dream", dream.getJSONObject("content").getString("content")))
         }
         val id = dream.getString("id")
-        // Include a committed tail even if a crash preceded the process cursor update.
-        var completedEnd = dream.optInt("next_step")
-        while (store.activityRead(role, "dream_step", "$id:$completedEnd")?.optString("status") == "completed") completedEnd++
+        val completedEnd = completedEnd(role, dream)
         val end = minOf(completedEnd.toLong(), offset.toLong() + limit).toInt()
         val rows = (offset until end).mapNotNull { store.activityRead(role, "dream_step", "$id:$it") }
         return rows.filter { it.optString("status") == "completed" }

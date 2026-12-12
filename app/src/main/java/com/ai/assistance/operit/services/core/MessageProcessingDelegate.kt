@@ -853,7 +853,8 @@ class MessageProcessingDelegate(
             suppressUserMessageInHistory: Boolean = false,
             isGroupOrchestrationTurn: Boolean = false,
             groupParticipantNamesText: String? = null,
-            turnOptions: ChatTurnOptions = ChatTurnOptions()
+            turnOptions: ChatTurnOptions = ChatTurnOptions(),
+            onHistoryLoaded: ((List<ChatMessage>) -> Unit)? = null
     ) {
         val companionCompletion = CompanionTurnCompletion(
             turnOptions.onCompanionComplete, turnOptions.onCompanionFailure
@@ -1264,6 +1265,7 @@ class MessageProcessingDelegate(
                 val chatHistory = if (isGroupOrchestrationTurn) {
                     com.ai.assistance.operit.core.group.GroupProvenance.forRequest(context, activeChatId, effectiveRoleCardId, getRuntimeChatHistory(activeChatId))
                 } else getRuntimeChatHistory(activeChatId)
+                onHistoryLoaded?.invoke(chatHistory)
                 logMessageTiming(
                     stage = "delegate.loadChatHistory",
                     startTimeMs = loadChatHistoryStartTime,
@@ -1992,7 +1994,11 @@ class MessageProcessingDelegate(
             cancellationToPropagate?.let { throw it }
         }
         chatRuntime.sendJob = sendJob
+        // Cover preparation, streaming and persistence, including when the display
+        // turns off before the model service has started. Never keep the screen on.
+        val cpu = com.ai.assistance.operit.api.chat.ActiveSendPower.acquire(context)
         sendJob.invokeOnCompletion { cause ->
+            cpu?.let { if (it.isHeld) it.release() }
             // A LAZY job cancelled before its body starts never reaches its finally.
             // This also closes the terminal signal for all early preparation failures.
             if (chatRuntime.activeTurnId == turnId && chatRuntime.sendJob === sendJob) {
