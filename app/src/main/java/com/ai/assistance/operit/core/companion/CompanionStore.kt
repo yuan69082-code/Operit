@@ -74,7 +74,15 @@ class CompanionStore(context: Context) {
             write(scope, data)
         }
         if (scope.startsWith("internal-state:")) {
-            if (EstablishedWindowReceipt.reconcile(context, requireNotNull(owner), data)) write(scope, data)
+            // Reconciliation replaces the window. A read that only advances this phone's
+            // clock must not invalidate the very scan that read it.
+            val prior = data.optJSONObject("inner_structure")?.optJSONObject("established_window")
+            if (EstablishedWindowReceipt.reconcile(context, requireNotNull(owner), data)) {
+                val current = data.getJSONObject("inner_structure").getJSONObject("established_window")
+                val changed = prior == null || EstablishedWindowReceipt.sharedWindow(prior).toString() !=
+                    EstablishedWindowReceipt.sharedWindow(current).toString()
+                persist(scope, data, notifyState = changed)
+            }
             // The bounded journal is the commit point. Rebuild the index before any subsequent
             // reader/writer; an interrupted SQL transaction can repeat without a second owner.
             data.optJSONObject("category_commit")?.let { journal -> history(scope).use { it.applyCategoryJournal(journal) } }
@@ -220,6 +228,10 @@ class CompanionStore(context: Context) {
         if (scope.startsWith("internal-state:")) {
             EstablishedWindowReceipt.reconcile(context, requireNotNull(SubjectStateBoundary.owner(scope)), data)
         }
+        persist(scope, data, notifyState = true)
+    }
+
+    private fun persist(scope: String, data: JSONObject, notifyState: Boolean) {
         val target = file(scope)
         val out = target.startWrite()
         try {
@@ -227,7 +239,7 @@ class CompanionStore(context: Context) {
             target.finishWrite(out)
             // Coalesce scans without doing any network or auxiliary database work on a local write.
             if (scope.startsWith("study-")) studyChanges.incrementAndGet()
-            if (scope.substringBefore(':') in setOf("internal-state", "attention", "thoughts")) stateChanges.incrementAndGet()
+            if (notifyState && scope.substringBefore(':') in setOf("internal-state", "attention", "thoughts")) stateChanges.incrementAndGet()
         } catch (failure: Throwable) {
             target.failWrite(out)
             throw failure

@@ -3,6 +3,8 @@ package com.ai.assistance.operit.data.sync
 import android.app.Application
 import com.ai.assistance.operit.core.companion.ActivityNotes
 import com.ai.assistance.operit.core.companion.CompanionStore
+import com.ai.assistance.operit.core.companion.EstablishedContent
+import com.ai.assistance.operit.core.companion.EstablishedWindowReceipt
 import com.ai.assistance.operit.core.companion.StudyStore
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -98,16 +100,82 @@ class CompanionRoundTripTest {
         assertEquals(high,wire.seq)
     }
 
-    private suspend fun syncCalendar(wire: Wire, role: String) {
+    private suspend fun syncSubject(wire: Wire, role: String, domain: String) {
         val app = RuntimeEnvironment.getApplication()
-        val saved = JSONObject().put("role",role).put("subject","calendar-pair").put("device",role).put("first",role == "a")
-        val source = SubjectSource(app,role,"calendar")
+        val saved = JSONObject().put("role",role).put("subject","$domain-pair").put("device",role).put("first",role == "a")
+        val source = SubjectSource(app,role,domain)
         try {
             CompanionSync(app,saved,wire).use { sync ->
                 repeat(8) { if (sync.exchange(source)) return }
                 error("Not converged")
             }
         } finally { source.close() }
+    }
+
+    private suspend fun syncCalendar(wire: Wire, role: String) = syncSubject(wire, role, "calendar")
+
+    @Test fun observingStateDoesNotReuploadButEditsAndWindowClosureStillTravel() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val store = CompanionStore(app)
+        val wire = Wire()
+        val key = "internal-state"
+        val opened = System.currentTimeMillis()
+        val deadline = opened + EstablishedContent.DURATION
+        fun window(data: JSONObject) = data.getJSONObject("inner_structure").getJSONObject("established_window")
+        suspend fun sync(role: String) = syncSubject(wire, role, "state")
+        store.updateSubject("a", key, "user_open_established_window") {
+            EstablishedContent.open(it, "a", opened)
+            it.put("test_value", "初始")
+        }
+        sync("a")
+        sync("b")
+        assertTrue("state" in wire.ready)
+        assertEquals(1L, wire.seq)
+
+        // Advance only the local receipt, deterministically forcing the next read to
+        // reconcile the on-disk document even when the test clock is frozen.
+        val observed = opened + 3_600_000L
+        val local = store.read("$key:a")
+        val generation = CompanionStore.stateChanges.get()
+        EstablishedWindowReceipt.reconcile(app, "a", local, observed)
+        assertEquals(observed, window(store.read("$key:a")).getLong("last_observed_at"))
+        assertEquals(generation, CompanionStore.stateChanges.get())
+        repeat(2) { sync("a"); sync("b") }
+        assertEquals(1L, wire.seq)
+
+        // An older client can still send a raw watermark. Never echo it back.
+        val cloud = wire.records.getValue("state" to key)
+        val packet = cloud.getJSONObject("value")
+        val previous = JSONObject(packet.getString("json"))
+        window(previous).put("last_observed_at", observed)
+        packet.put("json", previous.toString())
+        cloud.put("revision", ++wire.seq)
+        sync("b")
+        sync("a")
+        assertEquals(2L, wire.seq)
+
+        store.updateSubject("b", key, "edit") {
+            it.put("test_value", "另一台修改")
+            window(it).put("submitted", 1L)
+        }
+        sync("b")
+        sync("a")
+        val edited = store.read("$key:a")
+        assertEquals("另一台修改", edited.getString("test_value"))
+        assertEquals(1L, window(edited).getLong("submitted"))
+        assertEquals(observed, window(edited).getLong("last_observed_at"))
+        assertEquals(3L, wire.seq)
+
+        val beforeClose = CompanionStore.stateChanges.get()
+        EstablishedWindowReceipt.reconcile(app, "a", edited, deadline + 1000)
+        assertEquals("closed", EstablishedContent.status(store.read("$key:a"), opened).getString("status"))
+        assertTrue(CompanionStore.stateChanges.get() > beforeClose)
+        sync("a")
+        sync("b")
+        assertEquals("closed", EstablishedContent.status(store.read("$key:b"), opened).getString("status"))
+        sync("a")
+        sync("b")
+        assertEquals(4L, wire.seq)
     }
 
     @Test fun largeActivitySurvivesLostReplyRestartAndReverseUpdate() = runBlocking {
