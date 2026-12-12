@@ -218,6 +218,35 @@ class SubjectLifeEntryPointsTest {
         assertEquals(0, InternalStateStore(context).inspectCategory(role, chat, "action", null, 0).getJSONArray("items").length())
     }
 
+    @Test fun startledAwakeningShowsAllCompletedScenesWithoutWaitingForThePlan() = runBlocking {
+        adopt(rest(JSONObject().put("steps", 3)))
+        val life = SubjectLife(context)
+        val work = requireNotNull(life.next(role, chat, System.currentTimeMillis()))
+        ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { _, raw, _ ->
+            if (JSONObject(raw).has("subject_material")) dreamResponse(raw, "我惊醒了。", "startled_awake")
+            else dreamResponse(raw, "山上忽然传来一声响雷。")
+        })
+        val awake = requireNotNull(life.rest(role))
+        assertEquals("awake", awake.getJSONObject("content").getString("state"))
+        val recall = requireNotNull(DreamRecall(context).pending(role, awake))
+        assertEquals("full", recall.getString("recall_mode"))
+        assertTrue(recall.getString("text").contains("一声响雷"))
+        assertTrue(recall.getString("text").contains("我惊醒了"))
+        assertFalse(recall.getBoolean("more"))
+    }
+
+    @Test fun fullRecallAdvancesAcrossUnicodePageBoundariesWithoutRepeatingText() {
+        val full = "雨🌧️".repeat(13000)
+        val result = StringBuilder()
+        while (result.length < full.length) {
+            val page = DreamRecall.page(full, result.length)
+            assertTrue(page.isNotEmpty())
+            assertFalse(Character.isHighSurrogate(page.last()))
+            result.append(page)
+        }
+        assertEquals(full, result.toString())
+    }
+
     @Test fun shortDreamGivesThreeSubjectTurnsEvenWhenEachEnvironmentSceneEnds() = runBlocking {
         adopt(rest(JSONObject().put("steps", 1).put("theme_mode", "single")))
         val work = SubjectLife(context).next(role, chat, System.currentTimeMillis())!!

@@ -823,9 +823,14 @@ class InternalStateStore(private val context: Context) {
                 if (concerns.isNotEmpty() || data.has("concern_settings")) payload.put("_concern_config", SubjectConcerns.config(data))
             }
             val materialDecisions = candidateDecisions
+            val baseLimit = capabilities.optInt("subject_material_tokens",
+                data.optInt("material_budget_tokens", SubjectMaterialBudget.DEFAULT_TOKENS))
+            // Reserve a one-time allowance for the actual forced-wake page only.
+            val recallTokens = if (groupInput) 0 else cleanRetrieved.firstOrNull {
+                it.optBoolean("waking_recall") && it.has("page_start")
+            }?.let { SubjectMaterialBudget.estimate(it.toString()).toInt() + 256 } ?: 0
             payload = SubjectMaterialBudget.select(payload,
-                capabilities.optInt("subject_material_tokens", data.optInt("material_budget_tokens", SubjectMaterialBudget.DEFAULT_TOKENS))
-                    .coerceIn(SubjectMaterialBudget.DEFAULT_TOKENS, SubjectMaterialBudget.MAX_TOKENS), materialDecisions)
+                (baseLimit + recallTokens).coerceIn(SubjectMaterialBudget.DEFAULT_TOKENS, SubjectMaterialBudget.MAX_TOKENS), materialDecisions)
             frame = frame?.copy(materialDecisions = (0 until materialDecisions.length()).map { materialDecisions.getJSONObject(it).toString() })
             if (!groupInput && frame != null) {
                 val members = mutableMapOf<String, Int>()

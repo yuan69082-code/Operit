@@ -5,6 +5,38 @@ import org.json.JSONObject
 
 /** Actor/chat are supplied by the host's authenticated private tool context. */
 internal object DailyMemoryTool {
+    internal fun discardRequests(details: JSONObject): List<JSONObject> {
+        DailyMemoryContract.keys(details, setOf("draft_ids", "decision", "reason"))
+        require(details.getString("decision") == "discard") { "仅discard支持批量处理" }
+        val reason = DailyMemoryContract.text(details, "reason", 800)
+        val ids = DailyMemoryContract.array(details, "draft_ids", 1, 100)
+        val seen = mutableSetOf<String>()
+        return (0 until ids.length()).map { i ->
+            val value = ids.get(i)
+            val row = if (value is String) JSONObject().put("draft_id", value).put("expected_version", 1)
+                else ids.getJSONObject(i)
+            DailyMemoryContract.keys(row, setOf("draft_id", "expected_version"))
+            require(seen.add(DailyMemoryContract.text(row, "draft_id", 200))) { "草稿ID重复" }
+            JSONObject(row.toString()).put("decision", "discard").put("reason", reason)
+        }
+    }
+
+    private fun quickSave(context: Context, actor: String, chat: String, details: JSONObject): JSONObject {
+        DailyMemoryContract.keys(details, setOf("quote", "title", "text", "kind", "tags", "layer", "importance", "protected", "reason"))
+        val quote = DailyMemoryContract.text(details, "quote", 1000)
+        val evidence = DailyMemoryCapture(context).currentQuote(actor, chat, quote)
+        val kind = details.optString("kind", "event")
+        val memory = JSONObject().put("title", details.optString("title", quote.take(60)))
+            .put("text", details.optString("text", "用户原话：$quote")).put("kind", kind)
+            .put("tags", details.opt("tags") ?: org.json.JSONArray()).put("layer", details.opt("layer") ?: 2)
+            .put("importance", details.opt("importance") ?: 0.7).put("state", "active")
+            .put("protected", details.opt("protected") ?: (kind in setOf("account", "commitment")))
+        val point = DailyMemoryContract.Point(evidence.getString("source"), evidence.getInt("start"), quote)
+        return JSONObject().put("operation_id", "quote:" + point.id).put("memory", memory)
+            .put("change", "development").put("reason", details.optString("reason", "对话中即时记录用户原话"))
+            .put("evidence", org.json.JSONArray().put(evidence))
+    }
+
     fun contract() = JSONObject().put("rules", DailyMemoryContract.instructions)
         .put("revision_review",DailyMemoryRevisionReview.rules)
         .put("actions", "revision_reviews|revision_review|revision_dependencies|revision_decision|thread_list|thread_get|thread_save|imports|import_items|import_original|import_metadata|backup_rows|status|capture_current|sources|source|pool|pool_item|get|history|search|links|timeline|batches|retry_collection|operations|receipt|retry|repair_index|save|review_status|review_batch|review_decision|review_resume|edit_draft|maintenance_status|maintenance_item|maintenance_decision|maintenance_resume|contract")
@@ -14,14 +46,14 @@ internal object DailyMemoryTool {
         .put("associations", "search用details:{query:关键词或自然语言}检索已发布记忆；links/timeline用id=正式记忆UUID分页读取关系/最新经历。kind另支持topic/person/object/place作为独立节点；不是重造人格或人物关系状态。save可选links:[{target_uuid:另一条已发布UUID,type:about|participant|experience|part_of|updates|contradicts|causes|related,description:联系与依据}]最多8条；省略保留原关系，空数组明确清除本条出向关系。每段经历独立保存并关联主题；重要发展用updates连接旧记录，分歧用contradicts，不用一次新体验盖掉旧史。阿屿自己的理解/体验用interpretation/self_experience，不能写成用户原话或客观事实。")
         .put("read", "sources/pool: details={day?:YYYY-MM-DD}, offset按next_offset续读；source/pool_item/receipt: id指定当前助手记录。get/history: id为正式记忆UUID，get返回当前版本及分页来源，history分页旧版本。列表为节选，原文按ID读取。")
         .put("evidence", "[{source:来源ID,start:重复原话时指定本片段内UTF-16位置,quote:逐字原文；唯一原话由宿主计算位置}]；已入库标记按point_id，不按整条消息。")
-        .put("current", "聊天途中想先记住某一点：capture_current取得当前窗口最近用户消息的来源索引；details.message_at可指定本窗口已保存消息的时间戳。长文有capture_pending时可续分；sources/source读取原文再save。成功后系统把已入库标记挂在具体引用点，辅助模型仍会归拢本次来源，凌晨核对该标记。")
+        .put("current", "即时新建可直接save details={quote:当前用户唯一原话}，可选title,text,kind,tags,layer,importance,protected,reason。宿主定位、生成操作ID，原话默认按事件归档。更新或其他来源用完整格式。capture_current取得当前窗口最近用户消息的来源索引；details.message_at可指定本窗口已保存消息的时间戳。长文有capture_pending时可续分；sources/source读取原文再save。成功后系统把已入库标记挂在具体引用点，辅助模型仍会归拢本次来源，凌晨核对该标记。")
         .put("save", "details={operation_id:本次唯一ID,memory:{title:标题,text:正文,kind:event|fact|interpretation|commitment|account|self_experience,tags:[主题词],importance:0..1,layer:1..3,protected:true或false,state:active|resolved|uncertain},evidence:[{source,start,quote}],reason:原因,change:development|correction|explanation|repair|recall|uncertain}。修订另加target_uuid和expected_version。不同日期事件分开保存，不能仅因主题相同覆盖。约定、账目、重要转折和未完成目标应保护；当前状态仍由原模块持有。保存后核对receipt，未提交成功才能改同一operation_id的内容。")
         .put("recovery", "operations分页尚未确认的提交；receipt用id核对；retry用id按持久请求继续原操作，不重写原请求。repair_index须给details.reason说明已排除什么问题，每次仅补一条待建索引，索引未成功不重存正文。失败仍保留待处理，已完成的不重放。")
-        .put("collection_recovery", "batches分页查看辅助收集错误；每批当场最多修正3次，连续3轮仍失败会停止自动请求、保留原话。确认模型配置/所报原因后可用retry_collection和批次id恢复；不要无理由循环触发。")
-        .put("review", "review_status查每日进度；review_batch用details:{day:YYYY-MM-DD}一次读取最多3条待整理项。review_decision用details:{draft_id,expected_version,decision:publish|link|discard|defer,reason,operations:[真实保存操作ID]}；defer另给after_days:1..30有效互动日。publish/link只补池进度，不再写正文；回执须覆盖每个point_id。edit_draft用id及details:{expected_version,payload:{title,text,kind,tags,evidence},reason}修正辅助归拢，旧版本保留。review_resume用details:{day,reason}恢复已暂停的日期。")
+        .put("collection_recovery", "batches分页查看辅助收集错误；字段当轮持续纠正，连续3轮服务故障会停止自动请求、保留原话。确认模型配置/所报原因后可用retry_collection和批次id恢复；不要无理由循环触发。")
+        .put("review", "review_status查每日进度；review_batch用details:{day:YYYY-MM-DD}普通读取最多3条，compact=true读取精简列表。discard可用draft_ids:[未改过的ID或{draft_id,expected_version}]和reason批量舍弃，只改草稿，保留原话。review_decision用details:{draft_id,expected_version,decision:publish|link|discard|defer,reason,operations:[真实保存操作ID]}；defer另给after_days:1..30有效互动日。publish/link只补池进度，不再写正文；回执须覆盖每个point_id。edit_draft用id及details:{expected_version,payload:{title,text,kind,tags,evidence},reason}修正辅助归拢，旧版本保留。review_resume用details:{day,reason}恢复已暂停的日期。")
         .put("limits", JSONObject().put("page", DailyMemoryContract.PAGE).put("source_chars", DailyMemoryContract.SOURCE_CHARS)
             .put("batch_input_chars", DailyMemoryContract.INPUT_CHARS).put("response_chars", DailyMemoryContract.RESPONSE_CHARS)
-            .put("correction_attempts", DailyMemoryContract.MAX_ATTEMPTS))
+            .put("correction_attempts", "unlimited"))
 
     suspend fun execute(context: Context, actor: String, chat: String, action: String, id: String?, details: JSONObject, offset: Int): JSONObject {
         if (action == "contract") return contract()
@@ -78,12 +110,24 @@ internal object DailyMemoryTool {
                 DailyMemoryMaintenance(context).resume(actor, requiredId())
                 DailyMemoryMaintenance(context).status(actor, 0)
             }
-            "review_batch" -> DailyMemoryReview(context).batch(actor, DailyMemoryContract.text(details, "day", 10))
+            "review_batch" -> DailyMemoryReview(context).batch(actor, DailyMemoryContract.text(details, "day", 10), details.optBoolean("compact"))
             "review_decision" -> {
                 val review = DailyMemoryReview(context)
-                review.decide(actor, details, validateOnly = true)
-                DailyMemoryCloud(context).draft(actor, "review", details.getString("draft_id"), details)
-                review.decide(actor, details)
+                val cloud = DailyMemoryCloud(context)
+                suspend fun applyOne(item: JSONObject): JSONObject {
+                    cloud.draft(actor, "review", item.getString("draft_id"), item)
+                    return review.decide(actor, item)
+                }
+                if (details.has("draft_ids")) {
+                    val requests = discardRequests(details)
+                    requests.forEach { review.decide(actor, it, validateOnly = true) }
+                    // Each ID retains its own versioned cloud receipt across an interrupted batch.
+                    requests.forEach { applyOne(it) }
+                    JSONObject().put("saved", true).put("state", "discarded").put("count", requests.size)
+                } else {
+                    review.decide(actor, details, validateOnly = true)
+                    applyOne(details)
+                }
             }
             "review_resume" -> {
                 DailyMemoryContract.text(details, "reason", 800)
@@ -105,7 +149,7 @@ internal object DailyMemoryTool {
                 DailyMemoryPublisher(context).repairNextIndex(actor)
                 store.status(actor)
             }
-            "save" -> DailyMemoryPublisher(context).save(actor, details)
+            "save" -> DailyMemoryPublisher(context).save(actor, if (details.has("quote")) quickSave(context, actor, chat, details) else details)
             "get", "history" -> {
                 require(offset >= 0)
                 if (action == "get") return DailyMemoryIndex(context).detail(actor, requiredId(), offset).also {

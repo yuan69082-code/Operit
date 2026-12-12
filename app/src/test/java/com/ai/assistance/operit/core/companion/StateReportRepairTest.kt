@@ -25,12 +25,12 @@ class StateReportRepairTest {
         assertEquals(frame.innerPending,next.innerPending)
     }
 
-    @Test fun submissionRetriesStopWithoutReplayingOtherSuccessfulWork() {
+    @Test fun submissionRetriesOnlyStopForExplicitNonRecoverableFailures() {
         val budget=SubjectSubmissionRetryBudget()
         val a=JSONObject().put("retry_key","operation-a")
         val b=JSONObject().put("retry_key","operation-b")
         assertFalse(budget.rejected(a)); assertFalse(budget.rejected(b))
-        assertFalse(budget.rejected(a)); assertTrue(budget.rejected(a))
+        repeat(20) { assertFalse(budget.rejected(a)) }
         assertFalse(budget.rejected(b))
         assertTrue(SubjectSubmissionRetryBudget().rejected(JSONObject().put("stop_repair",true)))
     }

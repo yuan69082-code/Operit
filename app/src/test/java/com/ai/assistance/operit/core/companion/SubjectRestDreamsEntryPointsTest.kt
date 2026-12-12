@@ -295,12 +295,12 @@ class SubjectRestDreamsEntryPointsTest {
         var sawStimulus = false
         ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { _, raw, _ ->
             val message = JSONObject(raw)
-            if (message.has("subject_material")) sawStimulus = raw.contains("waking-stimulus")
+            sawStimulus = sawStimulus || raw.contains("waking-stimulus") || raw.contains("今天找到了一件非常期待的事")
             JSONObject().put("actor", if (message.has("subject_material")) "subject" else "environment")
                 .put("outcome", if (message.has("subject_material")) "end" else "continue")
                 .put("text", "看到一个熟悉的地方。").toString()
         })
-        assertTrue(sawStimulus)
+        assertFalse(sawStimulus)
         val archive = DreamArchive(context).detail(role, "dream_process", work.id)!!.getJSONArray("segments")
         assertEquals(2, archive.length())
     }
@@ -354,9 +354,9 @@ class SubjectRestDreamsEntryPointsTest {
                     assertTrue(raw.contains("持续保有自己的经历"))
                     assertTrue(raw.contains("牵挂和亲近")); assertTrue(raw.contains("想靠近也有一点委屈"))
                     assertFalse(raw.contains("初始参考")); assertFalse(raw.contains("未来剧情不可提前告知主体"))
-                    val episode = material.getJSONArray("episodes").getJSONObject(0)
-                    assertEquals("unresolved", episode.getString("status"))
-                    assertTrue(episode.getJSONObject("time_projection").getDouble("intensity") <= 0.6)
+                    assertFalse(material.has("episodes"))
+                    assertFalse(raw.contains("dream-worry"))
+                    assertFalse(raw.contains("之前的分歧还在心里"))
                     assertTrue(SubjectMaterialBudget.estimate(material.toString()) <= SubjectMaterialBudget.DEFAULT_TOKENS)
                 }
                 JSONObject().put("actor", if (subject) "subject" else "environment").put("outcome", "continue")

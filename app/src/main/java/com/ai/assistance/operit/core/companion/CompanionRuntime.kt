@@ -277,9 +277,15 @@ object CompanionRuntime {
                                 var outcome = "failed"
                                 var attemptError = ""
                                 try {
-                                    val end = PrivateTime(app).slot(work.role, work.id)?.second?.getLong("end")
-                                    val budget = if (end != null && end > System.currentTimeMillis())
-                                        minOf(600_000L, end - System.currentTimeMillis()) else if (end != null) 60_000L else 600_000L
+                                    val slot = PrivateTime(app).slot(work.role, work.id)?.second
+                                    val remaining = slot?.getLong("end")?.minus(System.currentTimeMillis())
+                                    val budget = when {
+                                        remaining == null -> 600_000L
+                                        // A resumed exploration has the same real calendar boundary.
+                                        slot?.optString("activity") == "explore" -> remaining.coerceAtLeast(1L)
+                                        remaining > 0 -> minOf(600_000L, remaining)
+                                        else -> 60_000L
+                                    }
                                     suspend fun executeLifeWork() {
                                         if (work.input != null) {
                                             val input = work.input
@@ -917,7 +923,7 @@ object CompanionRuntime {
             你拥有正常聊天中已授权的工具，可以查询当前应用、屏幕或其他内容，以实际工具结果为准。
             $focusInstruction
             未授权的操作仍需按正常权限执行。通话可使用正常的 request_voice_call 工具，拒接或无人应答后可自行决定是否再次拨打、发文字或不回复，已有来电或通话时须等其结束。
-            本轮最多12次工具调用、${if (phoneRole != null || softwareRole != null) 3 else 5}分钟。$scheduleInstruction
+            本轮最多12次工具调用。${if (calendarExploration) "探索按安排的时段结束，不另设分钟上限。" else if (!lifeAdmission) "限时"+(if (phoneRole != null || softwareRole != null) 3 else 5)+"分钟。" else ""}$scheduleInstruction
             先使用真正需要的工具；最后的公开表达决定：若发消息，用 <companion_message>这里仅写给她的新消息</companion_message>；若不发，用 <companion_quiet/>。安静不省略另行要求的内部状态报告或私人随记。
             ${if (phoneRole != null || softwareRole != null) "关注档位由你自己定：觉得现在要更紧或可以松一点，就用 phone_awareness action=gear 调（level/hours/reason）；不想改就不用调用。底线在的时候往下降要写理由。\n            " else ""}$openInstruction
             无论发不发消息，都另用 <companion_note>…</companion_note> 写给下次的自己：这次醒来注意到了什么、此刻什么心情、真正想继续、转向或放下什么，以及为什么这样决定。若本轮涉及联系她，再写想不想开口及真实原因；不要为了给软件一个理由而编造动机。它会藏在你们的聊天里，只有你能看到，她看不到；用你自己的话写，不写流水账。

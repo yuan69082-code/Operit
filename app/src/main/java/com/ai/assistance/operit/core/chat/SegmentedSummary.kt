@@ -22,15 +22,20 @@ internal object SegmentedSummary {
     const val END = "──段落完──"
     private const val KEEP_FULL = 12
     private val fmt = DateTimeFormatter.ofPattern("MM-dd HH:mm")
-    private val rangeHeader = Regex("""^§\s*起#(\d+)\s*止#(\d+)(?:\s+续接=(\d+))?\s*[｜|]\s*(.*)$""")
+    private val rangeHeader = Regex("""^§\s*起#(\d+)\s*止#(\d+)(?:\s+续接=(@?\d+))?\s*[｜|]\s*(.*)$""")
     // Some models append the continuation index after the event title instead of
     // between the message numbers and the separator.
-    private val trailingContinuation = Regex("""\s+续接=(\d+)\s*$""")
+    private val trailingContinuation = Regex("""\s+续接=(@?\d+)\s*$""")
     private val indexLine = Regex("""^索引：chat_id=(\S+)\s+from=(\d+)\s+to=(\d+)""")
 
     data class Parsed(val closed: List<String>, val open: List<String>)
     data class Feeling(val at: Long, val text: String)
     data class Index(val chatId: String, val from: Long, val to: Long)
+
+    fun isOpen(block: String): Boolean {
+        val state = block.lineSequence().first().removePrefix("§").trim().substringBefore('｜').substringBefore('|')
+        return state.contains("悬着") && !state.contains("已结束")
+    }
 
     fun index(block: String): Index? = block.lineSequence().firstNotNullOfOrNull { line ->
         indexLine.find(line.trim())?.let { match ->
@@ -63,7 +68,7 @@ internal object SegmentedSummary {
             current?.appendLine(line)
         }
         current?.let { if (it.isNotBlank()) blocks += it.toString().trim() }
-        val (open, closed) = blocks.partition { it.lineSequence().first().contains("悬着") }
+        val (open, closed) = blocks.partition(::isOpen)
         return Parsed(closed, open)
     }
 
@@ -91,10 +96,12 @@ internal object SegmentedSummary {
         规则：
         - #a #b 是消息编号，时间照编号旁边标的写。不相干的事不要硬凑一段，一段可以很短。
         - 是否结束以实际进展为准；暂停或换话题不等于解决，标题状态与时间栏必须一致。
+        - 先逐项对照上次悬着的事件与本次原话，按人物、对象、时间、目标和实际结果认领，识别代词、改口和不同说法。例如“待取快递”与“刚从驿站把那个包裹拿回来了”是同件事。仅同主题、换话题、计划、假设、到期、无回复、对象不清均不能算解决。
+        - 同一件事只输出一条最新进展，写 续接=@序号（如 § 起#0 止#3 续接=@1｜已结束｜取包裹），止指能证明结果的真实新消息。已解决的旧事不能另起一件让原事继续悬着。若同一条新消息还含其他独立事情，另外分段。
         - 不写我的感受，那一栏由软件填我自己记下的原话。
-        - ${if (open.isEmpty()) "没有上次悬着的段。" else "下面是上次悬着的段。只有新消息推进了它，才更新该事件：起写 #0，止写本次消息编号，并在止#b后写 续接=该事件索引的from。没有进展就不要重复输出，软件会保留。只有原文确认解决或结束才改已结束；暂停不算结束。多个悬着事件分别续接，禁止合成一件。"}
+        - ${if (open.isEmpty()) "没有上次悬着的段。" else "下面是上次悬着的段。只有新消息推进了它，才更新该事件：起写 #0，止写本次消息编号，在止#b后标注对应的续接=@序号。没有进展就不要重复输出，软件会保留。只有原文确认解决或结束才改已结束；暂停不算结束。多个悬着事件分别续接，禁止合成一件。"}
         - 已结束的旧段落软件会保留，不要重复。
-        ${open.takeIf { it.isNotEmpty() }?.joinToString("\n\n", prefix = "上次悬着的段：\n") ?: ""}
+        ${open.mapIndexed { i, block -> "待核对 @${i + 1}\n$block" }.takeIf { it.isNotEmpty() }?.joinToString("\n\n", prefix = "上次悬着的段：\n") ?: ""}
     """.trimIndent() + "\n\n" + SummaryFidelityPrompts.ZH.trimIndent()
 
     suspend fun build(
@@ -116,14 +123,17 @@ internal object SegmentedSummary {
             )
         )
         val raw = ChatUtils.removeThinkingContent(output).trim()
-        val fresh = segments(raw, chatId, messages, parsed.open)
+        // Two independent topics can start in one message. Track the selected
+        // event by its prompt position, never by its timestamp alone.
+        val continuations = mutableMapOf<Int, Int>()
+        val fresh = segments(raw, chatId, messages, parsed.open, continuations)
         if (fresh.isEmpty()) return null
         // 未被新消息接上的未决事件仍未解决，不能因沉默自动结束。
-        val updated = fresh.mapNotNull { index(it)?.from }.toSet()
-        val carried = parsed.open.filter { index(it)?.from !in updated }
+        val updated = continuations.values.toSet()
+        val carried = parsed.open.filterIndexed { i, _ -> i !in updated }
         val through = messages.maxOf { maxOf(it.timestamp, it.completedAt) }
-        val withCurrentFeelings = withFeelings(fresh, feelings.filter { it.at <= through }).map { block ->
-            val old = parsed.open.firstOrNull { index(it)?.from == index(block)?.from }
+        val withCurrentFeelings = withFeelings(fresh, feelings.filter { it.at <= through }).mapIndexed { i, block ->
+            val old = continuations[i]?.let { parsed.open[it] }
             val previousFeeling = old?.lineSequence()?.firstOrNull { it.startsWith("我的感受：") }
             if (block.endsWith("我的感受：（我没记）") && previousFeeling != null)
                 block.substringBeforeLast("我的感受：") + previousFeeling else block
@@ -132,7 +142,8 @@ internal object SegmentedSummary {
     }
 
     /** 把模型写的"起#a 止#b"换成真正的时间戳索引。 */
-    fun segments(text: String, chatId: String, messages: List<ChatMessage>, open: List<String>): List<String> {
+    fun segments(text: String, chatId: String, messages: List<ChatMessage>, open: List<String>,
+                 continuations: MutableMap<Int, Int> = mutableMapOf()): List<String> {
         val blocks = mutableListOf<String>()
         var current: StringBuilder? = null
         text.lines().forEach { raw ->
@@ -144,15 +155,25 @@ internal object SegmentedSummary {
                 val trailing = trailingContinuation.find(rest)
                 val continuationIndex = continuation.ifBlank { trailing?.groupValues?.get(1).orEmpty() }
                 val cleanTitle = if (trailing != null) rest.removeRange(trailing.range).trim() else rest
-                val previous = if (a == "0") {
-                    val selected = if (continuationIndex.isNotBlank()) open.singleOrNull { index(it)?.from == continuationIndex.toLong() }
-                        else open.singleOrNull()
-                    requireNotNull(selected?.let(::index)) { "续接必须指向一个明确的悬着事件" }
+                // A model may number the new evidence as the start even when it
+                // explicitly selected the prior event. Keep the original locator.
+                val previous = if (a == "0" || continuationIndex.isNotBlank()) {
+                    val selected = when {
+                        continuationIndex.startsWith("@") -> continuationIndex.drop(1).toIntOrNull()?.minus(1)
+                        continuationIndex.isNotBlank() -> open.indices.singleOrNull { index(open[it])?.from == continuationIndex.toLongOrNull() }
+                        else -> open.indices.singleOrNull()
+                    }
+                    require(selected != null && selected in open.indices && selected !in continuations.values) { "续接须唯一且不可重复" }
+                    continuations[blocks.size] = selected
+                    requireNotNull(index(open[selected])?.takeIf { it.chatId == chatId }) { "续接必须指向本窗口明确的悬着事件" }
                 } else null
                 val from = previous?.from ?: requireNotNull(messages.getOrNull(a.toInt() - 1)?.timestamp) { "事件起点编号越界" }
                 val to = if (b == "0") requireNotNull(previous?.to) { "事件终点缺失" }
                     else requireNotNull(messages.getOrNull(b.toInt() - 1)?.timestamp) { "事件终点编号越界" }
                 require(to >= from) { "事件终点早于起点" }
+                if (previous != null) {
+                    require(b != "0" && to >= previous.to) { "续接必须引用较新的实际进展" }
+                }
                 current = StringBuilder().appendLine("§ $cleanTitle").appendLine("索引：chat_id=$chatId from=$from to=$to")
             } else if (current != null && line.isNotBlank() && !line.startsWith("索引：") && !line.startsWith("我的感受")) {
                 current!!.appendLine(line)
@@ -176,9 +197,7 @@ internal object SegmentedSummary {
 
     fun render(kept: List<String>, fresh: List<String>): String {
         // 数据库存全部事件精华；发送时另作投影，不能把旧事件从存档丢掉。
-        val shown = (kept + fresh).associateBy { block ->
-            index(block)?.let { "${it.chatId}:${it.from}" } ?: block
-        }.values.sortedBy { index(it)?.from ?: 0L }.map(::compact)
+        val shown = (kept + fresh).distinct().sortedBy { index(it)?.from ?: 0L }.map(::compact)
         return buildString {
             appendLine("$HEADER 事件精华。group_chat events 检索本窗口或跨窗口事件；history 用 chat_id、after=from、end=to 读原文，长消息用 history_message 续读。")
             shown.forEach { appendLine(it).appendLine() }
@@ -198,7 +217,7 @@ internal object SegmentedSummary {
     fun compact(block: String): String {
         val lines = block.lines()
         val first = lines.first()
-        val open = first.contains("悬着")
+        val open = isOpen(block)
         return lines.mapNotNull { line -> when {
             line.startsWith("§") -> line
             line.startsWith("索引：") -> line

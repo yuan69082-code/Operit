@@ -41,6 +41,27 @@ class DailyMemoryStoreTest {
         .put("kind", "event").put("tags", JSONArray().put("牛奶")).put("evidence", JSONArray().put(point(id)))
     private fun reply(vararg events: JSONObject) = JSONObject().put("events", JSONArray(events.toList())).put("empty_sources", JSONArray())
 
+    @Test fun ignoreOnlyMachineReceiptsAndKeepTheSurroundingWords() {
+        val text = "说好明天见<tool_abcd>工具回执</tool_abcd><operit_state_report>状态</operit_state_report>我会记得"
+        assertEquals("说好明天见我会记得", DailyMemorySourceFilter.read(text, 0, "", true).spans.joinToString("") { it.text })
+        assertTrue(DailyMemorySourceFilter.mechanical("ai", "companion_reading 工具调用回执完成"))
+        assertFalse(DailyMemorySourceFilter.mechanical("user", "工具回执完成"))
+        assertFalse(DailyMemorySourceFilter.mechanical("assistant", "工具回执完成，我决定明天再看。"))
+    }
+
+    @Test fun discardBatchesAllowManyDistinctVersionedDraftsButNoBulkPublish() {
+        val ids = JSONArray((1..60).map { "draft-$it" })
+        ids.put(JSONObject().put("draft_id", "edited").put("expected_version", 3))
+        val details = JSONObject().put("decision", "discard").put("reason", "已核对为工具回执").put("draft_ids", ids)
+        val batch = DailyMemoryTool.discardRequests(details)
+        assertEquals(61, batch.size)
+        assertEquals(1, batch.first().getInt("expected_version"))
+        assertEquals(3, batch.last().getInt("expected_version"))
+        assertThrows(IllegalArgumentException::class.java) { DailyMemoryTool.discardRequests(details.put("decision", "publish")) }
+        ids.put("draft-1")
+        assertThrows(IllegalArgumentException::class.java) { DailyMemoryTool.discardRequests(details.put("decision", "discard")) }
+    }
+
     @Test fun ownersCannotReadOrOverwriteEachOthersSources() {
         source()
         assertThrows(IllegalArgumentException::class.java) { store.source("b", "one") }
@@ -74,14 +95,14 @@ class DailyMemoryStoreTest {
         var calls = 0
         val result = DailyMemoryCollector.collect(store, "a", now) { turns ->
             calls++
-            if (calls == 1) reply(event().put("evidence", JSONArray().put(point(quote = "不在原话中")))).toString()
+            if (calls <= 4) reply(event().put("evidence", JSONArray().put(point(quote = "不在原话中")))).toString()
             else {
                 assertTrue(turns.last().second.contains("本批未保存"))
                 assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
                 reply(event()).toString()
             }
         }
-        assertTrue(result.getBoolean("saved")); assertEquals(2, calls)
+        assertTrue(result.getBoolean("saved")); assertEquals(5, calls)
         val item = store.pool("a", null, 0).getJSONArray("items").getJSONObject(0)
         val draft = store.draft("a", item.getString("id"))
         val evidence = draft.getJSONObject("payload").getJSONArray("evidence").getJSONObject(0)
@@ -132,15 +153,15 @@ class DailyMemoryStoreTest {
         assertNull(store.nextBatch("a", now + 99_000_000))
         assertEquals(1, store.status("a").getInt("collection_blocked"))
     }
-    @Test fun helperExhaustionRetainsCoverageAndStopsAutomaticTokenSpendingUntilExplicitRetry() = runBlocking {
+    @Test fun providerFailureRetainsCoverageAndStopsAutomaticTokenSpendingUntilExplicitRetry() = runBlocking {
         source()
         var calls = 0
         for (round in 0..2) {
-            val result = DailyMemoryCollector.collect(store, "a", now + round * 31 * 60_000L) { calls++; "{}" }
+            val result = DailyMemoryCollector.collect(store, "a", now + round * 31 * 60_000L) { calls++; throw java.io.IOException("offline") }
             assertTrue(result.getBoolean("retry_pending"))
             assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
         }
-        assertEquals(9, calls)
+        assertEquals(3, calls)
         assertEquals(1, store.status("a").getInt("collection_blocked"))
         assertTrue(DailyMemoryCollector.collect(store, "a", now + 100 * 60_000L) { error("blocked batch called model") }.getBoolean("idle"))
         val id = store.batches("a", 0).getJSONArray("items").getJSONObject(0).getString("id")

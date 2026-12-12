@@ -59,6 +59,17 @@ class PrivateTimeAppointmentTest {
         catch (failure: IllegalArgumentException) { assertTrue(failure.message.orEmpty(), failure.message.orEmpty().contains(message)) }
     }
 
+    @Test fun midnightPlanSurvivesAnExistingAppointmentAndOnlyClaimsOnce() {
+        save(item("morning"))
+        val midnight = LocalDate.parse(date).atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli()
+        val life = SubjectLife(context)
+        val prompt = requireNotNull(life.next(role, "appointment-test", midnight + 60_000))
+        assertEquals("daily-plan:$date", prompt.id)
+        life.finish(prompt, "completed")
+        assertNull(PrivateTime(context).dailyPlan(role, midnight + 120_000) { _, _ -> error("duplicate") })
+        assertEquals(start, read().slot("morning").getLong("start"))
+    }
+
     @Test fun editPersistsKeepsTheMessageAndOtherPlansAndOnlyDispatchesAtTheNewTime() {
         val before = save(item("move"), item("untouched", start + 3 * 3_600_000))
         val untouched = before.slot("untouched").toString()

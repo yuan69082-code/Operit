@@ -34,11 +34,11 @@ internal class DailyMemoryReview(private val db: SupportSQLiteDatabase) {
             这是整理旧经历的活动，不是今天新发生的事。先companion_memory contract，再review_batch读取本次少量池条目；核对来源和already_saved/markers。
             辅助模型只归拢，不替你定论。可用edit_draft修正归因、分类、合并拆分后的说明；原话永不改写。相同主题的不同经历分别保留，历史判断与最新进展区分。
             continuation只是辅助模型的未结线索。先核对thread_list及同窗口后续原话；跨日继续的用同一thread_id追加来源/池ID。尚未结束则defer并登记未结卡，结束后联读两日片段再筛选；事情未解决但话已说完，应按affair关联原便签或目标，不阻止已经讲清的经历入库。
-            保存用save的固定格式和稳定operation_id。已经成功的只查receipt；失败当场修字段，连续3次保留待处理。若中断在保存后，直接用原receipt补review_decision，不再次写正文。
+            保存用save的固定格式和稳定operation_id。已经成功的只查receipt；失败当场修字段，不限制修正次数，断网或结果不明则保留待处理。若中断在保存后，直接用原receipt补review_decision，不再次写正文。
             unfinished_publications若非空，先查receipt/retry核对前次提交，再处理对应池条目；不能给中断的同一提交另造operation_id。
             review_decision按draft_id/expected_version填写publish|link|discard|defer、reason和operations。publish/link必须引用真实保存回执，且覆盖该条目每个来源记忆点；不是一句“已记住”就完成。已入库但引用片段不同，可按旧UUID/当前version修订补上准确来源后link，不能重复造一段经历。
             不重要的可discard，原来源仍可查；尚不能核实的可defer并给after_days（有效互动日），或保存为uncertain。约定、账目和未完成目标保持保护，不以日期或断联自动结案。
-            当前人格、关系、情绪、关注和安排仍用既有工具；记忆入库不表示这些操作已经成功。不同模块分别查回执，只续接失败部分，不重复外部动作。每轮最多整理3条，留出正常收尾；不要把整个池复制进聊天。
+            当前人格、关系、情绪、关注和安排仍用既有工具；记忆入库不表示这些操作已经成功。不同模块分别查回执，只续接失败部分，不重复外部动作。普通整理每批最多3条。纯碎片用review_batch加compact=true读取精简列表，再用review_decision传decision=discard、draft_ids和reason批量舍弃，不受3条限制。已编辑条目用{draft_id,expected_version}，只舍弃已核对的草稿。留出正常收尾；不要把整个池复制进聊天。
         """.trimIndent()
     }
     private fun one(sql: String, vararg args: Any): JSONObject? = db.query(sql, args).use { c ->
@@ -81,8 +81,33 @@ internal class DailyMemoryReview(private val db: SupportSQLiteDatabase) {
         SubjectLife.Work(actor, chat, ticket, instructions + "\n本次日期：$day；review_batch用details.day=$day，按条目返回的version和ID处理。")
     }
 
-    fun batch(actor: String, day: String): JSONObject {
+    fun batch(actor: String, day: String, compact: Boolean = false): JSONObject {
         LocalDate.parse(day)
+        if (compact) {
+            val items = JSONArray()
+            var budget = DailyMemoryContract.RESPONSE_CHARS - 1000
+            db.query("SELECT id,version,payload FROM dm_draft WHERE actor=? AND day=? AND state='pending' ORDER BY id LIMIT 100", arrayOf<Any>(actor, day)).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val data = JSONObject(cursor.getString(2))
+                    val text = data.getString("text")
+                    val evidence = data.getJSONArray("evidence")
+                    val savedOverlap = (0 until evidence.length()).any { i ->
+                        val point = evidence.getJSONObject(i)
+                        val start = point.getInt("start")
+                        store.evidenceMarkers(actor, point.getString("source"), start, start + point.getString("quote").length).length() > 0
+                    }
+                    val row = JSONObject().put("draft_id", cursor.getString(0)).put("expected_version", cursor.getInt(1))
+                        .put("title", data.getString("title")).put("kind", data.getString("kind"))
+                        .put("text", text.take(120)).put("truncated", text.length > 120)
+                        .put("overlaps_saved", savedOverlap)
+                    budget -= row.toString().length + 1
+                    if (budget < 0) break
+                    items.put(row)
+                }
+            }
+            return JSONObject().put("items", items).put("remaining", unfinished(actor, day))
+                .put("rule", "overlaps_saved表示和已入库原话重叠，不代表整条已保存。重叠、截断或不确定时用pool_item与source核实，不能批量发布。decision=discard可传draft_ids和共同reason。")
+        }
         val ids = db.query("SELECT id FROM dm_draft WHERE actor=? AND day=? AND state='pending' ORDER BY id LIMIT 3", arrayOf<Any>(actor, day)).use { c -> buildList {
             while (c.moveToNext()) add(c.getString(0))
         } }

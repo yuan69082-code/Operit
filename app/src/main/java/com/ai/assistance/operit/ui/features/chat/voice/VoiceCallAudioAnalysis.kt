@@ -29,6 +29,7 @@ import javax.net.ssl.SSLException
 /** One audio request per captured window, never changes the conversational model or persona. */
 class VoiceCallAudioAnalysis(context: Context) {
     open class AnalysisFailure(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
+    class TransientFailure(message: String, cause: Exception? = null) : AnalysisFailure(message, cause)
     class InvalidAnalysisResult(cause: Exception) : AnalysisFailure(
         "音频分析没有返回完整的说话者和声音信息。", cause,
     )
@@ -131,6 +132,9 @@ class VoiceCallAudioAnalysis(context: Context) {
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) {
+                    if (response.code in 500..599 || response.code == 408) {
+                        throw TransientFailure("音频服务暂时不可用（HTTP ${response.code}）。")
+                    }
                     val hint = when (response.code) {
                         401, 403 -> "请检查 API Key、接口域名、地域及模型权限"
                         404 -> "请检查接口地址和模型名称"
@@ -152,7 +156,7 @@ class VoiceCallAudioAnalysis(context: Context) {
                     val data = line.removePrefix("data:").trim()
                     if (data == "[DONE]") { complete = true; break }
                     if (data.isBlank()) continue
-                    val chunk = JSONObject(data)
+                    val chunk = try { JSONObject(data) } catch (e: org.json.JSONException) { throw InvalidAnalysisResult(e) }
                     VoiceAnalysisServiceError.describe(chunk, prefs.apiKey)?.let {
                         throw AnalysisFailure("音频分析接口返回错误：$it")
                     }
@@ -174,7 +178,7 @@ class VoiceCallAudioAnalysis(context: Context) {
                     }
                 }
                 coroutine.ensureActive()
-                check(complete && text.isNotBlank()) { "音频分析结果为空或连接提前结束" }
+                if (!complete || text.isBlank()) throw TransientFailure("音频分析结果为空或连接提前结束。")
                 try {
                     VoiceCallAnalysisResult.parse(text.toString()).also { onProgress(1, 1) }
                 } catch (error: Exception) {
@@ -183,14 +187,15 @@ class VoiceCallAudioAnalysis(context: Context) {
                 }
             }
         } catch (error: SocketTimeoutException) {
-            throw AnalysisFailure("音频分析请求超时，")
+            coroutine.ensureActive()
+            throw TransientFailure("音频分析请求超时。", error)
         } catch (error: UnknownHostException) {
             throw AnalysisFailure("无法解析音频接口域名，请检查地址和网络。")
         } catch (error: SSLException) {
             throw AnalysisFailure("音频接口的安全连接失败，请检查接口域名和证书。")
         } catch (error: IOException) {
             coroutine.ensureActive()
-            throw AnalysisFailure("音频分析网络连接失败，")
+            throw TransientFailure("音频分析网络连接失败。", error)
         } finally {
             cancellation.cancel()
             call.cancel()

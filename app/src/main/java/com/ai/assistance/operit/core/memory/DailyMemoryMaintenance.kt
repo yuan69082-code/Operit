@@ -24,7 +24,7 @@ internal class DailyMemoryMaintenance(private val db: SupportSQLiteDatabase) {
             这次回顾按真实互动日到期，断联的十天、半月甚至更久不会计算遗忘。先maintenance_item读取本次一条完整记忆和原模块关联，再maintenance_decision。
             L1为近期零碎、L2为持续有用的经历、L3为长期重要记忆。没有新依据可keep；形成持续意义可promote；确实变得不重要可demote；轻微旧事可archive沉底，但原话、版本和索引仍保留。不能按物理时间或重复回想次数机械减重要性。
             重要记忆、未解决的约定账目、仍被关注/目标需要的记忆不许沉底或降层。日期到了只代表需要核对，不证明钱已到账、问题解决或动作完成。
-            目标、关系、人格、便签和安排继续走现有内部状态/生活工具；记忆只关联，不替它们存第二份当前值。内在提交与记忆发布各查自身回执；已成功部分不重放。一次只处理一条，最多三次修正，失败保留下一次核对。
+            目标、关系、人格、便签和安排继续走现有内部状态/生活工具；记忆只关联，不替它们存第二份当前值。内在提交与记忆发布各查自身回执；已成功部分不重放。一次只处理一条，字段可持续修正，断网或执行结果不明时保留待核对。
         """.trimIndent()
     }
     private fun job(actor: String, id: String): JSONObject? = db.query("SELECT * FROM dm_maintenance WHERE actor=? AND id=?", arrayOf<Any>(actor, id)).use { c ->

@@ -189,8 +189,8 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
             DailyMemoryContract.keys(e, setOf("source", "reason"))
             val id = DailyMemoryContract.text(e, "source", 200)
             require(id in available && id !in covered) { "empty_sources 必须指向本批独立来源" }
-            // Only physically empty/nonverbal material can be skipped by the helper.
-            require(available.getValue(id).getString("text").isBlank()) { "有文字的来源必须保留至少一条事件，轻重留待主模型判断" }
+            val source = available.getValue(id)
+            require(source.getString("text").isBlank() || DailyMemorySourceFilter.mechanical(source.getString("author"), source.getString("text"))) { "有文字的来源必须保留至少一条事件，轻重留待主模型判断" }
             DailyMemoryContract.text(e, "reason", 200); covered.add(id)
         }
         require(covered == available.keys) { "本批仍有来源未归拢；不能推进已覆盖进度" }

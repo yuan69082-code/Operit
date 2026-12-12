@@ -185,6 +185,9 @@ class VoiceCallController(
         viewModel.setVoiceCallActive(true)
         sessionJob = scope.launch {
             try {
+                // The caller may still be finishing the tool round that rang us.
+                // Accept immediately, but never put two model requests on the same chat.
+                if (incoming) viewModel.activeStreamingChatIds.first { chatId !in it }
                 check(!viewModel.activeStreamingChatIds.value.contains(chatId)) {
                     context.getString(R.string.voice_call_busy)
                 }
@@ -308,8 +311,8 @@ class VoiceCallController(
                             onSkipped = { count -> withContext(Dispatchers.Main) {
                                 continuousWarning = "音频分析跟不上，已跳过 $count 个较旧片段，继续处理最近声音。"
                             } },
-                            onInvalidAnalysis = { withContext(Dispatchers.Main) {
-                                continuousWarning = "有一段声音分析结果不完整，未发送给AI；通话继续收音。"
+                            onInvalidAnalysis = { reason -> withContext(Dispatchers.Main) {
+                                continuousWarning = "$reason 这段未送出，仍在收音，请再说一遍。"
                                 if (manualMode && phase == Phase.RECOGNIZING) phase = Phase.LISTENING
                             } },
                             onSpeechState = { active -> withContext(Dispatchers.Main.immediate) {
@@ -492,6 +495,16 @@ class VoiceCallController(
                                         if (spoken.isNotBlank()) VoiceCallEvents.record(context, chatId, "ai", participantName, spoken).join()
                                     }
                                     if (completed.endsWith("<voice_call_end/>")) finish(EndBy.AI)
+                                }
+                            } catch (timeout: TimeoutCancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                // A timed-out provider turn is not a user hang-up. Do not
+                                // send that clip again or cancel a different chat request.
+                                AppLogger.w("VoiceCall", "Timed out waiting for a call turn", timeout)
+                                analysisWarning = "这轮通话等待超时，未重复发送。请接着说。"
+                                if (!openingDelivered) {
+                                    errorMessage = "接通时等待回复超时，可重试或挂断。"
+                                    phase = Phase.ERROR
                                 }
                             } catch (e: CancellationException) {
                                 throw e
@@ -700,6 +713,13 @@ class VoiceCallController(
         latestVisual = null
         pendingVisual = null
         while (visualReady.tryReceive().isSuccess) { /* Drop old camera wake-ups. */ }
+    }
+
+    fun reportServiceError(message: String) {
+        if (!isRunning && phase != Phase.ENDED) {
+            errorMessage = message
+            phase = Phase.ERROR
+        }
     }
 
     fun reportCameraError(message: String) { cameraWarning = message; disableCamera() }

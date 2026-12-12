@@ -59,6 +59,16 @@ class DailyMemoryCaptureTest {
         for (i in 0 until 100) if (!capture.step("a", later, active)) return
         fail("capture did not finish within bounded fixture")
     }
+    @Test fun quickSaveUsesOnlyUniqueLiteralInCurrentUserTurn(): Unit = runBlocking {
+        message("🥛这次牛奶很好喝，牛奶还剩半杯")
+        val point = capture.currentQuote("a", "chat", "这次牛奶很好喝")
+        assertEquals(2, point.getInt("start"))
+        assertEquals("这次牛奶很好喝", point.getString("quote"))
+        assertEquals("user", store.source("a", point.getString("source")).getString("author"))
+        assertThrows(IllegalArgumentException::class.java) { capture.currentQuote("a", "chat", "牛奶") }
+        assertThrows(IllegalArgumentException::class.java) { capture.currentQuote("a", "chat", "我已经耐受了") }
+    }
+
     @Test fun unansweredUserSurvivesButOtherActorsGroupsAndHostWakePromptsDoNotBecomeQuotes() = runBlocking {
         message("只剩十块钱，得过七天")
         message("另一个助手的原话", chat = "other")

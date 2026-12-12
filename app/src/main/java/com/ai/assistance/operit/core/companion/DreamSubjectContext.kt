@@ -49,19 +49,12 @@ internal class DreamSubjectContext(
         observeScene(actualScene)
         val mentioned = encountered.toSet()
         val relationships = mentioned.mapNotNull(::relation).distinctBy { it.getString("id") }.take(4)
+        val preferences = activeFamily("preference", 3)
         val query = actualScene + " " + mentioned.joinToString(" ")
-        val feelings = (mentioned.flatMap { records.relevant(it, "other") } + records.relevant(query, "other")).filter {
+        val feelings = (mentioned.flatMap { records.relevant(it, "other") } + records.relevant(query, "other") + activeFamily("emotion", 2)).filter {
             val c = it.getJSONObject("content")
             c.getString("status") == "active" && c.getString("family") in setOf("emotion", "sentiment", "feeling")
         }.distinctBy { it.getString("id") }.take(4)
-        val history = (data as? InternalStateDocument)?.history
-        val targeted = mentioned.flatMap { person -> history?.relevantSubjectRows("episode", person, chat, 4).orEmpty()
-            .filter { row -> row.getJSONObject("content").optJSONArray("objects")?.let { a ->
-                (0 until a.length()).any { a.getString(it) == person }
-            } == true } }
-        val episodes = (targeted + history?.relevantSubjectRows("episode", query, chat, 4).orEmpty())
-            .distinctBy { it.getString("id") }.take(4)
-            .map { CategoryEvents.timeView(data, it, now) }
         val result = JSONObject().put("identity_established", established)
             .put("identity_record_count", records.count("identity"))
             .put("partial_context", true)
@@ -70,18 +63,9 @@ internal class DreamSubjectContext(
         identity.forEach { rows += "identity" to inner(it) }
         if (!established && initialConfiguration.isNotBlank()) rows += "initial_configuration" to JSONObject()
             .put("source", "initial_configuration_not_adopted_development").put("text", initialConfiguration)
+        preferences.forEach { rows += "preferences" to inner(it) }
         relationships.forEach { rows += "relationships" to inner(it).put("person_name", people[it.getJSONObject("content").getString("object_ref")].orEmpty()) }
         feelings.forEach { rows += "feelings" to inner(it) }
-        episodes.forEach { row ->
-            val c = row.getJSONObject("content")
-            rows += "episodes" to JSONObject().put("id", row.getString("id")).put("version", row.getInt("version"))
-                .put("category_ref", c.getString("category_ref")).put("objects", c.optJSONArray("objects"))
-                .put("status", c.getString("status")).put("intensity", c.opt("intensity"))
-                .put("time_projection", row.optJSONObject("time_projection"))
-                .put("text", text(c, listOf("understanding", "importance", "long_term_impact")))
-        }
-        stimulus?.let { rows += "sleep_stimulus" to JSONObject().put("id", it.optString("id"))
-            .put("text", it.toString()).put("notice", "入睡时的刺激快照，不代表此刻强度") }
         // Each domain gets a share; random material cannot squeeze identity or relationship
         // out. Excerpts are explicitly marked and never count as full adoption reads.
         val included = mutableListOf<Pair<JSONObject, String>>()
@@ -118,9 +102,15 @@ internal class DreamSubjectContext(
 
     private fun inner(row: JSONObject): JSONObject {
         val c = row.getJSONObject("content")
+        val allowed = when (c.getString("family")) {
+            "emotion", "sentiment", "feeling" -> listOf("current_state", "feeling")
+            "relation" -> listOf("label", "feeling")
+            "preference" -> listOf("orientation", "aspect", "description")
+            else -> listOf("description", "understanding")
+        }
         return JSONObject().put("id", row.getString("id")).put("version", row.getInt("version"))
             .put("family", c.getString("family")).put("kind", c.getString("kind"))
-            .put("object_ref", c.opt("object_ref")).put("unresolved", c.opt("unresolved"))
-            .put("text", text(c, listOf("label", "feeling", "current_state", "understanding", "description", "context", "exceptions")))
+            .put("object_ref", c.opt("object_ref"))
+            .put("text", text(c, allowed))
     }
 }

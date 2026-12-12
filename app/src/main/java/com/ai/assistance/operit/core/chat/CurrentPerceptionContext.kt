@@ -21,21 +21,27 @@ internal object CurrentPerceptionContext {
         // Tool continuations have no new USER turn, so the current wake's snapshot stays available.
         val latest = turns.indexOfLast { it.kind == PromptTurnKind.USER }
         if (latest < 0) return turns
-        return turns.mapIndexed { index, turn ->
-            if (index >= latest || turn.kind != PromptTurnKind.USER) turn
-            else turn.copy(content = attachment.replace(turn.content) { match ->
+        val seen = mutableSetOf<String>()
+        val result = turns.toMutableList()
+        for (index in latest downTo 0) {
+            val turn = turns[index]
+            if (turn.kind != PromptTurnKind.USER) continue
+            val content = attachment.replace(turn.content) { match ->
                 val attributes = match.groupValues[1]
-                if (!automaticId.containsMatchIn(attributes)) match.value
-                else {
-                    // Keep retrieved relationship/factual memories, but never replay the old
-                    // screen, notifications or device state as the current observation.
-                    val body = match.groupValues[2]
-                    val memory = memorySection.findAll(body).lastOrNull()
-                    if (memory == null) ""
-                    else "<attachment" + sizeAttribute.replace(attributes, "") + ">" +
-                        body.substring(memory.range.first).trimStart() + "</attachment>"
+                if (!automaticId.containsMatchIn(attributes)) return@replace match.value
+                val body = match.groupValues[2]
+                val memory = memorySection.findAll(body).lastOrNull()
+                val memories = if (memory == null) "" else
+                    MemoryRequestSelection.uniqueEntries(body.substring(memory.range.last + 1), seen)
+                when {
+                    index == latest -> match.value
+                    memory == null || memories.isBlank() -> ""
+                    else -> "<attachment" + sizeAttribute.replace(attributes, "") + ">" +
+                        memory.value.trimStart() + memories + "</attachment>"
                 }
-            })
+            }
+            if (index != latest && content != turn.content) result[index] = turn.copy(content = content)
         }
+        return result
     }
 }

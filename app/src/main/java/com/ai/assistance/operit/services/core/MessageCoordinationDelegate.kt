@@ -792,67 +792,78 @@ class MessageCoordinationDelegate(
 
         // 当前请求使用的Token使用率阈值，默认使用配置值
         val tokenUsageThresholdForSend = chatContextSettings.summaryTokenThreshold.toDouble()
-        var summarizeAfterSend = false
         val maxTokensForSend =
             (chatContextSettings.effectiveContextLength * 1024)
                 .toLong()
                 .coerceIn(0L, Int.MAX_VALUE.toLong())
                 .toInt()
 
-        // 如果不是续写，检查是否需要总结
-        if (turnOptions.persistTurn && !isBackgroundSend && !isContinuation && !skipSummaryCheck &&
+        // The IO send job already loads this exact window. Reading it again with
+        // runBlocking here froze the composer for large chats and voice calls.
+        val checkSummary = chatContextSettings.enableSummary && !forceDisableSummary &&
+            turnOptions.persistTurn && !isBackgroundSend && !isContinuation && !skipSummaryCheck &&
             sendTriggeredSummaryJob?.isActive != true && summaryJob?.isActive != true &&
-            android.os.SystemClock.elapsedRealtime() >= (summaryRetryAfter[chatId] ?: 0L)) {
-            val currentMessages = runBlocking { chatHistoryDelegate.getCurrentRuntimeChatHistorySnapshot() }
-            val currentTokens = tokenStatsDelegate.currentWindowSizeFlow.value
+            android.os.SystemClock.elapsedRealtime() >= (summaryRetryAfter[chatId] ?: 0L)
+        val afterLoad: ((List<ChatMessage>) -> Unit)? = if (!checkSummary) null else { currentMessages ->
+            coroutineScope.launch {
+                if (summaryJob?.isActive == true || sendTriggeredSummaryJob?.isActive == true) return@launch
+                val currentTokens = tokenStatsDelegate.getLastCurrentWindowSize(chatId)
 
-            val isShouldGenerateSummary = AIMessageManager.shouldGenerateSummary(
-                messages = currentMessages,
-                currentTokens = currentTokens,
-                maxTokens = maxTokensForSend,
-                tokenUsageThreshold = tokenUsageThresholdForSend,
-                enableSummary = chatContextSettings.enableSummary,
-                enableSummaryByMessageCount = chatContextSettings.enableSummaryByMessageCount,
-                summaryMessageCountThreshold = chatContextSettings.summaryMessageCountThreshold
-            )
+                val isShouldGenerateSummary = withContext(Dispatchers.Default) { AIMessageManager.shouldGenerateSummary(
+                    messages = currentMessages,
+                    currentTokens = currentTokens,
+                    maxTokens = maxTokensForSend,
+                    tokenUsageThreshold = tokenUsageThresholdForSend,
+                    enableSummary = chatContextSettings.enableSummary,
+                    enableSummaryByMessageCount = chatContextSettings.enableSummaryByMessageCount,
+                    summaryMessageCountThreshold = chatContextSettings.summaryMessageCountThreshold
+                ) }
 
-            if (!isShouldGenerateSummary && chatContextSettings.enableSummary &&
-                summaryPreparationJob?.isActive != true &&
-                android.os.SystemClock.elapsedRealtime() >= (preparationRetryAfter[chatId] ?: 0L) &&
-                (currentMessages.none { it.sender == "summary" } ||
-                    com.ai.assistance.operit.core.chat.SummaryTriggerPolicy.newUserTurns(currentMessages) >= 3) &&
-                (maxTokensForSend > 0 && currentTokens >= maxTokensForSend * tokenUsageThresholdForSend * 0.7 ||
-                    chatContextSettings.enableSummaryByMessageCount &&
-                    com.ai.assistance.operit.core.chat.SummaryTriggerPolicy.newUserTurns(currentMessages) >=
-                        chatContextSettings.summaryMessageCountThreshold * 0.7)) {
-                val prefix = com.ai.assistance.operit.core.chat.ReviewedSummaryBatches.preparationPrefix(currentMessages)
-                if (prefix.isNotEmpty()) {
-                    summaryPreparationChatId = chatId
-                    summaryPreparationJob = coroutineScope.launch(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId)) {
-                        val serviceKey = "summary-preparation:${java.util.UUID.randomUUID()}"
-                        try {
-                            // Separate service and no processing-state changes: preparing must not lock input.
-                            AIMessageManager.summarizeMemory(
-                                enhancedAiService = EnhancedAIService.getChatInstance(context, serviceKey),
-                                messages = prefix.map { it.copy() }, summaryConfig = readSummaryConfig(),
-                                chatId = chatId, roleCardId = roleCardId,
-                                chatModelConfigIdOverride = resolvedChatModelConfigIdOverride,
-                                chatModelIndexOverride = resolvedChatModelIndexOverride,
-                                isGroupChat = isGroupChatSession(chatId), summaryProgress = false
-                            )
-                        } catch (cancelled: CancellationException) { throw cancelled
-                        } catch (error: Exception) {
-                            preparationRetryAfter[chatId] = android.os.SystemClock.elapsedRealtime() + 300_000
-                            AppLogger.e(TAG, "Background summary preparation failed", error)
-                        } finally {
-                            EnhancedAIService.releaseChatInstance(serviceKey)
-                            summaryPreparationChatId = null
+                if (!isShouldGenerateSummary && chatContextSettings.enableSummary &&
+                    summaryPreparationJob?.isActive != true &&
+                    android.os.SystemClock.elapsedRealtime() >= (preparationRetryAfter[chatId] ?: 0L) &&
+                    (currentMessages.none { it.sender == "summary" } ||
+                        com.ai.assistance.operit.core.chat.SummaryTriggerPolicy.newUserTurns(currentMessages) >= 3) &&
+                    (maxTokensForSend > 0 && currentTokens >= maxTokensForSend * tokenUsageThresholdForSend * 0.7 ||
+                        chatContextSettings.enableSummaryByMessageCount &&
+                        com.ai.assistance.operit.core.chat.SummaryTriggerPolicy.newUserTurns(currentMessages) >=
+                            chatContextSettings.summaryMessageCountThreshold * 0.7)) {
+                    val prefix = com.ai.assistance.operit.core.chat.ReviewedSummaryBatches.preparationPrefix(currentMessages)
+                    if (prefix.isNotEmpty()) {
+                        summaryPreparationChatId = chatId
+                        summaryPreparationJob = coroutineScope.launch(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId)) {
+                            val serviceKey = "summary-preparation:${java.util.UUID.randomUUID()}"
+                            try {
+                                // Separate service and no processing-state changes: preparing must not lock input.
+                                AIMessageManager.summarizeMemory(
+                                    enhancedAiService = EnhancedAIService.getChatInstance(context, serviceKey),
+                                    messages = prefix.map { it.copy() }, summaryConfig = readSummaryConfig(),
+                                    chatId = chatId, roleCardId = roleCardId,
+                                    chatModelConfigIdOverride = resolvedChatModelConfigIdOverride,
+                                    chatModelIndexOverride = resolvedChatModelIndexOverride,
+                                    isGroupChat = isGroupChatSession(chatId), summaryProgress = false
+                                )
+                            } catch (cancelled: CancellationException) { throw cancelled
+                            } catch (error: Exception) {
+                                preparationRetryAfter[chatId] = android.os.SystemClock.elapsedRealtime() + 300_000
+                                AppLogger.e(TAG, "Background summary preparation failed", error)
+                            } finally {
+                                EnhancedAIService.releaseChatInstance(serviceKey)
+                                summaryPreparationChatId = null
+                            }
                         }
                     }
                 }
-            }
 
-            summarizeAfterSend = isShouldGenerateSummary
+                if (isShouldGenerateSummary) {
+                    queueSummaryAfterSend(
+                        originalChatId = chatId, roleCardId = roleCardId,
+                        chatModelConfigIdOverride = resolvedChatModelConfigIdOverride,
+                        chatModelIndexOverride = resolvedChatModelIndexOverride,
+                        memorySpaceIdOverride = resolvedMemorySpaceIdOverride
+                    )
+                }
+            }
         }
 
         val proxySenderName = proxySenderNameOverride?.takeIf { it.isNotBlank() }
@@ -892,19 +903,9 @@ class MessageCoordinationDelegate(
             suppressUserMessageInHistory = suppressUserMessageInHistory,
             isGroupOrchestrationTurn = isGroupOrchestrationTurn,
             groupParticipantNamesText = groupParticipantNamesText,
-            turnOptions = turnOptions
+            turnOptions = turnOptions,
+            onHistoryLoaded = afterLoad
         )
-
-        // Schedule only after sendUserMessage registered its job. Capture source after that
-        // job completes so a tool result or final reply cannot land behind the summary marker.
-        if (summarizeAfterSend) {
-            queueSummaryAfterSend(
-                originalChatId = chatId, roleCardId = roleCardId,
-                chatModelConfigIdOverride = resolvedChatModelConfigIdOverride,
-                chatModelIndexOverride = resolvedChatModelIndexOverride,
-                memorySpaceIdOverride = resolvedMemorySpaceIdOverride
-            )
-        }
 
         // 只有在非续写（即用户主动发送）时才清空附件和UI状态
         if (!turnOptions.notificationReply && turnOptions.voiceMessageTimestamp == null && !isBackgroundSend && !isContinuation && !turnOptions.voiceCall && !turnOptions.voiceCallEnded) {

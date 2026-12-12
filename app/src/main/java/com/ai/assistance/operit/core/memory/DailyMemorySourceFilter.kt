@@ -10,7 +10,22 @@ internal object DailyMemorySourceFilter {
     data class Span(val start: Int, val text: String)
     data class Result(val spans: List<Span>, val consumed: Int, val state: String)
     private fun hidden(name: String) = name in setOf("attachment", "workspace_attachment", "think", "thinking", "search", "meta", "status", "memory") ||
-        name == "tool" || name.startsWith("tool_")
+        name == "tool" || name.startsWith("tool_") || name in setOf("operit_state", "operit_state_report",
+            "operit_request_context", "operit_state_lookup", "system", "system_status", "toolresult")
+
+    // Never classify a user's own words by keyword. Only a whole machine envelope
+    // or a bare tool receipt can be ignored, never a mixed sentence.
+    private val receipt = Regex("""(?:\[)?(?:[a-z][a-z0-9_]*_[a-z0-9_]+\s*)?(?:工具调用回执|工具回执|调用回执)(?:已)?(?:完成|成功|失败)(?:\])?[。.!！]?""")
+    fun mechanical(author: String, text: String): Boolean {
+        if (author !in setOf("ai", "assistant")) return false
+        val body = text.trim()
+        if (receipt.matches(body)) return true
+        if (!body.startsWith("{") || !body.endsWith("}")) return false
+        val row = try { JSONObject(body) } catch (_: org.json.JSONException) { return false }
+        return (row.has("frame_id") && (row.has("changes") || row.has("observations") || row.has("reports"))) ||
+            (row.has("tool_name") && row.has("success") && row.has("result")) ||
+            (row.has("retry_key") && row.has("stop_repair"))
+    }
 
     fun read(text: String, start: Int, saved: String, end: Boolean): Result {
         val state = if (saved.isBlank()) JSONObject() else JSONObject(saved)

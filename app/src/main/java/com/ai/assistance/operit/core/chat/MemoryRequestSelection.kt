@@ -12,6 +12,12 @@ internal object MemoryRequestSelection {
         .replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
         .replace(Regex("\\s+"), " ").trim()
 
+    // Compare the complete tagged excerpt, not just the UUID. Two distinct
+    // passages of the same record, or two revisions, can both matter.
+    fun uniqueEntries(input: String, seen: MutableSet<String>) = entry.replace(input) {
+        if (seen.add(it.value)) it.value else ""
+    }
+
     data class Selection(val text: String, val decisions: List<String>)
     fun filter(input: String, sources: Collection<String>): String = select(input, sources).text
     fun select(input: String, sources: Collection<String>): Selection {
