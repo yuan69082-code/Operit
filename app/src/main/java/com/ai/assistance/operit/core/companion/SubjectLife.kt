@@ -194,7 +194,12 @@ internal class SubjectLife(private val context: Context) {
         PrivateTime(context).next(role, chat, now) { id, text -> claim(role, chat, id, text) }?.let { return it }
         ReplyPrediction(context).next(role, chat, now)?.let { return it }
         if (PrivateTime(context).occupied(role, now)) return null
-        PrivateTime(context).dailyPlan(role, now) { id, text -> claim(role, chat, id, text) }?.let { return it }
+        // A freed slot can still have deferred events. Leave today's invitation unclaimed
+        // until those events have been offered, without waiting behind the memory backlog.
+        val events = store.activityQueuePage(role, "life_event", listOf("interrupt", "pending", "user_request")).take(8)
+        if (events.isEmpty()) {
+            PrivateTime(context).dailyPlan(role, now) { id, text -> claim(role, chat, id, text) }?.let { return it }
+        }
         val resume = ready.firstOrNull { activity ->
             PrivateTime(context).slot(role, "resume:${activity.getString("id")}:${activity.getInt("version")}") == null
         }
@@ -208,7 +213,6 @@ internal class SubjectLife(private val context: Context) {
             claim(role, chat, "awake-review:${c.optString("previous_rest")}",
                 "旧休息安排中的整理范围仍保留：$scope。现在已醒，可用free_status的回顾整理菜单选择如何处理；不会在梦中执行整理。")?.let { return it }
         }
-        val events = store.activityQueuePage(role, "life_event", listOf("interrupt", "pending", "user_request")).take(8)
         val first = events.firstOrNull() ?: return null
         val work = claim(role, chat, "event:${first.getString("id")}", "醒后待处理材料（不是新发生），本次索引：" +
             JSONArray(events.map { JSONObject().put("id", it.getString("id")).put("source", it.getString("source")) }) +

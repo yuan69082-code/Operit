@@ -430,7 +430,10 @@ internal class PrivateTime(private val context: Context) {
         // Midnight opens a single opportunity. The caller gates chat, calls and sleep.
         val planKey = "daily-plan:$today"
         if (store.activityRead(role, "life_run", planKey) == null) {
-            return claim(planKey, "今天是$today（${c.getString("zone")}）。要不要给今天安排点什么？先用companion_life free_status核对已有安排和空档，按自己的意愿决定是否用free_plan增补。已有安排照常保留，可以不加，不用联系用户。")
+            // Without a date, free_status can select a different day's activity window.
+            return claim(planKey, "今天是$today（${c.getString("zone")}）。要不要给今天安排点什么？" +
+                "先用 companion_life action=free_status details={\"date\":\"$today\"} 核对今天的安排和空档。" +
+                "保留已有安排，想加时再用 free_plan 增补，也可以不加。是否给园园留言由你决定。")
         }
         return null
     }
