@@ -222,6 +222,32 @@ class CategoryEventsEntryPointsTest {
             .put("attention", "foreground").put("status", "unresolved").put("understanding", "这是独立事情$id")
             .put("basis", "input").put("reason", "本次主观解释").put("evidence", JSONArray().put(source))
     private fun episode(id: String) = states.inspectCategory(role, chat, "episode", id, 0).getJSONObject("item")
+
+    @Test fun emotionalOverlapSurvivesWindowChangeWithoutBecomingEvidence(): Unit = runBlocking {
+        repeat(3) { index ->
+            val f = frame()
+            val source = f.eventIds.first { it.startsWith("input:") }
+            val first = appraisal(f, "sad-$index", category = "foundation:emotion:sadness", source = source)
+            val duplicate = appraisal(f, "again-$index", category = "foundation:emotion:sadness", source = source)
+            submit(f, report(f, listOf(first, duplicate)))
+        }
+        val before = episode("sad-0").getJSONObject("content").toString()
+        val preview = InnerStructureContext.prepare(context, role, second, false, input = "现在有空")
+        val payload = JSONObject(preview.state.substringAfter(']'))
+        val row = payload.getJSONObject("category_events").getJSONArray("residuals").getJSONObject(0)
+        assertEquals(3, row.getInt("sources"))
+        assertTrue(row.getDouble("overlap") > 1.0)
+        assertFalse(row.toString().contains("这是独立事情"))
+        assertEquals(before, episode("sad-0").getJSONObject("content").toString())
+        val next = frame(second)
+        val updated = appraisal(next, "sad-0", 1, "foundation:emotion:sadness")
+            .put("intensity", 0.0).put("status", "resolved").put("basis", "reinterpretation")
+        submit(next, report(next, listOf(updated)))
+        val revised = EpisodeResidue.material(states.read(role), System.currentTimeMillis(), chat)
+        assertEquals(2, revised.getJSONObject(0).getInt("sources"))
+        assertEquals(0, EpisodeResidue.material(states.read(other), System.currentTimeMillis(), chat).length())
+    }
+
     @Test fun unknownCategoryCanBeRepairedThroughPersonalCategoryAndOriginalSource(): Unit = runBlocking {
         val first = frame()
         val ref = first.eventIds.first { it.startsWith("input:") }

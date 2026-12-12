@@ -753,8 +753,19 @@ class InternalStateStore(private val context: Context) {
                 // original text is already in this request; the event supplies a real evidence ID.
                 InternalStateEngine.event(data, inputEventId, source, chat,
                     currentInput.ifBlank { "本次自主继续判断，没有用户新输入" }, now, applyTriggers = false)
-                InternalStateEngine.rows(data, "events").last { it.getString("id") == inputEventId }
+                val events = InternalStateEngine.rows(data, "events")
+                val input = events.last { it.getString("id") == inputEventId }
                     .put("recipient", actor).put("author", JSONObject.NULL).put("source_chat", chat)
+                // Regeneration has a new frame but can still refer to the very same saved
+                // message. Only bind a full exact match, never an older text search or prefix.
+                if (source == "user_message") {
+                    val saved = events.lastOrNull { it.optString("chat") == chat &&
+                        it.optString("source") == "user_message" && it.has("contact_at") }
+                    if (saved != null && saved.optString("id") == "message:$chat:user:${saved.getLong("contact_at")}" &&
+                        (if (currentInput.length < 240) saved.optString("detail") == currentInput
+                         else saved.optString("contact_digest") == InnerStructure.hash(currentInput)))
+                        input.put("message_source_at", saved.getLong("contact_at"))
+                }
             } else {
                 InternalStateEngine.advance(data, chat, now)
             }
@@ -820,6 +831,9 @@ class InternalStateStore(private val context: Context) {
             }
             if (!groupInput) {
                 SubjectConcerns.connect(data, payload, concerns, chat, now)
+                val residuals = EpisodeResidue.material(data, now, chat)
+                if (residuals.length() > 0) payload.getJSONObject("category_events").put("residuals", residuals)
+                if (wake) AutonomousChoiceMaterials.connect(context, actor, chat, data, payload, now)
                 if (concerns.isNotEmpty() || data.has("concern_settings")) payload.put("_concern_config", SubjectConcerns.config(data))
             }
             val materialDecisions = candidateDecisions
@@ -968,6 +982,11 @@ class InternalStateStore(private val context: Context) {
         store.withResearch(actor) { it.researchMaterials("task", data.optLong("material_query_cursor"), input) }
             .forEach {
                 candidates.add(com.ai.assistance.operit.core.tasks.TaskRecords.material(it).put("action", "todo")
+                    .put("blocked", it.optString("blocker").isNotBlank())
+                    .apply {
+                        if (it.has("chat_capture"))
+                            put("origin", it.optString("origin")).put("chat_capture", it.getJSONObject("chat_capture"))
+                    }
                     .put("available", true).put("subject_private_material", true))
             }
         store.withResearch(actor) { it.researchMaterials("source", data.optLong("material_query_cursor"), input) }.forEach {

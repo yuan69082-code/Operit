@@ -15,7 +15,8 @@ internal object LifeUnderstandings {
             val old = CategoryEvents.row(data, submitted.getString("kind"), submitted.getString("id"))
             val a = SubjectConcerns.prepare(old, submitted, frame)
             SubjectContracts.fields(a, setOf("kind", "id", "expected_version", "text", "scope", "uncertainty",
-                "evidence", "status", "retention", "review_at", "purpose", "goal", "resolve", "ambition", "related", "attention", "attention_change", "development", "subject"))
+                "evidence", "status", "retention", "review_at", "purpose", "goal", "resolve", "ambition", "related", "attention", "attention_change", "development", "subject",
+                "situation", "expectation"))
             val kind = SubjectContracts.choice(a, "kind", kinds)
             val id = SubjectContracts.text(a, "id", 100)
             SubjectContracts.expect(touched.add("$kind:$id"), "id", "DUPLICATE_WRITE", "同一报告不能重复写入同一条记录。")
@@ -53,6 +54,7 @@ internal object LifeUnderstandings {
                 if (!a.has(key) && previous.has(key)) c.put(key, previous.get(key))
             }
             ExperienceContinuity.apply(data, old, a, c, bindings, now)
+            ExperienceSituation.apply(data, old, a, c)
             ExperienceTrajectory.apply(old, a, c, now)
             if (c.has("attention")) c.put("original_source", if (old != null && old.getJSONObject("content").optString("text") == c.getString("text"))
                 old.getJSONObject("content").optString("original_source", old.getString("source")) else "subject_report")
@@ -83,14 +85,19 @@ internal object LifeUnderstandings {
             .filter(c::has).joinToString("\n") { "$it: ${c.get(it)}" }
         // Reserve space for both today's view and the trajectory; otherwise a long current
         // text consumes the entire projection and the stored changes never reach the model.
-        val text = if (c.has("subject")) "text: ${c.getString("text").take(400)}\n" +
+        val text = if (c.has("situation_summary")) "text: ${c.getString("text").take(140)}\n" +
+            "uncertainty: ${c.optString("uncertainty").take(65)}\n" + ExperienceSituation.brief(c) +
+            "\nstatus: ${c.getString("status")} " + c.optJSONObject("development")?.let {
+                "development: ${it.getString("kind")} ${it.optString("event_id")} ${it.getString("observation").take(60)}"
+            }.orEmpty() + "\n" + ExperienceTrajectory.brief(c).take(240)
+        else if (c.has("subject")) "text: ${c.getString("text").take(400)}\n" +
             "uncertainty: ${c.optString("uncertainty").take(100)}\n" + ExperienceTrajectory.brief(c) +
             "development: ${ExperienceContinuity.brief(c)}\n" + fields
         else (ExperienceContinuity.brief(c).takeIf { it.isNotEmpty() }?.let { "development: $it\n" } ?: "") + fields
         return JSONObject().put("id", "material:${row.getString("storage_kind")}:${row.getString("id")}:${row.getInt("version")}")
             .put("type", "subject_" + row.getString("storage_kind")).put("owner", row.getString("owner"))
             .put("author", row.getString("owner")).put("at", row.getLong("at"))
-            .put("text", text.take(1400)).put("excerpt", text.length > 1400).put("status", "retrieved")
+            .put("text", text.take(1400)).put("excerpt", c.has("situation_summary") || text.length > 1400).put("status", "retrieved")
             .put("not_new_occurrence", true).put("subject_private_material", true)
             .put("selection_reason", row.optString("selection_reason", "ROTATION"))
             .put("full_text_tool", "companion_internal_state get section=${row.getString("storage_kind")} id=${row.getString("id")}")
@@ -104,5 +111,5 @@ internal object LifeUnderstandings {
         ${SubjectConcerns.PROGRESS_REPORT_INSTRUCTIONS}
         新建理解或正式修订原文的完整格式：life:[{kind:"experience|direction",id,expected_version,text,scope,uncertainty,evidence:[],status:"considering|active|paused|ended|abandoned|uncertain",retention:"short_term|long_term",review_at?:毫秒,purpose?:为什么,goal?:希望结果,resolve?:投入与限度,ambition?:长远方向,related?:[{kind,id,version}]}]。related必须是实际读到的版本。direction承接长期目的与投入，decision承接某次具体选择，两者用intention_refs关联，不复制为另一套任务。已提供的experience/direction也可作为联合成员、决定或实际操作的intention_refs；同一报告中的合法变化整体采用，不能拿未读的经验冒充依据。
         引用本轮实际读到的来源。新理解保留完整描述、适用范围和不确定性；修改先读现版本。目的、目标、决心和野心可以分别改变，不压成驱力总分。当前情绪、人格、关系、价值、偏好和实际反馈可以支持或牵制方向；结果不预定。复查或提炼出的想法不等于已经安排，真正预约仍用原工具。睡觉不必整理，可在自己安排的安静活动里整理增量材料、重复问题或矛盾，分清事实错误与后来改变的认识。梦和模拟只说明梦中体验，不能转成现实事实。稳定人格等仍走inner跨轮采用，life不能改写它们。
-    """.trimIndent() + "\n" + ExperienceContinuity.instructions
+    """.trimIndent() + "\n" + ExperienceContinuity.instructions + "\n" + ExperienceSituation.instructions
 }

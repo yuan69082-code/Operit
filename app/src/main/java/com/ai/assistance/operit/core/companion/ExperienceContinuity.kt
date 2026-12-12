@@ -6,6 +6,16 @@ import org.json.JSONObject
 internal object ExperienceContinuity {
     val kinds = setOf("occurrence", "recall", "continuation", "explanation", "correction", "repair", "uncertain")
 
+    fun messageKey(input: JSONObject?): String? {
+        if (input == null || input.optString("source") != "user_message") return null
+        val at = when {
+            input.has("message_source_at") -> input.getLong("message_source_at")
+            input.has("contact_at") -> input.getLong("contact_at")
+            else -> return null
+        }
+        return "chat:${input.getString("chat")}:$at"
+    }
+
     fun apply(data: JSONObject, old: JSONObject?, action: JSONObject, content: JSONObject,
               bindings: JSONObject, now: Long) {
         val prior = old?.getJSONObject("content")
@@ -19,7 +29,7 @@ internal object ExperienceContinuity {
             "事情的发展写入experience；direction通过related关联经历，继续保留自己的目的。")
         val change = action.optJSONObject("development")
             ?: throw InternalStateReportIssue("input", "development", "EXPECTED_OBJECT")
-        SubjectContracts.fields(change, setOf("kind", "event_id", "observation", "happened_at", "source_anchor"), "development")
+        SubjectContracts.fields(change, setOf("kind", "event_id", "observation", "happened_at", "source_anchor", "bearing"), "development")
         val kind = SubjectContracts.choice(change, "kind", kinds, "development.kind")
         SubjectContracts.text(change, "observation", path = "development.observation")
         val event = if (kind == "uncertain" && !change.has("event_id")) null
@@ -59,16 +69,20 @@ internal object ExperienceContinuity {
                     b.optString("type") in setOf("saved_chat_excerpt", "actual_operation"), "development.source_anchor",
                     "OCCURRENCE_SOURCE_REQUIRED", "需要具体原消息或实际操作来源，既有理解不能代替发生证据。")
                 val snapshot = b.optJSONObject("snapshot")
-                val sourceText = snapshot?.optString("text") ?: InternalStateEngine.rows(data, "events")
-                    .firstOrNull { it.getString("id") == ref }?.optString("detail").orEmpty()
+                val input = if (snapshot == null) InternalStateEngine.rows(data, "events")
+                    .firstOrNull { it.getString("id") == ref } else null
+                val sourceText = snapshot?.optString("text") ?: input?.optString("detail").orEmpty()
                 val quote = anchor?.let { SubjectContracts.text(it, "quote", 1000, path = "development.source_anchor.quote") }
                 if (quote != null) SubjectContracts.expect(sourceText.contains(quote), "development.source_anchor.quote",
                     "QUOTE_NOT_IN_SOURCE", "锚点必须逐字存在于实际读到的原文；不能改写后伪装原话。")
                 val locator = snapshot?.optJSONObject("locator")
-                val identity = if (locator != null && locator.has("chat_id") && snapshot?.has("at") == true)
-                    "chat:${locator.getString("chat_id")}:${snapshot.getLong("at")}" else b.getString("hash")
+                val identity = when {
+                    locator != null && locator.has("chat_id") && snapshot?.has("at") == true ->
+                        "chat:${locator.getString("chat_id")}:${snapshot.getLong("at")}"
+                    else -> messageKey(input) ?: b.getString("hash")
+                }
                 identity + ":" + (quote ?: "whole_source")
-            }.sorted()
+            }.distinct().sorted()
             val fingerprint = InnerStructure.hash(identities.joinToString("\n"))
             val inThisCommit = data.optJSONObject("category_commit")?.optJSONArray("rows")?.let { rows ->
                 (0 until rows.length()).map { rows.getJSONObject(it) }.firstOrNull {

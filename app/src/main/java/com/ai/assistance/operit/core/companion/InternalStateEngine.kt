@@ -180,7 +180,12 @@ object InternalStateEngine {
         // never replays time already settled, but still switches the remaining interval correctly.
         val contact = if (contactAt != null) {
             record(data, id, source, chat, detail, changes, now)
-            rows(data, "events").last().also { it.put("contact_at", contactAt) }
+            rows(data, "events").last().also {
+                it.put("contact_at", contactAt)
+                // The preview is bounded. Equal prefixes of different long messages
+                // must never identify a regenerated turn.
+                if (detail.length >= 240) it.put("contact_digest", InnerStructure.hash(detail))
+            }
         } else null
         advance(data, chat, now)
         definitions(data).filter { applyTriggers && it.getBoolean("active") && !InternalStateTimeRules.isDefined(it) }.forEach { d ->

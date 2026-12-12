@@ -188,6 +188,26 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             arrayOf(scope, kind, id)).use { return if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
     }
 
+    internal fun recentPrivateDecisions(): List<JSONObject> {
+        if (!file.exists()) return emptyList()
+        return payloadPage("category_current",
+            "INDEXED BY category_recent WHERE scope=? AND kind='decision' AND parent='private' ORDER BY rowid DESC LIMIT 9",
+            arrayOf(scope))
+    }
+
+    /** Only ask whether an intention is already covered. Do not deserialize a user's full
+     * calendar, history or task list on the response path. The caller holds the role lock. */
+    internal fun coversIntention(topic: String, includeThought: Boolean): Boolean {
+        require(topic.isNotBlank())
+        val sql = """SELECT 1 FROM research_current WHERE scope=? AND kind='task'
+                     AND instr(lower(search),lower(?))>0
+                     UNION ALL SELECT 1 FROM category_current WHERE scope=?
+                     AND (kind IN ('private_time_plan','attention_index','direction') OR (kind='thought' AND ?='yes'))
+                     AND instr(lower(payload),lower(?))>0 LIMIT 1"""
+        return db().rawQuery(sql, arrayOf(scope,topic,scope,if (includeThought) "yes" else "no",topic))
+            .use { it.moveToFirst() }
+    }
+
     internal fun researchRow(kind: String, id: String): JSONObject? {
         if (!file.exists()) return null
         return db().rawQuery("SELECT payload FROM research_current WHERE scope=? AND kind=? AND id=?", arrayOf(scope, kind, id))
@@ -560,6 +580,11 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             args.toTypedArray())
     }
 
+    internal fun episodeResidue(data: JSONObject, now: Long, chat: String): JSONArray {
+        if (!file.exists()) return JSONArray()
+        return EpisodeResidue.read(db(), scope, data, now, chat)
+    }
+
     fun activityQueuePage(kind: String, parents: List<String>, offset: Int): List<JSONObject> {
         require(parents.isNotEmpty() && offset >= 0)
         if (!file.exists()) return emptyList()
@@ -604,8 +629,32 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             arrayOf(scope, "experience:$id", needle)).use { cursor ->
             while (cursor.moveToNext()) {
                 val row = JSONObject(cursor.getString(0))
-                val development = row.getJSONObject("content").optJSONObject("development") ?: continue
+                val content = row.getJSONObject("content")
+                if (ExperienceSituation.example(content, eventId) != null) return row
+                val development = content.optJSONObject("development") ?: continue
                 if (development.optString("kind") == "occurrence" && development.optString("event_id") == eventId) return row
+            }
+        }
+        return null
+    }
+
+    /** Only an explicit correction needs this reverse lookup. Never rescan the journal on recall. */
+    fun experienceClassification(id: String, eventId: String): JSONObject? {
+        if (!file.exists()) return null
+        val needle = JSONObject().put("event_id", eventId).toString().removePrefix("{").removeSuffix("}")
+        db().rawQuery("SELECT payload FROM history WHERE scope=? AND kind='category_versions' AND lookup=? AND instr(payload,?)>0 ORDER BY rowid DESC",
+            arrayOf(scope, "experience:$id", needle)).use { cursor ->
+            while (cursor.moveToNext()) {
+                val c = JSONObject(cursor.getString(0)).getJSONObject("content")
+                val point = c.optJSONObject("situation_change")
+                if (point?.optString("event_id") == eventId) return point
+                ExperienceSituation.example(c, eventId)?.let { return it }
+                // Unclassified occurrences (including older journals) can later receive
+                // a grounded classification. A progress-only copy has no source fingerprint.
+                val event = c.optJSONObject("development") ?: continue
+                if (c.has("event_fingerprint") && event.optString("kind") == "occurrence" &&
+                    event.optString("event_id") == eventId)
+                    return event.put("event_fingerprint", c.getString("event_fingerprint"))
             }
         }
         return null

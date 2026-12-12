@@ -451,6 +451,9 @@ class CompanionStore(context: Context) {
         override fun categoryPage(kind: String, offset: Int, limit: Int, parent: String?) = synchronized(lock(scope)) {
             history(scope).use { it.categoryPage(kind, offset, limit, parent) }
         }
+        override fun episodeResidue(data: JSONObject, now: Long, chat: String) = synchronized(lock(scope)) {
+            history(scope).use { it.episodeResidue(data, now, chat) }
+        }
         override fun strongDreamEpisode(start: Long, now: Long) = synchronized(lock(scope)) {
             history(scope).use { it.strongDreamEpisode(start, now) }
         }
@@ -459,6 +462,9 @@ class CompanionStore(context: Context) {
         }
         override fun experienceOccurrence(id: String, eventId: String) = synchronized(lock(scope)) {
             history(scope).use { it.experienceOccurrence(id, eventId) }
+        }
+        override fun experienceClassification(id: String, eventId: String) = synchronized(lock(scope)) {
+            history(scope).use { it.experienceClassification(id, eventId) }
         }
         override fun experienceSource(fingerprint: String) = synchronized(lock(scope)) {
             history(scope).use { it.experienceSource(fingerprint) }
