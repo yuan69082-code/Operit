@@ -283,6 +283,22 @@ class CharacterCardManager private constructor(private val context: Context) {
 
     internal fun observeActiveCharacterCardId(): Flow<String?> = activeCharacterCardIdFlow
 
+    // This preference is exclusively a destination for the human-facing library.
+    // Chat, background tasks and tools always resolve their authenticated actor.
+    private val memoryBrowserKey = stringPreferencesKey("memory_browser_assistant")
+    internal val memoryBrowserOwner: Flow<String> = dataStore.data.map { preferences ->
+        preferences[memoryBrowserKey]?.takeIf { it in preferences[CHARACTER_CARD_LIST].orEmpty() }.orEmpty()
+    }
+    internal suspend fun selectMemoryBrowserOwner(id: String?) {
+        check(AssistantScope.callerId() == null) { "只允许用户指定查看的助手" }
+        dataStore.edit { preferences ->
+            if (id == null) preferences.remove(memoryBrowserKey) else {
+                require(id in preferences[CHARACTER_CARD_LIST].orEmpty()) { "助手不存在" }
+                preferences[memoryBrowserKey] = id
+            }
+        }
+    }
+
     val primaryAssistantIdFlow: Flow<String?> = dataStore.data.map { it[stringPreferencesKey("primary_assistant_id")] }
 
     suspend fun isPrimaryAssistant(id: String?): Boolean =
@@ -701,6 +717,7 @@ class CharacterCardManager private constructor(private val context: Context) {
             preferences[CHARACTER_CARD_LIST] = currentList
             val primaryKey = stringPreferencesKey("primary_assistant_id")
             if (preferences[primaryKey] == id) preferences.remove(primaryKey)
+            if (preferences[memoryBrowserKey] == id) preferences.remove(memoryBrowserKey)
             preferences.remove(booleanPreferencesKey("character_card_${id}_independent_v1"))
             preferences.remove(booleanPreferencesKey("character_card_${id}_independent_v2"))
             

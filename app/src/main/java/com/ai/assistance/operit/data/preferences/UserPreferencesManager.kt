@@ -393,23 +393,25 @@ class UserPreferencesManager private constructor(private val context: Context) {
         }
     }
 
-    val activeMemorySpaceIdFlow: Flow<String> =
-        AssistantScope.idFlow(context).flatMapLatest { id ->
-            if (AssistantScope.isGroup(id)) kotlinx.coroutines.flow.flow { emit(AssistantScope.memoryId(context, id)) }
-            else kotlinx.coroutines.flow.flow {
-                val cards = CharacterCardManager.getInstance(context)
-                cards.ensureIndependentSettings(id)
-                emitAll(cards.getCharacterCardFlow(id).map { requireNotNull(it.memoryProfileId) })
-            }
+    internal fun memorySpaceForAssistant(id: String): Flow<String> = kotlinx.coroutines.flow.flow {
+        if (AssistantScope.isGroup(id)) emit(AssistantScope.memoryId(context, id))
+        else {
+            val cards = CharacterCardManager.getInstance(context)
+            cards.ensureIndependentSettings(id)
+            emitAll(cards.getCharacterCardFlow(id).map { requireNotNull(it.memoryProfileId) })
         }
+    }
+
+    val activeMemorySpaceIdFlow: Flow<String> =
+        AssistantScope.idFlow(context).flatMapLatest { memorySpaceForAssistant(it) }
+
+    internal fun visibleMemorySpaces(own: String): Flow<List<String>> = memorySpaceListFlow.map { ids ->
+        val used = CharacterCardManager.getInstance(context).getAllCharacterCards().mapNotNull { it.memoryProfileId }.toSet()
+        ids.filter { it == own || (it !in used && !it.startsWith("assistant_") && !it.startsWith("daily_")) }
+    }
 
     val assistantMemorySpaceListFlow: Flow<List<String>> =
-        activeMemorySpaceIdFlow.flatMapLatest { own ->
-            memorySpaceListFlow.map { ids ->
-                val used = CharacterCardManager.getInstance(context).getAllCharacterCards().mapNotNull { it.memoryProfileId }.toSet()
-                ids.filter { it == own || (it !in used && !it.startsWith("assistant_")) }
-            }
-        }
+        activeMemorySpaceIdFlow.flatMapLatest { visibleMemorySpaces(it) }
 
 
     val memorySpaceListFlow: Flow<List<String>> =

@@ -136,6 +136,7 @@ object CompanionRuntime {
     }
 
     fun isWake(chatId: String) = owned.get()?.chatId == chatId
+    internal fun isDailyPlanning(chatId: String) = owned.get()?.let { it.chatId == chatId && it.triggerId.startsWith("daily-plan:") } == true
     internal fun wakeId(chatId: String, role: String?) =
         owned.get()?.takeIf { it.chatId == chatId && it.role == role }?.wakeId
 

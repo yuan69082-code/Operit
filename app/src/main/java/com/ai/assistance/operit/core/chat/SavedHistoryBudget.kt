@@ -6,6 +6,19 @@ import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 /** Request projection only. Summary generation and persisted sources must use the full history. */
 internal object SavedHistoryBudget {
     const val LOOKUP_CHAT = "saved_history_lookup_chat"
+    const val DAILY = "daily_history_projection"
+    const val ORDINARY = "ordinary_daily_chat"
+
+    // Soft targets. Never truncate a role, system instruction, active tool exchange
+    // or a protected recent pair just to hit a number.
+    fun target(turns: List<PromptTurn>, input: Long, configured: Long, estimate: (String) -> Long): Long {
+        if (turns.none { it.metadata[ORDINARY] == true } ||
+            turns.any { it.kind == PromptTurnKind.TOOL_RESULT && it.metadata[LOOKUP_CHAT] == null }) return configured
+        val saved = turns.asSequence().filter { it.metadata[LOOKUP_CHAT] is String &&
+            it.kind !in setOf(PromptTurnKind.SUMMARY, PromptTurnKind.SYSTEM) && CurrentRequestContext.originalUserText(it) == null
+        }.sumOf { estimate(it.content) }
+        return minOf(configured, 32_000L, (input - (saved - 9_000L).coerceAtLeast(0L)).coerceAtLeast(1L))
+    }
     private const val MARKER = "[历史材料按预算收起；不是新摘要]"
 
     fun project(

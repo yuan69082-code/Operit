@@ -33,6 +33,7 @@ internal class DailyMemoryReview(private val db: SupportSQLiteDatabase) {
             先revision_reviews查看最多3个待核对的记忆修订，按revision_review和原模块复核关联理解、便签与精华；不能直接重写人格。
             这是整理旧经历的活动，不是今天新发生的事。先companion_memory contract，再review_batch读取本次少量池条目；核对来源和already_saved/markers。
             辅助模型只归拢，不替你定论。可用edit_draft修正归因、分类、合并拆分后的说明；原话永不改写。相同主题的不同经历分别保留，历史判断与最新进展区分。
+            有持续意义的事物先 search 和 story 核对已有主题。按原话给 topic/person/object/place 留别名 tags，细分用 part_of，独立经历用 about，后续发展用 updates，分歧用 contradicts。自己的理解和感受分别保存，核对已有便签的 state_refs。处理完的牵挂按原模块关结，保留历史。不得为凑齐档案编造或合并经历。
             continuation只是辅助模型的未结线索。先核对thread_list及同窗口后续原话；跨日继续的用同一thread_id追加来源/池ID。尚未结束则defer并登记未结卡，结束后联读两日片段再筛选；事情未解决但话已说完，应按affair关联原便签或目标，不阻止已经讲清的经历入库。
             保存用save的固定格式和稳定operation_id。已经成功的只查receipt；失败当场修字段，不限制修正次数，断网或结果不明则保留待处理。若中断在保存后，直接用原receipt补review_decision，不再次写正文。
             unfinished_publications若非空，先查receipt/retry核对前次提交，再处理对应池条目；不能给中断的同一提交另造operation_id。

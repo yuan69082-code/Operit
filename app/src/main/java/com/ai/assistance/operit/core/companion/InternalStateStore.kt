@@ -735,7 +735,7 @@ class InternalStateStore(private val context: Context) {
                 capabilities: JSONObject = JSONObject(), currentInput: String = "", groupInput: Boolean = false,
                 innerSources: Map<String, String> = emptyMap(), innerObjects: Set<String> = emptySet(),
                 hostMaterials: List<JSONObject> = emptyList(), retrievedMaterials: List<JSONObject> = emptyList(),
-                selectionInput: String = currentInput): RuntimeContextSections {
+                selectionInput: String = currentInput, dailyMemory: Boolean = false): RuntimeContextSections {
         require(actor.isNotBlank() && chat.isNotBlank())
         check(enabled(actor)) { "内部状态未开启" }
         memoryCheckpoint("prepare_start")
@@ -836,16 +836,19 @@ class InternalStateStore(private val context: Context) {
                 if (wake) AutonomousChoiceMaterials.connect(context, actor, chat, data, payload, now)
                 if (concerns.isNotEmpty() || data.has("concern_settings")) payload.put("_concern_config", SubjectConcerns.config(data))
             }
+            if (dailyMemory && persist && !groupInput) {
+                com.ai.assistance.operit.core.memory.NaturalMemory.offer(context, actor, chat, currentInput, wake, now, data, payload)
+            }
             val materialDecisions = candidateDecisions
             val baseLimit = capabilities.optInt("subject_material_tokens",
-                data.optInt("material_budget_tokens", SubjectMaterialBudget.DEFAULT_TOKENS))
+                data.optInt("material_budget_tokens", if (dailyMemory) 4096 else SubjectMaterialBudget.DEFAULT_TOKENS))
             // Reserve a one-time allowance for the actual forced-wake page only.
             val recallTokens = if (groupInput) 0 else cleanRetrieved.firstOrNull {
                 it.optBoolean("waking_recall") && it.has("page_start")
             }?.let { SubjectMaterialBudget.estimate(it.toString()).toInt() + 256 } ?: 0
             payload = SubjectMaterialBudget.select(payload,
                 (baseLimit + recallTokens).coerceIn(SubjectMaterialBudget.DEFAULT_TOKENS, SubjectMaterialBudget.MAX_TOKENS), materialDecisions)
-            frame = frame?.copy(materialDecisions = (0 until materialDecisions.length()).map { materialDecisions.getJSONObject(it).toString() })
+            frame = frame?.copy(dailyMemory = dailyMemory, memoryWake = wake, materialDecisions = (0 until materialDecisions.length()).map { materialDecisions.getJSONObject(it).toString() })
             if (!groupInput && frame != null) {
                 val members = mutableMapOf<String, Int>()
                 val inner = payload.getJSONObject("inner_structure")

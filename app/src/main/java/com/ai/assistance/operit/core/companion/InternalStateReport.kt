@@ -27,7 +27,10 @@ data class InternalStateFrame(
     val materialText: String = "",
     val foundationVersions: Map<String, Int> = emptyMap(),
     val materialDecisions: List<String> = emptyList(),
-    val attachmentDecisions: List<String> = emptyList()
+    val attachmentDecisions: List<String> = emptyList(),
+    val dailyMemory: Boolean = false,
+    val memoryWake: Boolean = false,
+    val memoryReads: List<String> = emptyList()
 )
 
 /** Applies one subjective report atomically. This does not replay the source event or choose actions. */

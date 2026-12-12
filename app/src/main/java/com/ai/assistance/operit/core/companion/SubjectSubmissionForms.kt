@@ -142,7 +142,11 @@ internal object SubjectSubmissionForms {
             else->error("未知记忆表操作")
         }
         return answer(template,"companion_memory action=${if(op=="update") "save" else op}；template填入details" + if(op=="thread_save") "，id=${target ?: id()}" else "",
-            "正文与判断由你填写；来源须逐字对应，save正文最多2400字符。review_decision引用实际成功回执，不能只因有重叠就宣布整条已入库。详见contract。")
+            when (op) {
+                "save", "update" -> com.ai.assistance.operit.core.memory.DailyMemoryContract.writingGuide
+                "thread_save" -> com.ai.assistance.operit.core.memory.DailyMemoryThreads.rules
+                else -> "decision 选 publish/link/discard/defer。publish/link 的 operations 填已成功且覆盖全部引用点的操作编号，不能仅凭重叠认定整条入库。defer 另填 after_days 为1到30的整数。"
+            })
     }
     private fun life(context: Context, actor: String, op: String?, target: String?, options: JSONObject): JSONObject {
         val names=listOf("free_config","free_plan","free_progress","free_edit","free_edit_content","free_resume","free_repeat_save","free_repeat_delete","ack","activity","dream","runtime_wait","sleep_choice","essence_save","essence_confirm")

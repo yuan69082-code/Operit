@@ -229,9 +229,22 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
                     .put("receipt_hash", row.opt("receipt_hash") ?: JSONObject.NULL))
         }
 
-        fun materials(context: Context, role: String, chat: String): List<JSONObject> {
+        fun materials(context: Context, role: String, chat: String, daily: Boolean = false): List<JSONObject> {
             val rows = read(context, role, chat, null, 0).getJSONArray("items")
-            return (0 until rows.length()).map { material(rows.getJSONObject(it)) }
+            return (0 until rows.length()).map { index ->
+                val saved = rows.getJSONObject(index)
+                val row = material(saved)
+                // A successful memory read was temporary. The receipt remains addressable
+                // by action_id, but it cannot re-inject an old draft into every later frame.
+                if (daily && saved.optString("status") == "completed" &&
+                    saved.getJSONObject("request").getString("tool") in setOf("companion_memory", "query_memory",
+                        "get_memory_by_title", "query_memory_links")) {
+                    val text = JSONObject(row.getString("text"))
+                    text.remove("result_excerpt")
+                    row.put("text", text.put("read_by_action_id", true).toString())
+                }
+                row
+            }
         }
     }
 }

@@ -38,16 +38,18 @@ internal object DailyMemoryTool {
     }
 
     fun contract() = JSONObject().put("rules", DailyMemoryContract.instructions)
+        .put("how_to_read", DailyMemoryContract.readingGuide).put("how_to_write", DailyMemoryContract.writingGuide)
         .put("revision_review",DailyMemoryRevisionReview.rules)
-        .put("actions", "revision_reviews|revision_review|revision_dependencies|revision_decision|thread_list|thread_get|thread_save|imports|import_items|import_original|import_metadata|backup_rows|status|capture_current|sources|source|pool|pool_item|get|history|search|links|timeline|batches|retry_collection|operations|receipt|retry|repair_index|save|review_status|review_batch|review_decision|review_resume|edit_draft|maintenance_status|maintenance_item|maintenance_decision|maintenance_resume|contract")
+        .put("actions", "revision_reviews|revision_review|revision_dependencies|revision_decision|thread_list|thread_get|thread_save|imports|import_items|import_original|import_metadata|backup_rows|status|capture_current|sources|source|pool|pool_item|get|history|search|story|links|timeline|batches|retry_collection|operations|receipt|retry|repair_index|save|review_status|review_batch|review_decision|review_resume|edit_draft|maintenance_status|maintenance_item|maintenance_decision|maintenance_resume|contract")
         .put("threads", DailyMemoryThreads.rules + "\nthread_save: id=稳定话题编号，details={expected_version:首次0或当前版本,title,summary,kind:conversation|affair,state:open|waiting|ready|closed,horizon:short|long,review_date:YYYY-MM-DD,carry_today:true或false,state_refs:[],source_ids:[],draft_ids:[],reason}。来源关联追加保留；不覆盖旧日期片段。")
         .put("migration", "imports分页看历史迁移任务；import_items用id=任务ID读进度；import_original用id=条目ID按next_offset读原始字段；import_metadata用同一id、details.category=properties|links|mapping分页读旧字段、旧关系、旧条目到正式UUID的对照。旧关系是历史线索，核对两端映射后再按当前版本save.links，不猜测人格关系。backup_rows用id=已验证备份ID、details.table=dm_source/dm_draft/dm_operation等读历史资料，列表取得row后，加details.row和offset=0逐片读取完整行。迁入不属于今天池，不增加互动次数，不执行旧计划、旧付款或恢复旧权限；缺失原话明确标记摘要。正文已保存时只补关系/索引/进度。")
         .put("maintenance", "maintenance_status分页查回顾；maintenance_item用id读取；maintenance_decision用id及details:{expected_version,decision:keep|promote|demote|archive,reason}。archive只是沉底不删原话。失败保留原任务，maintenance_resume用id和reason恢复暂停；断联天数不算遗忘。save.memory可选retention:active|cold。长期/短期目标沿用既有concerns便签和生活安排，记忆不创建第二套调度。save可选state_refs:[{kind:direction|experience|decision|life_activity|action,id,version}]关联真实采用的原记录，最多8条；省略保留原关联。")
+        .put("story", "用 story id=UUID 查看此事物的独立档案、分支及相关陈述。tags 可写有依据的别名和暗号，人物与主题分开，分支用 part_of。用同一稳定对象 UUID 连起多段经历，名称相同不代表同一对象。按来源时间核对最新进展，uncertain 仍待核实，未结看 thread_list 和原便签。")
         .put("associations", "search用details:{query:关键词或自然语言}检索已发布记忆；links/timeline用id=正式记忆UUID分页读取关系/最新经历。kind另支持topic/person/object/place作为独立节点；不是重造人格或人物关系状态。save可选links:[{target_uuid:另一条已发布UUID,type:about|participant|experience|part_of|updates|contradicts|causes|related,description:联系与依据}]最多8条；省略保留原关系，空数组明确清除本条出向关系。每段经历独立保存并关联主题；重要发展用updates连接旧记录，分歧用contradicts，不用一次新体验盖掉旧史。阿屿自己的理解/体验用interpretation/self_experience，不能写成用户原话或客观事实。")
         .put("read", "sources/pool: details={day?:YYYY-MM-DD}, offset按next_offset续读；source/pool_item/receipt: id指定当前助手记录。get/history: id为正式记忆UUID，get返回当前版本及分页来源，history分页旧版本。列表为节选，原文按ID读取。")
         .put("evidence", "[{source:来源ID,start:重复原话时指定本片段内UTF-16位置,quote:逐字原文；唯一原话由宿主计算位置}]；已入库标记按point_id，不按整条消息。")
         .put("current", "即时新建可直接save details={quote:当前用户唯一原话}，可选title,text,kind,tags,layer,importance,protected,reason。宿主定位、生成操作ID，原话默认按事件归档。更新或其他来源用完整格式。capture_current取得当前窗口最近用户消息的来源索引；details.message_at可指定本窗口已保存消息的时间戳。长文有capture_pending时可续分；sources/source读取原文再save。成功后系统把已入库标记挂在具体引用点，辅助模型仍会归拢本次来源，凌晨核对该标记。")
-        .put("save", "details={operation_id:本次唯一ID,memory:{title:标题,text:正文,kind:event|fact|interpretation|commitment|account|self_experience,tags:[主题词],importance:0..1,layer:1..3,protected:true或false,state:active|resolved|uncertain},evidence:[{source,start,quote}],reason:原因,change:development|correction|explanation|repair|recall|uncertain}。修订另加target_uuid和expected_version。不同日期事件分开保存，不能仅因主题相同覆盖。约定、账目、重要转折和未完成目标应保护；当前状态仍由原模块持有。保存后核对receipt，未提交成功才能改同一operation_id的内容。")
+        .put("save", "details={operation_id:本次唯一ID,memory:{title:标题,text:正文,kind:event|fact|interpretation|commitment|account|self_experience|topic|object|person|place,tags:[主题词],importance:0..1,layer:1..3,protected:true或false,state:active|resolved|uncertain},evidence:[{source,start,quote}],reason:原因,change:development|correction|explanation|repair|recall|uncertain}。修订另加target_uuid和expected_version。不同日期事件分开保存，不能仅因主题相同覆盖。约定、账目、重要转折和未完成目标应保护；当前状态仍由原模块持有。保存后核对receipt，未提交成功才能改同一operation_id的内容。")
         .put("recovery", "operations分页尚未确认的提交；receipt用id核对；retry用id按持久请求继续原操作，不重写原请求。repair_index须给details.reason说明已排除什么问题，每次仅补一条待建索引，索引未成功不重存正文。失败仍保留待处理，已完成的不重放。")
         .put("collection_recovery", "batches分页查看辅助收集错误；字段当轮持续纠正，连续3轮服务故障会停止自动请求、保留原话。确认模型配置/所报原因后可用retry_collection和批次id恢复；不要无理由循环触发。")
         .put("review", "review_status查每日进度；review_batch用details:{day:YYYY-MM-DD}普通读取最多3条，compact=true读取精简列表。discard可用draft_ids:[未改过的ID或{draft_id,expected_version}]和reason批量舍弃，只改草稿，保留原话。review_decision用details:{draft_id,expected_version,decision:publish|link|discard|defer,reason,operations:[真实保存操作ID]}；defer另给after_days:1..30有效互动日。publish/link只补池进度，不再写正文；回执须覆盖每个point_id。edit_draft用id及details:{expected_version,payload:{title,text,kind,tags,evidence},reason}修正辅助归拢，旧版本保留。review_resume用details:{day,reason}恢复已暂停的日期。")
@@ -56,11 +58,15 @@ internal object DailyMemoryTool {
             .put("correction_attempts", "unlimited"))
 
     suspend fun execute(context: Context, actor: String, chat: String, action: String, id: String?, details: JSONObject, offset: Int): JSONObject {
-        if (action == "contract") return contract()
+        if (action == "contract") return when (id) {
+            "read" -> JSONObject().put("guide", DailyMemoryContract.readingGuide)
+            "write" -> JSONObject().put("guide", DailyMemoryContract.writingGuide)
+            else -> contract()
+        }
         val store = DailyMemoryStore(context)
         if (action == "status") return store.status(actor)
         require(store.config(actor) != null) { "本助手尚未启用当日记忆，先在记忆设置查看接管状态" }
-        if (action !in setOf("revision_reviews", "revision_review", "revision_dependencies", "thread_list", "thread_get", "imports", "import_items", "import_original", "import_metadata", "backup_rows", "sources", "source", "pool", "pool_item", "get", "history", "search", "links", "timeline", "batches", "operations", "receipt", "review_status", "review_batch", "maintenance_status", "maintenance_item"))
+        if (action !in setOf("revision_reviews", "revision_review", "revision_dependencies", "thread_list", "thread_get", "imports", "import_items", "import_original", "import_metadata", "backup_rows", "sources", "source", "pool", "pool_item", "get", "history", "search", "story", "links", "timeline", "batches", "operations", "receipt", "review_status", "review_batch", "maintenance_status", "maintenance_item"))
             require(store.enabled(actor)) { "记忆整理已暂停，仍可查阅。恢复整理后再提交；旧自动入库不会重新开启。" }
         if (action in setOf("review_decision", "edit_draft", "maintenance_decision", "save", "retry")) DailyMemoryCloud(context).ensureWriter(actor)
         fun requiredId() = requireNotNull(id?.takeIf { it.isNotBlank() }) { "需要 id；先分页查询取得当前助手的ID" }
@@ -75,6 +81,8 @@ internal object DailyMemoryTool {
             "source" -> store.source(actor, requiredId())
             "pool" -> store.pool(actor, details.optString("day").ifBlank { null }, offset)
             "search" -> DailyMemoryIndex(context).recall(context, actor, DailyMemoryContract.text(details, "query", 2000))
+            "story" -> DailyMemoryStory(com.ai.assistance.operit.data.db.AppDatabase.getDatabase(context)
+                .openHelper.writableDatabase).page(actor, requiredId(), offset)
             "links" -> DailyMemoryIndex(context).edges(actor, requiredId(), offset)
             "timeline" -> DailyMemoryIndex(context).timeline(actor, requiredId(), offset)
             "pool_item" -> store.draft(actor, requiredId()).also { item ->

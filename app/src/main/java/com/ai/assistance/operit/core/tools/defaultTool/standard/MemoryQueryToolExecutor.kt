@@ -216,15 +216,26 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
             "query_memory" -> {
                 val from = value("start_time")?.let { requireNotNull(parseTimeBoundary(it, false)) { "start_time格式错误" } } ?: 0L
                 val until = value("end_time")?.let { requireNotNull(parseTimeBoundary(it, true)) { "end_time格式错误" } } ?: Long.MAX_VALUE
-                val found = index.recall(context, actor, value("query").orEmpty(), (value("limit")?.toIntOrNull() ?: 6).coerceIn(1, 12), from, until)
-                val rows = found.getJSONArray("items")
-                MemoryQueryResultData(memories = (0 until rows.length()).map { i ->
-                    val row = rows.getJSONObject(i)
-                    MemoryQueryResultData.MemoryInfo(title = row.getString("title"), content = row.getString("text").take(600), source = "daily_memory:${row.getString("kind")}",
-                        tags = emptyList(), createdAt = java.time.Instant.ofEpochMilli(row.getLong("source_at")).toString(),
-                        uuid = row.getString("uuid"), revision = row.getInt("version"), isExcerpt = true,
-                        sourceWindows = listOf("来源时间不等于整理时间；companion_memory get/source查原话，timeline查发展"))
-                }, retrievalStatus = "${found.getString("semantic_status")}; semantic_complete=${found.getBoolean("semantic_complete")}; lexical_limited=${found.getBoolean("lexical_limited")}")
+                val auto = value("automatic_recall") == "true"
+                val query = value("query").orEmpty()
+                // The private host already selects memory once, after the input hook. Sending
+                // that same query to the embedding service here would double the cost and
+                // leave an unbounded copy in the saved message. Explicit reads stay available.
+                val handled = auto && com.ai.assistance.operit.core.companion.InternalStateStore(context).enabled(actor)
+                val skip = auto && !com.ai.assistance.operit.core.memory.MemoryAttention.shouldSearch(query)
+                if (handled || skip) {
+                    MemoryQueryResultData(memories = emptyList(), retrievalStatus = if (handled) "host_selection" else "no_query")
+                } else {
+                    val found = index.recall(context, actor, query, (value("limit")?.toIntOrNull() ?: 6).coerceIn(1, 12), from, until, automatic = auto)
+                    val rows = found.getJSONArray("items")
+                    MemoryQueryResultData(memories = (0 until rows.length()).map { i ->
+                        val row = rows.getJSONObject(i)
+                        MemoryQueryResultData.MemoryInfo(title = row.getString("title"), content = row.getString("text").take(600), source = "daily_memory:${row.getString("kind")}",
+                            tags = emptyList(), createdAt = java.time.Instant.ofEpochMilli(row.getLong("source_at")).toString(),
+                            uuid = row.getString("uuid"), revision = row.getInt("version"), isExcerpt = true,
+                            sourceWindows = listOf("来源时间不等于整理时间；companion_memory get/source查原话，timeline查发展"))
+                    }, retrievalStatus = "${found.getString("semantic_status")}; semantic_complete=${found.getBoolean("semantic_complete")}; lexical_limited=${found.getBoolean("lexical_limited")}")
+                }
             }
             "get_memory_by_title" -> {
                 val uuid = requireNotNull(value("uuid")?.takeIf { it.isNotBlank() }) { "新库使用UUID防止同名串记；先query_memory取得UUID" }
@@ -235,7 +246,13 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
             "query_memory_links" -> StringResultData(index.edges(actor, requireNotNull(value("uuid")) { "请用companion_memory action=links id=UUID查询" }, value("offset")?.toIntOrNull() ?: 0).toString())
             else -> throw IllegalArgumentException("本助手已接管为当日记忆库。先读companion_memory action=contract，再按save固定格式提交来源、版本和操作ID；旧增删改接口不会绕过回执或修改旧库。")
         }
-        ToolResult(toolName = tool.name, success = true, result = result)
+        ToolResult(toolName = tool.name, success = true, result = result,
+            memoryReadAction = when (tool.name) {
+                "query_memory" -> if (value("automatic_recall") == "true") null else "search"
+                "get_memory_by_title" -> if (value("history") == "true") "history" else "get"
+                "query_memory_links" -> "links"
+                else -> null
+            })
     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = e.message) }
 

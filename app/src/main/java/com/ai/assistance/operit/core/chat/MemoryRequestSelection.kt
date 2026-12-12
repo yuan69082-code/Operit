@@ -47,7 +47,8 @@ internal object MemoryRequestSelection {
                 decisions.add(JSONObject().put("id", key).put("lane", "extra_information_memory")
                     .put("selected", accepted).put("read_level", "excerpt")
                     .put("reason", if (same) "duplicate_of_host_or_attachment" else if (!accepted) "ordinary_memory_budget" else "selected_within_budget")
-                    .put("characters", match.value.length).put("locator", JSONObject().put("uuid", match.groupValues[1])
+                    .put("characters", match.value.length).put("tokens", com.ai.assistance.operit.util.ChatUtils.estimateTokenCount(match.value))
+                    .put("locator", JSONObject().put("uuid", match.groupValues[1])
                         .put("revision", match.groupValues[2].toInt())).toString())
                 when {
                     same -> ""

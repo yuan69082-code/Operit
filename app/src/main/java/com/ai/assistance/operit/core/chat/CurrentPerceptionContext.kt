@@ -35,6 +35,7 @@ internal object CurrentPerceptionContext {
                     MemoryRequestSelection.uniqueEntries(body.substring(memory.range.last + 1), seen)
                 when {
                     index == latest -> match.value
+                    turn.metadata[SavedHistoryBudget.DAILY] == true -> ""
                     memory == null || memories.isBlank() -> ""
                     else -> "<attachment" + sizeAttribute.replace(attributes, "") + ">" +
                         memory.value.trimStart() + memories + "</attachment>"

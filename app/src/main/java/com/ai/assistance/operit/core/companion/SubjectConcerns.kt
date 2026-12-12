@@ -121,7 +121,10 @@ internal object SubjectConcerns {
                     val size = minOf(20, remaining - read, (count - offset).toInt())
                     val rows = history.categoryPage(INDEX, offset, size, parent)
                     if (rows.isEmpty()) break
-                    rows.forEach { entry -> CategoryEvents.row(data, entry.getString("kind"), entry.getString("target"))?.let(result::add) }
+                    rows.forEach { entry ->
+                        CategoryEvents.row(data, entry.getString("kind"), entry.getString("target"))
+                            ?.takeIf { it.getJSONObject("content").optString("status") in active }?.let(result::add)
+                    }
                     read += rows.size; offset = if (offset + rows.size >= count) 0 else offset + rows.size
                 }
             }
