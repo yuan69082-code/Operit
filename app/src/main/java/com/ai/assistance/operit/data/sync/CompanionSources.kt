@@ -2,14 +2,12 @@ package com.ai.assistance.operit.data.sync
 
 import android.content.Context
 import com.ai.assistance.operit.core.companion.CompanionStore
-import com.ai.assistance.operit.core.companion.InternalStateArchive
 import com.ai.assistance.operit.core.companion.PrivateTime
 import com.ai.assistance.operit.core.companion.PrivateTimePolicy
 import com.ai.assistance.operit.core.companion.StudyStore
 import com.ai.assistance.operit.core.companion.SubjectStateBoundary
 import com.ai.assistance.operit.core.memory.DailyMemorySettings
 import com.ai.assistance.operit.core.memory.DailyMemoryStore
-import org.json.JSONArray
 import org.json.JSONObject
 
 internal interface CompanionSource {
@@ -18,6 +16,7 @@ internal interface CompanionSource {
     fun keys(): List<String>
     fun read(key: String): JSONObject?
     suspend fun apply(key: String, expected: String?, row: JSONObject?)
+    fun rescan() {}
     fun close() {}
 }
 
@@ -53,6 +52,7 @@ internal class StudySource(context: Context, private val role: String) : Compani
     override fun generation() = CompanionStore.studyChanges.get()
 
     override fun keys(): List<String> = buildList {
+        add("settings")
         val index = store.read("study-index:$role").optJSONArray("books") ?: return@buildList
         for (i in 0 until index.length()) {
             val id = index.getJSONObject(i).getString("id")
@@ -62,10 +62,15 @@ internal class StudySource(context: Context, private val role: String) : Compani
         }
     }
 
-    override fun read(key: String) = store.read(scope(key)).takeIf { it.length() != 0 }
+    override fun read(key: String) = if (key == "settings") JSONObject().put("auto", study.autoAnnotationReplies())
+        else store.read(scope(key)).takeIf { it.length() != 0 }
 
     override suspend fun apply(key: String, expected: String?, row: JSONObject?) {
         requireNotNull(row)
+        if (key == "settings") {
+            study.receiveAnnotationSetting(JSONObject(requireNotNull(expected)).getBoolean("auto"), row.getBoolean("auto"))
+            return
+        }
         val target = scope(key)
         val book = key.startsWith("book:")
         val id = key.substringAfter(':').substringBefore(':')
@@ -84,7 +89,12 @@ internal class StudySource(context: Context, private val role: String) : Compani
             val old = read(key)?.toString()
             check(old == expected) { "companion_changed_locally" }
             if (old != row.toString()) {
-                check(book || old == null) { "immutable_chapter_conflict" }
+                // Transferred phones can have the same immutable body with different local image paths.
+                // The ledger preserves any differing local copy before replacing this file.
+                if (!book && old != null) {
+                    val original = JSONObject(old)
+                    require(original.getString("id") == row.getString("id"))
+                }
                 store.update(target) { current -> current.replaceFields(row) }
             }
         }
@@ -113,9 +123,24 @@ internal class SubjectSource(private val context: Context, private val role: Str
     private val localFields = setOf(SubjectStateBoundary.FIELD, "category_commit", "archived_event_sequence",
         "archived_contacts", "material_query_cursor")
 
-    override fun generation() = InternalStateArchive.archiveChanges.get() +
-        if (calendar) 0L else CompanionStore.stateChanges.get()
-    override fun keys() = archive.syncKeys(kinds) + documents
+    private var since = -1L
+    private var documentRevision = -1L
+    override fun generation() = archive.syncRevision() + if (calendar) 0L else CompanionStore.stateChanges.get()
+
+    override fun keys(): List<String> {
+        val now = archive.syncRevision()
+        val docs = CompanionStore.stateChanges.get()
+        val rows = archive.syncKeys(kinds, since)
+        val keys = if (docs == documentRevision) rows else rows + documents
+        since = now
+        documentRevision = docs
+        return keys
+    }
+
+    override fun rescan() {
+        since = -1L
+        documentRevision = -1L
+    }
 
     private fun project(data: JSONObject): JSONObject? {
         for (field in localFields) data.remove(field)

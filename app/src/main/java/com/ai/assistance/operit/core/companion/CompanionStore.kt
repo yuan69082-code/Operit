@@ -227,7 +227,7 @@ class CompanionStore(context: Context) {
             target.finishWrite(out)
             // Coalesce scans without doing any network or auxiliary database work on a local write.
             if (scope.startsWith("study-")) studyChanges.incrementAndGet()
-            if (SubjectStateBoundary.owner(scope) != null) stateChanges.incrementAndGet()
+            if (scope.substringBefore(':') in setOf("internal-state", "attention", "thoughts")) stateChanges.incrementAndGet()
         } catch (failure: Throwable) {
             target.failWrite(out)
             throw failure

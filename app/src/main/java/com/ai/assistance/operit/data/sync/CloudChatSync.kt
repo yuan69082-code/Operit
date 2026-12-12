@@ -28,6 +28,7 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -330,7 +331,13 @@ internal fun syncFailureCode(error: Exception): String {
     return error.javaClass.simpleName + location
 }
 
-internal class SyncTransport(private val config: JSONObject) {
+internal interface CompanionWire {
+    suspend fun post(path: String, data: JSONObject): JSONObject
+    suspend fun upload(digest: String, file: File)
+    suspend fun download(digest: String, file: File)
+}
+
+internal class SyncTransport(private val config: JSONObject) : CompanionWire {
     private val client: OkHttpClient
     init {
         val builder = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
@@ -348,17 +355,17 @@ internal class SyncTransport(private val config: JSONObject) {
         client = builder.build()
     }
     suspend fun get(path: String): JSONObject = request(path, null)
-    suspend fun post(path: String, data: JSONObject): JSONObject = request(path, data)
+    override suspend fun post(path: String, data: JSONObject): JSONObject = request(path, data)
     private fun builder(path: String) = Request.Builder().url(config.getString("endpoint").trimEnd('/') + path)
         .header("Authorization", "Bearer " + config.getString("token"))
         .header("X-Sync-Protocol", "2").header("X-Sync-Subject", config.getString("subject"))
-    suspend fun upload(digest: String, file: File) {
+    override suspend fun upload(digest: String, file: File) {
         require(digest.matches(Regex("[a-f0-9]{64}")))
         exchange(builder("/v1/assets/$digest").put(file.asRequestBody("application/octet-stream".toMediaType())).build()) {
             if (!it.isSuccessful) throw SyncHttpError("asset_upload_${it.code}")
         }
     }
-    suspend fun download(digest: String, file: File) {
+    override suspend fun download(digest: String, file: File) {
         require(digest.matches(Regex("[a-f0-9]{64}")))
         exchange(builder("/v1/assets/$digest").build()) { response ->
             if (!response.isSuccessful) throw SyncHttpError("asset_download_${response.code}")

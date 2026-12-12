@@ -10,7 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Runs in its own child of the saved connection. Never acquire the chat send mutex here. */
-internal class CompanionSync(private val context: Context, saved: JSONObject, private val client: SyncTransport) : Closeable {
+internal class CompanionSync(private val context: Context, saved: JSONObject, private val client: CompanionWire) : Closeable {
     private val role = saved.getString("role")
     private val device = saved.getString("device")
     private val first = saved.getBoolean("first")
@@ -91,7 +91,7 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
         clean.remove(d)
     }
 
-    private suspend fun exchange(source: CompanionSource): Boolean {
+    internal suspend fun exchange(source: CompanionSource): Boolean {
         val d = source.domain
         val page = request(d)
         val records = page.getJSONArray("records")
@@ -145,6 +145,7 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
             }
             if (accepted.length() != rows.length()) {
                 scans.remove(d)
+                source.rescan()
                 clean.remove(d)
                 return false
             }
@@ -152,10 +153,9 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
         scan.index = next
         if (next < scan.keys.size) return false
         scans.remove(d)
-        if (scan.generation != source.generation()) return false
         if (!ready && first) check(request(d,finish = true).getBoolean("ready"))
         clean[d] = scan.generation
-        return true
+        return scan.generation == source.generation()
     }
 
     override fun close() {

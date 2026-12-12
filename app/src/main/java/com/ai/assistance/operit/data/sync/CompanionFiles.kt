@@ -16,7 +16,7 @@ internal fun signature(text: String?): String {
 private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
 /** Images use the authenticated chat asset transport. Paths never come from the peer. */
-internal class CompanionFiles(private val context: Context, private val client: SyncTransport, private val role: String) {
+internal class CompanionFiles(private val context: Context, private val client: CompanionWire, private val role: String) {
     private val images = File(context.filesDir, "study-images").apply { mkdirs() }.canonicalFile
 
     private fun digest(file: File): String {

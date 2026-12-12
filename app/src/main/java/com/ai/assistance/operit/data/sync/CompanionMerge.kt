@@ -43,7 +43,20 @@ internal object CompanionMerge {
                     val left = index(local.optJSONArray(field))
                     val right = index(remote.optJSONArray(field))
                     val rows = (right.keys + left.keys).mapNotNull { id ->
-                        select(before[id], left[id], right[id]) as JSONObject?
+                        val selected = select(before[id], left[id], right[id]) as JSONObject?
+                        val other = left[id]
+                        if (field == "chapters" && selected != null && other != null &&
+                            selected.getString("version") != other.getString("version")) {
+                            // An offline edit of the same chapter remains readable as a past revision.
+                            val history = linkedSetOf<String>()
+                            for (row in listOf(other,selected)) {
+                                val versions = row.getJSONArray("history")
+                                for (i in 0 until versions.length()) history.add(versions.getString(i))
+                                history.add(row.getString("version"))
+                            }
+                            history.remove(selected.getString("version"))
+                            JSONObject(selected.toString()).put("history",JSONArray(history.toList()))
+                        } else selected
                     }
                     if (plan) {
                         try { PrivateTimePolicy.validateCapacity(rows) }
