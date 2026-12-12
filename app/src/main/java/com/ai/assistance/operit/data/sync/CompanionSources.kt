@@ -2,6 +2,7 @@ package com.ai.assistance.operit.data.sync
 
 import android.content.Context
 import com.ai.assistance.operit.core.companion.CompanionStore
+import com.ai.assistance.operit.core.companion.EstablishedWindowReceipt
 import com.ai.assistance.operit.core.companion.PrivateTime
 import com.ai.assistance.operit.core.companion.PrivateTimePolicy
 import com.ai.assistance.operit.core.companion.StudyStore
@@ -148,7 +149,11 @@ internal class SubjectSource(private val context: Context, private val role: Str
     }
 
     override fun read(key: String): JSONObject? {
-        if (key in documents) return project(store.read(SubjectStateBoundary.scope(role, key)))
+        if (key in documents) {
+            val data = store.read(SubjectStateBoundary.scope(role, key))
+            if (key == "internal-state") EstablishedWindowReceipt.projectForSync(data)
+            return project(data)
+        }
         val kind = key.substringBefore(':')
         require(kind in kinds && ':' in key)
         return archive.categoryRow(kind, key.substringAfter(':'))

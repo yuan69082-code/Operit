@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.data.sync
 
 import android.content.Context
+import com.ai.assistance.operit.core.companion.EstablishedWindowReceipt
 import com.ai.assistance.operit.util.AppLogger
 import java.io.Closeable
 import kotlinx.coroutines.CancellationException
@@ -77,6 +78,9 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
         require(packet != null || (d == "legacy" && record.isNull("value")))
         if (ledger.acknowledged(d,key,revision,packet,checkWire = true)) return
         val remote = packet?.let { files.decode(d,it) }
+        // Previously published clients sent a different observation time on every read.
+        // Compare the same representation on both sides before detecting conflicts.
+        if (d == "state" && key == "internal-state") EstablishedWindowReceipt.projectForSync(requireNotNull(remote))
         val remoteText = remote?.toString()
         val local = source.read(key)
         val expected = local?.toString()

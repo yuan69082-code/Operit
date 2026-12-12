@@ -11,6 +11,22 @@ import java.io.File
  * only preserves the earliest opening / latest observed time on the same installation.
  * Called under CompanionStore's existing owner lock. No history rows or wakeups. */
 internal object EstablishedWindowReceipt {
+    /** Keep the exact clock watermark on this installation. Only crossing the deadline
+     * changes what another phone may do. Keep the field readable by existing clients. */
+    fun sharedWindow(window: JSONObject): JSONObject {
+        val opened = window.getLong("opened_at")
+        val closes = window.getLong("closes_at")
+        val closed = window.optLong("last_observed_at", opened) >= closes
+        return JSONObject(window.toString()).put("last_observed_at", if (closed) closes else opened)
+    }
+
+    /** Only call on a detached sync document, never the live local receipt. */
+    fun projectForSync(data: JSONObject) {
+        val root = data.optJSONObject("inner_structure") ?: return
+        val window = root.optJSONObject("established_window") ?: return
+        root.put("established_window", sharedWindow(window))
+    }
+
     fun reconcile(context: Context, owner: String, data: JSONObject, now: Long = System.currentTimeMillis()): Boolean {
         val target = AtomicFile(File(context.noBackupFilesDir, "established-window-" + InnerStructure.hash(owner) + ".json"))
         val receipt = if (target.baseFile.exists() || File(target.baseFile.path + ".bak").exists())
