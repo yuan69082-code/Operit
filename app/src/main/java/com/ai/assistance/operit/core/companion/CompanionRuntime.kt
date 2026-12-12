@@ -222,6 +222,7 @@ object CompanionRuntime {
                         SystemClock.elapsedRealtime() - lastInteraction >= 60_000) {
                         val cards = CharacterCardManager.getInstance(app).getAllCharacterCards()
                         for (card in cards) {
+                            if (!com.ai.assistance.operit.data.sync.CloudChatSync.get(app).runsSharedWork(card.id)) continue
                             if (!InternalStateStore(app).enabled(card.id) ||
                                 com.ai.assistance.operit.core.engine.EngineWindow.associated(app, card.id) ||
                                 SubjectLife(app).rest(card.id)?.getJSONObject("content")?.optString("state") == "resting") continue
@@ -568,6 +569,7 @@ object CompanionRuntime {
                     }
                     if (source != 4) continue
                     val targetRole = store.proactiveRole ?: continue
+                    if (!com.ai.assistance.operit.data.sync.CloudChatSync.get(app).runsSharedWork(targetRole)) continue
                     val target = AssistantWindowRouter.chat(app, targetRole) ?: continue
                     if (PrivateTime(app).occupied(targetRole)) continue
                     val scheduleKey = store.scheduleKey(targetRole)

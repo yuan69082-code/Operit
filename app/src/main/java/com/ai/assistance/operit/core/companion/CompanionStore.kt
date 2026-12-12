@@ -225,10 +225,21 @@ class CompanionStore(context: Context) {
         try {
             InternalStateHistory.write(data, out.writer(Charsets.UTF_8).buffered())
             target.finishWrite(out)
+            // Coalesce scans without doing any network or auxiliary database work on a local write.
+            if (scope.startsWith("study-")) studyChanges.incrementAndGet()
+            if (SubjectStateBoundary.owner(scope) != null) stateChanges.incrementAndGet()
         } catch (failure: Throwable) {
             target.failWrite(out)
             throw failure
         }
+    }
+
+    internal fun <T> syncLocked(scope: String, block: () -> T): T =
+        synchronized(lock(scope)) { block() }
+
+    internal fun syncArchive(role: String): InternalStateArchive {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        return history(SubjectStateBoundary.scope(role, "internal-state"))
     }
 
     private fun history(scope: String) = InternalStateArchive(File(root, "internal-state-history.sqlite"), scope)
@@ -644,6 +655,8 @@ class CompanionStore(context: Context) {
     }
 
     companion object {
+        internal val studyChanges = java.util.concurrent.atomic.AtomicLong()
+        internal val stateChanges = java.util.concurrent.atomic.AtomicLong()
         private val locks = ConcurrentHashMap<String, Any>()
     }
 }

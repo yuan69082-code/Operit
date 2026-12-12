@@ -426,6 +426,7 @@ internal class PrivateTime(private val context: Context) {
     fun next(role: String, chat: String, now: Long, invitationsOnly: Boolean = false, automatic: Boolean = true, claim: (String, String) -> SubjectLife.Work?): SubjectLife.Work? {
         val c = config(role) ?: return null
         if (!c.getBoolean("enabled")) return null
+        if (automatic && !com.ai.assistance.operit.data.sync.CloudChatSync.get(context).runsSharedWork(role)) return null
         if (automatic) {
             CalendarRepeats(context).prepare(role, now)
             CalendarRecovery(context).sweep(role, now)

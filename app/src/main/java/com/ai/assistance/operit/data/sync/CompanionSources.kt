@@ -1,0 +1,211 @@
+package com.ai.assistance.operit.data.sync
+
+import android.content.Context
+import com.ai.assistance.operit.core.companion.CompanionStore
+import com.ai.assistance.operit.core.companion.InternalStateArchive
+import com.ai.assistance.operit.core.companion.PrivateTime
+import com.ai.assistance.operit.core.companion.PrivateTimePolicy
+import com.ai.assistance.operit.core.companion.StudyStore
+import com.ai.assistance.operit.core.companion.SubjectStateBoundary
+import com.ai.assistance.operit.core.memory.DailyMemorySettings
+import com.ai.assistance.operit.core.memory.DailyMemoryStore
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal interface CompanionSource {
+    val domain: String
+    fun generation(): Long
+    fun keys(): List<String>
+    fun read(key: String): JSONObject?
+    suspend fun apply(key: String, expected: String?, row: JSONObject?)
+    fun close() {}
+}
+
+internal class StudySource(context: Context, private val role: String) : CompanionSource {
+    override val domain = "study"
+    private val store = CompanionStore(context)
+    private val study = StudyStore(context, role)
+    private val idPattern = Regex("[a-f0-9-]{36}")
+
+    private fun scope(key: String): String {
+        val parts = key.split(':')
+        require(parts.drop(1).all(idPattern::matches))
+        return when {
+            parts.size == 2 && parts[0] == "book" -> "study-book:$role:${parts[1]}"
+            parts.size == 3 && parts[0] == "chapter" -> "study-chapter:$role:${parts[1]}:${parts[2]}"
+            else -> error("invalid_study_key")
+        }
+    }
+
+    private fun versions(book: JSONObject): List<String> = buildList {
+        val chapters = book.getJSONArray("chapters")
+        for (i in 0 until chapters.length()) {
+            val c = chapters.getJSONObject(i)
+            val history = c.getJSONArray("history")
+            for (j in 0 until history.length()) add(history.getString(j))
+            add(c.getString("version"))
+        }
+    }
+
+    fun committed(book: JSONObject, exists: (String) -> Boolean) =
+        versions(book).all { exists("chapter:" + book.getString("id") + ":" + it) }
+
+    override fun generation() = CompanionStore.studyChanges.get()
+
+    override fun keys(): List<String> = buildList {
+        val index = store.read("study-index:$role").optJSONArray("books") ?: return@buildList
+        for (i in 0 until index.length()) {
+            val id = index.getJSONObject(i).getString("id")
+            // Bodies are committed before the corresponding manifest on both sides.
+            for (version in versions(study.book(id))) add("chapter:$id:$version")
+            add("book:$id")
+        }
+    }
+
+    override fun read(key: String) = store.read(scope(key)).takeIf { it.length() != 0 }
+
+    override suspend fun apply(key: String, expected: String?, row: JSONObject?) {
+        requireNotNull(row)
+        val target = scope(key)
+        val book = key.startsWith("book:")
+        val id = key.substringAfter(':').substringBefore(':')
+        if (book) {
+            require(row.getString("id") == id && row.has("title"))
+            row.getJSONArray("notes")
+            row.getJSONArray("events")
+            for (version in versions(row)) {
+                val part = requireNotNull(read("chapter:$id:$version"))
+                require(part.getString("version") == version && part.has("text"))
+            }
+        } else {
+            require(row.getString("version") == key.substringAfterLast(':') && row.has("text"))
+        }
+        store.syncLocked(target) {
+            val old = read(key)?.toString()
+            check(old == expected) { "companion_changed_locally" }
+            if (old != row.toString()) {
+                check(book || old == null) { "immutable_chapter_conflict" }
+                store.update(target) { current -> current.replaceFields(row) }
+            }
+        }
+        if (book) study.receivedBook(id)
+    }
+}
+
+private fun JSONObject.replaceFields(source: JSONObject) {
+    keys().asSequence().toList().forEach { remove(it) }
+    source.keys().forEach { put(it, source.get(it)) }
+}
+
+/** Only user-visible records cross the binding. No runtime tickets, queued tool invocations,
+ * assistant grants, setup credentials or device-specific UI switches are replicated. */
+internal class SubjectSource(private val context: Context, private val role: String, override val domain: String) : CompanionSource {
+    private val store = CompanionStore(context)
+    private val archive = store.syncArchive(role)
+    private val calendar = domain == "calendar"
+    private val kinds = if (calendar) setOf("private_time_config", "private_time_plan", "private_time_sleep",
+        "private_time_essence", "calendar_repeats", "calendar_comment", "calendar_comment_pending",
+        "calendar_failure", "activity", "activity_part", "activity_contact", "waking_note")
+    else setOf("thought", "thought_meta", "inner_read", "episode", "focus", "experience_link", "union",
+        "decision", "feedback", "inner_record", "inner_pending", "inner_index", "inner_family", "foundation_change",
+        "inner_time", "attention_index", "experience", "direction", "rest", "dream", "dream_understanding")
+    private val documents = if (calendar) emptyList() else listOf("internal-state", "thoughts", "attention")
+    private val localFields = setOf(SubjectStateBoundary.FIELD, "category_commit", "archived_event_sequence",
+        "archived_contacts", "material_query_cursor")
+
+    override fun generation() = InternalStateArchive.archiveChanges.get() +
+        if (calendar) 0L else CompanionStore.stateChanges.get()
+    override fun keys() = archive.syncKeys(kinds) + documents
+
+    private fun project(data: JSONObject): JSONObject? {
+        for (field in localFields) data.remove(field)
+        return data.takeIf { it.length() != 0 }
+    }
+
+    override fun read(key: String): JSONObject? {
+        if (key in documents) return project(store.read(SubjectStateBoundary.scope(role, key)))
+        val kind = key.substringBefore(':')
+        require(kind in kinds && ':' in key)
+        return archive.categoryRow(kind, key.substringAfter(':'))
+    }
+
+    override suspend fun apply(key: String, expected: String?, row: JSONObject?) {
+        requireNotNull(row)
+        val kind = key.substringBefore(':')
+        require(key in documents || (kind in kinds && ':' in key))
+        val scope = SubjectStateBoundary.scope(role, if (key in documents) key else "internal-state")
+        store.syncLocked(scope) {
+            if (key in documents) {
+                require(localFields.none(row::has))
+                check(read(key)?.toString() == expected) { "companion_changed_locally" }
+                store.updateSubject(role, key, "dual_phone_sync") { data ->
+                    data.keys().asSequence().filterNot { it in localFields }.toList().forEach { data.remove(it) }
+                    row.keys().forEach { data.put(it, row.get(it)) }
+                }
+            } else {
+                val id = key.substringAfter(':')
+                if (kind == "private_time_plan") {
+                    require(row.getString("date") == id)
+                    val items = row.getJSONArray("items")
+                    PrivateTimePolicy.validateCapacity((0 until items.length()).map { items.getJSONObject(it) })
+                }
+                archive.receiveCurrent(kind, id, expected, row)
+                if (kind == "private_time_config") PrivateTime(context).invalidate(role)
+                if (kind == "private_time_plan") PrivateTime(context).invalidate(role, id)
+            }
+        }
+    }
+
+    override fun close() = archive.close()
+}
+
+/** Replicate the route and hour. The daily protocol remains the sole writer of its records,
+ * draft versions, evidence, leases and imports. Never copy device identifiers or API settings. */
+internal class DailySource(private val context: Context, private val role: String) : CompanionSource {
+    override val domain = "daily"
+    private val store by lazy { DailyMemoryStore(context) }
+    override fun generation() = read("route")?.toString()?.hashCode()?.toLong() ?: 0L
+    override fun keys() = listOf("route")
+    override fun read(key: String): JSONObject? {
+        require(key == "route")
+        val config = store.config(role) ?: return null
+        return JSONObject().put("enabled", config.getInt("enabled") == 1).put("hour", config.getInt("hour"))
+    }
+    override suspend fun apply(key: String, expected: String?, row: JSONObject?) {
+        requireNotNull(row)
+        val hour = row.getInt("hour")
+        require(hour in 0..23)
+        check(read(key)?.toString() == expected) { "companion_changed_locally" }
+        val settings = DailyMemorySettings(context)
+        settings.attachReplica(role, hour, row.getBoolean("enabled"))
+    }
+}
+
+internal class LegacySource(context: Context, val profile: String) : CompanionSource {
+    override val domain = "legacy"
+    private val repository = com.ai.assistance.operit.data.repository.MemoryRepository(context, profile)
+    private val changes = java.util.concurrent.atomic.AtomicLong()
+    private val box = com.ai.assistance.operit.data.db.ObjectBoxManager.get(context, profile)
+    private val subscription = box.subscribe().onlyChanges().observer { changes.incrementAndGet() }
+
+    override fun generation() = changes.get()
+    override fun keys() = repository.replicaIds()
+    override fun read(key: String) = repository.replicaRead(key)
+    override suspend fun apply(key: String, expected: String?, row: JSONObject?) = repository.replicaApply(key, expected, row)
+    override fun close() = subscription.cancel()
+
+    companion object {
+        suspend fun profile(context: Context, role: String): String? {
+            val manager = com.ai.assistance.operit.data.preferences.CharacterCardManager.getInstance(context)
+            val retired = DailyMemoryStore(context).config(role)?.getString("legacy_profile")
+            val cards = manager.getAllCharacterCards()
+            val card = cards.singleOrNull { it.id == role } ?: return null
+            val profile = retired ?: card.memoryProfileId ?: return null
+            if (profile.isBlank() || profile == "default" || profile.startsWith("daily_")) return null
+            if (retired == null && card.memoryProfileBindingMode !=
+                com.ai.assistance.operit.data.model.CharacterCardMemoryProfileBindingMode.FIXED_PROFILE) return null
+            if (cards.any { it.id != role && it.memoryProfileId == profile }) return null
+            return profile
+        }
+    }
+}

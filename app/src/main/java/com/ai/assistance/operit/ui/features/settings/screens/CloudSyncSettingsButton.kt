@@ -27,6 +27,7 @@ internal fun CloudSyncSettingsButton() {
     val context = LocalContext.current
     val sync = remember { CloudChatSync.get(context) }
     val status by sync.status.collectAsState()
+    val modules by sync.moduleStatus.collectAsState()
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     var connection by remember { mutableStateOf("") }
@@ -76,6 +77,17 @@ internal fun CloudSyncSettingsButton() {
                     Text(stringResource(R.string.cloud_sync_scope))
                     Text(stringResource(if (status.enabled) R.string.cloud_sync_enabled else R.string.cloud_sync_paused))
                     Text(stringResource(R.string.cloud_sync_counts, status.pending, status.conflicts))
+                    if (status.enabled && modules.isNotEmpty()) {
+                        val names = androidx.compose.ui.res.stringArrayResource(R.array.cloud_sync_modules)
+                        val labels = androidx.compose.ui.res.stringArrayResource(R.array.cloud_sync_results)
+                        for ((index, key) in listOf("runner", "calendar", "study", "state", "daily", "legacy", "copies", "service").withIndex()) {
+                            val value = modules[key] ?: continue
+                            val label = listOf("here", "peer", "ok", "more", "private_only", "profile_changed",
+                                "companion_seed_pending", "upgrade_server", "memory_waiting", "unconfigured").indexOf(value)
+                            Text(names[index] + " · " + if (label >= 0) labels[label] else value,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     if (status.lastSuccess > 0) Text(stringResource(R.string.cloud_sync_last,
                         DateFormat.getDateTimeInstance().format(Date(status.lastSuccess))))
                     if (status.catchingUp) Text(stringResource(R.string.cloud_sync_catching_up))
@@ -96,7 +108,7 @@ internal fun CloudSyncSettingsButton() {
                         action { sync.configure(connection, firstPhone); connection = "" }
                     }) { Text(stringResource(R.string.cloud_sync_bind)) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(enabled = !busy && status.enabled, onClick = { action { sync.syncNow() } }) { Text(stringResource(R.string.cloud_sync_now)) }
+                        OutlinedButton(enabled = !busy && status.enabled, onClick = { action { sync.syncAll() } }) { Text(stringResource(R.string.cloud_sync_now)) }
                         OutlinedButton(enabled = !busy, onClick = { action { if (status.enabled) sync.pause() else sync.resume() } }) {
                             Text(stringResource(if (status.enabled) R.string.cloud_sync_pause else R.string.cloud_sync_resume))
                         }

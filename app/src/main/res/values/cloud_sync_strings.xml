@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="cloud_sync_title">Two-phone chat sync</string>
-    <string name="cloud_sync_scope">Sync private chats of the selected assistant. Memory, internal state and autonomous task ownership are not included in this batch.</string>
+    <string name="cloud_sync_title">Two-phone sync</string>
+    <string name="cloud_sync_scope">Sync the linked assistant’s private chats, writing, annotations, calendar, notes, current internal state and memories. Both phones can edit. The first phone runs scheduled work and study reminders. Device permissions and model keys stay local.</string>
     <string name="cloud_sync_enabled">Sync enabled</string>
     <string name="cloud_sync_paused">Sync paused or not configured</string>
-    <string name="cloud_sync_counts">Pending: %1$d · Conflicts: %2$d</string>
-    <string name="cloud_sync_last">Last successful pass: %1$s</string>
+    <string name="cloud_sync_counts">Chats pending: %1$d · Conflicts: %2$d</string>
+    <string name="cloud_sync_last">Last chat sync: %1$s</string>
     <string name="cloud_sync_error">Sync has not finished (%1$s). Local chat remains available; pending changes are retained.</string>
     <string name="cloud_sync_connection">Private server connection JSON</string>
     <string name="cloud_sync_secret_note">This configuration contains the access token. Obtain it from your own server and share it only with your other phone.</string>
@@ -26,4 +26,26 @@
     <string name="cloud_sync_catching_up">Catching up with cloud history…</string>
     <string name="cloud_sync_import_connection">Import private connection file</string>
     <string name="cloud_sync_export_archive">Export preserved conflict copies</string>
+    <string-array name="cloud_sync_modules">
+        <item>Scheduled work</item>
+        <item>Calendar and notes</item>
+        <item>Study</item>
+        <item>Internal state</item>
+        <item>Daily memory connection</item>
+        <item>Private legacy memory</item>
+        <item>Preserved copies</item>
+        <item>Sync service</item>
+    </string-array>
+    <string-array name="cloud_sync_results">
+        <item>This phone</item>
+        <item>Other phone</item>
+        <item>Up to date</item>
+        <item>Catching up</item>
+        <item>No private library linked</item>
+        <item>Library changed, paused</item>
+        <item>Waiting for first phone</item>
+        <item>Update the sync service</item>
+        <item>Waiting for memory service</item>
+        <item>Not enabled</item>
+    </string-array>
 </resources>

@@ -301,6 +301,16 @@ class StudyStore(private val context: Context, val role: String) {
             require((path.startsWith(root) && File(path).canonicalPath.startsWith(root) && File(path).isFile) || ReadingPage.imageAddress(path) != null) { "照片须为书房已保存图片或公开网页图片链接" }
         }
     }
+    internal fun receivedBook(id: String) {
+        // The index is derived. A crash after writing a book can repeat this insertion.
+        store.update(indexKey) { data ->
+            val books = data.optJSONArray("books") ?: JSONArray()
+            if (books.objects().none { it.getString("id") == id })
+                data.put("books", books.put(JSONObject().put("id", id)))
+        }
+        changed(id)
+    }
+
     private fun changed(bookId: String? = null) {
         if (bookId != null) store.update(indexKey) { data ->
             val ids = data.optJSONArray("recent_book_ids")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
@@ -340,6 +350,7 @@ class StudyStore(private val context: Context, val role: String) {
         suspend fun next(context: Context): Work? {
             if (!hasPending(context)) return null
             for (card in CharacterCardManager.getInstance(context).getAllCharacterCards()) {
+                if (!com.ai.assistance.operit.data.sync.CloudChatSync.get(context).runsSharedWork(card.id)) continue
                 val store = StudyStore(context, card.id)
                 if (!store.wakePreferences.getBoolean("study_pending:${card.id}", false)) continue
                 for (book in store.books()) {

@@ -21,7 +21,11 @@ internal class DailyMemorySettings(private val context: Context) {
 
     /** Same mutex as the old automatic writer: its complete transaction finishes
      * before this route changes. Repeated activation resumes the existing identity. */
-    suspend fun enable(actor: String, hour: Int) = withContext(Dispatchers.IO) {
+    suspend fun enable(actor: String, hour: Int) = activate(actor, hour, true, true)
+
+    suspend fun attachReplica(actor: String, hour: Int, enabled: Boolean) = activate(actor, hour, enabled, false)
+
+    private suspend fun activate(actor: String, hour: Int, enabled: Boolean, grantTool: Boolean) = withContext(Dispatchers.IO) {
         require(hour in 0..23 && !actor.startsWith("group:"))
         MemoryLibrary.changeAutomaticMemoryRoute {
             DailyMemoryCloud(context).prepare(actor)
@@ -41,12 +45,12 @@ internal class DailyMemorySettings(private val context: Context) {
                 documents.save(profile, documents.load(oldProfile))
             }
             // Enable the bounded receipt outbox before new memories can be collected.
-            CompanionStore(context).memoryFeedEnabled(actor, true)
+            CompanionStore(context).memoryFeedEnabled(actor, enabled)
             store.activate(actor, ZoneId.systemDefault().id, System.currentTimeMillis(), oldProfile, enabled = false)
             manager.updateCharacterCard(card.copy(memoryProfileBindingMode = CharacterCardMemoryProfileBindingMode.FIXED_PROFILE,
-                memoryProfileId = profile, toolAccessConfig = card.toolAccessConfig.copy(enabled = true,
+                memoryProfileId = profile, toolAccessConfig = if (!grantTool) card.toolAccessConfig else card.toolAccessConfig.copy(enabled = true,
                     allowedBuiltinTools = (card.toolAccessConfig.allowedBuiltinTools + "companion_memory").distinct())))
-            store.configure(actor, hour, true)
+            store.configure(actor, hour, enabled)
             DailyMemoryCloud(context).tick(actor)
         }
     }

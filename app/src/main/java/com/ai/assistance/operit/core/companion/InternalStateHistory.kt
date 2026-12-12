@@ -388,6 +388,29 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             } }
     }
 
+    internal fun syncKeys(kinds: Set<String>): List<String> {
+        if (!file.exists()) return emptyList()
+        val args = (listOf(scope) + kinds).toTypedArray()
+        val sql = "SELECT kind,id FROM category_current WHERE scope=? AND kind IN (" +
+            kinds.joinToString(",") { "?" } + ") ORDER BY rowid"
+        return db().rawQuery(sql, args).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0) + ":" + c.getString(1)) }
+        }
+    }
+
+    /** Apply a fact without replaying tools, emitting a second memory outcome, or waking the scheduler. */
+    internal fun receiveCurrent(kind: String, id: String, expected: String?, row: JSONObject) = activityTransaction {
+        val current = categoryRow(kind, id)
+        check(current?.toString() == expected) { "companion_changed_locally" }
+        require(row.getString("id") == id && row.optString("storage_kind", kind) == kind)
+        val parent = row.getString("parent")
+        if (row.has("storage_kind")) put("category_versions", row)
+        db().execSQL("INSERT OR REPLACE INTO category_current(scope,kind,id,parent,payload) VALUES(?,?,?,?,?)",
+            arrayOf(scope,kind,id,parent,row.toString()))
+        synchronized(recallCache) { recallCache.remove(file.absolutePath to scope) }
+        synchronized(innerSearchCache) { innerSearchCache.remove(file.absolutePath to scope) }
+    }
+
     fun categoryRow(kind: String, id: String): JSONObject? {
         if (!file.exists()) return null
         return db().rawQuery("SELECT payload FROM category_current WHERE scope=? AND kind=? AND id=?", arrayOf(scope, kind, id))
@@ -700,6 +723,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
 
     companion object {
         // Bump when adding archive tables/indexes; existing payloads are never rewritten.
+        internal val archiveChanges = java.util.concurrent.atomic.AtomicLong()
         private const val SCHEMA_VERSION = 2
         private val schemaLock = Any()
         private data class RecallIndex(val revision: Pair<Long, Long>, val entries: List<SubjectRecall.Entry>, val weight: Long)
@@ -727,6 +751,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             db.setTransactionSuccessful()
             db.endTransaction()
             writing = false
+            archiveChanges.incrementAndGet()
         }
     }
 

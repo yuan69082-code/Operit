@@ -66,6 +66,10 @@ class Store:
                     device TEXT NOT NULL, op TEXT NOT NULL, kind TEXT NOT NULL,
                     key TEXT NOT NULL, local_payload TEXT, remote_payload TEXT,
                     created_at INTEGER NOT NULL, PRIMARY KEY(device,op));
+                CREATE TABLE IF NOT EXISTS companion(
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,domain TEXT NOT NULL,
+                    key TEXT NOT NULL,value TEXT NOT NULL,UNIQUE(domain,key));
+                CREATE INDEX IF NOT EXISTS companion_pull ON companion(domain,seq);
                 CREATE TABLE IF NOT EXISTS memory_lease(
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1), device TEXT NOT NULL,
                     generation INTEGER NOT NULL, token TEXT NOT NULL, expires REAL NOT NULL);
@@ -254,6 +258,65 @@ class Store:
                 records.append(record)
             cursor = records[-1]["revision"] if records else after
             return dict(records=records, cursor=cursor, more=cursor < high)
+
+    def companion(self, body):
+        """Only current versions are needed for catch-up. Tombstones also get a fresh cursor."""
+        require(isinstance(body, dict) and set(body) == {"device", "domain", "after", "finish", "rows"})
+        device, domain, after, finish, rows = (body[k] for k in ("device", "domain", "after", "finish", "rows"))
+        require(isinstance(device, str) and ID.fullmatch(device))
+        require(domain in ("study", "calendar", "state", "daily", "legacy"))
+        require(type(after) is int and 0 <= after < 2**63 and type(finish) is bool)
+        require(isinstance(rows, list) and len(rows) <= 100 and not (rows and finish))
+        seen = set()
+        for row in rows:
+            require(isinstance(row, dict) and set(row) == {"key", "base", "value"})
+            key, base, value = row["key"], row["base"], row["value"]
+            require(isinstance(key, str) and 0 < len(key) <= 1024 and "\x00" not in key and key not in seen)
+            seen.add(key)
+            require(type(base) is int and 0 <= base < 2**63)
+            require((value is None and base > 0 and domain == "legacy") or isinstance(value, dict))
+            require(len(encode(value).encode()) <= MAX_RECORD, "record_too_large", 413)
+
+        with self.connect() as db:
+            if rows or finish:
+                db.execute("BEGIN IMMEDIATE")
+            else:
+                db.execute("BEGIN")
+            require(db.execute("SELECT 1 FROM devices WHERE id=?", (device,)).fetchone(), "device_not_enrolled", 403)
+            owner = db.execute("SELECT 1 FROM meta WHERE key='origin' AND value=?", (device,)).fetchone()
+            marker = "companion_ready:" + domain
+            ready = bool(db.execute("SELECT 1 FROM meta WHERE key=?", (marker,)).fetchone())
+            require(owner or ready, "companion_seed_pending", 409)
+            require(not finish or owner, "not_first_phone", 403)
+            high = db.execute("SELECT coalesce(max(seq),0) FROM companion WHERE domain=?", (domain,)).fetchone()[0]
+            require(after <= high, "companion_cursor_ahead", 409)
+            accepted = []
+            for row in rows:
+                key, base, value = row["key"], row["base"], encode(row["value"])
+                old = db.execute("SELECT seq,value FROM companion WHERE domain=? AND key=?", (domain, key)).fetchone()
+                if old and old[1] == value:
+                    revision = old[0]
+                elif (old[0] if old else 0) == base:
+                    revision = db.execute("INSERT OR REPLACE INTO companion(domain,key,value) VALUES(?,?,?)",
+                                          (domain, key, value)).lastrowid
+                else:
+                    # Never overwrite the other phone. Its newer row appears in the next pull.
+                    continue
+                accepted.append(dict(key=key, revision=revision))
+            if finish:
+                db.execute("INSERT OR IGNORE INTO meta VALUES(?,'1')", (marker,))
+                ready = True
+            if rows or finish:
+                return dict(accepted=accepted, ready=ready)
+            records, size, more = [], 0, False
+            for seq, key, value in db.execute("SELECT seq,key,value FROM companion WHERE domain=? AND seq>? ORDER BY seq LIMIT 101",
+                                               (domain, after)):
+                size += len(key.encode()) + len(value.encode()) + 100
+                if len(records) == 100 or size > MAX_BODY // 2:
+                    more = True
+                    break
+                records.append(dict(key=key, revision=seq, value=json.loads(value)))
+            return dict(records=records, ready=ready, more=more)
 
     def memory_lease(self, device, takeover=False, fence=None):
         require(isinstance(device, str) and bool(ID.fullmatch(device)))
@@ -463,7 +526,7 @@ class Handler(BaseHTTPRequestHandler):
                             temporary.unlink(missing_ok=True)
                     return self.reply(200, dict(stored=True))
             if self.command == "GET" and url.path == "/v1/health":
-                return self.reply(200, dict(protocol=PROTOCOL, subject=self.server.store.subject, memory_protocol=1))
+                return self.reply(200, dict(protocol=PROTOCOL, subject=self.server.store.subject, memory_protocol=1, companion_protocol=1))
             if self.command == "GET" and url.path == "/v1/memory/changes":
                 query = parse_qs(url.query, strict_parsing=True)
                 require(set(query) == {"after"} and len(query["after"]) == 1)
@@ -472,7 +535,7 @@ class Handler(BaseHTTPRequestHandler):
                 query = parse_qs(url.query, strict_parsing=True)
                 require(set(query) == {"after"} and len(query["after"]) == 1)
                 return self.reply(200, self.server.store.pull(int(query["after"][0])))
-            if self.command == "POST" and url.path in ("/v1/push", "/v1/enroll", "/v1/ready", "/v1/memory/lease", "/v1/memory/commit"):
+            if self.command == "POST" and url.path in ("/v1/companion", "/v1/push", "/v1/enroll", "/v1/ready", "/v1/memory/lease", "/v1/memory/commit"):
                 require(self.headers.get("Transfer-Encoding") is None)
                 length = int(self.headers.get("Content-Length", "0"))
                 require(0 < length <= MAX_BODY, "request_too_large", 413)
@@ -480,6 +543,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.rfile.read(length)
                 require(len(data) == length)
                 body = json.loads(data)
+                if url.path == "/v1/companion":
+                    return self.reply(200, self.server.store.companion(body))
                 if url.path == "/v1/memory/lease":
                     require(isinstance(body, dict) and set(body) == {"device", "takeover", "fence"})
                     return self.reply(200, self.server.store.memory_lease(body["device"], body["takeover"], body["fence"]))
