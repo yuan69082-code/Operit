@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="cloud_sync_title">双机聊天同步</string>
-    <string name="cloud_sync_scope">同步当前选中助手的私聊记录。本批尚不包括记忆库、内部状态和自主任务接管。</string>
+    <string name="cloud_sync_title">双机同步</string>
+    <string name="cloud_sync_scope">仅同步绑定助手的私聊、书房写作和批注、日程和便签、当前内部状态与记忆。两台都能编辑，首次绑定的新手机负责自动执行日程和书房提醒。设备权限和模型密钥各自保留。</string>
     <string name="cloud_sync_enabled">同步已开启</string>
     <string name="cloud_sync_paused">同步已暂停或尚未配置</string>
-    <string name="cloud_sync_counts">待发送：%1$d · 待处理冲突：%2$d</string>
-    <string name="cloud_sync_last">上次成功同步：%1$s</string>
+    <string name="cloud_sync_counts">聊天待发送：%1$d · 待处理冲突：%2$d</string>
+    <string name="cloud_sync_last">聊天上次同步：%1$s</string>
     <string name="cloud_sync_error">同步尚未完成（%1$s）。本机仍可聊天，待同步内容会保留。</string>
     <string name="cloud_sync_connection">服务器私密连接配置（JSON）</string>
     <string name="cloud_sync_secret_note">配置包含访问令牌，只从自己的服务器获取，只交给自己的另一台手机。</string>
@@ -26,4 +26,26 @@
     <string name="cloud_sync_catching_up">正在补齐云端历史…</string>
     <string name="cloud_sync_import_connection">导入私密连接文件</string>
     <string name="cloud_sync_export_archive">导出保留的冲突副本</string>
+    <string-array name="cloud_sync_modules">
+        <item>自动执行</item>
+        <item>自主安排与便签</item>
+        <item>书房</item>
+        <item>内部状态</item>
+        <item>当日记忆连接</item>
+        <item>独立旧记忆库</item>
+        <item>保留的资料副本</item>
+        <item>同步服务</item>
+    </string-array>
+    <string-array name="cloud_sync_results">
+        <item>本机</item>
+        <item>另一台</item>
+        <item>已对齐</item>
+        <item>补齐中</item>
+        <item>未绑定独立旧库</item>
+        <item>旧库已切换，暂停同步</item>
+        <item>等待新手机上传</item>
+        <item>请升级同步服务</item>
+        <item>等待记忆服务</item>
+        <item>未启用</item>
+    </string-array>
 </resources>

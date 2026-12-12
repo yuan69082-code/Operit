@@ -28,6 +28,7 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -49,13 +50,16 @@ class CloudChatSync private constructor(private val context: Context) {
         val conflicts: Int = 0, val catchingUp: Boolean = false, val lastSuccess: Long = 0L, val error: String? = null)
     private val state = MutableStateFlow(Status())
     val status = state.asStateFlow()
+    private val modules = MutableStateFlow<Map<String,String>>(emptyMap())
+    internal val moduleStatus = modules.asStateFlow()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
     private val refresh = CloudSyncRefreshBus()
     val updates = refresh.updates
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     private val vault = SyncVault(context)
     private var loop: Job? = null
-    private var config: JSONObject? = null
+    @Volatile private var config: JSONObject? = null
     private var transport: SyncTransport? = null
     @Volatile private var enabledRole: String? = null
     private val database get() = AppDatabase.getDatabase(context)
@@ -84,6 +88,9 @@ class CloudChatSync private constructor(private val context: Context) {
                         enabledRole = saved.getString("role")
                         state.value = state.value.copy(enabled = true)
                     }
+                    val settings = requireNotNull(config)
+                    val connection = requireNotNull(transport)
+                    launch { runCompanion(settings, connection) }
                     while (isActive) {
                         syncNow()
                         enabledRole?.let { role -> com.ai.assistance.operit.core.memory.DailyMemoryCloud(context).tick(role) }
@@ -91,6 +98,41 @@ class CloudChatSync private constructor(private val context: Context) {
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) { report(error) }
+            }
+        }
+    }
+
+    /** Both devices can edit. Only the enrolled first phone consumes shared calendar and
+     * study work, even during a network partition or a pause. Local-only roles keep their runner. */
+    internal fun runsSharedWork(role: String): Boolean {
+        val saved = config ?: vault.read() ?: return true
+        return saved.getString("role") != role || saved.getBoolean("first")
+    }
+
+    internal suspend fun syncAll() {
+        wake.trySend(Unit)
+        syncNow()
+    }
+
+    private suspend fun runCompanion(saved: JSONObject, client: SyncTransport) {
+        while (currentCoroutineContext().isActive) {
+            try {
+                if (client.get("/v1/health").optInt("companion_protocol") != 1)
+                    throw SyncDataError("upgrade_server")
+                CompanionSync(context, saved, client).use { companion ->
+                    modules.value = mapOf("runner" to if (saved.getBoolean("first")) "here" else "peer")
+                    while (currentCoroutineContext().isActive) {
+                        val copies = companion.tick { module, result ->
+                            modules.value = modules.value + (module to result)
+                        }
+                        modules.value = modules.value + ("copies" to copies.toString())
+                        withTimeoutOrNull(if ("more" in modules.value.values) 1500L else 10000L) { wake.receive() }
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                modules.value = mapOf("service" to syncFailureCode(error))
+                withTimeoutOrNull(30000L) { wake.receive() }
             }
         }
     }
@@ -151,6 +193,7 @@ class CloudChatSync private constructor(private val context: Context) {
         lock.withLock {
             // Pause transport only: edits made while paused must still enter the durable queue.
             config?.let { saved -> saved.put("enabled", false); vault.write(saved) }
+            modules.value = emptyMap()
             state.value = state.value.copy(enabled = false, running = false)
         }
     }
@@ -252,8 +295,11 @@ class CloudChatSync private constructor(private val context: Context) {
 
     suspend fun exportArchive(uri: Uri) = withContext(Dispatchers.IO) {
         lock.withLock {
-            check(config != null) { "Configure sync first" }
-            requireNotNull(context.contentResolver.openOutputStream(uri)).bufferedWriter().use { store().exportArchive(it) }
+            val saved = checkNotNull(config) { "Configure sync first" }
+            requireNotNull(context.contentResolver.openOutputStream(uri)).bufferedWriter().use { out ->
+                store().exportArchive(out)
+                CompanionLedger(context, saved.getString("role"), saved.getString("subject")).use { it.export(out) }
+            }
         }
     }
 
@@ -285,7 +331,13 @@ internal fun syncFailureCode(error: Exception): String {
     return error.javaClass.simpleName + location
 }
 
-internal class SyncTransport(private val config: JSONObject) {
+internal interface CompanionWire {
+    suspend fun post(path: String, data: JSONObject): JSONObject
+    suspend fun upload(digest: String, file: File)
+    suspend fun download(digest: String, file: File)
+}
+
+internal class SyncTransport(private val config: JSONObject) : CompanionWire {
     private val client: OkHttpClient
     init {
         val builder = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
@@ -303,17 +355,17 @@ internal class SyncTransport(private val config: JSONObject) {
         client = builder.build()
     }
     suspend fun get(path: String): JSONObject = request(path, null)
-    suspend fun post(path: String, data: JSONObject): JSONObject = request(path, data)
+    override suspend fun post(path: String, data: JSONObject): JSONObject = request(path, data)
     private fun builder(path: String) = Request.Builder().url(config.getString("endpoint").trimEnd('/') + path)
         .header("Authorization", "Bearer " + config.getString("token"))
         .header("X-Sync-Protocol", "2").header("X-Sync-Subject", config.getString("subject"))
-    suspend fun upload(digest: String, file: File) {
+    override suspend fun upload(digest: String, file: File) {
         require(digest.matches(Regex("[a-f0-9]{64}")))
         exchange(builder("/v1/assets/$digest").put(file.asRequestBody("application/octet-stream".toMediaType())).build()) {
             if (!it.isSuccessful) throw SyncHttpError("asset_upload_${it.code}")
         }
     }
-    suspend fun download(digest: String, file: File) {
+    override suspend fun download(digest: String, file: File) {
         require(digest.matches(Regex("[a-f0-9]{64}")))
         exchange(builder("/v1/assets/$digest").build()) { response ->
             if (!response.isSuccessful) throw SyncHttpError("asset_download_${response.code}")
@@ -385,14 +437,14 @@ private class SyncVault(context: Context) {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
     }
-    fun read(): JSONObject? {
+    @Synchronized fun read(): JSONObject? {
         if (!file.baseFile.exists()) return null
         val bytes = file.readFully(); require(bytes.size > 28)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0,12)))
         return JSONObject(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
     }
-    fun write(value: JSONObject) {
+    @Synchronized fun write(value: JSONObject) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val bytes = cipher.iv + cipher.doFinal(value.toString().toByteArray(Charsets.UTF_8))
         val output = file.startWrite()

@@ -105,6 +105,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     private var database: SQLiteDatabase? = null
     private var writing = false
     private var activityBatch = false
+    private val pendingRevisions = mutableSetOf<String>()
 
     /** A date move must either save both days or leave both untouched. */
     fun <T> activityTransaction(block: (InternalStateArchive) -> T): T {
@@ -372,6 +373,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             if (kind != SubjectConcerns.INDEX) put("category_versions", row)
             db.execSQL("INSERT OR REPLACE INTO category_current(scope,kind,id,parent,payload) VALUES(?,?,?,?,?)",
                 arrayOf(scope, kind, row.getString("id"), row.getString("parent"), row.toString()))
+            pendingRevisions.add(kind + ":" + row.getString("id"))
         }
         db.execSQL("INSERT INTO category_commits(scope,id,digest) VALUES(?,?,?)", arrayOf(scope, id, digest))
         commit()
@@ -386,6 +388,39 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             arrayOf(scope,uuid,offset.toString())).use { c -> buildList {
                 while(c.moveToNext()) add(JSONObject().put("kind",when(c.getString(0)) { "inner_record"->"inner"; "private_time_essence"->"essence"; else->c.getString(0) }).put("id",c.getString(1)))
             } }
+    }
+
+    internal fun syncRevision(): Long = synchronized(changeLog) { epoch }
+
+    internal fun syncKeys(kinds: Set<String>, since: Long): List<String> {
+        synchronized(changeLog) {
+            if (since >= 0L && epoch - since <= MAX_CHANGES) {
+                return changeLog.asSequence().filter { it.first > since && it.second == scope }
+                    .map { it.third }.filter { it.substringBefore(':') in kinds }.distinct().toList()
+            }
+        }
+        if (!file.exists()) return emptyList()
+        val args = (listOf(scope) + kinds).toTypedArray()
+        val sql = "SELECT kind,id FROM category_current WHERE scope=? AND kind IN (" +
+            kinds.joinToString(",") { "?" } + ") ORDER BY rowid"
+        return db().rawQuery(sql, args).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0) + ":" + c.getString(1)) }
+        }
+    }
+
+    /** Apply a fact without replaying tools, emitting a second memory outcome, or waking the scheduler. */
+    internal fun receiveCurrent(kind: String, id: String, expected: String?, row: JSONObject): Unit = activityTransaction {
+        val current = categoryRow(kind, id)
+        check(current?.toString() == expected) { "companion_changed_locally" }
+        require(row.getString("id") == id && row.optString("storage_kind", kind) == kind)
+        val parent = row.getString("parent")
+        if (row.has("storage_kind")) put("category_versions", row)
+        db().execSQL("INSERT OR REPLACE INTO category_current(scope,kind,id,parent,payload) VALUES(?,?,?,?,?)",
+            arrayOf(scope,kind,id,parent,row.toString()))
+        pendingRevisions.add("$kind:$id")
+        synchronized(recallCache) { recallCache.remove(file.absolutePath to scope) }
+        synchronized(innerSearchCache) { innerSearchCache.remove(file.absolutePath to scope) }
+        Unit
     }
 
     fun categoryRow(kind: String, id: String): JSONObject? {
@@ -431,6 +466,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
                     arrayOf(parent, row.toString(), scope, kind, id))
             } else db.execSQL("INSERT OR REPLACE INTO category_current(scope,kind,id,parent,payload) VALUES(?,?,?,?,?)",
                 arrayOf(scope, kind, id, parent, row.toString()))
+            pendingRevisions.add("$kind:$id")
             if (kind in SubjectRecall.kinds) synchronized(recallCache) { recallCache[file.absolutePath to scope]?.remove(kind) }
         }
         commit()
@@ -700,6 +736,11 @@ internal class InternalStateArchive(private val file: File, private val scope: S
 
     companion object {
         // Bump when adding archive tables/indexes; existing payloads are never rewritten.
+        // Only an in-process optimization. After restart, compare the full inventory to
+        // acknowledged hashes. Frequent reads and memory-feed transactions add no work.
+        private val changeLog = java.util.ArrayDeque<Triple<Long,String,String>>()
+        private var epoch = 0L
+        private const val MAX_CHANGES = 4096
         private const val SCHEMA_VERSION = 2
         private val schemaLock = Any()
         private data class RecallIndex(val revision: Pair<Long, Long>, val entries: List<SubjectRecall.Entry>, val weight: Long)
@@ -727,6 +768,13 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             db.setTransactionSuccessful()
             db.endTransaction()
             writing = false
+            if (pendingRevisions.isNotEmpty()) synchronized(changeLog) {
+                for (key in pendingRevisions) {
+                    changeLog.addLast(Triple(++epoch, scope, key))
+                    if (changeLog.size > MAX_CHANGES) changeLog.removeFirst()
+                }
+                pendingRevisions.clear()
+            }
         }
     }
 

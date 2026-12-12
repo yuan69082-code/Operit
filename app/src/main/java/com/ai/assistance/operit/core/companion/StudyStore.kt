@@ -26,6 +26,7 @@ class StudyStore(private val context: Context, val role: String) {
     fun setAutoAnnotationReplies(enabled: Boolean) = synchronized(StudyStore::class.java) {
         check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null) { "批注提醒开关由用户设置" }
         check(wakePreferences.edit().putBoolean("study_annotation_auto:$role", enabled).commit())
+        CompanionStore.studyChanges.incrementAndGet()
         for (book in books()) store.update(bookKey(book.getString("id"))) { data ->
             data.getJSONArray("events").objects().filter { StudyAnnotations.isAnnotation(it) }.forEach { event ->
                 if (enabled && event.optString("state") in setOf("held", "deferred")) event.put("state", "pending").put("delivery", "individual")
@@ -301,6 +302,25 @@ class StudyStore(private val context: Context, val role: String) {
             require((path.startsWith(root) && File(path).canonicalPath.startsWith(root) && File(path).isFile) || ReadingPage.imageAddress(path) != null) { "照片须为书房已保存图片或公开网页图片链接" }
         }
     }
+    internal fun receiveAnnotationSetting(expected: Boolean, enabled: Boolean) = synchronized(StudyStore::class.java) {
+        check(autoAnnotationReplies() == expected) { "companion_changed_locally" }
+        // The saved book already contains the event states. Re-running setAutoAnnotationReplies
+        // would requeue old deferred annotations while the two inventories are still converging.
+        check(wakePreferences.edit().putBoolean("study_annotation_auto:$role", enabled).commit())
+        CompanionStore.studyChanges.incrementAndGet()
+        changed()
+    }
+
+    internal fun receivedBook(id: String) {
+        // The index is derived. A crash after writing a book can repeat this insertion.
+        store.update(indexKey) { data ->
+            val books = data.optJSONArray("books") ?: JSONArray()
+            if (books.objects().none { it.getString("id") == id })
+                data.put("books", books.put(JSONObject().put("id", id)))
+        }
+        changed(id)
+    }
+
     private fun changed(bookId: String? = null) {
         if (bookId != null) store.update(indexKey) { data ->
             val ids = data.optJSONArray("recent_book_ids")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
@@ -340,6 +360,7 @@ class StudyStore(private val context: Context, val role: String) {
         suspend fun next(context: Context): Work? {
             if (!hasPending(context)) return null
             for (card in CharacterCardManager.getInstance(context).getAllCharacterCards()) {
+                if (!com.ai.assistance.operit.data.sync.CloudChatSync.get(context).runsSharedWork(card.id)) continue
                 val store = StudyStore(context, card.id)
                 if (!store.wakePreferences.getBoolean("study_pending:${card.id}", false)) continue
                 for (book in store.books()) {

@@ -57,6 +57,52 @@ class SyncTests(unittest.TestCase):
     def seed(self):
         return self.push([op("chat", "chat-1", chat(), mode="seed"), op("message", "chat-1:10", message(), mode="seed")])
 
+    def test_companion_offline_rejoin_and_stale_retry(self):
+        self.store.ready("new-phone")
+        self.store.enroll("old-phone", False)
+
+        def exchange(device="new-phone", rows=None, finish=False, after=0, status=200, domain="calendar"):
+            code, reply = self.request("POST", "/v1/companion", dict(device=device, domain=domain,
+                                      after=after, finish=finish, rows=rows or []))
+            self.assertEqual(code, status, reply)
+            return reply
+
+        exchange("old-phone", status=409)
+        exchange("other", status=403)
+        original = dict(key="plan", value={"title": "安排"}, base=0)
+        first = exchange(rows=[original])["accepted"]
+        self.assertEqual(first, exchange(rows=[original])["accepted"])
+        exchange(finish=True)
+        exchange("old-phone", finish=True, status=403)
+        base = exchange("old-phone")["records"][0]["revision"]
+        self.assertEqual(base, first[0]["revision"])
+        exchange("old-phone", [dict(original, base=base, value={"progress": 1})])
+        self.assertEqual([], exchange(rows=[dict(original, base=base, value={"progress": 2})])["accepted"])
+        self.assertEqual(exchange(after=base)["records"][0]["value"], {"progress": 1})
+        self.assertFalse(exchange(domain="daily")["ready"])
+        self.assertEqual(self.store.pull(0)["records"], [])
+        self.assertEqual(self.store.memory_pull(0)["records"], [])
+        exchange(rows=[dict(original, base=base, value=None)], status=400)
+        exchange(rows=[original, original], status=400)
+        exchange(after=999999, status=409)
+        exchange(domain="foreign", status=400)
+
+    def test_companion_paging_delete_and_restart(self):
+        def request(rows, after=0):
+            return self.store.companion(dict(device="new-phone", domain="legacy", after=after, finish=False, rows=rows))
+        request([dict(key=str(i), base=0, value={"text": str(i)}) for i in range(100)])
+        request([dict(key="100", base=0, value={"text": "100"})])
+        page = request([])
+        self.assertTrue(page["more"])
+        last = page["records"][-1]["revision"]
+        request([dict(key="0", base=page["records"][0]["revision"], value=None)])
+        self.store = Store(Path(self.directory.name) / "test.sqlite", "subject")
+        tail = request([], last)
+        self.assertFalse(tail["more"])
+        self.assertEqual([r["key"] for r in tail["records"]], ["100", "0"])
+        self.assertIsNone(tail["records"][1]["value"])
+        self.assertEqual(request([dict(key="0", base=0, value={"text": "stale"})])["accepted"], [])
+
     def test_new_phone_history_old_phone_power_cycle_and_reverse(self):
         self.seed()
         first = self.store.pull(0)

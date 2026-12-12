@@ -1407,6 +1407,79 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
         com.ai.assistance.operit.core.memory.DailyMemoryIndex(context).publish(requireNotNull(findMemoryByUuid(uuid)),model)
     }
 
+    /** Only ordinary private notes use this channel. Daily publications and document chunks
+     * have different lifecycles. Device-local row ids and vector files are never transferred. */
+    internal fun replicaIds(): List<String> =
+        memoryBox.query(Memory_.isDocumentNode.equal(false)).order(Memory_.id).build().use { query ->
+            query.property(Memory_.uuid).findStrings().toList().also { check(it.distinct().size == it.size) }
+        }
+
+    private fun replicaNote(uuid: String): Memory? = memoryBox.query(Memory_.uuid.equal(uuid,
+        QueryBuilder.StringOrder.CASE_SENSITIVE)).build().use { it.findUnique() }?.also {
+        require(!it.isDocumentNode && it.properties.none { property -> property.key.startsWith("daily:") })
+    }
+
+    private fun replicaJson(row: Memory) = JSONObject().put("uuid",row.uuid).put("title",row.title)
+        .put("content",row.content).put("contentType",row.contentType).put("source",row.source)
+        .put("credibility",row.credibility).put("importance",row.importance).put("folder",row.folderPath)
+        .put("created",row.createdAt.time).put("updated",row.updatedAt.time)
+        .put("tags", JSONArray(row.tags.map { it.name }.sorted()))
+        .put("properties", JSONArray(row.properties.sortedWith(compareBy({ it.key }, { it.value })).map {
+            JSONObject().put("key", it.key).put("value", it.value)
+        }))
+
+    internal fun replicaRead(uuid: String): JSONObject? = replicaNote(uuid)?.let(::replicaJson)
+
+    internal fun replicaApply(uuid: String, expected: String?, packet: JSONObject?) {
+        var invalidated: Memory? = null
+        store.runInTx {
+            val old = replicaNote(uuid)
+            check(old?.let(::replicaJson)?.toString() == expected) { "companion_changed_locally" }
+            if (packet == null) {
+                if (old == null) return@runInTx
+                val links = collectLinkIdsForDeletion(setOf(old.id), includeDangling = false)
+                if (links.isNotEmpty()) linkBox.removeByIds(links)
+                removeContinuityProperties(listOf(old))
+                check(memoryBox.remove(old.id))
+                invalidated = old
+            } else {
+                require(packet.getString("uuid") == uuid)
+                val row = old ?: Memory(uuid = uuid)
+                if (row.embedding != null) invalidated = row.copy()
+                row.embedding = null
+                row.title = packet.getString("title")
+                row.content = packet.getString("content")
+                row.contentType = packet.getString("contentType")
+                row.source = packet.getString("source")
+                row.folderPath = if (packet.has("folder")) packet.getString("folder") else null
+                row.credibility = packet.getDouble("credibility").toFloat()
+                row.importance = packet.getDouble("importance").toFloat()
+                row.createdAt = Date(packet.getLong("created"))
+                row.updatedAt = Date(packet.getLong("updated"))
+                row.tags.clear()
+                val names = packet.getJSONArray("tags")
+                for (i in 0 until names.length()) {
+                    val name = names.getString(i)
+                    val tag = tagBox.query(MemoryTag_.name.equal(name, QueryBuilder.StringOrder.CASE_SENSITIVE))
+                        .build().use { it.findFirst() } ?: MemoryTag(name = name).also { tagBox.put(it) }
+                    row.tags.add(tag)
+                }
+                val prior = row.properties.map { it.id }.filter { it > 0 }
+                row.properties.clear()
+                val properties = packet.getJSONArray("properties")
+                for (i in 0 until properties.length()) {
+                    val item = properties.getJSONObject(i)
+                    val name = item.getString("key")
+                    require(!name.startsWith("daily:"))
+                    row.properties.add(MemoryProperty(key = name, value = item.getString("value")))
+                }
+                memoryBox.put(row)
+                if (prior.isNotEmpty()) propertyBox.removeByIds(prior)
+            }
+        }
+        invalidated?.let { removeMemoryFromIndexInternal(it, memoryAlreadyRemoved = true) }
+    }
+
     internal suspend fun legacyTransferPage(offset: Int): List<JSONObject> = withContext(Dispatchers.IO) {
         require(offset >= 0)
         memoryBox.query(Memory_.isDocumentNode.equal(false)).order(Memory_.id).build().use { query ->
