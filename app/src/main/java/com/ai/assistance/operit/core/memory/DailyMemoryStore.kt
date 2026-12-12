@@ -45,6 +45,7 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
                 }
                 DailyMemoryRevisionReview.install(db)
                 DailyMemoryIndex.install(db)
+                MemoryTurnLedger.install(db)
                 DailyMemoryMaintenance.install(db)
                 DailyMemoryCloud.install(db)
                 DailyMemoryTransfer.install(db)

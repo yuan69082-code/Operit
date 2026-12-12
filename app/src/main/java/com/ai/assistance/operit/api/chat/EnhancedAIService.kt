@@ -551,6 +551,9 @@ class EnhancedAIService private constructor(private val context: Context) {
             val provided = CurrentRequestContext.subjectMaterial(history)
             if (provided != null) {
                 // Do not consume an opportunity on preview or a response without its supplied frame.
+                CurrentRequestContext.internalStateFrame(history)?.let { delivered ->
+                    com.ai.assistance.operit.core.memory.MemoryTurnLedger.record(context, delivered)
+                }
                 execution.activity?.opportunity?.delivered(frame)
                 com.ai.assistance.operit.core.companion.DreamRecall(context).delivered(frame)
             }
@@ -819,7 +822,8 @@ class EnhancedAIService private constructor(private val context: Context) {
         val reserve = com.ai.assistance.operit.core.companion.SubjectRequestWindow.check(0, parameters, window).outputReserve ?: 0L
         val budget = ((window * threshold.coerceIn(0.1, 0.95)).toLong() - reserve).coerceAtLeast(1L)
         val projected = com.ai.assistance.operit.core.chat.SavedHistoryBudget.project(
-            history, input, budget, ChatUtils::estimateTokenCount)
+            history, input, com.ai.assistance.operit.core.chat.SavedHistoryBudget.target(
+                history, input, budget, ChatUtils::estimateTokenCount), ChatUtils::estimateTokenCount)
         if (projected !== history) {
             AppLogger.d(TAG, "Saved history budget: input=$input target=$budget turns=${history.size}->${projected.size}; originals retained")
         }
@@ -2498,6 +2502,9 @@ class EnhancedAIService private constructor(private val context: Context) {
             }
         }
         if (commitStateReport && !isSubTask && context.isConversationActive.get()) {
+            context.internalStateFrame?.let { frame ->
+                com.ai.assistance.operit.core.memory.MemoryTurnLedger.record(this@EnhancedAIService.context, frame, content)
+            }
             context.failureFeedback?.let { batch ->
                 withContext(Dispatchers.IO) { com.ai.assistance.operit.util.FailureFeedback.delivered(this@EnhancedAIService.context, batch) }
                 context.failureFeedback = null

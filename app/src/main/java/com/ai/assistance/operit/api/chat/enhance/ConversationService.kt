@@ -759,14 +759,21 @@ class ConversationService(
                 val chat = ChatHistoryManager.getInstance(context).getChatMetadata(chatId)
                 if (chat != null && chat.characterGroupId.isNullOrBlank() &&
                     chat.characterCardId == effectiveRoleCardId) {
-                    val projected = HistoricalToolResultContext.compact(preparedHistory, chatId)
+                    val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(context).routesChat(chatId) == effectiveRoleCardId
+                    val ordinary = daily && !com.ai.assistance.operit.core.companion.CompanionRuntime.isWake(chatId) &&
+                        com.ai.assistance.operit.core.memory.MemoryAttention.regular(visibleInput)
+                    val projected = HistoricalToolResultContext.compact(preparedHistory, chatId, daily)
                     preparedHistory.clear()
                     preparedHistory.addAll(projected.map { turn ->
                         // Budget projection may only offer locators after the owning private
                         // chat and the enabled read tool have been checked here.
-                        if ((turn.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY] as? Long ?: 0L) > 0L)
-                            turn.copy(metadata = turn.metadata +
-                                (com.ai.assistance.operit.core.chat.SavedHistoryBudget.LOOKUP_CHAT to chatId))
+                        val saved = (turn.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY] as? Long ?: 0L) > 0L
+                        if (saved || daily && turn.kind == PromptTurnKind.SUMMARY)
+                            turn.copy(metadata = turn.metadata + buildMap<String, Any?> {
+                                if (saved) put(com.ai.assistance.operit.core.chat.SavedHistoryBudget.LOOKUP_CHAT, chatId)
+                                if (daily) put(com.ai.assistance.operit.core.chat.SavedHistoryBudget.DAILY, true)
+                                if (ordinary) put(com.ai.assistance.operit.core.chat.SavedHistoryBudget.ORDINARY, true)
+                            })
                         else turn
                     })
                 }

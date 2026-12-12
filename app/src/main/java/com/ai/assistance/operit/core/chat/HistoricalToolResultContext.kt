@@ -20,10 +20,13 @@ internal object HistoricalToolResultContext {
             (turn.metadata[PromptTurn.SOURCE_COMPLETED_AT_METADATA_KEY] as? Long ?: 0L) > 0L
 
     /** Caller must establish that group_chat history_message can read this private chat. */
-    fun compact(turns: List<PromptTurn>, chatId: String): List<PromptTurn> {
+    fun compact(turns: List<PromptTurn>, chatId: String, daily: Boolean = false): List<PromptTurn> {
         require(chatId.isNotBlank())
         return turns.map { turn ->
-            if (!isSavedResult(turn)) return@map turn
+            val memoryResult = daily && turn.kind == PromptTurnKind.TOOL_RESULT &&
+                (turn.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY] as? Long ?: 0L) > 0L &&
+                (turn.metadata[PromptTurn.SOURCE_COMPLETED_AT_METADATA_KEY] as? Long ?: 0L) > 0L
+            if (!memoryResult && !isSavedResult(turn)) return@map turn
             val at = turn.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY] as Long
             val compacted = ChatMarkupRegex.toolResultTagWithAttrs.replace(turn.content) { result ->
                 val attrs = result.groupValues[2]
@@ -34,6 +37,14 @@ internal object HistoricalToolResultContext {
                 if (ChatMarkupRegex.errorTag.containsMatchIn(body.value)) return@replace result.value
                 val envelope = ChatMarkupRegex.contentTag.find(body.value)
                 val content = envelope?.groups?.get(1)?.value ?: body.value
+                val name = ChatMarkupRegex.nameAttr.find(attrs)?.groupValues?.get(1)
+                if (memoryResult && name in setOf("companion_memory", "query_memory", "get_memory_by_title", "query_memory_links") &&
+                    content.length > 240 && !content.startsWith(MARKER)) {
+                    val notice = "$MARKER\n已完成的记忆操作，原返回按 group_chat history_message chat_id=\"${escapeXml(chatId)}\" message_at=$at part=tools 查询，勿重复提交。"
+                    val kept = if (envelope == null) notice else body.value.replaceRange(
+                        requireNotNull(envelope.groups[1]).range, notice)
+                    return@replace result.value.replaceRange(body.range.shift(-result.range.first), kept)
+                }
                 if (content.length <= LARGE_RESULT_CHARACTERS || content.startsWith(MARKER)) {
                     return@replace result.value
                 }

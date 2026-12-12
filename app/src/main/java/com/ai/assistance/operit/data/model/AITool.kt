@@ -35,7 +35,9 @@ data class ToolResult(
         val result: ToolResultData,
         val error: String? = null,
         val subjectActionId: String? = null,
-        val executionStatus: String? = null
+        val executionStatus: String? = null,
+        // Host-only operation tag. Never accepted from the model or restored from old results.
+        @kotlinx.serialization.Transient val memoryReadAction: String? = null
 )
 
 /** Represents the validation result for tool parameters */

@@ -253,19 +253,20 @@ internal object SegmentedSummary {
             all.mapIndexed { i, block -> com.ai.assistance.operit.data.repository.ChineseRecall.Document(
                 i.toLong(), block.lineSequence().first(), block.lineSequence().filter { it.startsWith("内容：") }.joinToString("\n")) }, terms
         ).take(2).map { all[it.id.toInt()] }
+        val eventBudget = minOf(SummaryPromptBudget.EVENT_CHARS, budget - 514)
         val prioritized = (relevant + all.takeLast(4).asReversed() + parsed.open.sortedByDescending { index(it)?.to ?: 0L } +
             all.filter { it in recent }.asReversed()).distinct()
         val selected = mutableListOf<String>()
         val abbreviated = mutableListOf<String>()
         for (block in prioritized) {
             val candidate = compact(block)
-            if (display(selected + candidate).length <= SummaryPromptBudget.EVENT_CHARS - 600) selected += candidate
+            if (display(selected + candidate).length <= eventBudget - minOf(600, eventBudget / 5)) selected += candidate
             else abbreviated += block
         }
         for (block in abbreviated) {
             // Keep complete identifiers; never cut an index into an unusable tool argument.
             val directoryEntry = brief(block).joinToString("\n")
-            if (display(selected + directoryEntry).length <= SummaryPromptBudget.EVENT_CHARS) selected += directoryEntry
+            if (display(selected + directoryEntry).length <= eventBudget) selected += directoryEntry
         }
         val replacement = display(selected)
         val body = SummaryPromptBudget.project(stripBlock(summary), budget - replacement.length - 2)
@@ -279,8 +280,9 @@ internal object SegmentedSummary {
         return turns.map { turn ->
         if (turn.kind == PromptTurnKind.SUMMARY) {
             val content = turn.content.removePrefix(SummaryFidelityPrompts.READING_BOUNDARY).trimStart()
+            val budget = if (turn.metadata[SavedHistoryBudget.ORDINARY] == true) 1480 else SummaryPromptBudget.MAX_CHARS
             turn.copy(content = SummaryFidelityPrompts.forReading(forPrompt(content,
-                SummaryPromptBudget.MAX_CHARS - SummaryFidelityPrompts.READING_BOUNDARY.length - 1, query)))
+                budget - SummaryFidelityPrompts.READING_BOUNDARY.length - 1, query)))
         } else turn
         }
     }

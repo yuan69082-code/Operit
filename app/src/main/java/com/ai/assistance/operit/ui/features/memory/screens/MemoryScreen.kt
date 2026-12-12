@@ -133,10 +133,21 @@ fun MemorySearchBar(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MemoryScreen(onOpenModelSettings: () -> Unit) {
+    com.ai.assistance.operit.ui.features.settings.screens.MemoryBrowser(
+        Modifier.fillMaxSize().padding(12.dp), settings = false
+    ) { owner -> CurrentMemoryScreen(owner, onOpenModelSettings) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) {
     val context = LocalContext.current
-    val profileList by preferencesManager.assistantMemorySpaceListFlow.collectAsState(initial = emptyList())
-    val activeProfileId by
-    preferencesManager.activeMemorySpaceIdFlow.collectAsState(initial = "")
+    val cards = remember(context) { com.ai.assistance.operit.data.preferences.CharacterCardManager.getInstance(context) }
+    val activeProfileId by remember(owner) { preferencesManager.memorySpaceForAssistant(owner) }
+        .collectAsState(initial = "")
+    if (activeProfileId.isBlank()) { CircularProgressIndicator(); return }
+    val profileList by remember(activeProfileId) { preferencesManager.visibleMemorySpaces(activeProfileId) }
+        .collectAsState(initial = emptyList())
 
     // 获取所有配置文件的名称映射(id -> name)
     val profileNameMap = remember { mutableStateMapOf<String, String>() }
@@ -149,14 +160,8 @@ fun MemoryScreen(onOpenModelSettings: () -> Unit) {
         }
     }
 
-    if (activeProfileId.isBlank()) {
-        CircularProgressIndicator()
-        return
-    }
-    var selectedProfileId by remember(activeProfileId) { mutableStateOf(activeProfileId) }
+    val selectedProfileId = activeProfileId
     var showFolderNavigator by remember { mutableStateOf(false) }
-
-    LaunchedEffect(activeProfileId) { selectedProfileId = activeProfileId }
 
     // Resolve the managed route before creating the legacy graph ViewModel. A
     // new library must not load its whole graph or expose manual edit controls.
@@ -165,8 +170,9 @@ fun MemoryScreen(onOpenModelSettings: () -> Unit) {
         value = withContext(Dispatchers.IO) { true to com.ai.assistance.operit.core.memory.DailyMemoryStore(context).actorForProfile(selectedProfileId) }
     }
     if (!dailyRoute.first) { CircularProgressIndicator(); return }
-    dailyRoute.second?.let { owner ->
-        com.ai.assistance.operit.ui.features.settings.screens.DailyMemoryPanel(Modifier.fillMaxSize().padding(12.dp), owner)
+    dailyRoute.second?.let { managed ->
+        if (managed != owner) { Text("记忆库归属与所选助手不同，已停止读取。"); return }
+        com.ai.assistance.operit.ui.features.settings.screens.DailyMemoryPanel(Modifier.fillMaxSize(), owner)
         return
     }
 
@@ -410,8 +416,14 @@ fun MemoryScreen(onOpenModelSettings: () -> Unit) {
                     selectedProfileId = selectedProfileId,
                     onProfileSelected = { id ->
                         scope.launch {
-                            preferencesManager.setActiveMemorySpace(id)
-                            selectedProfileId = id
+                            if (com.ai.assistance.operit.data.preferences.AssistantScope.isGroup(owner)) return@launch
+                            try {
+                                cards.selectMemorySpace(owner, id)
+                                cards.selectMemoryBrowserOwner(owner)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (failure: Exception) {
+                                Toast.makeText(context, failure.message ?: "记忆库选择未保存", Toast.LENGTH_LONG).show()
+                            }
                         }
                     },
                     onDismissRequest = { showFolderNavigator = false }

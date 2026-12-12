@@ -145,7 +145,9 @@ internal object SubjectToolMaterials {
                 }
             }
         }
+        val reads = if (frame.dailyMemory) com.ai.assistance.operit.core.memory.MemoryToolTrace.reads(results, turn.content) else emptyList()
         val bound = CurrentRequestContext.bindInternalStateFrame(turns, frame.copy(
+            memoryReads = (frame.memoryReads + reads).takeLast(48),
             innerVersions = innerVersions, innerPending = pendingBindings, innerReadParts = readParts,
             foundationVersions = foundations,
             materialSources = sources.entries.toList().takeLast(24).associate { it.key to it.value }, interactionMembers = members))

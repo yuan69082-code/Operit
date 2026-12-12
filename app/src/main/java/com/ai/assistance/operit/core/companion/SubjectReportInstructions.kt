@@ -25,7 +25,7 @@ internal object SubjectReportInstructions {
 
     private val foundation = """
         [填写与纠错]
-        先用对应工具action=form、operation取得小表；身份、编号、版本由宿主提供。内容、感受和理解自由填写，不能为通过检查删除本意。失败在同轮返回字段、要求和原稿，可只读核对并持续修正字段，次数不限，成功项勿重做。取消、断网、存储故障或并发版本冲突则保留草稿停止，下一轮才承接未成功部分。
+        先用对应工具action=form、operation取得小表；身份、编号、版本由宿主提供。内容、感受和理解自由填写，不能为通过检查删除本意。失败在同轮返回字段、要求和原稿，可只读核对并持续修正字段，次数不限，成功项勿重做。若只返回空白或思考则停止连续纠错，按原草稿续改。换机后按当前帧、版本与实际回执核实，不能因未同步而重做。取消、断网、存储故障或并发版本冲突则保留草稿停止，下一轮才承接未成功部分。
         [基础状态]
         foundation:[{id,expected_version,value,evidence,reason}]更新已读基础驱力（0..1）或求生欲（非负，reason可空）。已承接驱力可只确认原custom time_conditions；原ID和foundation地址同指一个值与规则，不重复写。求生欲由明确报告或已采用个人需要的修订改变，时间与联合不能改值，归零不触发停止或删除。未明的旧规则用get section=legacy_handoff查原作用域和原值。目录只是可用类别，未实现的现实感官只是需要；实际体验走episodes，稳定人格和偏好走inner。
     """.trimIndent()

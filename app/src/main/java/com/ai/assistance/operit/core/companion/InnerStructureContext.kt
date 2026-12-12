@@ -36,11 +36,12 @@ internal object InnerStructureContext {
             // subject's present research question and must not drown it in retrieval matches.
             val selectionInput = if (wake) CompanionRuntime.currentExplorationWork(chat)
                 ?.takeIf { it.role == role }?.purpose ?: ActivityNotes.selectionInput(context, role, chat) ?: input else input
+            val daily = !group && com.ai.assistance.operit.core.memory.DailyMemoryStore(context).routesChat(chat) == role
             val prepared = store.prepare(role, chat, persist, wake, capabilities, input, group,
                 sources(context, role),
                 CharacterCardManager.getInstance(context).getAllCharacterCards().map { it.id }.toSet() + "user",
-                hostMaterials, retrievedMaterials + SubjectActions.materials(context, role, chat) +
-                    (if (group) emptyList() else SubjectMaterials.read(context, role, selectionInput) +
+                hostMaterials, retrievedMaterials + SubjectActions.materials(context, role, chat, daily) +
+                    (if (group) emptyList() else SubjectMaterials.read(context, role, selectionInput, chat, wake, persist) +
                         store.readRestMaterials(role).let { data ->
                             SubjectRestDreams.materials(data, selectionInput, chat) +
                                 (if (persist) listOfNotNull(DreamRecall(context).pending(role, CategoryEvents.row(data, "rest", "current")))
@@ -48,7 +49,7 @@ internal object InnerStructureContext {
                         } +
                         ActivityNotes.materials(context, role) +
                         SubjectLife(context).materials(role) + PrivateTime(context).materials(role, selectionInput) + ParticipatoryDreams.materials(context, role, selectionInput, chat)),
-                selectionInput)
+                selectionInput, daily)
             prepared.copy(instructions = prepared.instructions +
                 if (!group && prepared.internalStateFrame != null) {
                     val trigger = DreamSettings(context).trigger(role)

@@ -97,6 +97,12 @@ internal object SubjectMaterialBudget {
         fun include(lane: Lane, row: Any) {
             if (lane.path == "retrieved_materials" && row is JSONObject && row.optString("id") in duplicates &&
                 (0 until lane.target.length()).any { lane.target.optJSONObject(it)?.optString("id") == duplicates[row.optString("id")] }) return
+            if (lane.path == "retrieved_materials" && row is JSONObject && row.has("memory_lane")) {
+                val memoryCost = (0 until lane.target.length()).map { lane.target.getJSONObject(it) }
+                    .filter { it.has("memory_lane") || it.optString("selection_reason") == "STANDING_CONCERN" }
+                    .sumOf { estimate(it.toString()) }
+                if (memoryCost + estimate(row.toString()) > 3000L) return
+            }
             lane.target.put(row)
             count(lane)
             if (estimate(result.toString()) + ENVELOPE_RESERVE > requested) {
@@ -203,6 +209,18 @@ internal object SubjectMaterialBudget {
                 it.optString("selection_reason") == "CURRENT_INPUT_RELEVANCE" }
             if (index >= 0 && prioritized.add(lane.path to index)) include(lane, lane.rows[index])
         }
+        // Give one actual follow-up/development and one occasional recollection a chance
+        // before bulk directories. They still share the existing envelope with identity.
+        lanes.firstOrNull { it.path == "retrieved_materials" }?.let { lane ->
+            for (kind in listOf("related", "natural")) {
+                val index = lane.rows.indices.firstOrNull { i ->
+                    val row = lane.rows[i]
+                    row is JSONObject && row.optString("memory_lane") == kind && (lane.path to i) !in prioritized &&
+                        (kind == "natural" || row.has("related_to"))
+                } ?: continue
+                if (prioritized.add(lane.path to index)) include(lane, lane.rows[index])
+            }
+        }
         val relevantKinds = listOf("category_events.episodes" to "", "unions.items" to "", "retrieved_materials" to "adopted_feedback",
             "retrieved_materials" to "adopted_decision", "retrieved_materials" to "subject_experience",
             "retrieved_materials" to "subject_direction")
@@ -225,7 +243,7 @@ internal object SubjectMaterialBudget {
                     val row = value as? JSONObject ?: return@mapIndexedNotNull null
                     val historical = when (lane.path) {
                         "retrieved_materials" -> row.optString("type") in setOf("subject_experience", "subject_direction", "adopted_decision", "adopted_feedback", "memory_record") &&
-                            row.optString("selection_reason") != "STANDING_CONCERN"
+                            row.optString("selection_reason") != "STANDING_CONCERN" && !row.has("memory_lane")
                         "candidates" -> row.optBoolean("subject_private_material")
                         else -> true
                     }
