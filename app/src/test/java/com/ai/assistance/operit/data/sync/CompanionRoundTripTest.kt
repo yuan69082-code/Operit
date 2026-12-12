@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.data.sync
 
 import android.app.Application
+import com.ai.assistance.operit.core.companion.ActivityNotes
 import com.ai.assistance.operit.core.companion.CompanionStore
 import com.ai.assistance.operit.core.companion.StudyStore
 import kotlinx.coroutines.runBlocking
@@ -97,6 +98,61 @@ class CompanionRoundTripTest {
         assertEquals(high,wire.seq)
     }
 
+    private suspend fun syncCalendar(wire: Wire, role: String) {
+        val app = RuntimeEnvironment.getApplication()
+        val saved = JSONObject().put("role",role).put("subject","calendar-pair").put("device",role).put("first",role == "a")
+        val source = SubjectSource(app,role,"calendar")
+        try {
+            CompanionSync(app,saved,wire).use { sync ->
+                repeat(8) { if (sync.exchange(source)) return }
+                error("Not converged")
+            }
+        } finally { source.close() }
+    }
+
+    @Test fun largeActivitySurvivesLostReplyRestartAndReverseUpdate() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val store = CompanionStore(app)
+        val wire = Wire()
+        val ref = ActivityNotes.Ref("a", "chat", "activity-one")
+        val id = ref.id + ":long"
+        val body = "开头\n" + "便签🌙".repeat(260_000) + "\n末尾"
+        assertTrue(body.toByteArray().size > 2 * 1024 * 1024)
+        ActivityNotes.part(app, ref, "long", "note", JSONObject().put("text", body))
+        ActivityNotes.part(app, ref, "next", "note", JSONObject().put("text", "下一条"))
+        fun text(row: JSONObject) = row.getJSONObject("content").getString("text")
+
+        wire.dropReply = true
+        assertTrue(runCatching { syncCalendar(wire, "a") }.exceptionOrNull() is IOException)
+        syncCalendar(wire, "a")
+        assertEquals(2L, wire.seq)
+        val packet = wire.records.getValue("calendar" to "activity_part:$id").getJSONObject("value")
+        assertTrue(wire.assets.containsKey(packet.getString("gzip")))
+        syncCalendar(wire, "b")
+        val page = ActivityNotes.page(app, "b", "activity_part", ref.id, 0).getJSONArray("items")
+        assertEquals(2, page.length())
+        assertEquals("下一条", text(page.getJSONObject(0)))
+        assertEquals(body, text(page.getJSONObject(1)))
+        assertEquals("b", page.getJSONObject(1).getString("owner"))
+        assertNull(store.activityRead("other", "activity_part", id))
+
+        val changed = body + "，补记"
+        store.activityWrite("b", "activity_part", id, ref.id) { old ->
+            requireNotNull(old).apply { getJSONObject("content").put("text", changed) }
+        }
+        syncCalendar(wire, "b")
+        syncCalendar(wire, "a")
+        assertEquals(changed, text(requireNotNull(store.activityRead("a", "activity_part", id))))
+        store.syncArchive("a").use { archive ->
+            val versions = archive.categoryVersions("activity_part:$id", 0)
+            assertEquals(2, versions.size)
+            assertEquals(changed, text(versions[0]))
+            assertEquals(body, text(versions[1]))
+        }
+        syncCalendar(wire, "b")
+        assertEquals(3L, wire.seq)
+    }
+
     @Test fun calendarReplicaDoesNotClaimWorkOrReassignTheLocalSubject() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val store = CompanionStore(app)
@@ -106,26 +162,16 @@ class CompanionRoundTripTest {
             JSONObject().put("id",key).put("date",key).put("parent","calendar").put("owner",role)
                 .put("message",text).put("items",JSONArray())
         }
-        suspend fun runPhone(role: String) {
-            val saved = JSONObject().put("role",role).put("subject","calendar-pair").put("device",role).put("first",role == "a")
-            val source = SubjectSource(app,role,"calendar")
-            try {
-                CompanionSync(app,saved,wire).use { sync ->
-                    repeat(8) { if (sync.exchange(source)) return }
-                    error("Not converged")
-                }
-            } finally { source.close() }
-        }
         save("a","约定")
-        runPhone("a")
-        runPhone("b")
+        syncCalendar(wire, "a")
+        syncCalendar(wire, "b")
         val plan = requireNotNull(store.activityRead("b","private_time_plan",key))
         assertEquals("b",plan.getString("owner"))
         assertNull(store.activityRead("other","private_time_plan",key))
         assertNull(store.activityRead("b","life_run",key))
         save("b","改期")
-        runPhone("b")
-        runPhone("a")
+        syncCalendar(wire, "b")
+        syncCalendar(wire, "a")
         assertEquals("改期",store.activityRead("a","private_time_plan",key)?.getString("message"))
     }
 
