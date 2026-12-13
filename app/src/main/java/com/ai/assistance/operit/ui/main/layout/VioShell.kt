@@ -36,7 +36,17 @@ import com.ai.assistance.operit.ui.main.screens.ScreenRouteRegistry
 import com.ai.assistance.operit.ui.theme.LocalAppThemeScope
 
 internal enum class VioTab { HOME, CHAT, SPACE, TOOLS, LIFE, PRIVATE, MINE, DETAIL }
-private val toolItems = setOf(NavItem.Packages, NavItem.Toolbox, NavItem.ShizukuCommands, NavItem.Workflow, NavItem.Terminal, NavItem.ToolPermissions)
+// Only the tabbed host supplies Space, Life, Tools and Mine. The wide sidebar
+// still needs the corresponding destinations inside Settings and Toolbox.
+internal val LocalVioTabs = staticCompositionLocalOf { false }
+private val toolItems = setOf(NavItem.Packages, NavItem.Toolbox, NavItem.ShizukuCommands, NavItem.Workflow, NavItem.ToolPermissions)
+
+internal fun vioTools(items: List<NavItem>) =
+    (items.filter { it in toolItems } + NavItem.ToolPermissions).distinct()
+
+internal fun vioMine(items: List<NavItem>) =
+    (items.filter { it !in toolItems && it != NavItem.Terminal && it != NavItem.AiChat && it != NavItem.MemoryBase } +
+        listOf(NavItem.ChatHistorySettings, NavItem.TokenConfig)).distinct()
 
 /** All host destinations and plugin routes remain real routes; root pages share one appearance. */
 @Composable
@@ -101,7 +111,7 @@ internal fun VioShell(
     BackHandler(enabled = tab == VioTab.DETAIL && !canGoBack) { back() }
 
     val routeVisible = tab == VioTab.CHAT || tab == VioTab.DETAIL
-    CompositionLocalProvider(LocalRouteSurfaceVisible provides routeVisible) {
+    CompositionLocalProvider(LocalRouteSurfaceVisible provides routeVisible, LocalVioTabs provides true) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 // Keep the route/service mounted while browsing root pages.
@@ -115,13 +125,13 @@ internal fun VioShell(
                     VioTab.HOME -> HomePage()
                     VioTab.SPACE -> CompanionSettingsDialog(embedded = true) { root(VioTab.HOME) }
                     VioTab.TOOLS -> DestinationPage("工具", "把需要的能力放在手边",
-                        (navItems.filter { it in toolItems } + listOf(NavItem.Terminal, NavItem.ToolPermissions)).distinct(), pluginEntries, ::openDestination,
+                        vioTools(navItems), pluginEntries, ::openDestination,
                         { entry ->
                             if (entry.action == null) { origin = VioTab.TOOLS; tab = VioTab.DETAIL }
                             onOpenPlugin(entry)
                         })
                     VioTab.MINE -> DestinationPage("我的", "偏好、模型与软件管理",
-                        (navItems.filter { it != NavItem.AiChat && it !in toolItems && it != NavItem.MemoryBase } + listOf(NavItem.ChatHistorySettings, NavItem.TokenConfig)).distinct(),
+                        vioMine(navItems),
                         emptyList(), ::openDestination, onOpenPlugin,
                         network = if (isNetworkAvailable) networkType else "网络未连接")
                     VioTab.LIFE -> LifePage(
@@ -203,15 +213,14 @@ private fun DestinationPage(
 }
 
 private fun destinationHint(item: NavItem): String = when (item) {
-    NavItem.AssistantConfig -> "助手、群组、模型与对话配置"
+    NavItem.AssistantConfig -> "助手形象与语音唤醒"
     NavItem.Packages -> "插件、沙盒包、Skill 与 MCP"
-    NavItem.Toolbox -> "可直接使用的工具与扩展"
+    NavItem.Toolbox -> "命令终端、文件管理、日志与其他工具"
     NavItem.ShizukuCommands -> "手机控制与执行权限"
     NavItem.Workflow -> "编排与运行自动化流程"
-    NavItem.Terminal -> "终端会话与命令环境"
     NavItem.ToolPermissions -> "工具的授权与使用范围"
     NavItem.ChatHistorySettings -> "聊天记录的保存、整理与导出"
-    NavItem.TokenConfig -> "用量与额度配置"
+    NavItem.TokenConfig -> "打开服务商页面，获取 API 密钥"
     NavItem.MemoryBase -> "查看和整理已有记忆"
     NavItem.Settings -> "主题与外观、语音、数据和软件偏好"
     NavItem.Help -> "使用指南与常见问题"
@@ -237,9 +246,8 @@ private fun PrivatePage(onOpenModelSettings: () -> Unit) {
             }
             if (privateSection == "内部状态") InternalStatePanel(selected, onOpenModelSettings)
             else {
-                Text("这里保留他在醒来时明确留下的随记，片段或感受也可以。查看不等于他已在聊天中分享。")
                 com.ai.assistance.operit.ui.features.settings.screens.ActivityNotesPanel(selected, wakingOnly = true)
-                TextButton(onClick = { privateSection = "内部状态" }) { Text("返回内部状态 · 休息与承接") }
+                TextButton(onClick = { privateSection = "内部状态" }) { Text("返回内部状态") }
             }
         }
     }
@@ -259,7 +267,7 @@ private fun LifePage(onMemory: () -> Unit, onLedger: () -> Unit) {
         SpaceLinkCard("闹钟", "查看手机闹钟", Icons.Default.Alarm, onClick = { launch(context, Intent(AlarmClock.ACTION_SHOW_ALARMS)) })
         SpaceLinkCard("日历与提醒", "在日历中记录下一件事", Icons.Default.Event,
             onClick = { launch(context, Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI)) })
-        SpaceLinkCard("记忆库", "已有记忆、分类与检索", Icons.Default.History, onClick = onMemory)
+        SpaceLinkCard("记忆库", "查阅记忆、管理当日记忆库与整理设备", Icons.Default.History, onClick = onMemory)
     }
 }
 private fun launch(context: Context, intent: Intent) {

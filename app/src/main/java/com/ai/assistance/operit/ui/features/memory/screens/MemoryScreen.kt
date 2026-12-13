@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.ui.features.memory.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -29,13 +30,16 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +55,7 @@ import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolParameter
+import com.ai.assistance.operit.data.preferences.AssistantScope
 import com.ai.assistance.operit.data.preferences.preferencesManager
 import com.ai.assistance.operit.ui.features.memory.screens.dialogs.BatchDeleteConfirmDialog
 import com.ai.assistance.operit.ui.features.memory.screens.dialogs.DocumentViewDialog
@@ -134,8 +139,18 @@ fun MemorySearchBar(
 @Composable
 fun MemoryScreen(onOpenModelSettings: () -> Unit) {
     com.ai.assistance.operit.ui.features.settings.screens.MemoryBrowser(
-        Modifier.fillMaxSize().padding(12.dp), settings = false
+        Modifier.fillMaxSize().padding(12.dp)
     ) { owner -> CurrentMemoryScreen(owner, onOpenModelSettings) }
+}
+
+internal enum class MemoryPage { LOADING, WRONG_OWNER, LEGACY, DAILY_SETUP, DAILY }
+
+internal fun memoryPage(owner: String, resolved: Boolean, managedBy: String?, setup: Boolean): MemoryPage = when {
+    managedBy != null && managedBy != owner -> MemoryPage.WRONG_OWNER
+    managedBy == owner -> MemoryPage.DAILY
+    setup && !AssistantScope.isGroup(owner) -> MemoryPage.DAILY_SETUP
+    !resolved -> MemoryPage.LOADING
+    else -> MemoryPage.LEGACY
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -162,18 +177,32 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
 
     val selectedProfileId = activeProfileId
     var showFolderNavigator by remember { mutableStateOf(false) }
+    var dailySetup by remember(owner) { mutableStateOf(false) }
+    val isCurrentScreen = LocalIsCurrentScreen.current
 
     // Resolve the managed route before creating the legacy graph ViewModel. A
     // new library must not load its whole graph or expose manual edit controls.
-    val dailyRoute by androidx.compose.runtime.produceState<Pair<Boolean, String?>>(false to null, selectedProfileId) {
-        value = false to null
-        value = withContext(Dispatchers.IO) { true to com.ai.assistance.operit.core.memory.DailyMemoryStore(context).actorForProfile(selectedProfileId) }
+    val dailyRoute by key(selectedProfileId) {
+        androidx.compose.runtime.produceState<Pair<Boolean, String?>>(false to null) {
+            value = withContext(Dispatchers.IO) { true to com.ai.assistance.operit.core.memory.DailyMemoryStore(context).actorForProfile(selectedProfileId) }
+        }
     }
-    if (!dailyRoute.first) { CircularProgressIndicator(); return }
-    dailyRoute.second?.let { managed ->
-        if (managed != owner) { Text("记忆库归属与所选助手不同，已停止读取。"); return }
-        com.ai.assistance.operit.ui.features.settings.screens.DailyMemoryPanel(Modifier.fillMaxSize(), owner)
-        return
+    // Activating the library changes the profile mid-operation. Keep the same
+    // owner-scoped panel mounted until enable() and the subsequent refresh finish.
+    when (val page = memoryPage(owner, dailyRoute.first, dailyRoute.second, dailySetup)) {
+        MemoryPage.LOADING -> { CircularProgressIndicator(); return }
+        MemoryPage.WRONG_OWNER -> { Text("记忆库归属与所选助手不同，已停止读取。"); return }
+        MemoryPage.DAILY_SETUP, MemoryPage.DAILY -> {
+            val canReturn = dailyRoute.first && page == MemoryPage.DAILY_SETUP
+            LaunchedEffect(page) { if (page == MemoryPage.DAILY) dailySetup = false }
+            BackHandler(enabled = isCurrentScreen && canReturn) { dailySetup = false }
+            Column(Modifier.fillMaxSize()) {
+                if (canReturn) TextButton(onClick = { dailySetup = false }) { Text("‹ 返回原记忆库") }
+                com.ai.assistance.operit.ui.features.settings.screens.DailyMemoryPanel(Modifier.fillMaxWidth().weight(1f), owner)
+            }
+            return
+        }
+        MemoryPage.LEGACY -> Unit
     }
 
     val viewModel: MemoryViewModel =
@@ -184,7 +213,6 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
     val uiState by viewModel.uiState.collectAsState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
-    val isCurrentScreen = LocalIsCurrentScreen.current
 
     LaunchedEffect(isCurrentScreen, selectedProfileId) {
         if (isCurrentScreen) {
@@ -357,6 +385,11 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
                 modifier = Modifier
                     .fillMaxSize()
             ) {
+                if (!AssistantScope.isGroup(owner)) {
+                    OutlinedButton(onClick = { dailySetup = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("当日记忆库 · 设置与查阅")
+                    }
+                }
                 MemorySearchBar(
                     query = uiState.searchQuery,
                     onQueryChange = { viewModel.onSearchQueryChange(it) },
@@ -416,7 +449,7 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
                     selectedProfileId = selectedProfileId,
                     onProfileSelected = { id ->
                         scope.launch {
-                            if (com.ai.assistance.operit.data.preferences.AssistantScope.isGroup(owner)) return@launch
+                            if (AssistantScope.isGroup(owner)) return@launch
                             try {
                                 cards.selectMemorySpace(owner, id)
                                 cards.selectMemoryBrowserOwner(owner)

@@ -33,7 +33,6 @@ internal fun InternalStatePanel(role: String, onOpenModelSettings: () -> Unit) {
     val sections = listOf("当前", "挂心的事", "人格与自我", "偏好", "关系", "牵挂与事件", "相互影响", "打算与行动", "休息")
     var section by remember(role) { mutableStateOf("当前") }
     var editor by remember(role) { mutableStateOf(false) }
-    Text("内部状态", style = MaterialTheme.typography.headlineSmall)
     Text("这里与聊天、书房和自主活动使用同一份状态。想法可以改变，曾经的经历仍有出处。", style = MaterialTheme.typography.bodySmall)
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         sections.forEach { label -> FilterChip(section == label, { section = label }, label = { Text(label) }) }
@@ -81,9 +80,6 @@ internal fun InternalStatePanel(role: String, onOpenModelSettings: () -> Unit) {
                 SubjectLifePanel(role)
                 DreamSettingsPanel(role, onOpenModelSettings)
                 DreamArchivePanel(role)
-                Text("梦醒随记", style = MaterialTheme.typography.titleLarge)
-                Text("这里显示主体选择留下的醒后随记。")
-                ActivityNotesPanel(role, wakingOnly = true)
             }
         }
     }

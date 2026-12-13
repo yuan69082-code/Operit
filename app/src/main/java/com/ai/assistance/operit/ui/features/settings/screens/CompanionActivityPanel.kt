@@ -33,7 +33,6 @@ internal fun CompanionActivityPanel(store: CompanionStore, role: String) {
     LaunchedEffect(role, technical) {
         if (technical) logs = withContext(Dispatchers.IO) { chatId?.let { store.logs(it) } ?: emptyList() }
     }
-    com.ai.assistance.operit.ui.components.BugNotebookButton()
     Text("联系、阅读与探索共用首页钟表里的时间安排，到点按现有工具权限执行。")
     FilledTonalButton(enabled = !scheduling, onClick = {
         scheduling = true

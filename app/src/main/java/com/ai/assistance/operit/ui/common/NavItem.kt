@@ -32,7 +32,7 @@ sealed class NavItem(val route: String, val titleResId: Int, val icon: ImageVect
         object ChatHistorySettings :
                 NavItem(
                         "chat_history_settings",
-                        R.string.chat_history_settings,
+                        R.string.settings_chat_history_management,
                         Icons.Default.History
                 )
         object Packages : NavItem("packages", R.string.nav_packages, Icons.Default.Extension)

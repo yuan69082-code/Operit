@@ -178,7 +178,6 @@ fun ChatScreenHeader(
                 androidx.compose.foundation.layout.Column {
                     Text("音频分析通话会先转写说话、语气和环境声，再发给当前聊天模型；Claude 等文字模型也能使用。首次使用请填写分析接口的 API Key。")
                     com.ai.assistance.operit.ui.features.settings.screens.VoiceCallAnalysisSettingsButton()
-                    com.ai.assistance.operit.ui.features.settings.screens.VoiceCallRingtoneSettingsButton()
                     TextButton(onClick = { startCall(true) }) { Text(stringResource(R.string.voice_call_native_audio)) }
                     Text("原生音频仅用于支持音频输入的当前聊天模型；录音期间不显示转写文字。")
                     if (voiceCallStartError.isNotBlank()) Text(voiceCallStartError, color = MaterialTheme.colorScheme.error)

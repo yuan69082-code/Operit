@@ -93,7 +93,6 @@ fun CompanionPlayPanel(role: String, section: String) {
 
         when (section) {
             "情侣游戏屋" -> {
-                Text("恋爱券铺", style = MaterialTheme.typography.headlineSmall)
                 Text("你负责写券和决定送出时机；他可以提出想要什么券，不能代替你发行。")
                 Button(onClick = { editor = !editor }) {
                     Icon(if (editor) Icons.Default.Close else Icons.Default.Add, null)
@@ -151,7 +150,6 @@ fun CompanionPlayPanel(role: String, section: String) {
             }
 
             "储物柜" -> {
-                Text("AI 专属储物柜", style = MaterialTheme.typography.headlineSmall)
                 Text("由他决定收藏什么、写什么、哪些物品公开。私人抽屉不会在这个界面展示。")
                 Text("公开收藏", style = MaterialTheme.typography.titleMedium)
                 if (rows.length() == 0) Text("他还没有公开展示的收藏品。")
@@ -174,7 +172,6 @@ fun CompanionPlayPanel(role: String, section: String) {
             }
 
             "通知中心" -> {
-                Text("AI 通知中心", style = MaterialTheme.typography.headlineSmall)
                 Text("通知由软件真实事件产生。接收偏好由 AI 自己管理，界面只展示当前设置。")
                 Text("他的通知偏好", style = MaterialTheme.typography.titleMedium)
                 val categories = mapOf("coupon_draft" to "你新建但未赠送的券", "coupon_gift" to "已赠送的券",

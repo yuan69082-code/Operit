@@ -41,12 +41,15 @@ internal fun ActivityNotesPanel(role: String, wakingOnly: Boolean = false) {
         catch (failure: Exception) { AppLogger.e("ActivityNotesPanel", "随记读取失败", failure); error = "随记暂时未能读取，原记录没有因此删除。" }
         finally { busy = false }
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(if (wakingOnly) "梦醒随记" else "这段时间", style = MaterialTheme.typography.titleLarge)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (wakingOnly) {
+            Text("醒来时他愿意留下的话，也可能只是一点印象或感受。", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text("这段时间", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        }
         TextButton(enabled = !busy, onClick = { revision++ }) { Text("刷新") }
     }
-    Text(if (wakingOnly) "这里是醒来时实际留下、愿意让你看到的话。一个画面、一点感觉，或没有梦，都可以。" else
-        "留下的想法和实际做过的事。没有发消息，也可以有自己的随记。", style = MaterialTheme.typography.bodySmall)
+    if (!wakingOnly) Text("留下的想法和实际做过的事。没有发消息，也可以有自己的随记。", style = MaterialTheme.typography.bodySmall)
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     if (!busy && error == null && rows.isEmpty()) Text(if (wakingOnly) "尚未留存可见的梦醒随记。旧梦和旧私密随记没有自动公开。" else "这一页没有活动记录。", style = MaterialTheme.typography.bodyMedium)

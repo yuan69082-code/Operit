@@ -53,7 +53,6 @@ internal fun SubjectConcernsPanel(role: String) {
         try { load() } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message ?: "便签读取失败" }
     }
-    Text("挂心的事", style = MaterialTheme.typography.titleLarge)
     Text("常驻简况接续到聊天与自主活动；详细原文按需查看。进度会变化，锁定的本意和位置不会随排序被换掉。")
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     if (notice.isNotBlank()) Text(notice)

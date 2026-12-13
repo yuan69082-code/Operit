@@ -2311,7 +2311,7 @@
     <string name="shell_executor_collapse">收起</string>
     <string name="shell_executor_execute_failed">执行命令失败: %s</string>
     <string name="tool_log_viewer">日志查看器</string>
-    <string name="tool_log_viewer_desc">实时捕获并查看系统和应用日志，支持过滤和搜索</string>
+    <string name="tool_log_viewer_desc">查看 Bug 本，导出问题记录和应用日志</string>
     <string name="tool_sql_viewer">SQL 查看器</string>
     <string name="tool_sql_viewer_desc">查看应用数据库表并执行 SQL 命令</string>
     <string name="tool_token_config_desc">打开 API 密钥获取与配置页面，便于快速完成模型接入</string>
@@ -3683,6 +3683,7 @@
     <string name="layout_reset_settings_desc">将所有布局调整设置恢复为默认值</string>
     
     <string name="settings_data_permissions">数据和权限</string>
+    <string name="settings_data_statistics">数据、用量与性能</string>
     <string name="settings_tool_permissions_subtitle">工具权限和安全设置</string>
     <string name="settings_privacy_data_cleanup">隐私与数据清理</string>
     <string name="settings_clear_cookies">清除 Cookie</string>
@@ -4474,6 +4475,8 @@
     <string name="github_account_not_logged_in">未登录</string>
     <string name="github_account_login_desc">使用 GitHub 登录以使用 MCP 市场发布/管理等功能</string>
     <string name="github_account_logout_desc">退出当前 GitHub 登录状态</string>
+    <string name="github_logout_only">仅退出 GitHub 账号</string>
+    <string name="github_logout_clear_webview">退出并清除应用内所有网站的 Cookie 和网页存储</string>
 
     <string name="github_account_info_title">账号信息</string>
     <string name="github_account_info_id">ID</string>

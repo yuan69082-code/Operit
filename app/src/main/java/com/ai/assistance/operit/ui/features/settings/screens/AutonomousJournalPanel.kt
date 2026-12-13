@@ -16,15 +16,12 @@ import org.json.JSONObject
 internal fun AutonomousJournalPanel(role: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var expanded by remember(role) { mutableStateOf(false) }
     var offset by remember(role) { mutableIntStateOf(0) }
     var rows by remember(role) { mutableStateOf(emptyList<JSONObject>()) }
     var next by remember(role) { mutableStateOf<Int?>(null) }
     var error by remember(role) { mutableStateOf("") }
     var notice by remember(role) { mutableStateOf("") }
     var exportBusy by remember { mutableStateOf(false) }
-    TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起运行日志" else "查看运行日志") }
-    if (!expanded) return
     LaunchedEffect(role, offset) {
         while (isActive) {
             try {

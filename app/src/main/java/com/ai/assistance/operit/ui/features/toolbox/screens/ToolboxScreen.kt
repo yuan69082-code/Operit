@@ -38,8 +38,19 @@ import kotlinx.coroutines.launch
 import com.ai.assistance.operit.terminal.TerminalManager
 import com.ai.assistance.operit.terminal.rememberTerminalEnv
 import com.ai.assistance.operit.ui.main.LocalAppNavigationModel
+import com.ai.assistance.operit.ui.main.layout.LocalVioTabs
+import com.ai.assistance.operit.ui.main.navigation.NavigationEntryKind
 import com.ai.assistance.operit.ui.main.navigation.NavigationEntrySpec
 import com.ai.assistance.operit.ui.main.navigation.NavigationSurface
+import com.ai.assistance.operit.ui.main.screens.Screen
+import com.ai.assistance.operit.ui.main.screens.ScreenRouteRegistry
+
+internal fun NavigationEntrySpec.visibleInToolbox(hasTabs: Boolean): Boolean {
+        if (surface != NavigationSurface.TOOLBOX) return false
+        if (!hasTabs || kind != NavigationEntryKind.HOST) return true
+        return routeId != ScreenRouteRegistry.routeIdOf(Screen.PersonalLedger) &&
+                routeId != ScreenRouteRegistry.routeIdOf(Screen.TokenConfig)
+}
 
 data class Tool(
         val id: String,
@@ -58,14 +69,13 @@ fun ToolboxScreen(
         onNavigationEntrySelected: (NavigationEntrySpec) -> Unit
 ) {
         val navigationModel = LocalAppNavigationModel.current
+        val hasTabs = LocalVioTabs.current
         val toolboxEntries =
-                remember(navigationModel) {
+                remember(navigationModel, hasTabs) {
                         navigationModel
                                 ?.navigationEntries
                                 .orEmpty()
-                                .filter { entry ->
-                                        entry.surface == NavigationSurface.TOOLBOX
-                                }
+                                .filter { it.visibleInToolbox(hasTabs) }
                 }
         val tools =
                 remember(toolboxEntries) {
