@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -45,6 +44,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import com.ai.assistance.operit.core.companion.StudyAnnotations
 import coil.compose.AsyncImage
 import coil.ImageLoader
+import com.ai.assistance.operit.core.application.OperitApplication
 import com.ai.assistance.operit.core.companion.ReadingRoom
 import com.ai.assistance.operit.core.companion.StudyStore
 import org.json.JSONArray
@@ -61,13 +61,17 @@ private fun studyFont(font: String): FontFamily = when (font) {
 }
 internal fun studyInk(hex: String) = Color(android.graphics.Color.parseColor(hex))
 
+// Coil registers a network callback when a loader is constructed. A whole chapter's
+// notes can be composed together, so share one loader with the study's restricted client.
+private val studyPhotoLoader by lazy {
+    ImageLoader.Builder(OperitApplication.instance).okHttpClient(ReadingRoom.client).build()
+}
+
 @Composable
 internal fun StudyPhotos(photos: JSONArray) {
-    val context = LocalContext.current
-    val loader = remember(context) { ImageLoader.Builder(context).okHttpClient(ReadingRoom.client).build() }
     for (i in 0 until photos.length()) {
         val path = photos.getString(i)
-        AsyncImage(model = if (path.startsWith("/")) File(path) else path, imageLoader = loader,
+        AsyncImage(model = if (path.startsWith("/")) File(path) else path, imageLoader = studyPhotoLoader,
             contentDescription = "作品或批注中的照片", modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 340.dp))
     }
 }

@@ -137,7 +137,10 @@ class BugNotebook(context: Context) {
             while (cursor.moveToNext()) {
                 val row = JSONObject(cursor.getString(0))
                 if (row.optString("event") == event && row.optString("source") in setOf("internal_state_report", "state_report_stream")) {
+                    // The same diagnostic may have occurred in earlier frames. Record the
+                    // outcome of this occurrence only; user verification still owns status.
                     row.put("feedback_pending", 0)
+                        .put("disposition", "本次报告已在同轮修正并采用，无需重交。此前同类记录仍保留。")
                     save(db, row)
                 }
             }

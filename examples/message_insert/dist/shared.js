@@ -712,7 +712,7 @@ function resolveAppLabel(packageName) {
     }
 }
 async function readCurrentPageInfo() {
-    const result = await toolCall("get_page_info", {});
+    const result = await toolCall("get_page_info", { detail: "focus" });
     if (!result || typeof result !== "object") {
         throw new Error("page info unavailable");
     }

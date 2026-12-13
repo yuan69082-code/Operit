@@ -95,6 +95,7 @@ internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boole
             val status = when (head.optString("status")) {
                 "quiet" -> "安静 · 未发消息"
                 "message_saved" -> "聊天消息已保存"
+                "wake_deadline" -> "到点询问 · 等待已结束"
                 "not_started", "received" -> "已接收 · 尚无开始记录"
                 "interrupted" -> "本次活动中断"
                 "cancelled" -> "本次活动已取消"

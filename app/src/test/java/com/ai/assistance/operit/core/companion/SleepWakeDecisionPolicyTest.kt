@@ -5,6 +5,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SleepWakeDecisionPolicyTest {
+    @Test fun preparingAQuestionDoesNotRestartItsTwoMinuteDeadline() {
+        assertEquals(90_000L, SleepWakeDecisionPolicy.remaining(5_000L, 35_000L))
+        assertEquals(0L, SleepWakeDecisionPolicy.remaining(5_000L, 125_000L))
+        assertEquals(0L, SleepWakeDecisionPolicy.remaining(5_000L, 150_000L))
+    }
+
     private fun rest() = JSONObject().put("version", 7).put("content", JSONObject()
         .put("state", "resting").put("mode", "sleep").put("until", 1000L)
         .put("session_id", "original-sleep").put("started_at", 100L)

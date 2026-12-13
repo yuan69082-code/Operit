@@ -82,14 +82,16 @@ class TaskBoard(context: Context, val scope: String, val group: Boolean) {
         require(recipient in members) { "接手助手不在此范围" }
         TaskRecords.submit(it, actor, recipient, minutes, System.currentTimeMillis())
     }
+    internal class MissingTask : IllegalArgumentException("待办不存在，先用 list 核对当前待办的 id，不要把记忆编号当作待办编号。")
+
     fun get(id: String, historyOffset: Int = 0): JSONObject {
         if (usesArchive) return companionStore.withResearch(requireNotNull(role)) { archive ->
-            val row = archive.researchRow("task", id) ?: error("待办不存在")
+            val row = archive.researchRow("task", id) ?: throw MissingTask()
             val history = archive.researchHistory("task", id, historyOffset)
             history.keys().forEach { row.put(it, history.get(it)) }
             row
         }
-        return TaskRecords.detail(list().firstOrNull { it.getString("id") == id } ?: error("待办不存在"), historyOffset)
+        return TaskRecords.detail(list().firstOrNull { it.getString("id") == id } ?: throw MissingTask(), historyOffset)
     }
     internal fun deleteArchived(id: String) = companionStore.withResearch(requireNotNull(role)) { archive ->
         check(archive.researchRow("task", id) != null) { "待办不存在" }

@@ -473,6 +473,9 @@ object UIHierarchyManager {
      * 检查远程无障碍服务是否已在系统设置中启用。
      */
     suspend fun isAccessibilityServiceEnabled(context: Context): Boolean {
+        // ADB probes this optional provider before each screen read. An absent APK
+        // has nothing to reconnect to. Keep actual bind and binder errors visible.
+        if (!_isBound.value && !isProviderAppInstalled(context)) return false
         if (!ensureBound(context)) {
             AppLogger.w(TAG, "绑定失败，无法检查无障碍服务状态")
             return false

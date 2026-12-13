@@ -118,6 +118,10 @@ internal object SubjectSubmissionForms {
     }
     private fun memory(context: Context, actor: String, op: String?, target: String?): JSONObject {
         if(op==null) return JSONObject().put("operations",JSONArray(listOf("save","quick_save","update","review_decision","discard_batch","thread_save")))
+        if (op == "update" && target == null)
+            throw com.ai.assistance.operit.core.memory.DailyMemoryContract.Issue("id", "先用 search 核对正式记忆，把 uuid 放在顶层 id")
+        if (op == "review_decision" && target == null)
+            throw com.ai.assistance.operit.core.memory.DailyMemoryContract.Issue("id", "先用 review_batch 核对草稿，把草稿编号放在顶层 id；批量舍弃请取 discard_batch 表")
         val store=com.ai.assistance.operit.core.memory.DailyMemoryStore(context)
         val template=when(op) {
             "quick_save" -> return answer(obj("quote"), "companion_memory action=save，template填入details",

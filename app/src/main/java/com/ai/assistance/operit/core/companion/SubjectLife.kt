@@ -311,7 +311,10 @@ internal class SubjectLife(private val context: Context) {
             return
         }
         SleepWakeDecision(context).finish(work, outcome)
-        if (work.id.startsWith("prediction:")) { ReplyPrediction(context).finish(work.role); return }
+        if (work.id.startsWith("prediction:")) {
+            ReplyPrediction(context).finish(work.role, work.id.removePrefix("prediction:"), interrupted = true)
+            return
+        }
         store.activityWrite(work.role, "life_run", work.id, "technical") { requireNotNull(it).put("status", outcome).put("finished_at", System.currentTimeMillis()) }
     }
     fun dreamChoice(role: String, id: String, choice: String, note: String): JSONObject {

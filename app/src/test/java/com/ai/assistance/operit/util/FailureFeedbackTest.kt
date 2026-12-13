@@ -87,6 +87,10 @@ class FailureFeedbackTest {
         book.report("internal_state_report", "older", "older", "role", "chat", event = "older", feedback = true)
         record(event = "frame")
         book.dismissStateFeedback("role", "chat", "frame")
+        val repaired = book.page(role = "role", chat = "chat").filter { it.optString("source") == "internal_state_report" }
+        assertEquals(2, repaired.count { it.optString("disposition").contains("同轮修正并采用") })
+        assertTrue(repaired.all { it.getString("status") == "open" })
+        assertFalse(repaired.single { it.getString("event") == "older" }.optString("disposition").contains("同轮修正"))
         assertEquals(setOf("older", "tool"), book.pendingFeedback("role", "chat", false).map {
             if (it.getString("source") == "tool") "tool" else it.getString("event") }.toSet())
     }

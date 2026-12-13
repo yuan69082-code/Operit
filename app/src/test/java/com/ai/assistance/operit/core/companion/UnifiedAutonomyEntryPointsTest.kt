@@ -85,6 +85,8 @@ class UnifiedAutonomyEntryPointsTest {
         val due = scheduled.getLong("at")
         assertNotNull(prediction.next(role, chat, due))
         val pending = prediction.status(role).getString("ticket")
+        assertEquals(pending, prediction.requestControl(role, chat, true, pending)!!.getString("ticket"))
+        assertNull(prediction.requestControl(role, chat, true, ticket))
         prediction.configure(role, false, "")
         assertFalse(prediction.valid(role, "prediction:$pending"))
         assertNull(prediction.requestControl(role, chat, true))
@@ -93,7 +95,7 @@ class UnifiedAutonomyEntryPointsTest {
         val ignored = invoke("companion_schedule", "action" to "predict", "request_id" to pending,
             "minutes" to "1", "purpose" to "关闭前已生成的预测工具调用")
         assertFalse(ignored.getBoolean("prediction_accepted"))
-        assertNull(prediction.complete(role, chat, JSONObject().put("reply_prediction", JSONObject()
+        assertNull(prediction.complete(role, chat, pending, JSONObject().put("reply_prediction", JSONObject()
             .put("request_id", pending).put("minutes", 1).put("purpose", "迟到的旧报告"))))
         assertEquals(0L, prediction.status(role).getLong("at"))
         assertEquals(calendarBefore, time.status(role, null, false).apply { remove("now") }.toString())
@@ -102,6 +104,26 @@ class UnifiedAutonomyEntryPointsTest {
         assertNotEquals(pending, fresh)
         try { prediction.predict(role, chat, pending, 1, "旧回复"); fail("旧ticket不可在重新开启后复活") }
         catch (expected: IllegalStateException) { assertTrue(expected.message!!.contains("过期")) }
+    }
+
+    @Test fun interruptedPredictionCannotCancelANewerTurnOrAnAlreadySavedCheck(): Unit = runBlocking {
+        val prediction = ReplyPrediction(context)
+        prediction.configure(role, true, "")
+        fun begin() = prediction.requestControl(role, chat, true)!!.getString("ticket")
+        val stale = begin()
+        val current = begin()
+        assertNull(prediction.complete(role, chat, stale, null))
+        assertFalse(prediction.finish(role, stale, interrupted = true))
+        assertEquals("awaiting_prediction", prediction.status(role).getString("status"))
+        assertNull(prediction.complete(role, chat, current, null))
+        assertEquals("prediction_interrupted", prediction.status(role).getString("status"))
+        val missing = begin()
+        assertNotNull(prediction.complete(role, chat, missing, JSONObject()))
+        assertEquals("missing_prediction", prediction.status(role).getString("status"))
+        val saved = begin()
+        val due = prediction.predict(role, chat, saved, 10, "已预约").getLong("at")
+        assertNull(prediction.complete(role, chat, saved, null))
+        assertEquals(due, prediction.status(role).getLong("at"))
     }
 
     @Test fun notificationWakeUsesUnifiedAssistantAndStillHonorsCategoryPreference() {
@@ -119,6 +141,29 @@ class UnifiedAutonomyEntryPointsTest {
         assertEquals(1, wake.ids.size)
         play.finishWake(wake, "handled")
         assertNull(play.claimWake())
+    }
+
+    @Test fun rejectedCalendarVersionCanBeCorrectedButNeverAppliedImplicitly() {
+        val plan = time.reserve(role, System.currentTimeMillis() + 60_000, "阅读", "other", id = "read")
+        val date = plan.getString("date")
+        val details = JSONObject().put("date", date).put("slot_id", "read").put("status", "paused").put("note", "稍后继续")
+        repeat(4) { attempt ->
+            if (attempt == 1) details.put("expected_version", plan.getInt("version") + 1)
+            if (attempt == 2) details.put("expected_version", plan.getInt("version") + 0.9)
+            if (attempt == 3) details.put("expected_version", "invalid")
+            val rejected = AIToolHandler.getInstance(context).executeTool(AITool("companion_life", listOf(
+                ToolParameter("action", "free_progress"), ToolParameter("details", details.toString()),
+                ToolParameter("__operit_package_chat_id", chat), ToolParameter("__operit_package_caller_card_id", role)
+            )))
+            assertFalse(rejected.success)
+            assertTrue(rejected.error, rejected.correctableInput)
+            assertTrue(rejected.error.orEmpty().contains("expected_version"))
+            assertEquals("planned", time.planItem(role, date, "read")!!.getString("status"))
+        }
+        val current = invoke("companion_life", "action" to "free_status", "details" to JSONObject().put("date", date).toString())
+        details.put("expected_version", current.getJSONObject("plan").getInt("version"))
+        invoke("companion_life", "action" to "free_progress", "details" to details.toString())
+        assertEquals("paused", time.planItem(role, date, "read")!!.getString("status"))
     }
 
     @Test fun ordinaryToolFailureKeepsTurnAliveAllowsClosingAndMarksOnlyThisAppointmentFailed() {
@@ -144,6 +189,17 @@ class UnifiedAutonomyEntryPointsTest {
         decisionField.set(null, decision)
         try {
             assertTrue(CompanionRuntime.isExplorationWake(chat))
+            assertNull(CompanionRuntime.beforeTool(context, chat, "companion_todo", "get"))
+            val missing = AIToolHandler.getInstance(context).executeTool(AITool("companion_todo", listOf(
+                ToolParameter("action", "get"), ToolParameter("id", "missing-task"),
+                ToolParameter("__operit_package_chat_id", chat), ToolParameter("__operit_package_caller_card_id", role)
+            )))
+            assertFalse(missing.success)
+            assertTrue(missing.error, missing.correctableInput)
+            assertFalse(JSONObject(missing.result.toString()).getBoolean("stop_repair"))
+            CompanionRuntime.afterTool(context, chat, missing.toolName, false, missing.error.orEmpty(), missing.correctableInput)
+            assertNull(CompanionRuntime.beforeTool(context, chat, "companion_todo", "list"))
+            assertEquals(2, budget.used)
             assertNull(CompanionRuntime.beforeTool(context, chat, "web_search", "search"))
             ReadingRoom::class.java.getDeclaredMethod("authorizeNetwork", Boolean::class.javaPrimitiveType, String::class.java)
                 .apply { isAccessible = true }.invoke(ReadingRoom(context, role), true, chat)

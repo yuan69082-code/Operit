@@ -7,6 +7,9 @@ import org.json.JSONObject
 internal class SleepWakeDecision(private val context: Context) {
     private val store = CompanionStore(context)
     private fun key(role: String) = "sleep-decision:$role"
+    fun remaining(role: String, now: Long): Long =
+        SleepWakeDecisionPolicy.remaining(store.read(key(role)).getLong("asked_at"), now)
+
     fun question(role: String, chat: String, rest: JSONObject, now: Long): String? {
         val version = rest.getInt("version")
         var result: String? = null
@@ -14,7 +17,7 @@ internal class SleepWakeDecision(private val context: Context) {
             if (it.optInt("rest_version") != version) {
                 it.put("rest_version", version).put("phase", "wake").put("asked_at", now).put("chat", chat)
             }
-            if (now - it.optLong("asked_at") >= 120_000L) result = "expired"
+            if (SleepWakeDecisionPolicy.remaining(it.optLong("asked_at"), now) == 0L) result = "expired"
             else result = it.optString("phase", "wake")
         }
         if (result == "expired") {
@@ -75,6 +78,8 @@ internal class SleepWakeDecision(private val context: Context) {
 }
 
 internal object SleepWakeDecisionPolicy {
+    fun remaining(askedAt: Long, now: Long): Long = (120_000L - (now - askedAt)).coerceIn(0L, 120_000L)
+
     fun apply(rest: JSONObject, expected: Int, now: Long, minutes: Int?): JSONObject? {
         if (rest.optInt("version") != expected || !SubjectRestPolicy.due(rest.optJSONObject("content"), now)) return null
         val prior = rest.getJSONObject("content")

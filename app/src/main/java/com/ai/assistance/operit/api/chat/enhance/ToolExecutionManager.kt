@@ -589,7 +589,7 @@ object ToolExecutionManager {
                 StringResultData(""), "当前操作未执行：${failure.message}", executionStatus = "denied"))
           }
         }
-        suspend fun complete(index: Int, result: ToolResult, denied: Boolean = false) {
+        suspend fun complete(index: Int, result: ToolResult, denied: Boolean = false): ToolResult {
             if (!result.success && !denied && result.executionStatus !in setOf("denied", "cancelled", "interrupted") &&
                 resolveToolTarget(invocations[index].tool).tool.name != "companion_bug") {
                 com.ai.assistance.operit.util.BugNotebook.capture(context, "tool", "工具失败：${resolveDisplayToolName(invocations[index].tool)}",
@@ -621,6 +621,7 @@ object ToolExecutionManager {
             try { withContext(kotlinx.coroutines.NonCancellable) { activityReceipt(index, saved) } }
             catch (failure: Exception) { AppLogger.e(TAG, "活动回执展示索引未保存；实际操作记录保留，禁止重跑", failure) }
             orderedResults.complete(index, saved)
+            return saved
         }
         suspend fun runRecorded(index: Int, invocation: ToolInvocation, runtime: ToolRuntimeContext): ToolResult {
             try {
@@ -808,7 +809,9 @@ object ToolExecutionManager {
                 }, block)
             }
             observe("唤醒工具日志未保存") {
-                com.ai.assistance.operit.core.companion.CompanionRuntime.afterTool(context, callerChatId, resolveDisplayToolName(invocation.tool), result.success, result.error.orEmpty())
+                com.ai.assistance.operit.core.companion.CompanionRuntime.afterTool(context, callerChatId,
+                    resolveDisplayToolName(invocation.tool), result.success, result.error.orEmpty(),
+                    correctableInput = result.correctableInput && (result.executionStatus == null || result.executionStatus == "failed"))
             }
             observe("工具结果状态索引未保存") {
                 com.ai.assistance.operit.core.companion.InternalStateStore.noteTool(context, callerCardId, callerChatId, resolveToolTarget(invocation.tool).tool, result.success, invocation.hostInvocationId)
@@ -823,8 +826,7 @@ object ToolExecutionManager {
                 val result =
                     runRecorded(index, invocation, toolRuntimeContext.copy(hostInvocationId = invocation.hostInvocationId))
                 // Persist before observational hooks: cancellation there must not lose an executed fact.
-                complete(index, result)
-                observeResult(invocation, result)
+                observeResult(invocation, complete(index, result))
             }
         }
 
@@ -832,8 +834,7 @@ object ToolExecutionManager {
         for ((index, invocation) in serialInvocations) {
             val result =
                 runRecorded(index, invocation, toolRuntimeContext.copy(hostInvocationId = invocation.hostInvocationId))
-            complete(index, result)
-            observeResult(invocation, result)
+            observeResult(invocation, complete(index, result))
         }
 
         // 等待所有并行任务完成

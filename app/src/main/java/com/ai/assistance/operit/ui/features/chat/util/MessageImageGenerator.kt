@@ -33,6 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import coil.ImageLoader
 import coil.compose.LocalImageLoader
 import coil.request.CachePolicy
@@ -139,11 +141,16 @@ object MessageImageGenerator {
                     setContent {
                         // 为截图渲染提供只使用软件 Bitmap 的 ImageLoader，避免
                         // "Software rendering doesn't support hardware bitmaps" 崩溃
-                        val softwareImageLoader = ImageLoader.Builder(context)
-                            .allowHardware(false)
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .build()
+                        val softwareImageLoader = remember(context) {
+                            ImageLoader.Builder(context)
+                                .allowHardware(false)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .build()
+                        }
+                        DisposableEffect(softwareImageLoader) {
+                            onDispose { softwareImageLoader.shutdown() }
+                        }
 
                         CompositionLocalProvider(
                             LocalImageLoader provides softwareImageLoader,
@@ -337,20 +344,17 @@ object MessageImageGenerator {
                 // 添加到根视图（视图在屏幕外，用户看不到）
                 rootView.addView(scrollView)
                 
-                // 手动触发测量和布局，确保内容完全展开
-                // 使用 EXACTLY 模式指定宽度，UNSPECIFIED 模式让高度自由扩展
-                val widthMeasureSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
-                val heightMeasureSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-                scrollView.measure(widthMeasureSpec, heightMeasureSpec)
-                scrollView.layout(0, 0, scrollView.measuredWidth, scrollView.measuredHeight)
-                
-                AppLogger.d(TAG, "ScrollView 测量完成，尺寸: ${scrollView.measuredWidth}x${scrollView.measuredHeight}")
-                
-                // 等待 Compose 完成布局（给它一些时间）
-                delay(500)
-                
                 val capturedBitmap: Bitmap
                 try {
+                    // Include layout and the cancellable wait in cleanup so the temporary
+                    // composition and its Coil network callback never outlive a cancelled capture.
+                    val widthMeasureSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
+                    val heightMeasureSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                    scrollView.measure(widthMeasureSpec, heightMeasureSpec)
+                    scrollView.layout(0, 0, scrollView.measuredWidth, scrollView.measuredHeight)
+                    AppLogger.d(TAG, "ScrollView 测量完成，尺寸: ${scrollView.measuredWidth}x${scrollView.measuredHeight}")
+                    delay(500)
+
                     // 使用 ScrollView 子视图的完整高度创建 Bitmap
                     // 这是关键：getChildAt(0).height 获取完整的内容高度
                     val contentHeight = scrollView.getChildAt(0).height
@@ -387,6 +391,8 @@ object MessageImageGenerator {
                     }
                     
                     AppLogger.d(TAG, "捕获成功，图片尺寸: ${capturedBitmap.width}x${capturedBitmap.height}")
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
                 } catch (e: Throwable) {
                     AppLogger.e(TAG, "捕获失败", e)
                     throw RuntimeException(context.getString(R.string.message_image_capture_failed, e.message ?: ""), e)
@@ -421,6 +427,8 @@ object MessageImageGenerator {
                 outputFile
             }
             
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "生成消息图片失败", e)
             throw e

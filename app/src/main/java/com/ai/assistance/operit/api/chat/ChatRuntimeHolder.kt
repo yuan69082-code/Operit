@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class ChatRuntimeHolder private constructor(context: Context) {
@@ -27,6 +28,18 @@ class ChatRuntimeHolder private constructor(context: Context) {
         com.ai.assistance.operit.util.EventFailureBoundary.handler(appContext, "ChatRuntime"))
     private val cores = ConcurrentHashMap<ChatRuntimeSlot, ChatServiceCore>()
     private val conversationAdmission = com.ai.assistance.operit.core.chat.ConversationAdmission()
+
+    internal fun isSummarizingChat(chatId: String) =
+        cores.values.any { it.getMessageCoordinationDelegate().summarizingChatId.value == chatId }
+
+    internal suspend fun awaitChatSummary(chatId: String) {
+        // A wake can already hold its ActivityNotes lease here. Waiting on that lease
+        // through withReadyConversation would make it wait for its own completion.
+        cores.values.forEach { core ->
+            core.getMessageCoordinationDelegate().summarizingChatId.first { it != chatId }
+            core.getMessageProcessingDelegate().awaitSummaryForChat(chatId)
+        }
+    }
 
     suspend fun <T> withReadyConversation(chatId: String, start: () -> T): T =
         conversationAdmission.enter(chatId, awaitReady = {

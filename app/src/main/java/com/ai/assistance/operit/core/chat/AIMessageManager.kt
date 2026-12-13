@@ -725,7 +725,9 @@ object AIMessageManager {
         batchLabel: String = "",
         cachedOnly: Boolean = false
     ): ChatMessage? = kotlinx.coroutines.withContext(
-        com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId)
+        // Manual compression can be requested by the UI. Parsing the full chat and
+        // reading segment notes must not inherit the caller's main dispatcher.
+        Dispatchers.IO + com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId)
     ) {
         // Generate the optional segment draft BEFORE the existing review, so nothing
         // generated is appended after approval. This reorders existing calls, not an extra review.

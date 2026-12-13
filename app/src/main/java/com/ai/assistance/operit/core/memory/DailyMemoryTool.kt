@@ -51,11 +51,12 @@ internal object DailyMemoryTool {
         .put("current", "即时新建可直接save details={quote:当前用户唯一原话}，可选title,text,kind,tags,layer,importance,protected,reason。宿主定位、生成操作ID，原话默认按事件归档。更新或其他来源用完整格式。capture_current取得当前窗口最近用户消息的来源索引；details.message_at可指定本窗口已保存消息的时间戳。长文有capture_pending时可续分；sources/source读取原文再save。成功后系统把已入库标记挂在具体引用点，辅助模型仍会归拢本次来源，凌晨核对该标记。")
         .put("save", "details={operation_id:本次唯一ID,memory:{title:标题,text:正文,kind:event|fact|interpretation|commitment|account|self_experience|topic|object|person|place,tags:[主题词],importance:0..1,layer:1..3,protected:true或false,state:active|resolved|uncertain},evidence:[{source,start,quote}],reason:原因,change:development|correction|explanation|repair|recall|uncertain}。修订另加target_uuid和expected_version。不同日期事件分开保存，不能仅因主题相同覆盖。约定、账目、重要转折和未完成目标应保护；当前状态仍由原模块持有。保存后核对receipt，未提交成功才能改同一operation_id的内容。")
         .put("recovery", "operations分页尚未确认的提交；receipt用id核对；retry用id按持久请求继续原操作，不重写原请求。repair_index须给details.reason说明已排除什么问题，每次仅补一条待建索引，索引未成功不重存正文。失败仍保留待处理，已完成的不重放。")
-        .put("collection_recovery", "batches分页查看辅助收集错误；字段当轮持续纠正，连续3轮服务故障会停止自动请求、保留原话。确认模型配置/所报原因后可用retry_collection和批次id恢复；不要无理由循环触发。")
+        .put("collection_recovery", "batches分页查看辅助收集错误；字段当轮纠正，本轮最近${DailyMemoryCollector.REPEAT_WINDOW}次答复中同一无效内容出现${DailyMemoryCollector.REPEAT_LIMIT}次，或后${DailyMemoryCollector.REPEAT_LIMIT}次全部重复前面的错稿，则保留原批次稍后重试。连续3轮未能收集会暂停该批自动请求、保留原话。确认模型配置/所报原因后可用retry_collection和批次id恢复；不要无理由循环触发。")
         .put("review", "review_status查每日进度；review_batch用details:{day:YYYY-MM-DD}普通读取最多3条，compact=true读取精简列表。discard可用draft_ids:[未改过的ID或{draft_id,expected_version}]和reason批量舍弃，只改草稿，保留原话。review_decision用details:{draft_id,expected_version,decision:publish|link|discard|defer,reason,operations:[真实保存操作ID]}；defer另给after_days:1..30有效互动日。publish/link只补池进度，不再写正文；回执须覆盖每个point_id。edit_draft用id及details:{expected_version,payload:{title,text,kind,tags,evidence},reason}修正辅助归拢，旧版本保留。review_resume用details:{day,reason}恢复已暂停的日期。")
         .put("limits", JSONObject().put("page", DailyMemoryContract.PAGE).put("source_chars", DailyMemoryContract.SOURCE_CHARS)
             .put("batch_input_chars", DailyMemoryContract.INPUT_CHARS).put("response_chars", DailyMemoryContract.RESPONSE_CHARS)
-            .put("correction_attempts", "unlimited"))
+            .put("correction_attempts", "while_progressing").put("repeat_window", DailyMemoryCollector.REPEAT_WINDOW)
+            .put("repeated_invalid_limit", DailyMemoryCollector.REPEAT_LIMIT))
 
     suspend fun execute(context: Context, actor: String, chat: String, action: String, id: String?, details: JSONObject, offset: Int): JSONObject {
         if (action == "contract") return when (id) {
@@ -64,7 +65,11 @@ internal object DailyMemoryTool {
             else -> contract()
         }
         val store = DailyMemoryStore(context)
-        if (action == "status") return store.status(actor)
+        if (action == "status") {
+            val sync = DailyMemoryCloud(context).status(actor)
+            return store.status(actor).put("sync_state", sync.getString("state"))
+                .put("sync_note", "sync_state 是当前本机同步状态，config.last_error 是上次收集结果。接手前开始的旧一轮没有新写入权。")
+        }
         require(store.config(actor) != null) { "本助手尚未启用当日记忆，先在记忆设置查看接管状态" }
         if (action !in setOf("revision_reviews", "revision_review", "revision_dependencies", "thread_list", "thread_get", "imports", "import_items", "import_original", "import_metadata", "backup_rows", "sources", "source", "pool", "pool_item", "get", "history", "search", "story", "links", "timeline", "batches", "operations", "receipt", "review_status", "review_batch", "maintenance_status", "maintenance_item"))
             require(store.enabled(actor)) { "记忆整理已暂停，仍可查阅。恢复整理后再提交；旧自动入库不会重新开启。" }

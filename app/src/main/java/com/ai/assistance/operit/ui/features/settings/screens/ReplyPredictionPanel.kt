@@ -66,6 +66,7 @@ internal fun ReplyPredictionPanel(store: CompanionStore, role: String) {
                 !state.optBoolean("enabled") -> "已关闭 · 不预测，不按预测唤醒"
                 state.optLong("at") > 0 -> "下次预测检查：" + DateFormat.getDateTimeInstance().format(Date(state.getLong("at")))
                 state.optString("status") == "missing_prediction" -> "本次模型未保存预测，请在下一轮补填；没有自动重复调用。"
+                state.optString("status") == "prediction_interrupted" -> "本轮未收到完整报告，未安排新的预测检查。"
                 else -> "等待本轮模型填写预测"
             })
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)

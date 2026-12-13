@@ -1278,6 +1278,7 @@ open class ClaudeProvider(
     private suspend fun handleRetryableError(
         context: Context,
         exception: Exception,
+        requestErrors: LlmRetryPolicy.RequestErrors,
         retryCount: Int,
         maxRetries: Int,
         enableRetry: Boolean,
@@ -1293,6 +1294,8 @@ open class ClaudeProvider(
             throw UserCancellationException(context.getString(R.string.openai_error_request_cancelled), exception)
         }
 
+        if (requestErrors.terminal(exception)) throw exception
+
         val errorText = resolveRetryErrorText(context, exception)
 
         if (!enableRetry) {
@@ -1301,6 +1304,7 @@ open class ClaudeProvider(
 
         val newRetryCount = retryCount + 1
         if (newRetryCount > maxRetries) {
+            if (exception is HttpStatusCodeException) throw exception
             AppLogger.e("AIService", "【Claude】$errorText 且达到最大重试次数($maxRetries)", exception)
             throw IOException(
                 context.getString(R.string.openai_error_connection_timeout, maxRetries, errorText),
@@ -1340,6 +1344,7 @@ open class ClaudeProvider(
         tokenCacheManager.setOutputTokens(0)
 
         val maxRetries = LlmRetryPolicy.MAX_RETRY_ATTEMPTS
+        val requestErrors = LlmRetryPolicy.RequestErrors(apiKeyProvider)
         var retryCount = 0
         var lastException: Exception? = null
         val receivedContent = StringBuilder()
@@ -1463,7 +1468,7 @@ open class ClaudeProvider(
             activeCall = call
             try {
                 AppLogger.d("AIService", "正在建立连接...")
-                withContext(Dispatchers.IO) {
+                call.withCancellableIo {
                     val response = call.execute()
                     activeResponse = response
                     try {
@@ -1556,7 +1561,7 @@ open class ClaudeProvider(
                                     jsonLines.all { line -> runCatching { JSONObject(line) }.isSuccess }
                             ) {
                                 processOpenAiCompatibleJsonLines(responseText)
-                                return@withContext
+                                return@withCancellableIo
                             }
                             val json = JSONObject(responseText)
                             val resultText = parseAnthropicNonStreaming(json).ifBlank { parseOpenAiNonStreaming(json) }
@@ -1591,7 +1596,7 @@ open class ClaudeProvider(
                                 )
                             }
                             streamCompletionConfirmed = true
-                            return@withContext
+                            return@withCancellableIo
                         }
 
                         if (!stream) {
@@ -1620,7 +1625,7 @@ open class ClaudeProvider(
                                     tokenCacheManager.outputTokenCount
                                 )
                             }
-                            return@withContext
+                            return@withCancellableIo
                         }
 
                         val reader = responseBody.charStream().buffered()
@@ -2025,6 +2030,7 @@ open class ClaudeProvider(
                 retryCount = handleRetryableError(
                         context = context,
                         exception = e,
+                        requestErrors = requestErrors,
                         retryCount = retryCount,
                         maxRetries = maxRetries,
                         enableRetry = enableRetry,

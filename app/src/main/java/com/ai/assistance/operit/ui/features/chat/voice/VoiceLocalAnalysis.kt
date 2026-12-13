@@ -3,16 +3,40 @@ package com.ai.assistance.operit.ui.features.chat.voice
 import android.content.Context
 import java.io.File
 import com.ai.assistance.operit.terminal.TerminalManager
+import com.ai.assistance.operit.terminal.provider.type.HiddenExecResult
 import com.ai.assistance.operit.terminal.provider.type.LocalTerminalProvider
+import com.ai.assistance.operit.terminal.provider.type.TerminalType
+import com.ai.assistance.operit.util.PathMapper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /** Runs the requested Python stack on the phone's Linux environment, never a remote server. */
 class VoiceLocalAnalysis(private val context: Context) {
     suspend fun analyze(recording: File, onStage: (String) -> Unit): String = withContext(Dispatchers.IO) {
-        check(TerminalManager.getInstance(context).initializeEnvironment()) {
+        val manager = TerminalManager.getInstance(context)
+        check(manager.initializeEnvironment()) {
             "本地声学分析需要 Operit 终端：请在终端设置完成 Linux / Python 环境安装后重试。原录音已保存。"
+        }
+        // initializeEnvironment 只准备启动脚本和安装包。首次解包由本机普通会话完成，
+        // 隐藏会话直接登录；抢先登录会让尚未解包的 Ubuntu 被误报成 Python 依赖安装失败。
+        val root = File(PathMapper.mapLinuxPath(context, "/"))
+        fun hasShell() = File(root, "usr/bin/bash").isFile && File(root, "usr/bin/env").isFile
+        if (!hasShell()) {
+            val starting = manager.terminalState.value.sessions.firstOrNull {
+                it.terminalType == TerminalType.LOCAL && it.isInitializing
+            }
+            if (starting != null) {
+                onStage("发送中 · 等待本机 Ubuntu 初始化")
+                withTimeoutOrNull(30_000L) {
+                    manager.terminalState.first { state ->
+                        state.sessions.none { it.id == starting.id && it.isInitializing }
+                    }
+                }
+            }
+            check(hasShell()) { "本机 Ubuntu 尚未准备好，缺少 bash 或 env。请在终端中完成初始化后重试。" }
         }
         // Select the local provider explicitly; a user's SSH terminal setting must not upload audio.
         val terminal = LocalTerminalProvider(context)
@@ -26,6 +50,9 @@ class VoiceLocalAnalysis(private val context: Context) {
             recording.copyTo(wav, overwrite = true)
             suspend fun run(command: String): String {
                 val result = terminal.executeHiddenCommand(command, "voice-acoustics", 3_600_000L)
+                check(result.state != HiddenExecResult.State.SHELL_START_FAILED) {
+                    "本机 Ubuntu 启动失败，尚未执行本次分析命令。请检查本地终端能否打开。${result.error.take(240)}"
+                }
                 check(result.isOk && result.exitCode == 0) {
                     "$stage 失败（${result.state}，退出码 ${result.exitCode}）" +
                         (result.error + " " + result.output).takeLast(600)

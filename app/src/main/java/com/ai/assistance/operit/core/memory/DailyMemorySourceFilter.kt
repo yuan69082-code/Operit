@@ -17,6 +17,16 @@ internal object DailyMemorySourceFilter {
     // or a bare tool receipt can be ignored, never a mixed sentence.
     private val receipt = Regex("""(?:\[)?(?:[a-z][a-z0-9_]*_[a-z0-9_]+\s*)?(?:工具调用回执|工具回执|调用回执)(?:已)?(?:完成|成功|失败)(?:\])?[。.!！]?""")
     fun mechanical(author: String, text: String): Boolean {
+        if (author == "tool_result") {
+            // DailyMemoryOutcomeFeed emits this envelope independently of the chat.
+            // Keep a declared decision or intention in the review path.
+            val row = try { JSONObject(text) } catch (_: org.json.JSONException) { return false }
+            val id = row.optString("action_id")
+            return id.isNotBlank() && row.optJSONObject("receipt_locator")?.optString("id") == id &&
+                row.opt("success") is Boolean && row.has("decision") && row.isNull("decision") &&
+                row.optJSONArray("intention_refs")?.length() == 0 &&
+                row.keys().asSequence().all { it in outcomeFields }
+        }
         if (author !in setOf("ai", "assistant")) return false
         val body = text.trim()
         if (receipt.matches(body)) return true
@@ -26,6 +36,9 @@ internal object DailyMemorySourceFilter {
             (row.has("tool_name") && row.has("success") && row.has("result")) ||
             (row.has("retry_key") && row.has("stop_repair"))
     }
+
+    private val outcomeFields = setOf("action_id", "version", "tool", "status", "success", "decision",
+        "intention_refs", "receipt_locator", "meaning")
 
     fun read(text: String, start: Int, saved: String, end: Boolean): Result {
         val state = if (saved.isBlank()) JSONObject() else JSONObject(saved)
