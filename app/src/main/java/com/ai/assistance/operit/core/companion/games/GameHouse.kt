@@ -131,7 +131,7 @@ internal class GameHouse(context: Context) {
         if (status == "idle") return ""
         return "双人游戏屋 · " + s.getString("title") + " · " + status + " · 第" +
             s.getInt("step") + "步 " + s.getString("result") +
-            "。需要时用 companion_play game_status 查本方局面，game_history 查原话和步数。"
+            "。需要时用 companion_play game_status 查公开局面，game_history 查原话和步数。"
     }
 
     suspend fun tool(role: String, chat: String, action: String, id: String?, details: JSONObject, offset: Int): JSONObject =
@@ -141,19 +141,20 @@ internal class GameHouse(context: Context) {
             when (action) {
                 "game_catalog" -> JSONObject(catalog)
                 "game_archives" -> db.archives(t.scope,offset)
-                "game_history" -> db.records(t.scope,id ?: current.getString("id"),1,offset,details.optString("query"),limit=5)
+                "game_history" -> db.records(t.scope,id ?: current.getString("id"),-1,offset,details.optString("query"),limit=5)
                 "game_replay" -> {
                     val s = db.snapshot(t.scope,details.getLong("seq"))
                     require(s.getString("id") == (id ?: current.getString("id"))) { "事件不属于这局" }
-                    t.render(s,1).also { it.remove("events") }
+                    GameRound.publicView(s)
                 }
-                "game_status" -> t.render(current,1).also { it.remove("events") }
+                "game_status" -> GameRound.publicView(current)
                 "game_action" -> t.lock.withLock {
                     val s = t.state()
                     val cmd = details.getString("action")
                     require(cmd in setOf("invite","again","accept","decline","cancel","move","say","minutes","pause",
                         "resume","resign","undo","approve","reject","draw","agreeDraw","denyDraw"))
                     require(s.getLong("revision") == details.getLong("revision")) { "已有新进度，请用 game_status 核对" }
+                    require(cmd != "move" || s.getString("kind") in GameRound.sections.getValue("棋类")) { "请从局内私密视角行动" }
                     val value = details.optString("value")
                     val minutes = if (cmd == "minutes") value.toIntOrNull() else null
                     val packet = t.transition(s,chat,1,cmd,value,details.optString("say"),minutes)

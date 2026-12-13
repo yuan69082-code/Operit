@@ -28,6 +28,16 @@ internal object GameRound {
         .put("step",0).put("undoBy",-1).put("drawBy",-1).put("at",0L).put("pending","").put("due",0L)
     fun turn(s: JSONObject) = s.optJSONObject("position")?.optInt("turn",-1) ?: -1
 
+    /** Ordinary tool receipts can be read from either side of the chat.
+     * A model-only projection must never escape through a visible tool call. */
+    fun publicView(s: JSONObject): JSONObject {
+        if (s.getString("kind") in sections.getValue("棋类")) return view(s,1,JSONArray())
+        val visible = JSONObject().put("turn",turn(s))
+        for (key in listOf("id","kind","title","revision","creator","status","step","minutes","result","undoBy","drawBy"))
+            visible.put(key,s.get(key))
+        return visible.put("guide","主聊天只展示公开进度。暗牌、谜底和各自的操作请在局内查看。")
+    }
+
     fun view(s: JSONObject, seat: Int, events: JSONArray): JSONObject {
         require(seat in 0..1)
         val view = JSONObject()

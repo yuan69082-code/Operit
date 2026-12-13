@@ -89,7 +89,8 @@ internal class GameLedger private constructor(context: Context) :
 
     fun records(scope: String, id: String, seat: Int, offset: Int, query: String, through: Long = Long.MAX_VALUE,
                 limit: Int = 20, recent: Boolean = false): JSONObject {
-        require(seat in 0..1 && offset >= 0 && query.length <= 120 && limit in 1..24)
+        // Seat -1 is a public tool receipt. It never owns a private command.
+        require(seat in -1..1 && offset >= 0 && query.length <= 120 && limit in 1..24)
         if (id.isBlank()) return page(JSONArray(),limit)
         val args = mutableListOf(scope,id,through.toString())
         val filter = when {
@@ -108,7 +109,7 @@ internal class GameLedger private constructor(context: Context) :
             while (c.moveToNext()) {
                 val event = JSONObject(c.getString(0))
                 val command = event.remove("command") as? String
-                if (seat == event.getInt("actor") && !command.isNullOrEmpty() && event.getString("text") != command &&
+                if (seat >= 0 && seat == event.getInt("actor") && !command.isNullOrEmpty() && event.getString("text") != command &&
                     !(recent && command.startsWith("画 ") && command.length > 200))
                     event.put("text",event.getString("text")+"\n自己的操作 · "+command)
                 rows.put(event)
