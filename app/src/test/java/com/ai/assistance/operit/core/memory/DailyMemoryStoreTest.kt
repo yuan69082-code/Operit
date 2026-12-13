@@ -49,6 +49,24 @@ class DailyMemoryStoreTest {
         assertFalse(DailyMemorySourceFilter.mechanical("assistant", "工具回执完成，我决定明天再看。"))
     }
 
+    @Test fun pureActionReceiptsKeepTheirSourcesWithoutModelCallsOrDrafts() = runBlocking {
+        val receipt = JSONObject().put("action_id", "a1").put("version", 1).put("tool", "group_chat")
+            .put("status", "completed").put("success", true).put("decision", JSONObject.NULL)
+            .put("intention_refs", JSONArray()).put("receipt_locator", JSONObject().put("id", "a1"))
+        val raw = receipt.toString()
+        store.putSource("a", JSONObject().put("id", "outcome:1").put("chat", "chat-a").put("message", 0)
+            .put("generation", 1).put("variant", 0).put("author", "tool_result").put("at", now).put("start", 0).put("text", raw))
+        val result = DailyMemoryCollector.collect(store, "a", now) { error("pure receipt reached provider") }
+        assertTrue(result.getBoolean("saved"))
+        assertEquals(0, result.getInt("draft_count"))
+        assertEquals(raw, store.source("a", "outcome:1").getString("text"))
+        assertNull(store.nextBatch("a", now))
+        assertFalse(DailyMemorySourceFilter.mechanical("user", raw))
+        assertFalse(DailyMemorySourceFilter.mechanical("tool_result", receipt.put("decision", "继续核对").toString()))
+        receipt.put("decision", JSONObject.NULL).getJSONArray("intention_refs").put(JSONObject().put("id", "x"))
+        assertFalse(DailyMemorySourceFilter.mechanical("tool_result", receipt.toString()))
+    }
+
     @Test fun discardBatchesAllowManyDistinctVersionedDraftsButNoBulkPublish() {
         val ids = JSONArray((1..60).map { "draft-$it" })
         ids.put(JSONObject().put("draft_id", "edited").put("expected_version", 3))
@@ -110,6 +128,48 @@ class DailyMemoryStoreTest {
         assertEquals(0, store.source("a", "one").getJSONArray("already_saved").length())
         assertEquals("pending", draft.getString("state"))
     }
+    @Test fun repeatedInvalidHelperReplyStopsWithoutLosingTheOriginalMessage() = runBlocking {
+        source()
+        var calls = 0
+        val result = DailyMemoryCollector.collect(store, "a", now) {
+            check(++calls <= 9)
+            if (calls % 2 == 0) reply(event().put("evidence", JSONArray().put(point(quote = "不存在")))).toString()
+            else reply().put("empty_sources", JSONArray().put("one")).toString()
+        }
+        assertTrue(result.getBoolean("retry_pending"))
+        assertEquals(9, calls)
+        assertTrue(result.getString("error").contains("empty_sources"))
+        assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
+        assertNull(store.nextBatch("a", now))
+        val resumed = DailyMemoryCollector.collect(store, "a", now + 31 * 60_000L) { reply(event()).toString() }
+        assertEquals(result.getString("batch"), resumed.getString("batch"))
+        assertEquals(1, resumed.getInt("draft_count"))
+    }
+    @Test fun collectionDoesNotImposeACutoffOnDistinctCorrections() = runBlocking {
+        source()
+        var calls = 0
+        val result = DailyMemoryCollector.collect(store, "a", now) {
+            check(++calls <= 11)
+            if (calls <= 10) reply(event().put("evidence", JSONArray().put(point(quote = "不存在$calls")))).toString()
+            else reply(event()).toString()
+        }
+        assertTrue(result.getBoolean("saved"))
+        assertEquals(11, calls)
+        assertEquals(1, result.getInt("draft_count"))
+    }
+
+    @Test fun cyclingThreeRejectedDraftsDefersTheOriginalBatch() = runBlocking {
+        source()
+        var calls = 0
+        val result = DailyMemoryCollector.collect(store, "a", now) {
+            check(++calls <= 9)
+            reply(event().put("evidence", JSONArray().put(point(quote = "错稿${calls % 3}")))).toString()
+        }
+        assertTrue(result.getBoolean("retry_pending"))
+        assertEquals(9, calls)
+        assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
+    }
+
     @Test fun hostLocatesUniqueLiteralQuotesWithoutAskingTheModelToCountUtf16() {
         source(text = "😀今天喝牛奶")
         val available = mapOf("one" to store.source("a", "one"))

@@ -6,6 +6,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.ai.assistance.operit.data.db.AppDatabase
 import com.ai.assistance.operit.data.preferences.AssistantScope
 import com.ai.assistance.operit.data.sync.CloudChatSync
+import com.ai.assistance.operit.data.sync.SyncHttpError
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,9 @@ internal class DailyMemoryCloud(private val context: Context) {
     companion object {
         private data class Lease(val fence: JSONObject, val until: Long)
         private val leases = ConcurrentHashMap<String, Lease>()
+        private fun Lease.matches(fence: JSONObject) =
+            this.fence.getLong("generation") == fence.getLong("generation") &&
+                this.fence.getString("token") == fence.getString("token")
         private val taskFence = ThreadLocal<String?>()
         // Immutable at request start. A stale response must never borrow a renewed generation.
         fun capture(actor: String?): String? = actor?.let { id -> JSONObject().put("actor", id)
@@ -63,7 +67,11 @@ internal class DailyMemoryCloud(private val context: Context) {
             put(name, if (c.getType(i) == android.database.Cursor.FIELD_TYPE_INTEGER) c.getLong(i) else c.getString(i))
         } }
     }
-    fun status(actor: String): JSONObject = config(actor) ?: JSONObject().put("state", "local")
+    fun status(actor: String): JSONObject {
+        val row = config(actor) ?: return JSONObject().put("state", "local")
+        if (row.optString("state") == "writer" && !mayWork(db, actor)) row.put("state", "waiting")
+        return row
+    }
 
     suspend fun prepare(actor: String): Boolean {
         val binding = sync.memoryBinding(actor)
@@ -108,10 +116,17 @@ internal class DailyMemoryCloud(private val context: Context) {
     }
     private suspend fun claim(actor: String, takeover: Boolean) {
         val current = requireNotNull(config(actor))
-        val prior = if (takeover) null else leases[actor]?.takeIf { it.until > SystemClock.elapsedRealtime() }
+        // A renewal may have reached the server even when its reply was lost. Only
+        // the server can reject that token; local expiry still blocks publication.
+        val prior = if (takeover) null else leases[actor]
         val start = SystemClock.elapsedRealtime()
-        val result = sync.memoryRequest(actor, "/v1/memory/lease", JSONObject().put("device", current.getString("device"))
-            .put("takeover", takeover).put("fence", prior?.fence ?: JSONObject.NULL))
+        val result = try {
+            sync.memoryRequest(actor, "/v1/memory/lease", JSONObject().put("device", current.getString("device"))
+                .put("takeover", takeover).put("fence", prior?.fence ?: JSONObject.NULL))
+        } catch (e: SyncHttpError) {
+            if (prior != null && e.code == "stale_memory_executor") leases.remove(actor, prior)
+            throw e
+        }
         val fence = JSONObject().put("generation", result.getLong("generation")).put("token", result.getString("token"))
         leases[actor] = Lease(fence, start + result.getLong("valid_for_seconds") * 1000 - 2000)
         db.execSQL("UPDATE dm_cloud SET state='writer',error='' WHERE actor=?", arrayOf<Any>(actor))
@@ -128,18 +143,17 @@ internal class DailyMemoryCloud(private val context: Context) {
                     return@withLock
                 }
                 // Renew independently of the model/helper turn, then apply bounded data pages.
-                val prior = leases[actor]
-                if (prior != null && prior.until > SystemClock.elapsedRealtime()) claim(actor, false)
+                if (mayWork(db, actor)) claim(actor, false)
                 pull(actor)
                 if (!mayWork(db, actor)) claim(actor, false)
                 withContext(executionContext(actor)) { flushInteractions(actor) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (e: Exception) {
-                leases.remove(actor)
                 val message = e.message.orEmpty().take(600)
                 db.execSQL("UPDATE dm_cloud SET state=?,error=? WHERE actor=?",
                     arrayOf<Any>(if (message.contains("memory_executor_elsewhere")) "reader" else "waiting", message, actor))
-                com.ai.assistance.operit.util.AppLogger.w("DailyMemoryCloud", "Memory transfer waiting: ${e.javaClass.simpleName}")
+                val code = (e as? SyncHttpError)?.code?.takeIf { it.matches(Regex("memory_[a-z_]+|stale_memory_executor")) }
+                com.ai.assistance.operit.util.AppLogger.w("DailyMemoryCloud", "Memory transfer waiting: ${code ?: e.javaClass.simpleName}")
             }
         }
     }
@@ -213,6 +227,13 @@ internal class DailyMemoryCloud(private val context: Context) {
                 "memory_operation_changed：同一操作的原始内容已固定，先同步或续接原提交"
             }
             if (existing?.second?.isNotBlank() == true) return@withLock JSONObject(existing.second)
+            // Do not freeze an unsubmitted operation under an absent or obsolete
+            // turn credential. A replay of an already saved receipt above is safe.
+            val fence = capturedFence(actor)
+            val lease = leases[actor]
+            require(lease != null && lease.matches(fence) && lease.until > SystemClock.elapsedRealtime()) {
+                "本轮记忆写入资格已过期或已换机；先检查同步状态，再用新一轮核对原进度"
+            }
             val request = if (existing != null) JSONObject(existing.first) else {
                 val base = db.query("SELECT revision FROM dm_cloud_record WHERE actor=? AND kind=? AND key=?", arrayOf<Any>(actor, kind, operationId)).use { if (it.moveToFirst()) it.getLong(0) else 0L }
                 JSONObject().put("id", operationId).put("kind", kind).put("key", operationId).put("base", base).put("payload", payload).also {
@@ -220,7 +241,6 @@ internal class DailyMemoryCloud(private val context: Context) {
                     db.execSQL("INSERT INTO dm_cloud_operation(actor,id,request) VALUES(?,?,?)", arrayOf<Any>(actor, operationId, it.toString()))
                 }
             }
-            val fence = capturedFence(actor)
             try {
                 val result = sync.memoryRequest(actor, "/v1/memory/commit", JSONObject().put("device", config.getString("device"))
                     .put("fence", fence).put("operation", request))
@@ -230,10 +250,10 @@ internal class DailyMemoryCloud(private val context: Context) {
                     remember(actor, result)
                 }
                 result
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (e: Exception) {
-                leases.remove(actor)
-                db.execSQL("UPDATE dm_cloud SET state='waiting',error=? WHERE actor=?", arrayOf<Any>(e.message.orEmpty().take(600), actor))
+            } catch (e: SyncHttpError) {
+                // A late old-turn error must never evict a newly acquired lease.
+                // Network failures and version conflicts say nothing about ownership.
+                if (e.code == "stale_memory_executor") leases.remove(actor, lease)
                 throw e
             }
         }

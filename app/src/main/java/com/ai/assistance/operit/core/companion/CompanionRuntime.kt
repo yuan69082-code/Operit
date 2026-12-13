@@ -26,7 +26,15 @@ object CompanionRuntime {
     private val generation = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var decision: Job? = null
     @Volatile private var cancellationBarrier: Job? = null
-    private data class OwnedTurn(val core: ChatServiceCore, val chatId: String, val epoch: Long, val role: String, val wakeId: String, val triggerId: String)
+    private class OwnedTurn(val core: ChatServiceCore, val chatId: String, val epoch: Long, val role: String, val wakeId: String, val triggerId: String) {
+        val result = CompletableDeferred<String>()
+        val options = ChatTurnOptions(proactiveWake = true, persistTurn = false, hideUserMessage = true,
+            notifyReply = false, onCompanionComplete = { result.complete(it) },
+            onCompanionFailure = { result.completeExceptionally(it) })
+
+        // A rejected wake never owned the active chat, group or compression job.
+        fun cancelSend(): Job? = core.getMessageProcessingDelegate().cancelWakeAndWait(chatId, options)
+    }
     private val ownershipLock = Any()
     private val owned = AtomicReference<OwnedTurn?>()
     private val toolBudget = CompanionToolBudget()
@@ -67,7 +75,7 @@ object CompanionRuntime {
         lastInteraction = SystemClock.elapsedRealtime()
         generation.incrementAndGet()
         // Cancel our own request before the user's next request starts, never in a late finally.
-        val sendCancellation = owned.getAndSet(null)?.let { it.core.cancelMessageAndWait(it.chatId) }
+        val sendCancellation = owned.getAndSet(null)?.cancelSend()
         val previousDecision = decision
         previousDecision?.cancel()
         // Joining just the provider/send job leaves evaluate's activity lease occupied.
@@ -120,9 +128,12 @@ object CompanionRuntime {
         return null
     }
 
-    fun afterTool(context: Context, chatId: String?, tool: String, success: Boolean, error: String = "") {
+    fun afterTool(context: Context, chatId: String?, tool: String, success: Boolean, error: String = "",
+                  correctableInput: Boolean = false) {
         val active = owned.get()?.takeIf { it.chatId == chatId && PrivateTime(context).slot(it.role, it.triggerId) != null }
-        if (!success && active != null) {
+        // A rejected field or missing read still consumes its normal tool slot and has
+        // a failed receipt. Allow the existing model turn to inspect and correct it.
+        if (!success && !correctableInput && active != null) {
             val detail = "$tool：$error"
             if (calendarFailures.putIfAbsent(active.triggerId, detail) != null) return
             com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "活动工具失败", IllegalStateException(detail),
@@ -139,6 +150,9 @@ object CompanionRuntime {
     internal fun isDailyPlanning(chatId: String) = owned.get()?.let { it.chatId == chatId && it.triggerId.startsWith("daily-plan:") } == true
     internal fun wakeId(chatId: String, role: String?) =
         owned.get()?.takeIf { it.chatId == chatId && it.role == role }?.wakeId
+    internal fun predictionTicket(chatId: String, role: String, wakeId: String) =
+        owned.get()?.takeIf { it.chatId == chatId && it.role == role && it.wakeId == wakeId && it.triggerId.startsWith("prediction:") }
+            ?.triggerId?.removePrefix("prediction:")
 
     fun hasActiveWork(): Boolean = decision?.isActive == true || owned.get() != null
 
@@ -262,7 +276,9 @@ object CompanionRuntime {
                             try {
                             if (SystemClock.elapsedRealtime() < (lifeReadBackoff[card.id] ?: 0L) ||
                                 (!InternalStateStore(app).enabled(card.id) && !com.ai.assistance.operit.core.memory.DailyMemoryStore(app).enabled(card.id))) null else AssistantWindowRouter.chat(app, card.id)?.let {
-                                life.next(card.id, it, System.currentTimeMillis())
+                                // next() consumes a one-shot trigger. Leave it pending while this
+                                // conversation is compressing, without delaying other assistants.
+                                if (taskHolder.isSummarizingChat(it)) null else life.next(card.id, it, System.currentTimeMillis())
                             }
                             } catch (cancelled: CancellationException) { throw cancelled }
                             catch (failure: Exception) {
@@ -312,7 +328,7 @@ object CompanionRuntime {
                                     // Dreams own their sleep deadline and step retry receipts.
                                     // Do not apply the ordinary activity's ten-minute cap to them.
                                     if (work.dream) executeLifeWork()
-                                    else withTimeout(if (work.id.startsWith("wake:")) 120_000L else budget) { executeLifeWork() }
+                                    else withTimeout(budget) { executeLifeWork() }
                                     outcome = "completed"
                                     SubjectLife.clearFailure(app, work.role)
                                 } catch (timeout: TimeoutCancellationException) {
@@ -709,7 +725,7 @@ object CompanionRuntime {
             val cancellation = synchronized(ownershipLock) {
                 val turn = owned.get()
                 if (turn != null && turn.epoch == epoch && owned.compareAndSet(turn, null)) {
-                    turn.core.cancelMessageAndWait(turn.chatId).also { cancellationBarrier = it }
+                    turn.cancelSend()?.also { cancellationBarrier = it }
                 } else null
             }
             cancellation?.join()
@@ -735,6 +751,16 @@ object CompanionRuntime {
             taskEvent -> "私人事项"
             else -> "主动唤醒"
         }
+        // Compression may have started after admission. It shares the wake's
+        // original deadline and must not create a new two-minute window.
+        val holder = ChatRuntimeHolder.getInstance(context)
+        if (triggerId.startsWith("wake:")) {
+            val remaining = SleepWakeDecision(context).remaining(role, System.currentTimeMillis())
+            withTimeoutOrNull(remaining) { holder.awaitChatSummary(chatId) } ?: run {
+                CompanionStore(context).log(chatId, "到点询问", "摘要期间等待已结束，按已保存的休息选择处理")
+                return
+            }
+        } else holder.awaitChatSummary(chatId)
         val wakeId = java.util.UUID.randomUUID().toString()
         AutonomousJournal(context).execute(role, chatId, resumeActivity ?: ActivityNotes.scheduledId(role, "wake:$triggerId"),
             source) {
@@ -749,7 +775,8 @@ object CompanionRuntime {
                                  triggerId: String, wakeId: String,
                                  lifeAdmission: Boolean = false, resumeActivity: String? = null) = coroutineScope {
         val store = CompanionStore(context)
-        val core = ChatRuntimeHolder.getInstance(context).getCore(ChatRuntimeSlot.MAIN)
+        val holder = ChatRuntimeHolder.getInstance(context)
+        val core = holder.getCore(ChatRuntimeSlot.MAIN)
         val chat = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context).getChatMetadata(chatId) ?: error("目标会话不存在")
         check(chat.characterGroupId.isNullOrBlank()) { "主动活动只支持单角色会话" }
         val roleId = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context)
@@ -949,7 +976,6 @@ object CompanionRuntime {
             ${ActivityNotes.instructions}
             学习过程写入实际资料，不把计划、工具日志和控制标记直接发送给用户。${if (internalEnabled) "内部状态通过最终模型子响应中独立的 operit_state_report 回报，可在公开表达或安静决定之前或之后，不嵌套在随记、消息或工具参数中；安静时也可以报告状态变化，不需要另调用工具写当前值。宿主记录真实回复、工具和探索结果，不自行编造宿主事件。" else ""}
         """.trimIndent()
-        val result = CompletableDeferred<String>()
         if (explorationWork != null && (epoch != generation.get() ||
                 ChatRuntimeHolder.getInstance(context).activeConversationCount.value > 0 ||
                 VoiceCallRuntime.controller != null || VoiceCallIncoming.pending != null ||
@@ -986,6 +1012,7 @@ object CompanionRuntime {
         }
         val control = AutonomousRuntimeControl(context)
         val turn = OwnedTurn(core, chatId, epoch, roleId, wakeId, triggerId)
+        val result = turn.result
         if (explorationWork != null) check(ExplorationStore(context).valid(explorationWork) && epoch == generation.get()) { "自主探索已撤销" }
         val started = async(start = CoroutineStart.UNDISPATCHED) { core.activeStreamingChatIds.first { chatId in it } }
         var activity: ActivityNotes.Ref? = null
@@ -997,35 +1024,46 @@ object CompanionRuntime {
                 SubjectLife(context).checkpoint(requireNotNull(activity), event, "executing", explorationWork != null || resumingExploration)
                 SubjectLife.started(roleId, if (explorationWork != null || resumingExploration) "自主学习" else "处理已唤醒事项")
             }
-            // Preparation can take seconds. Recheck at the same Main-thread boundary as
-            // foreground submission, then claim and send without a suspension between them.
-            withContext(Dispatchers.Main.immediate) {
-                currentCoroutineContext().ensureActive()
-                synchronized(ownershipLock) {
-                    if (!control.allowed() || epoch != generation.get() || cancellationBarrier?.isActive == true ||
-                        ChatRuntimeHolder.getInstance(context).activeConversationCount.value > 0 ||
-                        VoiceCallRuntime.controller != null || VoiceCallIncoming.pending != null) {
-                        throw CancellationException("前台交互已开始，本轮后台判断停止")
+            suspend fun requestDecision(): String {
+                // Preparation can take seconds. Recheck at the same Main-thread boundary as
+                // foreground submission, then claim and send without a suspension between them.
+                withContext(Dispatchers.Main.immediate) {
+                    holder.awaitChatSummary(chatId)
+                    currentCoroutineContext().ensureActive()
+                    synchronized(ownershipLock) {
+                        if (!control.allowed() || epoch != generation.get() || cancellationBarrier?.isActive == true ||
+                            ChatRuntimeHolder.getInstance(context).activeConversationCount.value > 0 ||
+                            VoiceCallRuntime.controller != null || VoiceCallIncoming.pending != null) {
+                            throw CancellationException("前台交互已开始，本轮后台判断停止")
+                        }
+                        check(owned.compareAndSet(null, turn)) { "已有后台判断持有聊天流" }
+                        toolBudget.reset(SubjectLife(context).toolsUsed(roleId, resumeActivity))
+                        activityOutcome = "interrupted"
+                        core.sendUserMessage(roleCardIdOverride = roleId, chatIdOverride = chatId, messageTextOverride = instruction,
+                            turnOptions = turn.options)
                     }
-                    check(owned.compareAndSet(null, turn)) { "已有后台判断持有聊天流" }
-                    toolBudget.reset(SubjectLife(context).toolsUsed(roleId, resumeActivity))
-                    activityOutcome = "interrupted"
-                    core.sendUserMessage(roleCardIdOverride = roleId, chatIdOverride = chatId, messageTextOverride = instruction,
-                        turnOptions = ChatTurnOptions(proactiveWake = true, persistTurn = false, hideUserMessage = true,
-                            notifyReply = false, onCompanionComplete = { result.complete(it) },
-                            onCompanionFailure = { result.completeExceptionally(it) }))
                 }
-            }
-            withTimeout(30_000) {
-                kotlinx.coroutines.selects.select<Unit> {
-                    started.onAwait { }
-                    result.onAwait { }
+                withTimeout(30_000) {
+                    kotlinx.coroutines.selects.select<Unit> {
+                        started.onAwait { }
+                        result.onAwait { }
+                    }
                 }
+                ActivityNotes.started(context, requireNotNull(activity))
+                // Completion owns every terminal send path. Converting the UI error string into
+                // IllegalStateException erased the original cause and raced the real callback.
+                return result.await()
             }
-            ActivityNotes.started(context, requireNotNull(activity))
-            // Completion owns every terminal send path. Converting the UI error string into
-            // IllegalStateException erased the original cause and raced the real callback.
-            val raw = result.await()
+            // No answer by the wake deadline is a configured sleep decision. Only its
+            // own timer is normal: nested provider timeouts and user cancellation propagate.
+            val raw = if (triggerId.startsWith("wake:")) {
+                val remaining = SleepWakeDecision(context).remaining(roleId, System.currentTimeMillis())
+                withTimeoutOrNull(remaining) { requestDecision() } ?: run {
+                    activityOutcome = "wake_deadline"
+                    store.log(chatId, "到点询问", "本次询问等待已结束，按已保存的休息选择处理")
+                    return@coroutineScope
+                }
+            } else requestDecision()
             AutonomousJournal.responseCompleted(context, chatId)
             core.activeStreamingChatIds.first { chatId !in it }
             owned.compareAndSet(turn, null)
@@ -1096,7 +1134,7 @@ object CompanionRuntime {
                         SubjectLife.stopped(roleId)
                         try {
                             SubjectLife(context).checkpoint(ref, event,
-                                if (activityOutcome in setOf("quiet", "message_saved")) "completed" else "paused", toolsUsed = toolBudget.used)
+                                if (activityOutcome in setOf("quiet", "message_saved", "wake_deadline")) "completed" else "paused", toolsUsed = toolBudget.used)
                         } catch (failure: Exception) { SubjectLife.recordFailure(context, roleId, "活动检查点未保存", failure) }
                     }
                 }

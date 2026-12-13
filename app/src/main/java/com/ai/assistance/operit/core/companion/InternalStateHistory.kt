@@ -184,8 +184,10 @@ internal class InternalStateArchive(private val file: File, private val scope: S
 
     fun find(kind: String, id: String): JSONObject? {
         if (!file.exists()) return null
-        db().rawQuery("SELECT payload FROM history WHERE scope=? AND kind=? AND lookup=? ORDER BY rowid DESC LIMIT 1",
-            arrayOf(scope, kind, id)).use { return if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
+        // Full tool receipts retain both the display text and serialized data. Even
+        // a single result can overflow CursorWindow when checking a repeated action.
+        return payloadPage("history", "WHERE scope=? AND kind=? AND lookup=? ORDER BY rowid DESC LIMIT 1",
+            arrayOf(scope, kind, id)).singleOrNull()
     }
 
     internal fun recentPrivateDecisions(): List<JSONObject> {
@@ -532,19 +534,15 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     fun actionPage(parent: String, offset: Int): List<JSONObject> {
         require(offset >= 0)
         if (!file.exists()) return emptyList()
-        return db().rawQuery("SELECT payload FROM category_current INDEXED BY category_recent WHERE scope=? AND kind='action' AND parent=? ORDER BY rowid DESC LIMIT 9 OFFSET ?",
-            arrayOf(scope, parent, offset.toString())).use { c ->
-            buildList { while (c.moveToNext()) add(JSONObject(c.getString(0))) }
-        }
+        return payloadPage("category_current", "INDEXED BY category_recent WHERE scope=? AND kind='action' AND parent=? ORDER BY rowid DESC LIMIT 9 OFFSET ?",
+            arrayOf(scope, parent, offset.toString()))
     }
 
     fun actionVersions(id: String, offset: Int): List<JSONObject> {
         require(offset >= 0)
         if (!file.exists()) return emptyList()
-        return db().rawQuery("SELECT payload FROM history WHERE scope=? AND kind='action_history' AND lookup=? ORDER BY rowid DESC LIMIT 9 OFFSET ?",
-            arrayOf(scope, id, offset.toString())).use { cursor ->
-            buildList { while (cursor.moveToNext()) add(JSONObject(cursor.getString(0))) }
-        }
+        return payloadPage("history", "WHERE scope=? AND kind='action_history' AND lookup=? ORDER BY rowid DESC LIMIT 9 OFFSET ?",
+            arrayOf(scope, id, offset.toString()))
     }
 
     // The caller holds the subject lock. Keep normal pages at one query and pass only
@@ -589,25 +587,21 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         require(parents.isNotEmpty() && offset >= 0)
         if (!file.exists()) return emptyList()
         val placeholders = parents.joinToString(",") { "?" }
-        return db().rawQuery("SELECT payload FROM category_current WHERE scope=? AND kind=? AND parent IN ($placeholders) ORDER BY rowid LIMIT 9 OFFSET ?",
-            (listOf(scope, kind) + parents + offset.toString()).toTypedArray()).use { c ->
-            buildList { while (c.moveToNext()) add(JSONObject(c.getString(0))) }
-        }
+        return payloadPage("category_current", "WHERE scope=? AND kind=? AND parent IN ($placeholders) ORDER BY rowid LIMIT 9 OFFSET ?",
+            (listOf(scope, kind) + parents + offset.toString()).toTypedArray())
     }
 
     fun latestCategoryRow(kind: String, parent: String): JSONObject? {
         if (!file.exists()) return null
-        return db().rawQuery("SELECT payload FROM category_current INDEXED BY category_recent WHERE scope=? AND kind=? AND parent=? ORDER BY rowid DESC LIMIT 1",
-            arrayOf(scope, kind, parent)).use { c -> if (c.moveToFirst()) JSONObject(c.getString(0)) else null }
+        return payloadPage("category_current", "INDEXED BY category_recent WHERE scope=? AND kind=? AND parent=? ORDER BY rowid DESC LIMIT 1",
+            arrayOf(scope, kind, parent)).singleOrNull()
     }
 
     fun dreamArchivePage(offset: Int): List<JSONObject> {
         require(offset >= 0)
         if (!file.exists()) return emptyList()
-        return db().rawQuery("SELECT payload FROM category_current WHERE scope=? AND kind IN ('dream','dream_process') ORDER BY rowid DESC LIMIT 9 OFFSET ?",
-            arrayOf(scope, offset.toString())).use { cursor ->
-            buildList { while (cursor.moveToNext()) add(JSONObject(cursor.getString(0))) }
-        }
+        return payloadPage("category_current", "WHERE scope=? AND kind IN ('dream','dream_process') ORDER BY rowid DESC LIMIT 9 OFFSET ?",
+            arrayOf(scope, offset.toString()))
     }
 
     fun strongDreamEpisode(start: Long, now: Long): JSONObject? {

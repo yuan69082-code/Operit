@@ -41,24 +41,35 @@ class SkillManager private constructor(private val context: Context) {
         return getSkillsRootDir().absolutePath
     }
 
+    // Multiple prompt builders request a snapshot concurrently. Do not expose
+    // a half-cleared catalog or report the same permission failure on every turn.
+    @Synchronized
     fun refreshAvailableSkills() {
+        val previousErrors = skillLoadErrors.toMap()
         availableSkills.clear()
         skillLoadErrors.clear()
+
+        fun scanError(key: String, detail: String, cause: Exception? = null) {
+            skillLoadErrors[key] = detail
+            if (previousErrors[key] == detail) return
+            val message = "Skill [$key] $detail"
+            if (cause == null) AppLogger.e(TAG, message) else AppLogger.e(TAG, message, cause)
+        }
 
         val skillsDir = try {
             getSkillsRootDir()
         } catch (e: Exception) {
-            AppLogger.e(TAG, "Error getting skills directory", e)
-            skillLoadErrors[context.getString(R.string.skills)] =
-                context.getString(R.string.skill_error_cannot_access_dir, e.message ?: "")
+            scanError(context.getString(R.string.skills),
+                context.getString(R.string.skill_error_cannot_access_dir, e.message.orEmpty()), e)
             return
         }
 
-        if (!skillsDir.exists() || !skillsDir.isDirectory) {
+        val children = skillsDir.listFiles()
+        if (children == null) {
+            scanError(context.getString(R.string.skills),
+                context.getString(R.string.skill_error_cannot_access_dir, skillsDir.absolutePath))
             return
         }
-
-        val children = skillsDir.listFiles() ?: emptyArray()
         for (child in children) {
             if (!child.isDirectory) continue
 
@@ -74,6 +85,11 @@ class SkillManager private constructor(private val context: Context) {
                 continue
             }
 
+            if (!skillFile.canRead()) {
+                scanError(child.name, context.getString(R.string.skill_error_scan_failed,
+                    "EACCES (${skillFile.absolutePath})"))
+                continue
+            }
             try {
                 val (name, description) = parseSkillMetadata(skillFile)
                 val skillName = name.ifBlank { child.name }
@@ -96,11 +112,8 @@ class SkillManager private constructor(private val context: Context) {
                     skillFile = skillFile
                 )
             } catch (e: Exception) {
-                AppLogger.e(TAG, "Error loading skill from ${skillFile.absolutePath}", e)
-                skillLoadErrors[child.name] = context.getString(
-                    R.string.skill_error_scan_failed,
-                    e.message ?: e.javaClass.simpleName
-                )
+                scanError(child.name, context.getString(R.string.skill_error_scan_failed,
+                    e.message ?: e.javaClass.simpleName), e)
             }
         }
     }
@@ -154,24 +167,26 @@ class SkillManager private constructor(private val context: Context) {
         return value
     }
 
+    @Synchronized
     fun getAvailableSkills(): Map<String, SkillPackage> {
         refreshAvailableSkills()
         return availableSkills.toMap()
     }
 
+    @Synchronized
     fun getAvailableSkillsSnapshot(): Pair<Map<String, SkillPackage>, Map<String, String>> {
         refreshAvailableSkills()
         return availableSkills.toMap() to skillLoadErrors.toMap()
     }
 
+    @Synchronized
     fun getSkillLoadErrors(): Map<String, String> {
         refreshAvailableSkills()
         return skillLoadErrors.toMap()
     }
 
     fun readSkillContent(skillName: String): String? {
-        refreshAvailableSkills()
-        val skill = availableSkills[skillName] ?: return null
+        val skill = getAvailableSkills()[skillName] ?: return null
         return try {
             skill.skillFile.readText()
         } catch (e: Exception) {
@@ -181,12 +196,10 @@ class SkillManager private constructor(private val context: Context) {
     }
 
     fun deleteSkill(skillName: String): Boolean {
-        refreshAvailableSkills()
-        val skill = availableSkills[skillName] ?: return false
+        val skill = getAvailableSkills()[skillName] ?: return false
         return try {
             val ok = skill.directory.deleteRecursively()
             if (ok) {
-                availableSkills.remove(skillName)
                 com.ai.assistance.operit.core.awareness.SoftwareAwareness.assetChanged(context, "skill", "删除Skill", skillName)
             }
             ok
@@ -197,8 +210,7 @@ class SkillManager private constructor(private val context: Context) {
     }
 
     fun getSkillSystemPrompt(skillName: String): String? {
-        refreshAvailableSkills()
-        val skill = availableSkills[skillName] ?: return null
+        val skill = getAvailableSkills()[skillName] ?: return null
         val content = try {
             skill.skillFile.readText()
         } catch (e: Exception) {

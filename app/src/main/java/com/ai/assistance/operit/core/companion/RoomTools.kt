@@ -289,7 +289,13 @@ object RoomTools {
                     if (name == WalletContract.name) WalletContract.failure(failure).toString()
                     else SubjectSubmissionFeedback.rejected(tool,failure).toString()), error =
                     if (name == "companion_memory") com.ai.assistance.operit.core.memory.DailyMemoryContract.error(failure).toString()
-                    else failure.message.orEmpty())
+                    else failure.message.orEmpty(),
+                    correctableInput = when (name) {
+                        "companion_memory" -> failure is com.ai.assistance.operit.core.memory.DailyMemoryContract.Issue
+                        "companion_life" -> failure is InternalStateReportIssue && failure.stage == "input" &&
+                            tool.parameters.firstOrNull { it.name == "action" }?.value in setOf("free_plan", "free_progress")
+                        else -> false
+                    })
             }
         }) }
     }

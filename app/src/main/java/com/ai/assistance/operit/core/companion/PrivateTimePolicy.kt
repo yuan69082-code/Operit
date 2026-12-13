@@ -70,8 +70,15 @@ internal object PrivateTimePolicy {
         }
     }
 
+    private fun checkPlanVersion(request: JSONObject, current: Int) {
+        SubjectContracts.expect(!request.isNull("expected_version"), "expected_version", "REQUIRED_VERSION",
+            "先用free_status核对目标日期，填写plan.version。当天无计划时新建填0。")
+        SubjectContracts.expect(SubjectContracts.integer(request, "expected_version") == current, "expected_version", "STALE_VERSION",
+            "计划版本已变化，先free_status读取目标日期的最新安排和plan.version，核对变动后再提交。")
+    }
+
     fun plan(c: JSONObject, request: JSONObject, old: JSONObject?, now: Long): JSONObject {
-        require(request.getInt("expected_version") == (old?.getInt("version") ?: 0)) { "计划版本已变化，先free_status读取" }
+        checkPlanVersion(request, old?.getInt("version") ?: 0)
         val date = LocalDate.parse(request.getString("date"))
         val w = window(c, date)
         require(w.end > now) { "不能给已结束的自由时间新排活动" }
@@ -147,12 +154,13 @@ internal object PrivateTimePolicy {
     }
 
     fun progress(plan: JSONObject, a: JSONObject, record: (JSONObject) -> JSONObject? = { null }, receipt: (String) -> JSONObject?): JSONObject {
-        require(a.getInt("expected_version") == plan.getInt("version")) { "计划版本已变化，先free_status读取" }
+        checkPlanVersion(a, plan.getInt("version"))
         val item = plan.getJSONArray("items").objects().firstOrNull { it.getString("id") == a.getString("slot_id") }
             ?: error("slot_id不存在")
         require(item.getString("status") !in terminal) { "该活动已结束；新安排使用新id" }
         val status = a.getString("status")
-        require(status in setOf("working", "paused", "completed", "cancelled", "declined")) { "status: working|paused|completed|cancelled|declined" }
+        SubjectContracts.expect(status in setOf("working", "paused", "completed", "cancelled", "declined"),
+            "status", "ENUM_VALUE", "status: working|paused|completed|cancelled|declined")
         val note = SubjectContracts.text(a, "note")
         if (status == "working") {
             require(plan.getJSONArray("items").objects().none { it.getString("id") != item.getString("id") && it.optString("status") == "working" }) {
@@ -163,7 +171,8 @@ internal object PrivateTimePolicy {
         if (status == "completed" && item.getString("activity") == "review") {
             val results = item.optJSONArray("review_results")?.objects().orEmpty()
             val selected = item.getJSONArray("targets").let { (0 until it.length()).map(it::getString) }
-            require(results.map { it.getString("target") }.toSet() == selected.toSet() && results.size == selected.size) { "每个选中范围须有一份review_results，不能只看完就标整理完成" }
+            SubjectContracts.expect(results.map { it.getString("target") }.toSet() == selected.toSet() && results.size == selected.size,
+                "review_results", "MISSING_TARGET", "每个选中范围须有一份review_results，不能只看完就标整理完成")
             results.forEach { r ->
                 SubjectContracts.text(r, "reviewed")
                 SubjectContracts.text(r, "reason")

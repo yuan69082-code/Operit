@@ -38,6 +38,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
@@ -702,14 +703,9 @@ open class OpenAIProvider(
 
         customizeFinalRequestObject(finalRequestObject, messagesArray, toolsJson)
 
-        // 使用分块日志函数记录请求体（省略过长的tools字段）
-        val logJson = JSONObject(finalRequestObject.toString())
-        if (logJson.has("tools")) {
-            val toolsArray = logJson.getJSONArray("tools")
-            logJson.put("tools", "[${toolsArray.length()} tools omitted for brevity]")
-        }
-        val sanitizedLogJson = sanitizeImageDataForLogging(logJson)
-        logLargeString("AIService", sanitizedLogJson.toString(4), "Request body: ")
+        // The request trace already supplies the encoded byte count. Avoid a
+        // second full JSON round trip and logging private chat/media contents.
+        AppLogger.d("AIService", "Preparing request: messages=${messagesArray.length()}, tools=${finalRequestObject.optJSONArray("tools")?.length() ?: 0}, responses=$useResponsesApi")
         return finalRequestObject.toString()
     }
 
@@ -1640,6 +1636,7 @@ open class OpenAIProvider(
     private suspend fun handleRetryableError(
         context: Context,
         exception: Exception,
+        requestErrors: LlmRetryPolicy.RequestErrors,
         retryCount: Int,
         maxRetries: Int,
         enableRetry: Boolean,
@@ -1652,6 +1649,8 @@ open class OpenAIProvider(
         }
         checkCancellation(context, exception)
 
+        if (requestErrors.terminal(exception)) throw exception
+
         val errorText = resolveRetryErrorText(context, exception)
 
         if (!enableRetry) {
@@ -1660,6 +1659,7 @@ open class OpenAIProvider(
 
         val newRetryCount = retryCount + 1
         if (newRetryCount > maxRetries) {
+            if (exception is HttpStatusCodeException) throw exception
             AppLogger.e("AIService", "【发送消息】$errorText 且达到最大重试次数($maxRetries)", exception)
             throw IOException(
                 context.getString(R.string.openai_error_connection_timeout, maxRetries, errorText),
@@ -3186,6 +3186,7 @@ open class OpenAIProvider(
             throw e
         } catch (e: IOException) {
             // 捕获IO异常，可能是由于 response.close() 导致的取消，也可能是网络中断
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (isManuallyCancelled) {
                 AppLogger.d("AIService", "【发送消息】流式传输已被用户取消")
                 throw UserCancellationException(context.getString(R.string.openai_error_request_cancelled), e)
@@ -3236,6 +3237,7 @@ open class OpenAIProvider(
             )
 
             val maxRetries = LlmRetryPolicy.MAX_RETRY_ATTEMPTS
+            val requestErrors = LlmRetryPolicy.RequestErrors(apiKeyProvider)
             var retryCount = 0
             var lastException: Exception? = null
 
@@ -3264,15 +3266,19 @@ open class OpenAIProvider(
                     "【发送消息】准备构建请求体，模型参数数量: ${modelParameters.size}，已启用参数: ${modelParameters.count { it.isEnabled }}"
                 )
                 // 直接传递原始历史记录给createRequestBody，让具体的Provider决定如何处理（例如Deepseek需要保留<think>标签）
-                val requestBody = createRequestBody(
-                    context,
-                    currentHistory,
-                    modelParameters,
-                    enableThinking,
-                    stream,
-                    availableTools,
-                    preserveThinkInHistory
-                )
+                // Stream collection can run on Main. Large histories incur tokenization,
+                // media reads and JSON serialization before the network call starts.
+                val requestBody = withContext(Dispatchers.IO) {
+                    createRequestBody(
+                        context,
+                        currentHistory,
+                        modelParameters,
+                        enableThinking,
+                        stream,
+                        availableTools,
+                        preserveThinkInHistory
+                    )
+                }
                 onTokensUpdated(
                     tokenCacheManager.totalInputTokenCount,
                     tokenCacheManager.cachedInputTokenCount,
@@ -3296,7 +3302,7 @@ open class OpenAIProvider(
 
                 // 确保在IO线程执行网络请求和响应体读取
                 AppLogger.d("AIService", "[req=$requestTraceId] 【发送消息】切换到IO线程执行网络请求")
-                withContext(Dispatchers.IO) {
+                call.withCancellableIo {
                     val executeStartNs = System.nanoTime()
                     AppLogger.d("AIService", "[req=$requestTraceId] 【发送消息】进入 call.execute()，开始等待响应头")
                     val response = call.execute()
@@ -3468,10 +3474,13 @@ open class OpenAIProvider(
                 )
                 return@stream
             } catch (e: Exception) {
+                activeCall = null
+                activeResponse = null
                 lastException = e
                 retryCount = handleRetryableError(
                     context = context,
                     exception = e,
+                    requestErrors = requestErrors,
                     retryCount = retryCount,
                     maxRetries = maxRetries,
                     enableRetry = enableRetry,

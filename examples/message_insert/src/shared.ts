@@ -974,7 +974,7 @@ function resolveAppLabel(packageName: string): string {
 }
 
 async function readCurrentPageInfo(): Promise<any> {
-  const result = await toolCall("get_page_info", {});
+  const result = await toolCall("get_page_info", { detail: "focus" });
   if (!result || typeof result !== "object") {
     throw new Error("page info unavailable");
   }

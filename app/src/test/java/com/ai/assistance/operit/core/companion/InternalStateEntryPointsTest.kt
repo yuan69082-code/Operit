@@ -110,6 +110,22 @@ class InternalStateEntryPointsTest {
         catch (_: IllegalArgumentException) { }
     }
 
+    @Test fun optionalDetailsDoNotSwallowSuccessfulReadsOrFailedTodoFacts() = runBlocking {
+        withContext(Dispatchers.IO) {
+            val read = AITool("companion_reading", listOf(ToolParameter("action", "get"), ToolParameter("details", "")))
+            InternalStateStore.noteTool(context, role, one, read, true, "read-empty")
+            val save = AITool("companion_todo", listOf(ToolParameter("action", "save"), ToolParameter("details", "{")))
+            InternalStateStore.noteTool(context, role, one, save, false, "invalid-save")
+            val done = AITool("companion_todo", listOf(ToolParameter("action", "save"), ToolParameter("status", ""),
+                ToolParameter("details", """{"status":"done"}""")))
+            InternalStateStore.noteTool(context, role, one, done, true, "done")
+        }
+        val events = InternalStateEngine.rows(states.read(role), "events").map { it.getString("id") }
+        assertTrue("tool:read-empty:reading" in events)
+        assertTrue("tool:invalid-save:todo_failed" in events)
+        assertTrue("tool:done:todo_completed" in events)
+    }
+
     @Test fun duplicateAndStaleReportsCannotOverwriteAcceptedState() {
         seed()
         val old = frame()

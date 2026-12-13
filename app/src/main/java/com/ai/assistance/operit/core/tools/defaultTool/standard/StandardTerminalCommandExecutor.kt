@@ -46,7 +46,18 @@ class StandardTerminalCommandExecutor(private val context: Context) {
                 // 修正：直接检查 Terminal 单例中是否已存在同名会话，而不是依赖本地缓存
                 val existingSession = terminal.terminalState.value.sessions.find { it.title == sessionName }
                 if (existingSession != null) {
-                    // 如果存在，更新本地缓存并返回该会话
+                    // 会话名在 Ubuntu 登录前就已可见，不能提前把仍在启动的会话当成可用。
+                    if (existingSession.isInitializing) {
+                        val ready = withTimeoutOrNull(30_000L) {
+                            terminal.terminalState.first { state ->
+                                state.sessions.none { it.id == existingSession.id && it.isInitializing }
+                            }
+                        }
+                        check(ready != null) { "Session initialization timeout" }
+                        check(ready.sessions.any { it.id == existingSession.id && !it.isInitializing }) {
+                            "Terminal session exited before initialization completed"
+                        }
+                    }
                     sessionNameToIdMap[sessionName] = existingSession.id
                     return@runBlocking ToolResult(
                         toolName = tool.name,

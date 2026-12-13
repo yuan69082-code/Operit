@@ -26,6 +26,12 @@ body and receipt. Accepted publication UUID/version is canonical; pulling data n
 calls a model or executes old tools. Chat protocol 2 remains unchanged. Activation
 rejects servers lacking memory_protocol=1 before retiring the old route.
 
+Temporary network failures retain the in-process credential for server renewal.
+The local deadline still blocks writes. A stale response can invalidate only its
+own lease and a previous turn cannot use a new generation. In `companion_memory`
+status, `sync_state` describes the local sync role and `config.last_error` records
+the previous collection result.
+
 Versioned encrypted backups stream bounded AES-GCM frames and verify the manifest,
 row count, hash, actor and source references before offering restore. Restore retains
 newer records, restores history and source metadata, and never restores execution

@@ -312,7 +312,7 @@ async function onQQBotListenerApplicationCreate() {
             };
         }
         const result = await (0, qqbot_service_1.ensureQQBotServiceStarted)({
-            allow_missing_config: false,
+            allow_missing_config: true,
             timeout_ms: qqbot_common_1.DEFAULT_SERVICE_WAIT_MS,
             source: "application_on_create_listener"
         });
@@ -349,7 +349,7 @@ async function onQQBotListenerApplicationForeground() {
             };
         }
         const result = await (0, qqbot_service_1.ensureQQBotServiceStarted)({
-            allow_missing_config: false,
+            allow_missing_config: true,
             timeout_ms: qqbot_common_1.DEFAULT_SERVICE_WAIT_MS,
             source: "application_on_foreground_listener"
         });

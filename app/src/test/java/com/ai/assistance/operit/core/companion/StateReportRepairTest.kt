@@ -115,6 +115,31 @@ class StateReportRepairTest {
         assertFalse(decision.has("expected_version"))
     }
 
+    @Test fun overlongNewIdCanBeCorrectedWithoutChangingAnExistingRecordOrReference() {
+        for (field in listOf("episodes", "decisions")) {
+            val longId = "x".repeat(69)
+            val row = JSONObject().put("id", longId).put("expected_version", 0)
+                .put("evidence", JSONArray().put("input:current"))
+            if (field == "episodes") row.put("op", "appraise")
+            val original = report().put(field, JSONArray().put(row))
+            val error = issue("TEXT_LENGTH", "$field[0].id")
+            val repair = requireNotNull(StateReportRepair.plan(error, original, frame))
+            val corrected = repair.apply(original, output(JSONObject().put("id", "short")))
+            val expected = JSONObject(original.toString())
+            expected.getJSONArray(field).getJSONObject(0).put("id", "short")
+            assertEquals(InnerStructure.hash(expected), InnerStructure.hash(corrected))
+            assertEquals(longId, row.getString("id"))
+            assertThrows(IllegalArgumentException::class.java) {
+                repair.apply(original, output(JSONObject().put("id", "short").put("evidence", JSONArray())))
+            }
+            row.put("expected_version", 1)
+            assertNull(StateReportRepair.plan(error, original, frame))
+            row.put("expected_version", 0)
+            original.put("unions", JSONArray().put(JSONObject().put("member", longId)))
+            assertNull(StateReportRepair.plan(error, original, frame))
+        }
+    }
+
     @Test fun sourceAndStaleVersionFailuresAreNeverGuessedAway() {
         val original = report().put("action_feedback", JSONArray()).put("decisions", JSONArray())
         assertNull(StateReportRepair.plan(issue("SOURCE_NOT_DELIVERED", "action_feedback[0].evidence[1]"), original, frame))

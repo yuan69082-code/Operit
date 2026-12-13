@@ -590,7 +590,12 @@ class InternalStateStore(private val context: Context) {
         SubjectContracts.queryId(kind, id)
         if (kind in setOf("legacy_handoff", "foundation_history"))
             require(!recipientScope(role, chat)) { "旧状态承接与完整基础变化来源仅在本助手私域读取" }
-        require(offset >= 0 && kind in setOf("foundation", "foundation_history", "legacy_handoff", "inner", "inner_family", "inner_pending", "inner_chunk", "inner_record_chunk", "state", "episode", "episode_category", "thought", "focus", "experience_link", "union", "category_versions", "source", "action", "action_versions", "decision", "feedback", "life_event", "life_activity", "dream_process", "dream_step") + SubjectRestDreams.kinds + ActivityNotes.kinds + LifeUnderstandings.kinds)
+        val sections = setOf("foundation", "foundation_history", "legacy_handoff", "inner", "inner_family", "inner_pending", "inner_chunk", "inner_record_chunk", "state", "episode", "episode_category", "thought", "focus", "experience_link", "union", "category_versions", "source", "action", "action_versions", "decision", "feedback", "life_event", "life_activity", "dream_process", "dream_step") + SubjectRestDreams.kinds + ActivityNotes.kinds + LifeUnderstandings.kinds
+        SubjectContracts.expect(kind in sections, "section", "QUERY_SECTION",
+            "查事件用section=episode，查填写规则用section=contract id=episodes。可读栏目：${sections.joinToString("|")}|contract|concerns|concern_config|episode_repair。")
+        if (kind == "inner_family" || kind == "foundation" && id?.startsWith("foundation:") != true)
+            SubjectContracts.expect(id != null && id in InnerStructure.families, "id", "QUERY_FAMILY",
+                "按大类查询请使用${InnerStructure.families.joinToString("|")}；查具体基础类别用section=foundation及完整foundation:类别:名称。")
         if (kind in setOf("life_event", "life_activity", "dream_process", "dream_step")) {
             require(!recipientScope(role, chat)) { "生活与梦的过程只在本人私域读取" }
             return SubjectLife(context).page(role, kind, offset, id)
@@ -636,7 +641,6 @@ class InternalStateStore(private val context: Context) {
         if (kind == "episode_category") return CategoryEvents.page(data, "episode", offset, requireNotNull(id))
         if (kind == "inner_family") {
             val family = requireNotNull(id)
-            require(family in InnerStructure.families)
             val rows = InnerRows(data, false)
             val count = rows.familyCount(family)
             return JSONObject().put("records", JSONArray(rows.familyPage(family, offset)))
@@ -1030,9 +1034,13 @@ class InternalStateStore(private val context: Context) {
         suspend fun noteTool(context: Context, role: String?, chat: String?, tool: com.ai.assistance.operit.data.model.AITool, success: Boolean,
                              invocationId: String) {
             try {
-                fun param(key: String) = tool.parameters.firstOrNull { it.name == key }?.value
-                val status = param("status") ?: param("details")?.let { JSONObject(it).optString("status") }
-                InternalStateStore(context).tool(role, chat, tool.name, param("action"), status, success, invocationId)
+                fun param(key: String) = tool.parameters.firstOrNull { it.name == key }?.value?.takeIf { it.isNotBlank() }
+                val action = param("action")
+                // Only a successful todo save consumes nested status. Other tools can legitimately
+                // pass empty or non-JSON details, and a rejected save still needs its failure event.
+                val status = param("status") ?: if (success && tool.name == "companion_todo" && action == "save")
+                    param("details")?.let { JSONObject(it).opt("status") as? String } else null
+                InternalStateStore(context).tool(role, chat, tool.name, action, status, success, invocationId)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { AppLogger.e("InternalState", "工具状态记录失败", failure) }
         }

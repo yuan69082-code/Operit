@@ -30,7 +30,8 @@ data class InternalStateFrame(
     val attachmentDecisions: List<String> = emptyList(),
     val dailyMemory: Boolean = false,
     val memoryWake: Boolean = false,
-    val memoryReads: List<String> = emptyList()
+    val memoryReads: List<String> = emptyList(),
+    val predictionTicket: String? = null
 )
 
 /** Applies one subjective report atomically. This does not replay the source event or choose actions. */

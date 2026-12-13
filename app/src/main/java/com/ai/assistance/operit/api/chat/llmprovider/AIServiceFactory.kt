@@ -7,6 +7,13 @@ import com.ai.assistance.operit.data.model.ModelConfigData
 import com.ai.assistance.operit.data.preferences.ModelConfigManager
 import com.ai.assistance.operit.plugins.toolpkg.ToolPkgAiProviderRegistry
 import com.ai.assistance.operit.util.AppLogger
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -35,6 +42,26 @@ internal data class LlmRequestTraceContext(
     val attempt: Int,
     val endpointLabel: String
 )
+
+// A blocked execute() or streaming read does not observe coroutine cancellation.
+// Bind the lifetime of this exact call to the request, not to a mutable provider field.
+internal suspend fun Call.withCancellableIo(block: suspend () -> Unit) = withContext(Dispatchers.IO) {
+    val requestContext = coroutineContext
+    val watcher = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+        try {
+            awaitCancellation()
+        } finally {
+            if (!requestContext.isActive) this@withCancellableIo.cancel()
+        }
+    }
+    try {
+        requestContext.ensureActive()
+        block()
+    } finally {
+        watcher.cancel()
+        requestContext.ensureActive()
+    }
+}
 
 private object LlmNetworkEventListenerFactory : EventListener.Factory {
     override fun create(call: Call): EventListener {
@@ -190,6 +217,10 @@ private class LlmNetworkEventListener(
     }
 
     override fun callFailed(call: Call, ioe: IOException) {
+        if (call.isCanceled() && ioe.message == "Canceled") {
+            log("callCanceled")
+            return
+        }
         logFailure("callFailed", ioe)
     }
 }

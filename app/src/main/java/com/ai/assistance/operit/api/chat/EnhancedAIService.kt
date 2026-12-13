@@ -2482,7 +2482,7 @@ class EnhancedAIService private constructor(private val context: Context) {
             try {
                 val notice = withContext(Dispatchers.IO) {
                     com.ai.assistance.operit.core.companion.ReplyPrediction(this@EnhancedAIService.context)
-                        .complete(frame.roleId, frame.chatId, if (commitStateReport) timingReport else null)
+                        .complete(frame.roleId, frame.chatId, frame.predictionTicket, if (commitStateReport) timingReport else null)
                 }
                 if (notice != null) {
                     withContext(Dispatchers.IO) {

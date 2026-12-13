@@ -230,7 +230,8 @@ class MessageProcessingDelegate(
         var activeStreamingTurn: ActiveStreamingTurn? = null,
         var streamCollectionJob: Job? = null,
         var stateCollectionJob: Job? = null,
-        var currentTurnOptions: ChatTurnOptions = ChatTurnOptions(),
+        @Volatile var currentTurnOptions: ChatTurnOptions = ChatTurnOptions(),
+        @Volatile var unclaimedInput: Pair<String, String>? = null,
         var requestSentAt: Long = 0L,
         var requestStartElapsed: Long = 0L,
         var firstResponseElapsed: Long? = null,
@@ -579,6 +580,7 @@ class MessageProcessingDelegate(
 
             chatRuntime.cancellationInProgress = true
             val currentTurnOptions = chatRuntime.currentTurnOptions
+            val unclaimedInput = chatRuntime.unclaimedInput
             val activeTurn =
                 if (keepPartialResponse) chatRuntime.activeStreamingTurn else null
             val cancellationSnapshot =
@@ -604,6 +606,18 @@ class MessageProcessingDelegate(
                     }
                 }
 
+                // A stopped lazy send might never have entered the IO worker. Only
+                // retire its own still-queued input, never a receipt another turn owns.
+                unclaimedInput?.let { (owner, id) ->
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        try {
+                            com.ai.assistance.operit.core.companion.SubjectMessageInbox(context)
+                                .rejectQueued(owner, chatId, id, "发送已取消")
+                        } catch (failure: Exception) {
+                            AppLogger.e(TAG, "取消发送时无法确认待领取输入状态", failure)
+                        }
+                    }
+                }
                 if (activeTurn != null) {
                     detachStreamingAiMessage(
                         chatId = chatId,
@@ -639,8 +653,17 @@ class MessageProcessingDelegate(
         cancelMessageAndWait(chatId)
     }
 
-    fun cancelMessageAndWait(chatId: String): Job {
-        val expectedTurnId = runtimeFor(chatId).activeTurnId
+    internal fun cancelWakeAndWait(chatId: String, wake: ChatTurnOptions): Job? {
+        val runtime = runtimeFor(chatId)
+        val turnId = runtime.activeTurnId
+        if (!wake.proactiveWake || runtime.currentTurnOptions !== wake) return null
+        return cancelMessageAndWait(chatId, turnId)
+    }
+
+    fun cancelMessageAndWait(chatId: String): Job =
+        cancelMessageAndWait(chatId, runtimeFor(chatId).activeTurnId)
+
+    private fun cancelMessageAndWait(chatId: String, expectedTurnId: Long): Job {
         return coroutineScope.launch(Dispatchers.IO) {
             cancelMessageInternal(
                 chatId = chatId,
@@ -910,22 +933,7 @@ class MessageProcessingDelegate(
             return
         }
         val turnId = chatRuntime.turnSequence.incrementAndGet()
-        turnOptions.subjectInboxId?.let { inboxId ->
-            val claimed = try { com.ai.assistance.operit.core.companion.SubjectMessageInbox(context).claim(roleCardId, inboxId) }
-            catch (failure: Exception) {
-                chatRuntime.isLoading.value = false
-                updateGlobalLoadingState()
-                AppLogger.e(TAG, "Input dispatch receipt unavailable; no model call started", failure)
-                companionCompletion.failure(failure)
-                reportNonFatalError("消息发送记录未能确认，原输入保留。请检查后重试。")
-                return
-            }
-            if (!claimed) {
-                chatRuntime.isLoading.value = false
-                updateGlobalLoadingState()
-                return
-            }
-        }
+        chatRuntime.unclaimedInput = turnOptions.subjectInboxId?.let { roleCardId to it }
         chatRuntime.activeTurnId = turnId
 
         val originalMessageText = submittedText.trim()
@@ -947,6 +955,20 @@ class MessageProcessingDelegate(
                 Dispatchers.IO + com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId),
                 start = kotlinx.coroutines.CoroutineStart.LAZY
             ) {
+            // Reserve the chat synchronously, but never wait for the activity
+            // archive lock on Main. No sync, model call or finish before claim.
+            turnOptions.subjectInboxId?.let { inboxId ->
+                val claimed = try {
+                    com.ai.assistance.operit.core.companion.SubjectMessageInbox(context).claim(roleCardId, inboxId)
+                } catch (failure: Exception) {
+                    AppLogger.e(TAG, "Input dispatch receipt unavailable; no model call started", failure)
+                    companionCompletion.failure(failure)
+                    reportNonFatalError("消息发送记录未能确认，原输入保留。请检查后重试。")
+                    return@launch
+                }
+                chatRuntime.unclaimedInput = null
+                if (!claimed) return@launch
+            }
             val sendUserMessageStartTime = messageTimingNow()
             val effectivePersistTurn = turnOptions.persistTurn
             val effectiveHideUserMessage = effectivePersistTurn && turnOptions.hideUserMessage
@@ -976,6 +998,7 @@ class MessageProcessingDelegate(
             var ownedActivity: com.ai.assistance.operit.core.companion.ActivityNotes.Ref? = null
             var toolWasRequested = false
             try {
+                coroutineContext.ensureActive()
                 if (!com.ai.assistance.operit.data.sync.CloudChatSync.get(context).beforeTurn(effectiveRoleCardId)) {
                     showErrorMessage(context.getString(R.string.cloud_sync_local_turn))
                 }
@@ -2014,9 +2037,11 @@ class MessageProcessingDelegate(
             // A LAZY job cancelled before its body starts never reaches its finally.
             // This also closes the terminal signal for all early preparation failures.
             if (chatRuntime.activeTurnId == turnId && chatRuntime.sendJob === sendJob) {
-                cleanupRuntimeAfterSend(chatId, chatRuntime, turnId)
+                chatRuntime.unclaimedInput = null
                 chatRuntime.sendJob = null
-                if (cause is kotlinx.coroutines.CancellationException) {
+                cleanupRuntimeAfterSend(chatId, chatRuntime, turnId)
+                if (chatRuntime.activeTurnId == turnId &&
+                    (cause == null || cause is kotlinx.coroutines.CancellationException)) {
                     setChatInputProcessingState(chatId, EnhancedInputProcessingState.Idle)
                 }
             }

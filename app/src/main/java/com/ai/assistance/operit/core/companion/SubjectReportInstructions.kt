@@ -34,7 +34,7 @@ internal object SubjectReportInstructions {
         [内在候选]
         inner用form或contract id=inner。propose保留原文，改候选另用新id和replaces；inner_pending/inner_chunk跨轮完整读到且pending_read确认后才可adopt，新提案本轮不可采用。人格、自我、价值、立场须development和真实引文；已采用正文用inner_record_chunk，修改须重新提案。
         [类别事件]
-        事件用数组 ${InternalStateReportDiagnostics.EPISODES_ARRAY_SHAPE}，appraise是条目op。category_ref用已采用inner ID或foundation:family:key。不能把原ID直接换类，另建事件关联same_matter。未知分类查episode_repair、foundation或inner_family；新类附category_definition和time_rule。详见contract id=episodes。
+        事件用数组 ${InternalStateReportDiagnostics.EPISODES_ARRAY_SHAPE}，appraise是条目op，可用action=form operation=episodes.appraise取表。事件和决定id限64字符，expected_version新建填数字0、更新填已读版本。事件basis用input/result/recollection/reinterpretation，status用unresolved/processing/resolved，long_term_impact填非空文字。category_ref用已采用inner ID或foundation:family:key。不能把原ID直接换类，另建事件关联same_matter。未知分类查episode_repair、foundation或inner_family；新类附category_definition和time_rule。详见contract id=episodes。
         [联合、行动与反馈]
         unions只用实际读到的成员和版本。decisions/action_feedback的expected_version新建填数字0、更新用刚读取版本；evidence逐字用本轮真实来源ID。工具可用__operit_action关联意图，真实回执只证明本次操作，不能推定目标完成或重复执行。详见contract id=unions或action。
         [休息、梦与醒后]

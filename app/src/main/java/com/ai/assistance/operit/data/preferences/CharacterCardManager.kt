@@ -167,6 +167,7 @@ class CharacterCardManager private constructor(private val context: Context) {
             context: Context,
             preferences: MutablePreferences,
             id: String,
+            resetBindings: Boolean = true,
         ) {
             val nameKey = stringPreferencesKey("character_card_${id}_name")
             val descriptionKey = stringPreferencesKey("character_card_${id}_description")
@@ -196,12 +197,14 @@ class CharacterCardManager private constructor(private val context: Context) {
             preferences[attachedTagIdsKey] = setOf<String>()
             preferences[advancedCustomPromptKey] = ""
             preferences[marksKey] = ""
-            preferences[chatModelBindingModeKey] = CharacterCardChatModelBindingMode.FOLLOW_GLOBAL
-            preferences.remove(chatModelConfigIdKey)
-            preferences[chatModelIndexKey] = 0
-            preferences[memoryProfileBindingModeKey] = CharacterCardMemoryProfileBindingMode.FOLLOW_GLOBAL
-            preferences.remove(memoryProfileIdKey)
-            preferences.remove(toolAccessConfigKey)
+            if (resetBindings) {
+                preferences[chatModelBindingModeKey] = CharacterCardChatModelBindingMode.FOLLOW_GLOBAL
+                preferences.remove(chatModelConfigIdKey)
+                preferences[chatModelIndexKey] = 0
+                preferences[memoryProfileBindingModeKey] = CharacterCardMemoryProfileBindingMode.FOLLOW_GLOBAL
+                preferences.remove(memoryProfileIdKey)
+                preferences.remove(toolAccessConfigKey)
+            }
             preferences[isDefaultKey] = true
             preferences[createdAtKey] = System.currentTimeMillis()
             preferences[updatedAtKey] = System.currentTimeMillis()
@@ -628,7 +631,10 @@ class CharacterCardManager private constructor(private val context: Context) {
             card = getCharacterCard(id)
         }
         val migrated = booleanPreferencesKey("character_card_${id}_independent_v2")
-        if (dataStore.data.first()[migrated] == true) return@withLock
+        // Older resets removed the bindings but kept the migration marker.
+        if (dataStore.data.first()[migrated] == true &&
+            card.chatModelBindingMode != CharacterCardChatModelBindingMode.FOLLOW_GLOBAL &&
+            card.memoryProfileBindingMode != CharacterCardMemoryProfileBindingMode.FOLLOW_GLOBAL) return@withLock
         if (card.chatModelBindingMode == CharacterCardChatModelBindingMode.FOLLOW_GLOBAL ||
             card.memoryProfileBindingMode == CharacterCardMemoryProfileBindingMode.FOLLOW_GLOBAL || !card.toolAccessConfig.enabled) {
             updateCharacterCard(independentCard(card, isNew = false))
@@ -853,8 +859,10 @@ class CharacterCardManager private constructor(private val context: Context) {
     
     // 重置默认角色卡
     suspend fun resetDefaultCharacterCard() {
+        // Resetting a prompt must not remove the running assistant's model,
+        // private memory and tool bindings from the observed preference snapshot.
         dataStore.edit { preferences ->
-            setupDefaultCharacterCard(preferences, DEFAULT_CHARACTER_CARD_ID)
+            CharacterCardManager.setupDefaultCharacterCard(context, preferences, DEFAULT_CHARACTER_CARD_ID, resetBindings = false)
         }
         val defaultTarget = ActivePrompt.CharacterCard(DEFAULT_CHARACTER_CARD_ID)
         val activePromptManager = ActivePromptManager.getInstance(context)
@@ -867,10 +875,6 @@ class CharacterCardManager private constructor(private val context: Context) {
             defaultTarget,
             "file:///android_asset/operit.png",
         )
-    }
-    
-    private fun setupDefaultCharacterCard(preferences: MutablePreferences, id: String) {
-        CharacterCardManager.setupDefaultCharacterCard(context, preferences, id)
     }
     
     // 获取所有角色卡

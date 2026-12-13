@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Debug
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.R
 import androidx.lifecycle.Lifecycle
@@ -48,13 +49,16 @@ class AnrMonitor(
         private const val WARNING_THRESHOLD_MS = 500L // 0.5秒，警告阈值
         private const val SAMPLING_INTERVAL_MS = 100L  // 100毫秒采样间隔
         private const val MAX_STACK_TRACES = 10        // 最大堆栈跟踪数
+        private const val NO_PROBE = -1L
         
         // 主线程名称
         private const val MAIN_THREAD_NAME = "main"
     }
     
     private val running = AtomicBoolean(false)
-    private val lastResponseTime = AtomicLong(System.currentTimeMillis())
+    private val pendingSince = AtomicLong(NO_PROBE)
+    private var warningReported = false
+    private var anrReported = false
     private var monitoringJob: Job? = null
     private val mainThreadHandler = Handler(Looper.getMainLooper())
     
@@ -75,9 +79,6 @@ class AnrMonitor(
     // 最后一次获取到的主线程引用
     private var mainThread: Thread? = null
     
-    // 上次ANR的分析结果，用于去重
-    private var lastAnrAnalysis: String? = null
-    
     /**
      * 开始ANR监控
      */
@@ -88,7 +89,7 @@ class AnrMonitor(
         }
         
         AppLogger.d(tag, "启动ANR监控器")
-        lastResponseTime.set(System.currentTimeMillis())
+        pendingSince.set(NO_PROBE)
         
         // 尝试获取主线程引用
         try {
@@ -153,13 +154,11 @@ class AnrMonitor(
         }
     }
     
-    /**
-     * 报告主线程正常响应
-     */
+    /** Acknowledges an externally observed main-thread response. */
     fun reportThreadHealthy() {
-        lastResponseTime.set(System.currentTimeMillis())
+        pendingSince.set(NO_PROBE)
     }
-    
+
     /**
      * 报告主线程响应缓慢
      */
@@ -191,13 +190,27 @@ class AnrMonitor(
      * 检查主线程健康状态
      */
     private fun checkMainThreadHealth() {
-        mainThreadHandler.post {
-            reportThreadHealthy()
+        // Measure one unanswered probe, not time since the watchdog last ran.
+        // Uptime excludes deep sleep; a frozen watchdog cannot queue extra probes.
+        val now = SystemClock.uptimeMillis()
+        val sentAt = pendingSince.get()
+        if (sentAt == NO_PROBE) {
+            if (!pendingSince.compareAndSet(NO_PROBE, now)) return
+            warningReported = false
+            anrReported = false
+            if (!mainThreadHandler.post { pendingSince.compareAndSet(now, NO_PROBE) }) {
+                pendingSince.compareAndSet(now, NO_PROBE)
+            }
+            return
         }
 
-        val now = System.currentTimeMillis()
-        val lastResponse = lastResponseTime.get()
-        val timeSinceLastResponse = now - lastResponse
+        val timeSinceLastResponse = now - sentAt
+        if (timeSinceLastResponse > ANR_THRESHOLD_MS && timeSinceLastResponse > maxBlockDuration.get()) {
+            maxBlockDuration.set(timeSinceLastResponse)
+        }
+        // A long stall used to write a new BugNotebook row and sample a stack
+        // every 100 ms. Report each threshold once until the main thread responds.
+        if (anrReported || (warningReported && timeSinceLastResponse <= ANR_THRESHOLD_MS)) return
         
         if (timeSinceLastResponse > WARNING_THRESHOLD_MS) {
             // 主线程可能被阻塞
@@ -205,17 +218,15 @@ class AnrMonitor(
             
             if (timeSinceLastResponse > ANR_THRESHOLD_MS) {
                 // 已超过ANR阈值
+                anrReported = true
                 AppLogger.e(tag, "$message - 可能发生ANR!")
                 anrCount.incrementAndGet()
                 
                 // 记录堆栈跟踪 - 使用增强的堆栈捕获
                 captureFullThreadDump()
-                
-                if (timeSinceLastResponse > maxBlockDuration.get()) {
-                    maxBlockDuration.set(timeSinceLastResponse)
-                }
             } else {
                 // 超过警告阈值但未到ANR阈值
+                warningReported = true
                 AppLogger.w(tag, "$message - 警告")
                 warningCount.incrementAndGet()
             }
@@ -301,15 +312,6 @@ class AnrMonitor(
             // 添加主线程分析
             val analysis = analyzeStackTrace(mainThreadStack)
             
-            // 检查是否和上次ANR相同，如果相同则不输出
-            if (analysis == lastAnrAnalysis) {
-                AppLogger.w(tag, "检测到重复的ANR，跳过输出")
-                return
-            }
-            
-            // 更新上次ANR分析结果
-            lastAnrAnalysis = analysis
-
             sbDump.append(context.getString(R.string.anr_analysis_section, analysis))
 
             // 获取并添加调用者信息
@@ -424,4 +426,4 @@ class AnrMonitor(
             AppLogger.e(tag, "保存ANR报告失败", e)
         }
     }
-} 
+}

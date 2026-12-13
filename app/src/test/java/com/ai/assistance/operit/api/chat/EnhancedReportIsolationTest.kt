@@ -799,16 +799,20 @@ class EnhancedReportIsolationTest {
                 cancelled.await()
                 throw CancellationException("simulated waiting provider cancelled")
             }
+            val options = ChatTurnOptions(
+                proactiveWake = true, hideUserMessage = true, notifyReply = false, disableWarning = true,
+                onCompanionFailure = { failures.add(it) },
+                onCompanionComplete = { companionSuccesses.incrementAndGet() },
+            )
             val wake = launch {
-                f.sendThroughDelegate(delegate, "cancelled wake", turnOptions = ChatTurnOptions(
-                    proactiveWake = true, hideUserMessage = true, notifyReply = false, disableWarning = true,
-                    onCompanionFailure = { failures.add(it) },
-                    onCompanionComplete = { companionSuccesses.incrementAndGet() },
-                ))
+                f.sendThroughDelegate(delegate, "cancelled wake", turnOptions = options)
             }
             try {
                 withTimeout(30_000) { started.await() }
-                withTimeout(30_000) { delegate.cancelMessageAndWait(f.chat).join() }
+                // A different wake with identical settings never acquired this send.
+                assertNull(delegate.cancelWakeAndWait(f.chat, options.copy()))
+                assertFalse(cancelled.isCompleted)
+                withTimeout(30_000) { requireNotNull(delegate.cancelWakeAndWait(f.chat, options)).join() }
                 withTimeout(30_000) { wake.join() }
             } finally { wake.cancelAndJoin() }
 

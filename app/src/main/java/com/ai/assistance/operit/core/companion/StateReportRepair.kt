@@ -14,6 +14,7 @@ internal class StateReportRepair private constructor(
     private val eventIndex: Int?,
     private val boundFrameId: String? = null,
     private val sourceCorrection: SourceCorrection? = null,
+    private val correctNewId: Boolean = false,
 ) {
     private data class SourceCorrection(val frameId: String, val index: Int, val sources: Map<String, String>)
     fun request(context: Context, frame: InternalStateFrame, report: JSONObject): List<PromptTurn> {
@@ -29,6 +30,8 @@ internal class StateReportRepair private constructor(
             check(sourceCorrection.frameId == frame.id) { "来源纠错不属于当前帧" }
             "只修正evidence[${sourceCorrection.index}]中未交付的来源编号。核对草稿本意，从下列本轮实际提供的来源中选择真正支持该陈述的一项，返回{\"source_ref\":\"逐字来源ID\"}。不能凭编号相似度猜测、改写原陈述或借用不相关依据；没有符合的来源时返回{}，保留本次拒绝。其余字段与所有回执校验不变。\n" +
                 JSONObject(sourceCorrection.sources).toString()
+        } else if (correctNewId) {
+            "新建条目的id过长。只返回{\"id\":\"新的简短唯一编号\"}，限1至64个UTF-16字符。不要改动内容、版本或依据。"
         } else if (eventIndex != null) categoryInstructions(context, frame) else """
             原样保留其他有效内容、条目ID、版本、真实来源和意思，仅修正指出的内容。返回一个对象，唯一顶层键为 $field。
             ${SubjectContracts.query(topics.getValue(field)).getString("contract")}
@@ -76,6 +79,13 @@ internal class StateReportRepair private constructor(
             // every other evidence item are immutable and still pass the normal reducer.
             result.getJSONArray(field).getJSONObject(requireNotNull(eventIndex))
                 .getJSONArray("evidence").put(sourceCorrection.index, patch.getString("source_ref"))
+            return result
+        }
+        if (correctNewId) {
+            val rows = result.getJSONArray(field)
+            val id = SubjectContracts.text(patch, "id", 64)
+            require(patch.length() == 1 && id !in ids(rows)) { "只可提供一个未使用的新id" }
+            rows.getJSONObject(requireNotNull(eventIndex)).put("id", id)
             return result
         }
         if (eventIndex == null) {
@@ -171,6 +181,7 @@ internal class StateReportRepair private constructor(
             "CATEGORY_ID_MISMATCH", "NEW_EPISODE_REQUIRED", "EVENT_CATEGORY_ONLY", "TIME_RULE_REQUIRED", "BUILTIN_CATEGORY_ID")
         private val categoryPath = Regex("""episodes\[(\d+)]\.(?:category_ref|category_definition(?:\..*)?|record\..*)""")
         private val versionPath = Regex("""[a-z_]+\[(\d+)]\.expected_version""")
+        private val newIdPath = Regex("""(episodes|decisions)\[(\d+)]\.id""")
         private val sourcePath = Regex("""(decisions|action_feedback)\[(\d+)]\.evidence\[(\d+)]""")
         private val repairable = setOf("EXPECTED_ARRAY", "EXPECTED_OBJECT", "EXPECTED_STRING", "REQUIRED_STRING",
             "EXPECTED_BOOLEAN", "FINITE_NUMBER", "VERSION_NUMBER", "ENUM_VALUE", "UNKNOWN_FIELD",
@@ -204,6 +215,19 @@ internal class StateReportRepair private constructor(
             }
             val field = issue.path.substringBefore('[').substringBefore('.')
             if (field !in topics || !report.has(field)) return null
+            val newId = newIdPath.matchEntire(issue.path)
+            if (issue.rule == "TEXT_LENGTH" && newId != null) {
+                val index = newId.groupValues[2].toIntOrNull() ?: return null
+                val row = report.optJSONArray(field)?.optJSONObject(index) ?: return null
+                val id = row.opt("id") as? String ?: return null
+                if (id.length <= 64 || (row.opt("expected_version") as? Number)?.toDouble() != 0.0 ||
+                    field == "episodes" && row.optString("op") != "appraise") return null
+                // Never rename an existing record or detach another reference in this report.
+                val token = JSONObject.quote(id).removeSurrounding("\"")
+                val body = report.toString()
+                if (body.indexOf(token) < 0 || body.indexOf(token) != body.lastIndexOf(token)) return null
+                return StateReportRepair(issue, field, index, correctNewId = true)
+            }
             if (issue.rule in categoryErrors || field == "episodes" && issue.path.contains(".category_definition")) {
                 val index = categoryPath.matchEntire(issue.path)?.groupValues?.get(1)?.toIntOrNull() ?: return null
                 val row = report.optJSONArray(field)?.optJSONObject(index) ?: return null

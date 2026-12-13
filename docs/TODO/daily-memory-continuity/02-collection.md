@@ -39,10 +39,14 @@ variant zero. Activation seeds today's persisted messages; old history is migrat
 explicitly, not treated as today's experience.
 
 `DailyMemoryCollector` runs from the existing automatic scheduler, using the MEMORY
-function model inside the executing assistant's scope. One persistent batch receives
-up to three same-call corrections; failure retains coverage and resumes later. After
-three failed rounds automatic requests stop until an explicit retry. Raw input,
-provider output, correction history, query pages and work per tick are bounded.
+function model inside the executing assistant's scope. Only the host fills
+`empty_sources`. Pure action receipts without a decision or intention remain available
+as sources and skip model collection. Both devices need the updated receipt filter
+to accept these batches. Five identical invalid answers among the last nine
+replies in a round defer the batch with its original sources intact. The same applies
+when the last five only cycle through the first four rejected drafts in that window.
+Distinct corrections can continue. After three failed rounds,
+automatic requests for that batch stop until an explicit retry.
 
 Legacy candidate enqueue now routes enabled private chats to durable collection;
 legacy polling excludes those chats but preserves their migration records. The old

@@ -278,7 +278,11 @@ object CompanionTools {
                     throw cancelled
                 } catch (error: Exception) {
                     AppLogger.e("CompanionTools", "Companion operation failed: $name", error)
-                    ToolResult(toolName = tool.name, success = false, result = StringResultData(SubjectSubmissionFeedback.rejected(tool,error).toString()), error = error.message.orEmpty())
+                    ToolResult(toolName = tool.name, success = false, result = StringResultData(SubjectSubmissionFeedback.rejected(tool,error).toString()),
+                        error = error.message.orEmpty(),
+                        correctableInput = error is com.ai.assistance.operit.core.tasks.TaskBoard.MissingTask ||
+                            (name == "companion_internal_state" && value(tool, "action") == "get" &&
+                                error is InternalStateReportIssue && error.stage == "input"))
                 }
             })
         }

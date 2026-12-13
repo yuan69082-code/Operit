@@ -1147,7 +1147,7 @@ open class GeminiProvider(
             throw exception
         }
         if (isManuallyCancelled) {
-            logError("请求被用户取消，停止重试。", exception)
+            AppLogger.d(TAG, "请求被用户取消，停止重试。")
             throw UserCancellationException(context.getString(R.string.gemini_error_request_cancelled), exception)
         }
 
@@ -1244,7 +1244,7 @@ open class GeminiProvider(
         while (retryCount <= maxRetries) {
             // 在循环开始时检查是否已被取消
             if (isManuallyCancelled) {
-                logError("请求被用户取消，停止重试。")
+                AppLogger.d(TAG, "请求被用户取消，停止重试。")
                 throw UserCancellationException(context.getString(R.string.gemini_error_request_cancelled))
             }
             
@@ -1881,7 +1881,7 @@ open class GeminiProvider(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            logError("处理响应时发生异常: ${e.message}", e)
+            if (!isManuallyCancelled) logError("处理响应时发生异常: ${e.message}", e)
             throw e
         } finally {
             activeCall = null

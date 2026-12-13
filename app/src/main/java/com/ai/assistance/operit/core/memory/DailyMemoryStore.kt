@@ -194,7 +194,7 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
             require(source.getString("text").isBlank() || DailyMemorySourceFilter.mechanical(source.getString("author"), source.getString("text"))) { "有文字的来源必须保留至少一条事件，轻重留待主模型判断" }
             DailyMemoryContract.text(e, "reason", 200); covered.add(id)
         }
-        require(covered == available.keys) { "本批仍有来源未归拢；不能推进已覆盖进度" }
+        require(covered == available.keys) { "以下来源仍缺少事件引用：${(available.keys - covered).joinToString()}，请逐一核对原话" }
         if (validateOnly) return@transaction JSONObject().put("saved", false).put("validated", true)
         drafts.forEachIndexed { i, draft ->
             val id = "$batchId:$i"
@@ -223,7 +223,7 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         collect(actor, id, packet.getJSONObject("reply"), replica = true)
     }
     fun failBatch(actor: String, batchId: String, error: String, now: Long) = db.execSQL(
-        "UPDATE dm_batch SET state=CASE WHEN attempts>=2 THEN 'blocked' ELSE 'retry' END,attempts=attempts+1,retry_at=?,error=? WHERE actor=? AND id=? AND state!='collected'",
+        "UPDATE dm_batch SET state=CASE WHEN attempts>=2 THEN 'blocked' ELSE 'retry' END,attempts=attempts+1,retry_at=?,error=? WHERE actor=? AND id=? AND state IN ('pending','retry')",
         arrayOf<Any>(now + 30 * 60_000L, error.take(1000), actor, batchId))
 
     fun batches(actor: String, offset: Int): JSONObject {

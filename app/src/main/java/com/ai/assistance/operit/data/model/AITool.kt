@@ -37,7 +37,9 @@ data class ToolResult(
         val subjectActionId: String? = null,
         val executionStatus: String? = null,
         // Host-only operation tag. Never accepted from the model or restored from old results.
-        @kotlinx.serialization.Transient val memoryReadAction: String? = null
+        @kotlinx.serialization.Transient val memoryReadAction: String? = null,
+        // Only a live built-in validator can confirm a rejected input is safe to correct.
+        @kotlinx.serialization.Transient val correctableInput: Boolean = false
 )
 
 /** Represents the validation result for tool parameters */

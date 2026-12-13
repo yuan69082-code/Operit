@@ -42,10 +42,13 @@ internal class ReplyPrediction(private val context: Context) {
     }
     /** Read enablement and the ticket from the same persisted snapshot. Disabling
      * prediction must omit its requirement, not just suppress the resulting timer. */
-    fun requestControl(role: String, chat: String, recordSnapshot: Boolean): JSONObject? {
+    fun requestControl(role: String, chat: String, recordSnapshot: Boolean, wakeTicket: String? = null): JSONObject? {
         val before = status(role)
         if (!before.optBoolean("enabled")) return null
-        val setting = if (recordSnapshot) begin(role, chat) else before
+        // next() already claimed this wake. Replacing its ticket here loses the
+        // identity needed to finish it safely if generation times out.
+        if (wakeTicket != null && (before.optString("ticket") != wakeTicket || before.optString("chat") != chat)) return null
+        val setting = if (recordSnapshot && wakeTicket == null) begin(role, chat) else before
         if (!setting.optBoolean("enabled")) return null
         return JSONObject().put("ticket", setting.optString("ticket"))
             .put("windows", setting.optString("windows")).put("max_minutes", 30)
@@ -83,24 +86,30 @@ internal class ReplyPrediction(private val context: Context) {
         return work
     }
     fun valid(role: String, id: String): Boolean = status(role).let { it.optBoolean("enabled") && id == "prediction:${it.optString("ticket")}" }
-    fun complete(role: String, chat: String, report: JSONObject?): String? {
+    fun complete(role: String, chat: String, ticket: String?, report: JSONObject?): String? {
+        if (ticket == null) return null
         val setting = status(role)
-        if (!setting.optBoolean("enabled") || setting.optString("chat") != chat) return null
+        if (!setting.optBoolean("enabled") || setting.optString("chat") != chat || setting.optString("ticket") != ticket) return null
         if (report?.has("reply_prediction") == true) {
             val choice = report.getJSONObject("reply_prediction")
             val minutes = choice.getDouble("minutes")
             require(minutes.isFinite() && minutes == minutes.toInt().toDouble()) { "reply_prediction.minutes须为整数" }
             predict(role, chat, choice.getString("request_id"), minutes.toInt(), choice.getString("purpose"))
         }
-        finish(role)
-        return if (status(role).optString("status") == "missing_prediction") "本轮模型没有填写下一次预测，未安排自动查看。" else null
+        // Interrupted tool/stream processing never delivered a final report to check.
+        val finished = finish(role, ticket, interrupted = report == null)
+        return if (finished && report != null) "本轮模型没有填写下一次预测，未安排自动查看。" else null
     }
-    fun finish(role: String) {
-        if (status(role).optString("status") != "awaiting_prediction") return
+    fun finish(role: String, ticket: String, interrupted: Boolean): Boolean {
+        if (status(role).optString("status") != "awaiting_prediction") return false
+        var finished = false
         store.update(key(role)) {
-            if (it.optBoolean("enabled") && it.optString("status") == "awaiting_prediction")
-                it.put("status", "missing_prediction")
+            if (it.optBoolean("enabled") && it.optString("status") == "awaiting_prediction" && it.optString("ticket") == ticket) {
+                it.put("status", if (interrupted) "prediction_interrupted" else "missing_prediction")
+                finished = true
+            }
         }
+        return finished
     }
     companion object {
         const val instructions = "预测回复唤醒已由用户开启：每轮回复和每次自主唤醒结束前，在原有最终<operit_state_report> JSON里附加reply_prediction:{request_id:本轮prediction.ticket,minutes:1至30的整数,purpose:简短预测依据}，与原报告一次提交，宿主会保存预约，不需要额外调用模型。它表示预计用户多久回复或多久后再查看，不是必须主动发消息。安静查看也必须填写下一次；若已用companion_schedule action=predict保存则不用重复填写。用户新消息撤销旧预测；白名单外、睡眠中和已有活动占用时不执行预测唤醒，等待允许时段，不抢占原活动。此预测与action=set的主动联系计划不同。"

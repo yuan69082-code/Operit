@@ -361,7 +361,7 @@ export async function onQQBotListenerApplicationCreate(): Promise<QQBotLifecycle
         }
 
         const result = await ensureQQBotServiceStarted({
-            allow_missing_config: false,
+            allow_missing_config: true,
             timeout_ms: DEFAULT_SERVICE_WAIT_MS,
             source: "application_on_create_listener"
         });
@@ -399,7 +399,7 @@ export async function onQQBotListenerApplicationForeground(): Promise<QQBotLifec
         }
 
         const result = await ensureQQBotServiceStarted({
-            allow_missing_config: false,
+            allow_missing_config: true,
             timeout_ms: DEFAULT_SERVICE_WAIT_MS,
             source: "application_on_foreground_listener"
         });

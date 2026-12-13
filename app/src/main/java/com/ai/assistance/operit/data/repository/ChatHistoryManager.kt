@@ -2635,6 +2635,9 @@ class ChatHistoryManager private constructor(private val context: Context) {
                         chatContentDao.getMessagesForChat(chatId)
                     }
                 daily.filter(chatId, hydrateMessages(chatId, messageEntities), cut)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                // A newer chat refresh supersedes this read. Keep cancellation distinct from I/O failure.
+                throw cancelled
             } catch (e: Exception) {
                 AppLogger.e(TAG, "加载运行态聊天消息失败", e)
                 // A failed read is not an empty conversation. Abort this request instead of

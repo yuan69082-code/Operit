@@ -497,26 +497,29 @@ open class DebuggerUITools(context: Context) : AccessibilityUITools(context) {
         return try {
             val screenshotDir = OperitPaths.cleanOnExitDir()
 
-            val shortName = System.currentTimeMillis().toString().takeLast(4)
-            val file = File(screenshotDir, "$shortName.png")
+            // Create as the app, not shell. A shell-owned download can exist but
+            // fail with EACCES in OCR. Never reuse a previous capture's name.
+            val file = File.createTempFile("screen_", ".png", screenshotDir)
 
             // 1) Debugger 模式下优先尝试 Shell 模式 (ADB) 截图
             AppLogger.d(TAG, "captureScreenshotToFile: Attempting shell screencap")
             val command = "screencap -p ${file.absolutePath}"
             val result = executeUiShellCommand(command)
 
-            if (result.success && file.exists()) {
+            if (result.success && file.length() > 0L) {
                 val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, options)
                 val dimensions = if (options.outWidth > 0 && options.outHeight > 0) {
                     Pair(options.outWidth, options.outHeight)
                 } else {
-                    null
+                    file.delete()
+                    throw java.io.IOException("截图无法读取或解码，无法交付给 OCR")
                 }
                 AppLogger.d(TAG, "captureScreenshotToFile: Shell screencap success")
                 return Pair(file.absolutePath, dimensions)
             }
 
+            file.delete()
             // 2) 如果 Shell 失败，作为回退尝试无障碍截图 (调用父类)
             AppLogger.w(TAG, "captureScreenshotToFile: Shell screencap failed, falling back to accessibility")
             super.captureScreenshotToFile(tool)
@@ -549,8 +552,9 @@ open class DebuggerUITools(context: Context) : AccessibilityUITools(context) {
         }
 
         val format = tool.parameters.find { it.name == "format" }?.value ?: "xml"
-        // detail kept for future use
-        tool.parameters.find { it.name == "detail" }?.value ?: "summary"
+        val focusOnly = !hasDisplayParam(tool) && tool.parameters.any {
+            it.name == "detail" && it.value == "focus"
+        }
 
         if (format !in listOf("xml", "json")) {
             return ToolResult(
@@ -562,7 +566,16 @@ open class DebuggerUITools(context: Context) : AccessibilityUITools(context) {
         }
 
         return try {
-            // 获取UI数据
+            // Current-app injection only needs the foreground window. A UI dump
+            // takes seconds and competes with other UI automation for the device.
+            if (focusOnly) {
+                val window = getWindowInfoFromShell()
+                check(window.isNotBlank()) { "No foreground window available" }
+                val focus = extractFocusInfoFromShell(window)
+                return ToolResult(toolName = tool.name, success = true, error = "",
+                    result = UIPageResultData(focus.packageName ?: "Unknown", focus.activityName ?: "Unknown",
+                        SimplifiedUINode(null, null, null, null, null, false, emptyList())))
+            }
             val uiData = getUIDataFromShell(tool)
             if (uiData == null) {
                 return ToolResult(
@@ -663,12 +676,8 @@ open class DebuggerUITools(context: Context) : AccessibilityUITools(context) {
         // 尝试多种命令来获取窗口信息
         val commands =
                 listOf(
-                        // 标准命令，获取当前焦点和焦点应用
-                        "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'",
-                        // 备用命令，只获取当前焦点
-                        "dumpsys window | grep -E 'mCurrentFocus'",
-                        // 备用命令，只获取焦点应用
-                        "dumpsys window | grep -E 'mFocusedApp'",
+                        // Many Android releases omit both fields from the windows subsection.
+                        "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
                         // 最后的备用命令，尝试获取任何窗口信息
                         "dumpsys window | grep -E 'Window #|Focus'",
                         // 极端情况下，尝试获取前台应用包名
@@ -816,6 +825,10 @@ open class DebuggerUITools(context: Context) : AccessibilityUITools(context) {
 
             AppLogger.d(TAG, "Window info for extraction: ${windowInfo.take(200)}")
 
+            // The notification shade can overlay a still-focused app.
+            if (Regex("""mCurrentFocus=Window\{[^}]*\sNotificationShade}""").containsMatchIn(windowInfo)) {
+                return FocusInfoShell("com.android.systemui", "NotificationShade")
+            }
             // 尝试不同的提取方法，按照特异性顺序
             if (!extractFromCurrentFocusShell(windowInfo, result) &&
                             !extractFromFocusedAppShell(windowInfo, result) &&
@@ -872,7 +885,7 @@ open class DebuggerUITools(context: Context) : AccessibilityUITools(context) {
                         // 有时会看到的替代格式
                         "(?:mCurrentFocus|mFocusedWindow)=.*?\\s+([a-zA-Z0-9_.]+)/([^\\s}]+)\\}".toRegex(),
                         // 只有包名的格式（活动将单独处理）
-                        "(?:mCurrentFocus|mFocusedWindow)=.*?\\{.*?\\s+([a-zA-Z0-9_.]+)(?:/|\\s)".toRegex()
+                        "(?:mCurrentFocus|mFocusedWindow)=.*?\\{.*?\\s+([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z0-9_]+)+)(?:/|\\s|})".toRegex()
                 )
 
         for (pattern in currentFocusPatterns) {
@@ -911,7 +924,7 @@ open class DebuggerUITools(context: Context) : AccessibilityUITools(context) {
                         // 有时会看到的替代格式
                         "mFocusedApp=.*?\\s+([a-zA-Z0-9_.]+)/\\.?([^\\s}]+)\\s".toRegex(),
                         // 只有包名的格式
-                        "mFocusedApp=.*?\\s+([a-zA-Z0-9_.]+)(?:/|\\s)".toRegex()
+                        "mFocusedApp=.*?\\s+([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z0-9_]+)+)(?:/|\\s|})".toRegex()
                 )
 
         for (pattern in focusedAppPatterns) {

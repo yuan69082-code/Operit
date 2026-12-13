@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.combineTransform
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -186,15 +186,26 @@ class FunctionalConfigManager(private val context: Context, private val assistan
         if (globalOnly) {
             emitAll(context.functionalConfigDataStore.data.map { readFunctionConfigMapping(it) })
         } else {
-            emitAll((assistantId?.let { flowOf(it) } ?: AssistantScope.idFlow(context)).flatMapLatest { id ->
+            val fixedId = assistantId ?: AssistantScope.callerId()
+            emitAll((fixedId?.let { flowOf(it) } ?: AssistantScope.idFlow(context)).flatMapLatest { id ->
                 flow {
                     if (!AssistantScope.isGroup(id)) CharacterCardManager.getInstance(context).ensureIndependentSettings(id)
                     initializeScope(id)
                     val mappings = context.functionalConfigDataStore.data.map { readScoped(it, id) }
                     if (AssistantScope.isGroup(id)) emitAll(mappings)
-                    else emitAll(combine(mappings, CharacterCardManager.getInstance(context).getCharacterCardFlow(id)) { map, card ->
-                        map + (FunctionType.CHAT to FunctionConfigMapping(requireNotNull(card.chatModelConfigId), card.chatModelIndex))
-                    })
+                    else {
+                        val cards = CharacterCardManager.getInstance(context)
+                        // Deleting a card removes its binding before the active prompt
+                        // switches. Never let that transient snapshot kill the observer.
+                        emitAll(combineTransform(mappings, cards.getCharacterCardFlow(id)) { map, card ->
+                            val model = card.chatModelConfigId
+                            if (model == null && id !in cards.characterCardListFlow.first()) {
+                                check(fixedId == null) { "指定的助手已删除，无法读取模型配置" }
+                                return@combineTransform
+                            }
+                            emit(map + (FunctionType.CHAT to FunctionConfigMapping(requireNotNull(model), card.chatModelIndex)))
+                        })
+                    }
                 }
             })
         }
