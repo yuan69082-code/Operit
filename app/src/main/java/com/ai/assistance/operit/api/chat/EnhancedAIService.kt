@@ -2761,7 +2761,9 @@ class EnhancedAIService private constructor(private val context: Context) {
         context.conversationHistory.addAll(normalizedChatHistory)
         context.internalStateFrame = CurrentRequestContext.internalStateFrame(normalizedChatHistory)
 
-        val stopSubmissionRepair=results.filter { !it.success && it.toolName in com.ai.assistance.operit.core.companion.SubjectSubmissionForms.tools }.any { result ->
+        // Pre-execution field errors may have a plain-text receipt. Never parse that as an unknown write.
+        val stopSubmissionRepair = results.filter { !it.success && !it.mayCorrectInput &&
+            it.toolName in com.ai.assistance.operit.core.companion.SubjectSubmissionForms.tools }.any { result ->
             result.executionStatus=="unknown" || try {
                 context.submissionRetryBudget.rejected(JSONObject(result.result.toString()))
             } catch(failure: org.json.JSONException) {

@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.tools.defaultTool.standard
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
@@ -214,8 +215,8 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
         val index = com.ai.assistance.operit.core.memory.DailyMemoryIndex(context)
         val result: com.ai.assistance.operit.core.tools.ToolResultData = when (tool.name) {
             "query_memory" -> {
-                val from = value("start_time")?.let { requireNotNull(parseTimeBoundary(it, false)) { "start_time格式错误" } } ?: 0L
-                val until = value("end_time")?.let { requireNotNull(parseTimeBoundary(it, true)) { "end_time格式错误" } } ?: Long.MAX_VALUE
+                val from = value("start_time")?.let { parseTimeBoundary(it, false) ?: throw ToolInputs.Invalid("start_time 请填 YYYY-MM-DD 或 YYYY-MM-DD HH:mm") } ?: 0L
+                val until = value("end_time")?.let { parseTimeBoundary(it, true) ?: throw ToolInputs.Invalid("end_time 请填 YYYY-MM-DD 或 YYYY-MM-DD HH:mm") } ?: Long.MAX_VALUE
                 val auto = value("automatic_recall") == "true"
                 val query = value("query").orEmpty()
                 // The private host already selects memory once, after the input hook. Sending
@@ -238,12 +239,12 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 }
             }
             "get_memory_by_title" -> {
-                val uuid = requireNotNull(value("uuid")?.takeIf { it.isNotBlank() }) { "新库使用UUID防止同名串记；先query_memory取得UUID" }
+                val uuid = value("uuid")?.takeIf { it.isNotBlank() } ?: throw ToolInputs.Invalid("新库使用UUID防止同名串记，先query_memory取得UUID")
                 val action = if (value("history") == "true") "history" else "get"
                 StringResultData(com.ai.assistance.operit.core.memory.DailyMemoryTool.execute(context, actor, "", action, uuid,
-                    org.json.JSONObject().apply { value("revision")?.let { put("revision",requireNotNull(it.toIntOrNull()) { "revision须为整数" }) } }, value("offset")?.toIntOrNull() ?: 0).toString())
+                    org.json.JSONObject().apply { value("revision")?.let { put("revision",ToolInputs.integer("revision", it, 1..Int.MAX_VALUE)) } }, value("offset")?.toIntOrNull() ?: 0).toString())
             }
-            "query_memory_links" -> StringResultData(index.edges(actor, requireNotNull(value("uuid")) { "请用companion_memory action=links id=UUID查询" }, value("offset")?.toIntOrNull() ?: 0).toString())
+            "query_memory_links" -> StringResultData(index.edges(actor, value("uuid") ?: throw ToolInputs.Invalid("请用companion_memory action=links id=UUID查询"), value("offset")?.toIntOrNull() ?: 0).toString())
             else -> throw IllegalArgumentException("本助手已接管为当日记忆库。先读companion_memory action=contract，再按save固定格式提交来源、版本和操作ID；旧增删改接口不会绕过回执或修改旧库。")
         }
         ToolResult(toolName = tool.name, success = true, result = result,
@@ -254,6 +255,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 else -> null
             })
     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (e: ToolInputs.Invalid) { ToolInputs.rejected(tool, e.message.orEmpty()) }
     catch (e: Exception) { ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = e.message) }
 
     private suspend fun executeQueryMemory(tool: AITool): ToolResult {
@@ -277,6 +279,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Invalid threshold. Expected a non-negative number."
             )
         }
@@ -286,6 +289,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Invalid threshold. Expected a non-negative number."
             )
         }
@@ -296,6 +300,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Invalid start_time. Expected format YYYY-MM-DD or YYYY-MM-DD HH:mm."
             )
         }
@@ -306,6 +311,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Invalid end_time. Expected format YYYY-MM-DD or YYYY-MM-DD HH:mm."
             )
         }
@@ -315,6 +321,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Invalid time range: start_time must be <= end_time."
             )
         }
@@ -329,7 +336,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
         val finalLimit = limit ?: defaultLimit
 
         if (query.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Query parameter cannot be empty.")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Query parameter cannot be empty.")
         }
 
         // limit 无上限，但至少为 1
@@ -405,6 +412,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "title or uuid parameter is required"
             )
         }
@@ -507,6 +515,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                             toolName = toolName,
                             success = false,
                             result = StringResultData(""),
+                            correctableInput = true,
                             error = "Invalid chunk_range format. Expected 'start-end' (e.g., '3-7')"
                         )
                     }
@@ -601,6 +610,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Both title and content parameters are required"
             )
         }
@@ -663,6 +673,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "old_title parameter is required to identify the memory"
             )
         }
@@ -748,6 +759,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "title parameter is required to identify the memory"
             )
         }
@@ -804,6 +816,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "markdown parameter is required"
                 )
             }
@@ -858,6 +871,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "At least one preference parameter must be provided"
             )
         }
@@ -901,6 +915,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Both source_title and target_title parameters are required"
             )
         }
@@ -981,6 +996,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Invalid link_id. Expected integer."
             )
         }
@@ -995,6 +1011,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Invalid limit. Expected integer."
             )
         }
@@ -1080,6 +1097,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "target_folder_path parameter is required"
             )
         }
@@ -1185,6 +1203,7 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "At least one of new_link_type, weight, description must be provided"
             )
         }

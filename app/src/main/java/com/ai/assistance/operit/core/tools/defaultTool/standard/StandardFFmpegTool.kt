@@ -27,6 +27,7 @@ class StandardFFmpegToolExecutor(private val context: Context) : ToolExecutor {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Command cannot be empty"
             )
         }
@@ -158,6 +159,7 @@ class StandardFFmpegConvertToolExecutor(private val context: Context) : ToolExec
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Input path and output path cannot be empty"
             )
         }

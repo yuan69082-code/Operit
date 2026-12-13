@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.core.chat
 
 import android.content.Context
+import com.ai.assistance.operit.core.tools.ToolInputs
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -8,7 +9,7 @@ import org.json.JSONObject
 /** The saved latest summary is the window archive. No duplicate file or automatic cross-window payload. */
 internal object WindowEventLookup {
     suspend fun windows(context: Context, actor: String, query: String, offset: Int): JSONObject {
-        require(offset >= 0) { "offset 须为非负整数" }
+        ToolInputs.expect(offset >= 0, "offset 须为非负整数")
         val repo = ChatHistoryManager.getInstance(context)
         val windows = repo.getAllChatMetadata().filter {
             it.characterGroupId.isNullOrBlank() && it.characterCardId == actor && it.title.contains(query, ignoreCase = true)
@@ -27,10 +28,12 @@ internal object WindowEventLookup {
         context: Context, actor: String, chatId: String?, query: String,
         from: Long?, end: Long?, status: String?, offset: Int
     ): JSONObject {
-        require(offset >= 0) { "offset 须为非负整数" }
-        require(from == null || from > 0) { "from 须为正时间戳" }
-        require(end == null || end > 0 && (from == null || end >= from)) { "end 须不早于 from" }
-        require(status == null || status in setOf("悬着", "已结束")) { "status 须为 悬着/已结束" }
+        ToolInputs.expect(offset >= 0, "offset 须为非负整数")
+        ToolInputs.expect(from == null || from > 0, "from 须为正时间戳")
+        ToolInputs.expect(end == null || end > 0 && (from == null || end >= from), "end 须为正时间戳且不早于 from")
+        val filter = status?.trim()?.takeIf { it.isNotEmpty() }
+        ToolInputs.expect(filter == null || filter == "悬着" || filter == "已结束",
+            "events 的 status 只能填悬着或已结束。查全部请省略 status，例如 action=events query=日记。")
         val repo = ChatHistoryManager.getInstance(context)
         val own = repo.getAllChatMetadata().filter {
             it.characterGroupId.isNullOrBlank() && it.characterCardId == actor && (chatId == null || it.id == chatId)
@@ -46,7 +49,7 @@ internal object WindowEventLookup {
                 val index = SegmentedSummary.index(block) ?: return@event
                 val state = if (SegmentedSummary.isOpen(block)) "悬着" else "已结束"
                 if (from != null && index.to < from || end != null && index.from > end) return@event
-                if (status != null && state != status) return@event
+                if (filter != null && state != filter) return@event
                 if (!terms.all { (chat.title + "\n" + block).contains(it, ignoreCase = true) }) return@event
                 rows += JSONObject().put("event_id", "${chat.id}:${index.from}")
                     .put("chat_id", chat.id).put("window_title", chat.title).put("summary_at", at)
@@ -64,7 +67,7 @@ internal object WindowEventLookup {
     }
 
     suspend fun feelings(context: Context, actor: String, chatId: String, from: Long, end: Long, offset: Int): JSONObject {
-        require(from > 0 && end >= from) { "请填写有效的 from/end 时间范围" }
+        ToolInputs.expect(from > 0 && end >= from, "请填写有效的 from/end 毫秒时间范围")
         val chat = requireNotNull(ChatHistoryManager.getInstance(context).getChatMetadata(chatId)) { "窗口不存在" }
         check(chat.characterGroupId.isNullOrBlank() && chat.characterCardId == actor) { "只能读取自己的私聊感受" }
         val last = ChatHistoryManager.getInstance(context).loadChatMessagesWindow(chatId, end, end).singleOrNull()

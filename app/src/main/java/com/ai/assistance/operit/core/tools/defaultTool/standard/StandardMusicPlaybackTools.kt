@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.tools.defaultTool.standard
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import android.content.Context
 import android.net.Uri
 import com.ai.assistance.operit.core.tools.MusicPlaybackResultData
@@ -28,27 +29,27 @@ class StandardMusicPlaybackTools(private val context: Context) {
     suspend fun play(tool: AITool): ToolResult {
         val source = tool.parameters.find { it.name == "source" }?.value?.trim()
         if (source.isNullOrBlank()) {
-            return error(tool, "Must provide source parameter")
+            return ToolInputs.rejected(tool, "Must provide source parameter")
         }
 
         val sourceType = tool.parameters.find { it.name == "source_type" }?.value?.trim()
         if (sourceType.isNullOrBlank()) {
-            return error(tool, "Must provide source_type parameter: path, url, or uri")
+            return ToolInputs.rejected(tool, "Must provide source_type parameter: path, url, or uri")
         }
 
         val title = tool.parameters.find { it.name == "title" }?.value?.trim()
         val artist = tool.parameters.find { it.name == "artist" }?.value?.trim()
         val loop = parseOptionalBoolean(tool, "loop")
         if (loop.error != null) {
-            return error(tool, loop.error)
+            return ToolInputs.rejected(tool, loop.error)
         }
         val volume = parseOptionalFloat(tool, "volume")
         if (volume.error != null) {
-            return error(tool, volume.error)
+            return ToolInputs.rejected(tool, volume.error)
         }
         val startPositionMs = parseOptionalLong(tool, "start_position_ms")
         if (startPositionMs.error != null) {
-            return error(tool, startPositionMs.error)
+            return ToolInputs.rejected(tool, startPositionMs.error)
         }
 
         return try {
@@ -84,24 +85,24 @@ class StandardMusicPlaybackTools(private val context: Context) {
     suspend fun playQueue(tool: AITool): ToolResult {
         val items = parseQueueItems(tool)
         if (items.error != null) {
-            return error(tool, items.error)
+            return ToolInputs.rejected(tool, items.error)
         }
 
         val loop = parseOptionalBoolean(tool, "loop")
         if (loop.error != null) {
-            return error(tool, loop.error)
+            return ToolInputs.rejected(tool, loop.error)
         }
         val volume = parseOptionalFloat(tool, "volume")
         if (volume.error != null) {
-            return error(tool, volume.error)
+            return ToolInputs.rejected(tool, volume.error)
         }
         val startIndex = parseOptionalInt(tool, "start_index")
         if (startIndex.error != null) {
-            return error(tool, startIndex.error)
+            return ToolInputs.rejected(tool, startIndex.error)
         }
         val startPositionMs = parseOptionalLong(tool, "start_position_ms")
         if (startPositionMs.error != null) {
-            return error(tool, startPositionMs.error)
+            return ToolInputs.rejected(tool, startPositionMs.error)
         }
 
         return try {
@@ -143,7 +144,7 @@ class StandardMusicPlaybackTools(private val context: Context) {
     suspend fun seek(tool: AITool): ToolResult {
         val position = parseRequiredLong(tool, "position_ms")
         if (position.error != null) {
-            return error(tool, position.error)
+            return ToolInputs.rejected(tool, position.error)
         }
         return execute(tool) { manager.seek(position.value) }
     }
@@ -151,7 +152,7 @@ class StandardMusicPlaybackTools(private val context: Context) {
     suspend fun setVolume(tool: AITool): ToolResult {
         val volume = parseRequiredFloat(tool, "volume")
         if (volume.error != null) {
-            return error(tool, volume.error)
+            return ToolInputs.rejected(tool, volume.error)
         }
         return execute(tool) { manager.setVolume(volume.value) }
     }
@@ -185,15 +186,6 @@ class StandardMusicPlaybackTools(private val context: Context) {
                 error = "Music operation failed: ${e.message}"
             )
         }
-    }
-
-    private fun error(tool: AITool, message: String): ToolResult {
-        return ToolResult(
-            toolName = tool.name,
-            success = false,
-            result = StringResultData(""),
-            error = message
-        )
     }
 
     private fun parseOptionalBoolean(tool: AITool, name: String): ParsedBoolean {

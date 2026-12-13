@@ -396,11 +396,12 @@ internal class PrivateTime(private val context: Context) {
         invalidate(role, date)
     }
 
-    internal fun recoveryNotice(role: String, date: String, id: String, attempt: Int, text: String, cycle: Int = 0) {
+    internal fun recoveryNotice(role: String, date: String, id: String, attempt: Int, text: String, cycle: Int = 0, step: Int = 0) {
         store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
             requireNotNull(current)
             val item = current.getJSONArray("items").objects().first { it.getString("id") == id }
-            val key = "$date:$id:recover:$cycle:$attempt"
+            // Productive rounds must have distinct durable delivery IDs without spending a retry.
+            val key = if (step > 0) "$date:$id:work:$cycle:$step" else "$date:$id:recover:$cycle:$attempt"
             item.put("status", "planned").put("started", true).put("pause_reason", "").put("recovery_attempt", attempt)
             item.remove("failure"); item.put("failure_pending", false)
             val activities = item.optJSONArray("activity_ids") ?: JSONArray()

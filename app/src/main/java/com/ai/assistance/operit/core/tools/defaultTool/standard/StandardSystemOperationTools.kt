@@ -116,6 +116,7 @@ open class StandardSystemOperationTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide message parameter"
             )
         }
@@ -143,6 +144,7 @@ open class StandardSystemOperationTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide message parameter"
             )
         }
@@ -224,6 +226,7 @@ open class StandardSystemOperationTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide setting and value parameters"
             )
         }
@@ -234,6 +237,7 @@ open class StandardSystemOperationTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Namespace must be one of: ${validNamespaces.joinToString(", ")}"
             )
         }
@@ -301,6 +305,7 @@ open class StandardSystemOperationTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide setting parameter"
             )
         }
@@ -311,6 +316,7 @@ open class StandardSystemOperationTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Namespace must be one of: ${validNamespaces.joinToString(", ")}"
             )
         }
@@ -362,6 +368,7 @@ open class StandardSystemOperationTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = context.getString(R.string.sys_op_must_provide_apk_path)
             )
         }
@@ -424,6 +431,7 @@ open class StandardSystemOperationTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide package_name parameter"
             )
         }
@@ -520,6 +528,7 @@ open class StandardSystemOperationTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide package_name parameter"
             )
         }
@@ -573,6 +582,7 @@ open class StandardSystemOperationTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide package_name parameter"
             )
         }
@@ -685,6 +695,7 @@ open class StandardSystemOperationTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "since_hours must be a positive integer."
             )
         }
@@ -694,6 +705,7 @@ open class StandardSystemOperationTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "limit must be a positive integer."
             )
         }
@@ -1107,7 +1119,7 @@ open class StandardSystemOperationTools(private val context: Context) {
         val address = tool.parameters.find { it.name == "address" }?.value?.trim().orEmpty()
         val uuid = tool.parameters.find { it.name == "uuid" }?.value
         if (address.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide address parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide address parameter")
         }
         if (!hasBluetoothConnectPermission()) {
             return bluetoothConnectPermissionError(tool.name)
@@ -1150,7 +1162,7 @@ open class StandardSystemOperationTools(private val context: Context) {
         val listenerId = tool.parameters.find { it.name == "listener_session_id" }?.value?.trim().orEmpty()
         val timeoutMs = tool.parameters.find { it.name == "timeout_ms" }?.value?.toIntOrNull() ?: 30000
         if (listenerId.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide listener_session_id parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide listener_session_id parameter")
         }
         if (!hasBluetoothConnectPermission()) {
             return bluetoothConnectPermissionError(tool.name)
@@ -1178,7 +1190,7 @@ open class StandardSystemOperationTools(private val context: Context) {
     open suspend fun sendBluetooth(tool: AITool): ToolResult {
         val sessionId = tool.parameters.find { it.name == "session_id" }?.value?.trim().orEmpty()
         if (sessionId.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide session_id parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide session_id parameter")
         }
         if (!hasBluetoothConnectPermission()) {
             return bluetoothConnectPermissionError(tool.name)
@@ -1202,7 +1214,7 @@ open class StandardSystemOperationTools(private val context: Context) {
         val maxBytes = tool.parameters.find { it.name == "max_bytes" }?.value?.toIntOrNull() ?: 4096
         val timeoutMs = tool.parameters.find { it.name == "timeout_ms" }?.value?.toLongOrNull() ?: 3000L
         if (sessionId.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide session_id parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide session_id parameter")
         }
         if (!hasBluetoothConnectPermission()) {
             return bluetoothConnectPermissionError(tool.name)
@@ -1226,7 +1238,7 @@ open class StandardSystemOperationTools(private val context: Context) {
         val maxBytes = tool.parameters.find { it.name == "max_bytes" }?.value?.toIntOrNull() ?: 4096
         val timeoutMs = tool.parameters.find { it.name == "timeout_ms" }?.value?.toLongOrNull() ?: 3000L
         if (sessionId.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide session_id parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide session_id parameter")
         }
         if (!hasBluetoothConnectPermission()) {
             return bluetoothConnectPermissionError(tool.name)
@@ -1248,7 +1260,7 @@ open class StandardSystemOperationTools(private val context: Context) {
     open suspend fun closeBluetooth(tool: AITool): ToolResult {
         val sessionId = tool.parameters.find { it.name == "session_id" }?.value?.trim().orEmpty()
         if (sessionId.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide session_id parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide session_id parameter")
         }
         return try {
             BluetoothSessionManager.closeAny(sessionId)
@@ -1263,7 +1275,7 @@ open class StandardSystemOperationTools(private val context: Context) {
         val address = tool.parameters.find { it.name == "address" }?.value?.trim().orEmpty()
         val autoConnect = tool.parameters.find { it.name == "auto_connect" }?.value?.toBoolean() ?: false
         if (address.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide address parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide address parameter")
         }
         if (!hasBluetoothConnectPermission()) {
             return bluetoothConnectPermissionError(tool.name)
@@ -1286,7 +1298,7 @@ open class StandardSystemOperationTools(private val context: Context) {
         val sessionId = tool.parameters.find { it.name == "session_id" }?.value?.trim().orEmpty()
         val timeoutMs = tool.parameters.find { it.name == "timeout_ms" }?.value?.toLongOrNull() ?: 10000L
         if (sessionId.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide session_id parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide session_id parameter")
         }
         if (!hasBluetoothConnectPermission()) {
             return bluetoothConnectPermissionError(tool.name)
@@ -1310,7 +1322,7 @@ open class StandardSystemOperationTools(private val context: Context) {
         val sessionId = tool.parameters.find { it.name == "session_id" }?.value?.trim().orEmpty()
         val timeoutMs = tool.parameters.find { it.name == "timeout_ms" }?.value?.toLongOrNull() ?: 5000L
         if (sessionId.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide session_id parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide session_id parameter")
         }
         if (!hasBluetoothConnectPermission()) {
             return bluetoothConnectPermissionError(tool.name)
@@ -1326,7 +1338,7 @@ open class StandardSystemOperationTools(private val context: Context) {
     open suspend fun writeBleCharacteristic(tool: AITool): ToolResult {
         val sessionId = tool.parameters.find { it.name == "session_id" }?.value?.trim().orEmpty()
         if (sessionId.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide session_id parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide session_id parameter")
         }
         if (!hasBluetoothConnectPermission()) {
             return bluetoothConnectPermissionError(tool.name)
@@ -1343,7 +1355,7 @@ open class StandardSystemOperationTools(private val context: Context) {
         val sessionId = tool.parameters.find { it.name == "session_id" }?.value?.trim().orEmpty()
         val timeoutMs = tool.parameters.find { it.name == "timeout_ms" }?.value?.toLongOrNull() ?: 5000L
         if (sessionId.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide session_id parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide session_id parameter")
         }
         if (!hasBluetoothConnectPermission()) {
             return bluetoothConnectPermissionError(tool.name)
@@ -1377,7 +1389,7 @@ open class StandardSystemOperationTools(private val context: Context) {
         val sessionId = tool.parameters.find { it.name == "session_id" }?.value?.trim().orEmpty()
         val enable = tool.parameters.find { it.name == "enable" }?.value?.toBoolean() ?: true
         if (sessionId.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide session_id parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide session_id parameter")
         }
         if (!hasBluetoothConnectPermission()) {
             return bluetoothConnectPermissionError(tool.name)
@@ -1394,7 +1406,7 @@ open class StandardSystemOperationTools(private val context: Context) {
         val sessionId = tool.parameters.find { it.name == "session_id" }?.value?.trim().orEmpty()
         val limit = tool.parameters.find { it.name == "limit" }?.value?.toIntOrNull() ?: 20
         if (sessionId.isBlank()) {
-            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Must provide session_id parameter")
+            return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), correctableInput = true, error = "Must provide session_id parameter")
         }
         if (!hasBluetoothConnectPermission()) {
             return bluetoothConnectPermissionError(tool.name)

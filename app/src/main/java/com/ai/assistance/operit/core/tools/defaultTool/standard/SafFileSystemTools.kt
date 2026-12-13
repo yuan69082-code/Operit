@@ -190,6 +190,7 @@ class SafFileSystemTools(
                 toolName = tool.name,
                 success = false,
                 result = FileOperationData(operation = "write_binary", env = envLabel, path = "", successful = false, details = "Path parameter is required"),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -286,6 +287,7 @@ class SafFileSystemTools(
                 toolName = tool.name,
                 success = false,
                 result = FileOperationData(operation = "copy", env = envLabel, path = sourcePath, successful = false, details = "Source and destination parameters are required"),
+                correctableInput = true,
                 error = "Source and destination parameters are required"
             )
         }
@@ -542,6 +544,7 @@ class SafFileSystemTools(
                 toolName = tool.name,
                 success = false,
                 result = FileOperationData(operation = "move", env = envLabel, path = sourcePath, successful = false, details = "Source and destination parameters are required"),
+                correctableInput = true,
                 error = "Source and destination parameters are required"
             )
         }
@@ -721,6 +724,7 @@ class SafFileSystemTools(
                 toolName = tool.name,
                 success = false,
                 result = FileOperationData(operation = "mkdir", env = envLabel, path = "", successful = false, details = "Path parameter is required"),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -843,6 +847,7 @@ class SafFileSystemTools(
                     successful = false,
                     details = "Path parameter is required"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -1385,6 +1390,7 @@ class SafFileSystemTools(
                 toolName = tool.name,
                 success = false,
                 result = FindFilesResultData(path = path, pattern = pattern, files = emptyList(), env = envLabel),
+                correctableInput = true,
                 error = "Path and pattern parameters are required"
             )
         }

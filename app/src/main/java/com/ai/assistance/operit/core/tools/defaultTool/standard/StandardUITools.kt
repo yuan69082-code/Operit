@@ -415,6 +415,7 @@ open class StandardUITools(protected val context: Context) : ToolImplementations
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: intent"
             )
         }

@@ -5,6 +5,7 @@ import com.ai.assistance.operit.data.preferences.observedSharedPreferences
 import android.content.Context
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
 import com.ai.assistance.operit.core.tools.AIToolHandler
+import com.ai.assistance.operit.core.tools.ToolInputs
 import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.data.model.*
 import com.ai.assistance.operit.data.preferences.*
@@ -25,7 +26,7 @@ object GroupTools {
     private fun param(name: String, description: String, required: Boolean = false) =
         ToolParameterSchema(name = name, type = "string", description = description, required = required)
     fun prompts() = listOf(
-        ToolPrompt(name = "group_chat", description = "群聊与连续记忆。events 搜索自己的全部私聊事件（query/from/end/status，chat_id可限定窗口），每页10件。history 用 after=from/end=to 分页查看事件原文，返回预览和has_more；history_message 用 message_at/part/offset 续读完整已存内容，直到complete=true；feelings 按窗口和时间范围续读自己保存的感受。不能读取别人的私聊。status 查看本群成员与讨论状态；所有成员自主决定接话，无需点名。respond 仅表达邀请，不限制其他人；quiet 表示本轮无新内容，不必重复上句话；end 表示自己聊完并给 reason；schedule 自定下一次在本群醒来的分钟数和目的；cancel_schedule 取消自己的唤醒。groups 列出你已加入的群；whisper 在群里用 text 向自己的活跃私聊单独联系用户，不公开私聊内容；send 可从私聊向已有群发送公开消息，指定 chat_id 和 text，targets 可选。无需用户先在群内开口。mute 仅主助手可用，targets 可为多人，all=true 为全员。tasks 返回群待办简表；get_task 用 task_id 读取详情，offset 为历史分页起点；save_task 创建或更新共同计划及自己想做的事。comment_task 用 task_id/text 写署名批注；submit_task 用 task_id/assignee/minutes 自主安排接手助手继续，不必等用户审批；只有确需用户决定时填 needs_decision。wait_user 表示自己等待用户，不停止其他成员，可保留本轮给用户的正文。quiet 会丢弃本轮全部公开正文，禁止把‘我只需要等待’当聊天发出。每条公开新消息都让其他成员自主决定潜水或冒泡；quiet、wait_user、end只管自己，不能替别人闭麦。不要复述来源标签。", parametersStructured = listOf(
+        ToolPrompt(name = "group_chat", description = "群聊与连续记忆。events 查自己的私聊事件，每页10件。只需 action=events，按需加 query、from/end 毫秒、chat_id、status。查全部状态直接省略 status，例如 action=events query=日记。只查未结加 status=悬着，已结用 status=已结束。history 用 after=from/end=to 分页查看事件原文，返回预览和has_more；history_message 用 message_at/part/offset 续读完整已存内容，直到complete=true；feelings 按窗口和时间范围续读自己保存的感受。不能读取别人的私聊。status 查看本群成员与讨论状态；所有成员自主决定接话，无需点名。respond 仅表达邀请，不限制其他人；quiet 表示本轮无新内容，不必重复上句话；end 表示自己聊完并给 reason；schedule 自定下一次在本群醒来的分钟数和目的；cancel_schedule 取消自己的唤醒。groups 列出你已加入的群；whisper 在群里用 text 向自己的活跃私聊单独联系用户，不公开私聊内容；send 可从私聊向已有群发送公开消息，指定 chat_id 和 text，targets 可选。无需用户先在群内开口。mute 仅主助手可用，targets 可为多人，all=true 为全员。tasks 返回群待办简表；get_task 用 task_id 读取详情，offset 为历史分页起点；save_task 创建或更新共同计划及自己想做的事。comment_task 用 task_id/text 写署名批注；submit_task 用 task_id/assignee/minutes 自主安排接手助手继续，不必等用户审批；只有确需用户决定时填 needs_decision。wait_user 表示自己等待用户，不停止其他成员，可保留本轮给用户的正文。quiet 会丢弃本轮全部公开正文，禁止把‘我只需要等待’当聊天发出。每条公开新消息都让其他成员自主决定潜水或冒泡；quiet、wait_user、end只管自己，不能替别人闭麦。不要复述来源标签。", parametersStructured = listOf(
             param("action", "windows/events/history/history_message/feelings/groups/send/whisper/status/respond/quiet/wait_user/end/schedule/cancel_schedule/mute/tasks/get_task/save_task/comment_task/submit_task/memories/save_memory/delete_memory/group_state。memories查看自己的群记忆；save_memory以text编辑并用deletable决定是否保护；delete_memory只删指定记忆不删聊天。group_state用exists结束或重新开放本群，结束后保留记录但停止群发言与唤醒。", true),
             param("owner", "群记忆所属助手ID，默认自己；主助手可管理其他助手"),
             param("deletable", "save_memory必填true/false；false保护记忆，删除前须明确解除"),
@@ -42,7 +43,7 @@ object GroupTools {
             param("text", "send公开消息或whisper私聊正文，仅发送主动选择的这段文字"),
             param("all", "mute 是否全员，true/false"), param("muted", "mute 禁言true，解除false"),
             param("task_id", "save_task 修改时填写已有ID，新建省略"), param("title", "待办标题"),
-            param("assignee", "接手助手ID、user 或空"), param("status", "events用悬着/已结束；任务用open/checking/waiting_evidence/ready/doing/review/waiting_effect/paused/done/archived"),
+            param("assignee", "接手助手ID、user 或空"), param("status", "events 选填，省略查全部，只能填悬着或已结束。群任务用open/checking/waiting_evidence/ready/doing/review/waiting_effect/paused/done/archived"),
             param("completed", "已完成的工作"), param("next", "接下来要做什么"),
             param("details", "save_task JSON对象：priority=P0..P3、detail、origin(原话原文带时间)、goal(做完要什么效果)、conclusion(现在进展)、completed、blocker(卡在哪)、next、plan(后面规划)、materials(每行一条：本地路径/记忆ID/链接+说明)、needs_decision、category、batch、evidence、linked_ids数组、expected_version"),
             param("offset", "events每页10项，windows/tasks每页20项；history_message和feelings按字符分页，传next_offset"))),
@@ -58,7 +59,13 @@ object GroupTools {
                     fun arg(key: String) = tool.parameters.firstOrNull { it.name == key }?.value?.trim()
                     val actor = requireNotNull(AssistantScope.callerId()) { "需要正在执行的助手身份" }
                     val chat = requireNotNull(arg("__operit_package_chat_id")) { "需要会话上下文" }
-                    val action = requireNotNull(arg("action"))
+                    val action = arg("action")?.takeIf(String::isNotBlank) ?: throw ToolInputs.Invalid("缺少 action")
+                    fun offset() = arg("offset")?.let { ToolInputs.integer("offset", it) } ?: 0
+                    fun timestamp(field: String) = arg(field)?.let { ToolInputs.long(field, it) }
+                    fun targets() = arg("targets")?.let { raw ->
+                        try { JSONArray(raw) }
+                        catch (_: org.json.JSONException) { throw ToolInputs.Invalid("targets 须为成员 ID 的 JSON 数组") }
+                    }
                     val store = GroupStore(context)
                     val result: Any
                     if (name == "group_chat" && action in setOf("memories", "save_memory", "delete_memory", "group_state")) {
@@ -68,36 +75,36 @@ object GroupTools {
                         result = when (action) {
                             "memories" -> JSONArray(memories.list(actor, owner))
                             "save_memory" -> {
-                                memories.save(actor, owner, target, arg("text") ?: error("缺少text"), arg("deletable")?.toBooleanStrictOrNull() ?: error("deletable须为true/false"))
+                                memories.save(actor, owner, target, arg("text") ?: throw ToolInputs.Invalid("缺少text"), arg("deletable")?.toBooleanStrictOrNull() ?: throw ToolInputs.Invalid("deletable须为true/false"))
                                 JSONObject().put("saved", true)
                             }
                             "delete_memory" -> { memories.delete(actor, owner, target); JSONObject().put("deleted", true) }
                             else -> {
-                                GroupLifecycle.setExists(context, target, actor, arg("exists")?.toBooleanStrictOrNull() ?: error("exists须为true/false"))
+                                GroupLifecycle.setExists(context, target, actor, arg("exists")?.toBooleanStrictOrNull() ?: throw ToolInputs.Invalid("exists须为true/false"))
                                 JSONObject().put("updated", true)
                             }
                         }
                     } else if (name == "group_chat" && action == "history") {
-                        result = GroupContext.history(context, actor, arg("chat_id") ?: chat, arg("before")?.toLong(), arg("after")?.toLong(), arg("end")?.toLong())
+                        result = GroupContext.history(context, actor, arg("chat_id") ?: chat, timestamp("before"), timestamp("after"), timestamp("end"))
                     } else if (name == "group_chat" && action == "history_message") {
                         result = GroupContext.historyMessage(context, actor, arg("chat_id") ?: chat,
-                            arg("message_at")?.toLong() ?: error("缺少 message_at"), arg("offset")?.toInt() ?: 0, arg("part") ?: "body")
+                            timestamp("message_at") ?: throw ToolInputs.Invalid("缺少 message_at，请填毫秒时间戳"), offset(), arg("part") ?: "body")
                     } else if (name == "group_chat" && action == "events") {
                         result = com.ai.assistance.operit.core.chat.WindowEventLookup.search(context, actor,
-                            arg("chat_id"), arg("query").orEmpty(), arg("from")?.toLong(), arg("end")?.toLong(), arg("status"), arg("offset")?.toInt() ?: 0)
+                            arg("chat_id"), arg("query").orEmpty(), timestamp("from"), timestamp("end"), arg("status"), offset())
                     } else if (name == "group_chat" && action == "windows") {
-                        result = com.ai.assistance.operit.core.chat.WindowEventLookup.windows(context, actor, arg("query").orEmpty(), arg("offset")?.toInt() ?: 0)
+                        result = com.ai.assistance.operit.core.chat.WindowEventLookup.windows(context, actor, arg("query").orEmpty(), offset())
                     } else if (name == "group_chat" && action == "feelings") {
                         result = com.ai.assistance.operit.core.chat.WindowEventLookup.feelings(context, actor,
-                            arg("chat_id") ?: chat, arg("from")?.toLong() ?: error("缺少 from"),
-                            arg("end")?.toLong() ?: error("缺少 end"), arg("offset")?.toInt() ?: 0)
+                            arg("chat_id") ?: chat, timestamp("from") ?: throw ToolInputs.Invalid("缺少 from，请填毫秒时间戳"),
+                            timestamp("end") ?: throw ToolInputs.Invalid("缺少 end，请填毫秒时间戳"), offset())
                     } else if (name == "group_chat" && action == "groups") {
                         result = GroupDelivery.groups(context, actor)
                     } else if (name == "group_chat" && action == "whisper") {
-                        result = GroupDelivery.whisper(context, actor, chat, arg("text") ?: error("缺少私聊 text"))
+                        result = GroupDelivery.whisper(context, actor, chat, arg("text") ?: throw ToolInputs.Invalid("缺少私聊 text"))
                     } else if (name == "group_chat" && action == "send") {
-                        result = GroupDelivery.enqueue(context, actor, arg("chat_id") ?: error("缺少目标 chat_id"),
-                            arg("text") ?: error("缺少公开 text"), store.strings(arg("targets")?.let { JSONArray(it) }))
+                        result = GroupDelivery.enqueue(context, actor, arg("chat_id") ?: throw ToolInputs.Invalid("缺少目标 chat_id"),
+                            arg("text") ?: throw ToolInputs.Invalid("缺少公开 text"), store.strings(targets()))
                     } else {
                         val targetChat = arg("chat_id") ?: chat
                         val metadata = requireNotNull(ChatHistoryManager.getInstance(context).getChatMetadata(targetChat))
@@ -112,12 +119,12 @@ object GroupTools {
                             val games = GroupGames(context)
                             result = when (action) {
                                 "status" -> games.view(chat, actor, privateView = false)
-                                "start" -> games.start(chat, arg("kind") ?: error("缺少 kind"), listOf("user") + ids, arg("rules").orEmpty())
+                                "start" -> games.start(chat, arg("kind") ?: throw ToolInputs.Invalid("缺少 kind"), listOf("user") + ids, arg("rules").orEmpty())
                                     .let { games.view(chat, actor, privateView = false) }
-                                "act" -> games.act(chat, actor, JSONObject(arg("move") ?: error("缺少 move")))
-                                "template" -> games.template(arg("title") ?: error("缺少 title"), arg("rules") ?: error("缺少 rules"))
+                                "act" -> games.act(chat, actor, ToolInputs.json(ToolInputs.required("move", arg("move")), "move"))
+                                "template" -> games.template(arg("title") ?: throw ToolInputs.Invalid("缺少 title"), arg("rules") ?: throw ToolInputs.Invalid("缺少 rules"))
                                 "end" -> { games.end(chat); JSONObject().put("ended", true) }
-                                else -> error("未知游戏操作")
+                                else -> throw ToolInputs.Invalid("未知游戏操作")
                             }
                         } else {
                             result = when (action) {
@@ -127,38 +134,38 @@ object GroupTools {
                                     .put("mute_all", store.read(targetChat).optBoolean("mute_all"))
                                     .put("muted", store.read(targetChat).optJSONArray("muted") ?: JSONArray())
                                 "mute" -> {
-                                    val mute = arg("muted")?.toBooleanStrictOrNull() ?: error("muted 须为 true/false")
+                                    val mute = arg("muted")?.toBooleanStrictOrNull() ?: throw ToolInputs.Invalid("muted 须为 true/false")
                                     GroupModeration(context).change(targetChat, actor, ids.toSet(),
-                                        store.strings(arg("targets")?.let { JSONArray(it) }), arg("all") == "true", mute)
+                                        store.strings(targets()), arg("all") == "true", mute)
                                     JSONObject().put("updated", true)
                                 }
                                 "tasks" -> {
                                     val rows = com.ai.assistance.operit.core.tasks.TaskBoard(context, targetChat, true).list()
-                                    val offset = arg("offset")?.toInt() ?: 0
+                                    val offset = offset()
                                     require(offset >= 0)
                                     JSONObject().put("total", rows.size).put("tasks", JSONArray(rows.drop(offset).take(20).map { com.ai.assistance.operit.core.tasks.TaskRecords.brief(it) }))
                                         .put("next_offset", if (offset + 20 < rows.size) offset + 20 else JSONObject.NULL)
                                 }
                                 "get_task" -> com.ai.assistance.operit.core.tasks.TaskBoard(context, targetChat, true)
-                                    .get(arg("task_id") ?: error("缺少 task_id"), arg("offset")?.toInt() ?: 0)
+                                    .get(arg("task_id") ?: throw ToolInputs.Invalid("缺少 task_id"), offset())
                                 "comment_task" -> {
-                                    com.ai.assistance.operit.core.tasks.TaskBoard(context, targetChat, true).comment(arg("task_id") ?: error("缺少 task_id"), actor, arg("text") ?: error("缺少 text"))
+                                    com.ai.assistance.operit.core.tasks.TaskBoard(context, targetChat, true).comment(arg("task_id") ?: throw ToolInputs.Invalid("缺少 task_id"), actor, arg("text") ?: throw ToolInputs.Invalid("缺少 text"))
                                     JSONObject().put("saved", true)
                                 }
                                 "submit_task" -> {
-                                    com.ai.assistance.operit.core.tasks.TaskBoard(context, targetChat, true).submit(arg("task_id") ?: error("缺少 task_id"), actor,
-                                        arg("assignee") ?: actor, ids.toSet(), arg("minutes")?.toInt() ?: 0)
+                                    com.ai.assistance.operit.core.tasks.TaskBoard(context, targetChat, true).submit(arg("task_id") ?: throw ToolInputs.Invalid("缺少 task_id"), actor,
+                                        arg("assignee") ?: actor, ids.toSet(), arg("minutes")?.let { ToolInputs.integer("minutes", it) } ?: 0)
                                     JSONObject().put("queued", true)
                                 }
                                 "save_task" -> {
-                                    val patch = arg("details")?.let { JSONObject(it) } ?: JSONObject()
+                                    val patch = arg("details")?.let { ToolInputs.json(it) } ?: JSONObject()
                                     listOf("title", "assignee", "status", "completed", "next").forEach { key -> arg(key)?.let { patch.put(key, it) } }
                                     com.ai.assistance.operit.core.tasks.TaskRecords.brief(com.ai.assistance.operit.core.tasks.TaskBoard(context, targetChat, true).save(actor, arg("task_id"), patch, ids.toSet()))
                                 }
                                 "respond", "quiet", "wait_user", "end" -> {
                                     val decision = JSONObject().put("actor", actor).put("action", action).put("reason", arg("reason").orEmpty().take(500))
                                     if (action == "respond") {
-                                        val targets = store.strings(arg("targets")?.let { JSONArray(it) })
+                                        val targets = store.strings(targets())
                                         require(targets.all { it in ids && it != actor }) { "接话对象必须是本群其他成员" }
                                         decision.put("targets", JSONArray(targets))
                                     }
@@ -166,14 +173,15 @@ object GroupTools {
                                     store.log(chat, "决定", "$action：${arg("reason").orEmpty()}", actor)
                                     JSONObject().put("recorded", action)
                                 }
-                                "schedule" -> { store.schedule(chat, actor, arg("minutes")?.toInt() ?: error("缺少 minutes"), arg("purpose") ?: error("缺少 purpose")); JSONObject().put("scheduled", true) }
+                                "schedule" -> { store.schedule(chat, actor, arg("minutes")?.let { ToolInputs.integer("minutes", it) } ?: throw ToolInputs.Invalid("缺少 minutes"), arg("purpose") ?: throw ToolInputs.Invalid("缺少 purpose")); JSONObject().put("scheduled", true) }
                                 "cancel_schedule" -> { store.cancelWake(chat, actor); JSONObject().put("paused", true) }
-                                else -> error("未知群聊操作")
+                                else -> throw ToolInputs.Invalid("未知群聊操作")
                             }
                         }
                     }
                     ToolResult(toolName = name, success = true, result = StringResultData(result.toString()))
                 } catch (cancelled: CancellationException) { throw cancelled }
+                catch (invalid: ToolInputs.Invalid) { ToolInputs.rejected(tool, invalid.message.orEmpty()) }
                 catch (error: Exception) {
                     AppLogger.e("GroupTools", "Group tool failed", error)
                     ToolResult(toolName = name, success = false, result = StringResultData(""), error = error.message.orEmpty())

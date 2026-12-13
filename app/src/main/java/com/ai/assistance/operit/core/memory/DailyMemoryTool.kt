@@ -85,7 +85,7 @@ internal object DailyMemoryTool {
             "review_decision", "edit_draft", "maintenance_decision", "save", "retry", "thread_save" ->
                 DailyMemoryCloud(context).ensureWriter(actor)
         }
-        fun requiredId() = requireNotNull(id?.takeIf { it.isNotBlank() }) { "需要 id；先分页查询取得当前助手的ID" }
+        fun requiredId() = id?.takeIf { it.isNotBlank() } ?: throw DailyMemoryContract.Issue("id", "先分页查询取得当前助手的记录ID")
         return when (action) {
             "revision_reviews" -> DailyMemoryRevisionReview(context).page(actor,offset)
             "revision_dependencies" -> DailyMemoryRevisionReview(context).dependencies(context,actor,requiredId(),offset)

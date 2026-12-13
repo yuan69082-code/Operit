@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.tools.photos
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import android.Manifest
 import android.content.ContentUris
 import android.content.Context
@@ -67,12 +68,12 @@ object PhonePhotoTools {
             runBlocking(Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) {
                 try {
                     fun arg(name: String) = tool.parameters.firstOrNull { it.name == name }?.value
-                    val action = arg("action") ?: error("缺少 action")
+                    val action = ToolInputs.required("action", arg("action"))
                     val content = when (action) {
                         "authorize" -> { openCameraOrPermission(context, null, true); "相册授权已更新，可调用 list 查看系统允许访问的照片。" }
                         "capture" -> {
                             val camera = arg("camera") ?: "back"
-                            require(camera in setOf("front", "back")) { "camera 须为 front 或 back" }
+                            ToolInputs.expect(camera in setOf("front", "back"), "camera 须为 front 或 back")
                             val path = openCameraOrPermission(context, camera)
                             val file = materialize(context, path)
                             JSONObject().put("source", file.absolutePath).put("captured", true)
@@ -80,9 +81,9 @@ object PhonePhotoTools {
                                 .put("next", "将reply_markdown原样放进回复才算发出。需要看图细节先用view，不猜测画面。").toString()
                         }
                         "list" -> {
-                            if (!hasAlbumAccess(context)) openCameraOrPermission(context, null, true)
                             val offset = integer(arg("offset"), 0, 0..100_000)
                             val limit = integer(arg("limit"), 12, 1..20)
+                            if (!hasAlbumAccess(context)) openCameraOrPermission(context, null, true)
                             list(context, offset, limit, arg("album")).toString()
                         }
                         "archive_list", "archive_view", "archive_send", "archive_remember" -> {
@@ -94,12 +95,12 @@ object PhonePhotoTools {
                             if (action == "archive_list") {
                                 archive.search(role, chat, arg("query").orEmpty(), integer(arg("offset"), 0, 0..100_000)).toString()
                             } else {
-                                val id = arg("id") ?: error("缺少归档编号")
+                                val id = arg("id") ?: throw ToolInputs.Invalid("缺少归档编号")
                                 val row = archive.get(id, role, chat)
                                 val file = CallVisualArchive.file(id)
                                 when (action) {
                                     "archive_remember" -> {
-                                        archive.remember(id, role, chat, arg("note") ?: error("缺少记忆点"), arg("keywords").orEmpty())
+                                        archive.remember(id, role, chat, arg("note") ?: throw ToolInputs.Invalid("缺少记忆点"), arg("keywords").orEmpty())
                                         "记忆点已保存；原图仍可查回。"
                                     }
                                     "archive_send" -> {
@@ -117,7 +118,7 @@ object PhonePhotoTools {
                             }
                         }
                         "view", "send" -> {
-                            val source = arg("source")?.takeIf { it.isNotBlank() } ?: error("缺少 source")
+                            val source = arg("source")?.takeIf { it.isNotBlank() } ?: throw ToolInputs.Invalid("缺少 source")
                             val file = materialize(context, source)
                             if (action == "send") {
                                 "图片已准备，请把下面这一行原样放进回复，用户才会收到图片：\n\n![图片](${Uri.fromFile(file)})"
@@ -130,10 +131,12 @@ object PhonePhotoTools {
                                 EnhancedAIService.getInstance(context).analyzeImageWithIntent(file.absolutePath, intent)
                             }
                         }
-                        else -> error("未知图片操作")
+                        else -> throw ToolInputs.Invalid("未知图片操作")
                     }
                     ToolResult(toolName = tool.name, success = true, result = StringResultData(content))
                 } catch (cancelled: CancellationException) { throw cancelled
+                } catch (error: ToolInputs.Invalid) {
+                    ToolInputs.rejected(tool, error.message.orEmpty())
                 } catch (error: Exception) {
                     AppLogger.e("PhonePhotoTools", "Photo operation failed", error)
                     ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = error.message.orEmpty())
@@ -143,8 +146,7 @@ object PhonePhotoTools {
     }
 
     internal fun integer(text: String?, default: Int, range: IntRange): Int {
-        val value = if (text == null) default else text.toIntOrNull() ?: error("分页参数须为整数")
-        require(value in range) { "分页参数超出范围" }
+        val value = if (text == null) default else ToolInputs.integer("分页参数", text, range)
         return value
     }
 

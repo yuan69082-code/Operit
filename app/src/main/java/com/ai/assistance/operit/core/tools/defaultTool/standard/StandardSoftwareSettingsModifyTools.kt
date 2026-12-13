@@ -96,6 +96,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = EnvironmentVariableReadResultData(key = "", value = null, exists = false),
+                correctableInput = true,
                 error = "Missing required parameter: key"
             )
         }
@@ -131,6 +132,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                         exists = false,
                         cleared = false
                     ),
+                correctableInput = true,
                 error = "Missing required parameter: key"
             )
         }
@@ -252,6 +254,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                         currentEnabled = false,
                         message = ""
                     ),
+                correctableInput = true,
                 error = "Missing required parameter: package_name"
             )
         }
@@ -270,6 +273,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                         currentEnabled = false,
                         message = ""
                     ),
+                correctableInput = true,
                 error = "Invalid required parameter: enabled (expected true/false)"
             )
         }
@@ -824,6 +828,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: text"
             )
         }
@@ -1057,6 +1062,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: config_id"
             )
         }
@@ -1128,6 +1134,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: config_id"
             )
         }
@@ -1228,6 +1235,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: function_type"
             )
         }
@@ -1239,6 +1247,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = "Invalid function_type: $functionTypeRaw"
                     )
 
@@ -1294,6 +1303,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: function_type"
             )
         }
@@ -1303,6 +1313,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: config_id"
             )
         }
@@ -1314,6 +1325,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = "Invalid function_type: $functionTypeRaw"
                     )
             val requestedModelIndex =
@@ -1373,6 +1385,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: config_id"
             )
         }
@@ -1485,6 +1498,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: character_card_id"
             )
         }
@@ -1564,6 +1578,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: character_card_id"
             )
         }
@@ -1617,6 +1632,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: character_card_id"
             )
         }
@@ -1668,6 +1684,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: character_card_id"
             )
         }
@@ -1727,6 +1744,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: tavern_json"
             )
         }
@@ -1779,6 +1797,7 @@ class StandardSoftwareSettingsModifyTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing required parameter: character_card_id"
             )
         }

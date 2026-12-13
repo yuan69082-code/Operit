@@ -388,15 +388,9 @@ class AIToolHandler private constructor(private val context: Context) {
         }
 
         // Validate parameters
-        val validationResult = executor.validateParameters(tool)
-        if (!validationResult.valid) {
-            val validationFailedResult =
-                    ToolResult(
-                            toolName = tool.name,
-                            success = false,
-                            result = StringResultData(""),
-                            error = validationResult.errorMessage
-                    )
+        val normalized = ToolInputs.normalize(tool)
+        val validationFailedResult = ToolInputs.rejection(normalized, executor)
+        if (validationFailedResult != null) {
             notifyToolExecutionResult(tool, validationFailedResult)
             notifyToolExecutionFinished(tool)
             return validationFailedResult
@@ -404,7 +398,7 @@ class AIToolHandler private constructor(private val context: Context) {
 
         notifyToolExecutionStarted(tool)
         return try {
-            val result = executor.invoke(tool)
+            val result = executor.invoke(normalized)
             notifyToolExecutionResult(tool, result)
             result
         } catch (e: Exception) {
@@ -445,15 +439,9 @@ class AIToolHandler private constructor(private val context: Context) {
             return@flow
         }
 
-        val validationResult = executor.validateParameters(tool)
-        if (!validationResult.valid) {
-            val validationFailedResult =
-                ToolResult(
-                    toolName = tool.name,
-                    success = false,
-                    result = StringResultData(""),
-                    error = validationResult.errorMessage
-                )
+        val normalized = ToolInputs.normalize(tool)
+        val validationFailedResult = ToolInputs.rejection(normalized, executor)
+        if (validationFailedResult != null) {
             notifyToolExecutionResult(tool, validationFailedResult)
             notifyToolExecutionFinished(tool)
             emit(validationFailedResult)
@@ -462,7 +450,7 @@ class AIToolHandler private constructor(private val context: Context) {
 
         notifyToolExecutionStarted(tool)
         try {
-            executor.invokeAndStream(tool).collect { result ->
+            executor.invokeAndStream(normalized).collect { result ->
                 notifyToolExecutionResult(tool, result)
                 emit(result)
             }

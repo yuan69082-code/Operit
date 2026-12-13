@@ -40,7 +40,11 @@ data class ToolResult(
         @kotlinx.serialization.Transient val memoryReadAction: String? = null,
         // Only a live built-in validator can confirm a rejected input is safe to correct.
         @kotlinx.serialization.Transient val correctableInput: Boolean = false
-)
+) {
+    // A later receipt failure overrides any earlier validation result.
+    val mayCorrectInput: Boolean
+        get() = !success && correctableInput && (executionStatus == null || executionStatus == "failed")
+}
 
 /** Represents the validation result for tool parameters */
 @Serializable data class ToolValidationResult(val valid: Boolean, val errorMessage: String = "")

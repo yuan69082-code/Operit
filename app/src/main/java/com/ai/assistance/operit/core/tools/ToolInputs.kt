@@ -1,0 +1,83 @@
+package com.ai.assistance.operit.core.tools
+
+import com.ai.assistance.operit.data.model.AITool
+import com.ai.assistance.operit.data.model.ToolResult
+
+/** Only use at an input boundary, before the requested operation can have taken effect.
+ * Never infer this from exception text, a package payload or a failed write. */
+internal object ToolInputs {
+    class Invalid(message: String) : IllegalArgumentException(message)
+
+    fun rejected(tool: AITool, error: String) =
+        ToolResult(tool.name, false, StringResultData(""), error, correctableInput = true)
+
+    fun expect(valid: Boolean, message: String) {
+        if (!valid) throw Invalid(message)
+    }
+
+    fun required(field: String, value: String?): String =
+        value?.takeIf { it.isNotBlank() } ?: throw Invalid("缺少参数 $field")
+
+    fun field(data: org.json.JSONObject, key: String): String =
+        required("details.$key", if (data.isNull(key)) null else data.optString(key))
+
+    fun json(raw: String, name: String = "details"): org.json.JSONObject = try {
+        org.json.JSONObject(raw)
+    } catch (_: org.json.JSONException) {
+        throw Invalid("$name 需要 JSON 对象，请检查引号、括号和逗号")
+    }
+
+    fun integer(field: String, raw: String, range: IntRange = 0..Int.MAX_VALUE): Int =
+        raw.toIntOrNull()?.takeIf { it in range }
+            ?: throw Invalid("$field 须为 ${range.first} 至 ${range.last} 的整数")
+
+    fun long(field: String, raw: String): Long =
+        raw.toLongOrNull() ?: throw Invalid("$field 须为整数")
+
+    // Only these read filters have a defined meaning when absent. Never strip blank
+    // message bodies, clear operations, identity fields, plugin arguments or write targets.
+    private val filters = mapOf(
+        "group_chat/events" to setOf("status", "from", "end", "chat_id", "offset"),
+        "group_chat/windows" to setOf("offset"),
+        "group_chat/history" to setOf("before", "after", "end"),
+        "group_chat/history_message" to setOf("part", "offset"),
+        "group_chat/feelings" to setOf("offset"),
+        "group_chat/tasks" to setOf("offset"),
+        "group_chat/get_task" to setOf("offset"),
+        "phone_photos/list" to setOf("album", "offset", "limit"),
+        "phone_photos/archive_list" to setOf("offset"),
+        "stickers/list" to setOf("category", "offset"),
+        "assistant_admin/assistants" to setOf("offset", "limit"),
+        "assistant_admin/chats" to setOf("offset", "limit"),
+        "assistant_admin/activity" to setOf("offset", "limit"),
+        "query_memory" to setOf("start_time", "end_time", "threshold", "limit", "snapshot_id"),
+        "get_memory_by_title" to setOf("offset", "limit", "revision", "chunk_index", "chunk_range"),
+        "query_memory_links" to setOf("link_type", "limit", "offset"),
+        "list_chats" to setOf("limit", "sort_by", "sort_order", "match"),
+        "find_chat" to setOf("index", "match"),
+        "get_chat_messages" to setOf("limit", "order"),
+        "get_chat_messages_range" to setOf("order"),
+        "get_app_usage_time" to setOf("since_hours", "limit"),
+        "get_notifications" to setOf("limit"),
+        "read_file_part" to setOf("start_line", "end_line"),
+        "find_files" to setOf("max_depth"),
+        "grep_code" to setOf("file_pattern", "context_lines", "max_results"),
+        "grep_context" to setOf("file_pattern", "max_results")
+    )
+
+    fun normalize(tool: AITool): AITool {
+        if (tool.parameters.none { it.value.isBlank() }) return tool
+        val action = tool.parameters.firstOrNull { it.name == "action" }?.value?.trim()
+        val keys = filters[if (action == null) tool.name else "${tool.name}/$action"] ?: return tool
+        val kept = tool.parameters.filterNot { it.value.isBlank() && it.name in keys }
+        return if (kept.size == tool.parameters.size) tool else tool.copy(parameters = kept)
+    }
+
+    // Shared by foreground, scheduled, streamed and proxied calls. An executor
+    // rejection here precedes invoke(), including for MCP and package tools.
+    fun rejection(tool: AITool, executor: ToolExecutor): ToolResult? {
+        val validation = executor.validateParameters(tool)
+        if (!validation.valid) return rejected(tool, "Invalid parameters: ${validation.errorMessage}")
+        return null
+    }
+}

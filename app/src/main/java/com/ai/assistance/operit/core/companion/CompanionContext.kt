@@ -52,6 +52,7 @@ object CompanionContext {
         // Compose each source once so observing the state does not acknowledge events twice.
         val instructions = StringBuilder("\n[软件状态解读规则，仅作为内部上下文，不复述或朗读字段名]\n")
         instructions.append(com.ai.assistance.operit.util.FailureFeedback.instructions)
+        instructions.append("工具按本次 action 的说明填写。可选筛选不用就省略，勿填空串或文字 null。收到【本轮可纠正】时只修失败项，按回执继续原活动，不重放成功项。权限不足、未知或部分写入先核实，不盲重试。\n")
         if (capabilities.optBoolean("tools_enabled") && capabilities.optJSONObject("tool_visibility")?.optBoolean("companion_bug", true) != false)
             instructions.append(com.ai.assistance.operit.util.BugNotebook.instructions).append('\n')
         instructions.append(com.ai.assistance.operit.util.MessageReferences.instructions).append('\n')
@@ -196,7 +197,7 @@ object CompanionContext {
             if (recordSnapshot) com.ai.assistance.operit.core.group.GroupTools.ensureEnabledOnce(context, roleId)
             appendSections(com.ai.assistance.operit.core.group.RelationshipNetwork(context).promptSections(roleId))
             instructions.append("你读到其他助手的活动、私聊或关系网时，只是在查看他人的记录。保留助手ID、姓名、发言时间和来源；不得把他人的言论、观点、行为、经历或感情写成自己亲历。主助手管理权限不改变记录的归属。\n")
-            instructions.append("跨窗口回顾：group_chat action=events 可按 query/from/end/status 检索自己的所有私聊事件，chat_id 可限定窗口。结果带窗口ID和起止索引；history 用 after=from、end=to 分页，history_message 可续读完整消息、工具和附件标签。目录不包含尚未整理的新消息，未命中不等于没发生。\n")
+            instructions.append("跨窗口回顾：group_chat action=events 检索自己的私聊事件，例如 action=events query=日记。查全部省略 status，筛选只填悬着或已结束。from/end 为毫秒，chat_id 可限定窗口。结果带窗口ID和起止索引；history 用 after=from、end=to 分页，history_message 可续读完整消息、工具和附件标签。目录不包含尚未整理的新消息，未命中不等于没发生。\n")
         }
         instructions.append("资料可用 companion_library 自行分类、保存、检索；skill 是能力笔记，不会自动安装或执行代码。\n")
         if (!roleId.isNullOrBlank()) {

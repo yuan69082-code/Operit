@@ -79,9 +79,22 @@ internal object CalendarRepeatPolicy {
 
     fun recoveryLimit(duration: Long): Int = when {
         duration <= 30 * 60_000L -> 1
-        duration <= 90 * 60_000L -> 2
+        duration <= LONG_WINDOW_MS -> 2
         else -> 3
     }
+    // A long reservation used to wait up to a quarter of its length after a failure.
+    // Keep the short-window rules and existing attempt cap. No timer or separate worker.
+    const val LONG_WINDOW_MS = 90 * 60_000L
+    const val WORK_INTERVAL_MS = 3 * 60_000L
+
+    fun readyAt(start: Long, duration: Long, now: Long, attempts: Int, interrupted: Boolean): Long {
+        if (duration > LONG_WINDOW_MS) {
+            val delay = if (interrupted) 30_000L shl attempts.coerceIn(0, 2) else WORK_INTERVAL_MS
+            return now + delay
+        }
+        return maxOf(now + 30_000, start + duration * (attempts + 1) / (recoveryLimit(duration) + 1))
+    }
+
     const val GUARD_MS = 120_000L
     const val MIN_GAP_MS = 300_000L
     fun canRecover(now: Long, end: Long): Boolean = end - now > GUARD_MS

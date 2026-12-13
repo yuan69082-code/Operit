@@ -123,6 +123,7 @@ class StandardWorkflowTools(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = WorkflowDetailResultData.empty(),
+                    correctableInput = true,
                     error = "Workflow name cannot be empty"
                 )
             }
@@ -208,6 +209,7 @@ class StandardWorkflowTools(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = WorkflowDetailResultData.empty(),
+                    correctableInput = true,
                     error = "Workflow ID cannot be empty"
                 )
             }
@@ -274,6 +276,7 @@ class StandardWorkflowTools(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = WorkflowDetailResultData.empty(),
+                    correctableInput = true,
                     error = "Workflow ID cannot be empty"
                 )
             }
@@ -382,6 +385,7 @@ class StandardWorkflowTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = WorkflowDetailResultData.empty(),
+                correctableInput = true,
                 error = "Workflow ID cannot be empty"
             )
         }
@@ -454,6 +458,7 @@ class StandardWorkflowTools(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = WorkflowDetailResultData.empty(),
+                    correctableInput = true,
                     error = "Workflow ID cannot be empty"
                 )
             }
@@ -837,6 +842,7 @@ class StandardWorkflowTools(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Workflow ID cannot be empty"
                 )
             }
@@ -888,6 +894,7 @@ class StandardWorkflowTools(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Workflow ID cannot be empty"
             )
         }

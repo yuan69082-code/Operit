@@ -2,6 +2,7 @@ package com.ai.assistance.operit.core.group
 
 import com.ai.assistance.operit.core.chat.RuntimeContextSections
 import android.content.Context
+import com.ai.assistance.operit.core.tools.ToolInputs
 import com.ai.assistance.operit.data.model.ChatMessage
 import com.ai.assistance.operit.data.preferences.CharacterGroupCardManager
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
@@ -118,7 +119,7 @@ object GroupContext {
     }
 
     private fun historyText(message: ChatMessage, isGroup: Boolean, part: String): String {
-        require(part in setOf("body", "raw", "tools", "attachments")) { "part 须为 body/raw/tools/attachments" }
+        ToolInputs.expect(part in setOf("body", "raw", "tools", "attachments"), "part 须为 body/raw/tools/attachments")
         // Group secret tool arguments remain private even when a long message is expanded.
         require(!isGroup || part == "body") { "群记录只能读取公开正文" }
         val text = if (isGroup) GroupGamePrivacy.publicText(message.content) else message.content
@@ -136,8 +137,8 @@ object GroupContext {
         context: Context, actor: String, chatId: String, before: Long?, after: Long? = null, end: Long? = null
     ): JSONObject {
         val (isGroup, allowed) = readable(context, actor, chatId)
-        require(after == null || after > 0) { "after 须为正时间戳" }
-        require(end == null || end > 0 && (after == null || end >= after)) { "end 须不早于 after" }
+        ToolInputs.expect(after == null || after > 0, "after 须为正时间戳")
+        ToolInputs.expect(end == null || end > 0 && (after == null || end >= after), "end 须为正时间戳且不早于 after")
         val repo = ChatHistoryManager.getInstance(context)
         val upper = minOf(end ?: Long.MAX_VALUE, allowed.last)
         val raw = if (after != null) {

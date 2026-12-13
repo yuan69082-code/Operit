@@ -72,6 +72,7 @@ class ConversationMarkupManager {
             } else {
                 val errorPayload = buildString {
                     append(receiptHeader)
+                    if (result.mayCorrectInput) append("【本轮可纠正】只改失败项的参数后继续。已成功的操作不要重做，结果不明先查回执。\n")
                     val message = result.error.orEmpty().trim()
                     val detail = result.result.toString().trim()
                     append(message)

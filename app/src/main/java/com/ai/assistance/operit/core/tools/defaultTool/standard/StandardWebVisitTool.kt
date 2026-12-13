@@ -166,6 +166,7 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = "Either 'url' or both 'visit_key' and 'link_number' must be provided."
                 )
             }

@@ -10,6 +10,7 @@ import com.ai.assistance.operit.data.model.ToolParameterSchema
 import com.ai.assistance.operit.data.model.ToolPrompt
 import java.io.IOException
 import org.json.JSONObject
+import com.ai.assistance.operit.core.tools.ToolInputs
 
 /** The model gets a compact discovery prompt and a precise, on-demand write contract. */
 internal object WalletContract {
@@ -49,8 +50,8 @@ internal object WalletContract {
 
     fun parse(text: String?): JSONObject {
         if (text == null) return JSONObject()
-        require(text.length <= MAX_DETAILS_CHARS) { "details过长，请一次操作一条记录" }
-        return JSONObject(text)
+        ToolInputs.expect(text.length <= MAX_DETAILS_CHARS, "details过长，请一次操作一条记录")
+        return ToolInputs.json(text)
     }
 
     fun mutation(action: String, id: String?, details: JSONObject): LedgerMutation {
@@ -101,20 +102,20 @@ internal object WalletContract {
 
     fun keys(value: JSONObject, required: Set<String>, optional: Set<String> = emptySet()) {
         val actual = value.keys().asSequence().toSet()
-        require(actual.containsAll(required) && (actual - required - optional).isEmpty()) {
+        if (!actual.containsAll(required) || (actual - required - optional).isNotEmpty()) throw ToolInputs.Invalid(
             "字段不完整或含未知字段；必填：${required.sorted().joinToString()}" +
                 if (optional.isEmpty()) "" else "；可选：${optional.sorted().joinToString()}"
-        }
+        )
     }
     fun text(value: JSONObject, key: String): String {
         val field = value.get(key)
         // Delimit the key: Kotlin otherwise treats the following Chinese text as part of its name.
-        require(field is String) { "${key}必须是文字" }
+        if (field !is String) throw ToolInputs.Invalid("${key}必须是文字")
         return field
     }
     fun integer(value: JSONObject, key: String): Long {
         val field = value.get(key)
-        require(field is Int || field is Long) { "${key}必须是整数，不能使用小数或数字字符串；金额单位为分" }
+        ToolInputs.expect(field is Int || field is Long, "${key}必须是整数，不能使用小数或数字字符串；金额单位为分")
         return (field as Number).toLong()
     }
     private fun nullableText(value: JSONObject, key: String): String? = if (value.isNull(key)) null else text(value, key)

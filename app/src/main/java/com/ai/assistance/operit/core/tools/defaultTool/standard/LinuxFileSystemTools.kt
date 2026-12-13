@@ -48,6 +48,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -121,6 +122,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -213,6 +215,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -281,6 +284,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -339,6 +343,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -425,6 +430,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -520,6 +526,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                     successful = false,
                     details = "Path parameter is required"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -591,6 +598,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                     successful = false,
                     details = "Path parameter is required"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -663,6 +671,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                     successful = false,
                     details = "Path parameter is required"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -749,6 +758,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                     successful = false,
                     details = "Both sourcePath and destPath parameters are required"
                 ),
+                correctableInput = true,
                 error = "Both sourcePath and destPath parameters are required"
             )
         }
@@ -836,6 +846,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                     successful = false,
                     details = "Both sourcePath and destPath parameters are required"
                 ),
+                correctableInput = true,
                 error = "Both sourcePath and destPath parameters are required"
             )
         }
@@ -906,6 +917,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                     successful = false,
                     details = "Path parameter is required"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -970,6 +982,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 toolName = tool.name,
                 success = false,
                 result = FindFilesResultData(path = basePath, pattern = pattern, files = emptyList(), env = "linux"),
+                correctableInput = true,
                 error = "basePath parameter is required"
             )
         }
@@ -979,6 +992,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 toolName = tool.name,
                 success = false,
                 result = FindFilesResultData(path = basePath, pattern = pattern, files = emptyList(), env = "linux"),
+                correctableInput = true,
                 error = "pattern parameter is required"
             )
         }
@@ -1057,6 +1071,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                     rawStatOutput = "",
                     env = "linux"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -1160,6 +1175,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -1169,6 +1185,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Pattern parameter is required"
             )
         }
@@ -1199,6 +1216,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -1208,6 +1226,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Intent parameter is required"
             )
         }

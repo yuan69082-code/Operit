@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.tools.assistants
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import android.content.Context
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
 import com.ai.assistance.operit.core.tools.AIToolHandler
@@ -40,7 +41,7 @@ object AssistantAdminTools {
                     check(cards.isPrimaryAssistant(AssistantScope.callerId())) { "此能力仅用户指定的主助手可用" }
                     fun arg(name: String) = tool.parameters.firstOrNull { it.name == name }?.value?.trim()
                     val all = cards.getAllCharacterCards()
-                    val action = arg("action") ?: error("缺少 action")
+                    val action = ToolInputs.required("action", arg("action"))
                     val targetId = arg("assistant_id")
                     if (targetId != null) require(all.any { it.id == targetId }) { "助手不存在" }
                     if (targetId != null && action in setOf("set_role", "delete") &&
@@ -49,12 +50,12 @@ object AssistantAdminTools {
                             "不能代写或删除已启用内部状态的其他主体；人格配置由用户或该助手明确修改"
                         }
                     }
-                    val offset = arg("offset")?.toInt()?.also { require(it in 0..1000000) } ?: 0
-                    val limit = arg("limit")?.toInt()?.also { require(it in 1..30) } ?: 10
+                    val offset = arg("offset")?.let { ToolInputs.integer("offset", it, 0..1000000) } ?: 0
+                    val limit = arg("limit")?.let { ToolInputs.integer("limit", it, 1..30) } ?: 10
                     val history = ChatHistoryManager.getInstance(context)
                     val result: Any = when (action) {
                         "create" -> {
-                            val data = JSONObject(requireNotNull(arg("role")) { "缺少 role" })
+                            val data = JSONObject(ToolInputs.required("role", arg("role")))
                             val name = data.getString("name").trim()
                             require(name.isNotBlank() && name.length <= 100) { "名称需要1–100字" }
                             val id = cards.createCharacterCard(CharacterCard(id = "", name = name,
@@ -79,7 +80,7 @@ object AssistantAdminTools {
                             val id = requireNotNull(targetId) { "缺少 assistant_id" }
                             var card = cards.getCharacterCard(id)
                             if (action == "set_role") {
-                                val data = JSONObject(requireNotNull(arg("role")) { "缺少 role" })
+                                val data = JSONObject(ToolInputs.required("role", arg("role")))
                                 val allowed = setOf("name", "description", "characterSetting", "openingStatement", "otherContentChat", "otherContentVoice", "advancedCustomPrompt", "marks")
                                 require(data.keys().asSequence().all { it in allowed }) { "role含未知字段" }
                                 fun field(key: String, old: String) = if (data.has(key)) data.getString(key) else old
@@ -100,7 +101,7 @@ object AssistantAdminTools {
                         }
                         "group_add", "group_remove" -> {
                             val id = requireNotNull(targetId) { "缺少 assistant_id" }
-                            val group = requireNotNull(arg("group_id")) { "缺少 group_id" }
+                            val group = ToolInputs.required("group_id", arg("group_id"))
                             com.ai.assistance.operit.core.group.GroupMembership.change(context, group, id, action == "group_add")
                             JSONObject().put("group", group).put("assistant", id).put("action", action)
                         }
@@ -119,7 +120,7 @@ object AssistantAdminTools {
                         })
                         "set_model" -> {
                             val id = requireNotNull(targetId) { "缺少 assistant_id" }
-                            val configId = requireNotNull(arg("config_id")) { "缺少 config_id" }
+                            val configId = ToolInputs.required("config_id", arg("config_id"))
                             require(ModelConfigManager(context).configSummariesFlow.first().any { it.id == configId }) { "模型配置不存在" }
                             val index = arg("model_index")?.toInt() ?: 0
                             require(index >= 0) { "模型下标必须非负" }
@@ -164,7 +165,7 @@ object AssistantAdminTools {
                             }))
                         }
                         "activity" -> {
-                            val chatId = requireNotNull(arg("chat_id")) { "缺少 chat_id" }
+                            val chatId = ToolInputs.required("chat_id", arg("chat_id"))
                             val metadata = requireNotNull(history.getChatMetadata(chatId)) { "聊天不存在" }
                             val messages = history.loadChatMessagesRange(chatId, "desc", offset, offset + limit - 1)
                             JSONObject().put("chat_id", chatId).put("owner_assistant_id", metadata.characterCardId)
@@ -185,6 +186,7 @@ object AssistantAdminTools {
                     }
                     ToolResult(toolName = tool.name, success = true, result = StringResultData(result.toString()))
                 } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: ToolInputs.Invalid) { ToolInputs.rejected(tool, error.message.orEmpty()) }
                 catch (error: Exception) { ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = error.message) }
             }
         })
