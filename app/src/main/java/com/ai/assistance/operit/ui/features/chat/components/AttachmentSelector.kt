@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -94,6 +95,7 @@ fun AttachmentSelectorPanel(
         onAttachNotifications: () -> Unit = {},
         onAttachLocation: () -> Unit = {},
         onAttachMemory: () -> Unit = {},
+        onOpenGames: (() -> Unit)? = null,
         onAttachPackage: (String) -> Unit = {},
         onTakePhoto: (Uri) -> Unit,
         userQuery: String = "",
@@ -181,7 +183,7 @@ fun AttachmentSelectorPanel(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 val panelItems =
-                        listOf(
+                        listOfNotNull(
                                 AttachmentPanelItem(
                                         icon = Icons.Default.EmojiEmotions,
                                         label = context.getString(R.string.sticker_title),
@@ -226,6 +228,12 @@ fun AttachmentSelectorPanel(
                                             onDismiss()
                                         }
                                 ),
+                                onOpenGames?.let { open ->
+                                    AttachmentPanelItem(Icons.Default.SportsEsports, "游戏屋") {
+                                        onDismiss()
+                                        open()
+                                    }
+                                },
                                 AttachmentPanelItem(
                                         icon = Icons.Default.LocationOn,
                                         label = context.getString(R.string.attachment_location),
@@ -346,6 +354,7 @@ fun AttachmentSelectorPopupPanel(
         onAttachNotifications: () -> Unit = {},
         onAttachLocation: () -> Unit = {},
         onAttachMemory: () -> Unit = {},
+        onOpenGames: (() -> Unit)? = null,
         onAttachPackage: (String) -> Unit = {},
         onTakePhoto: (Uri) -> Unit,
         onDismiss: () -> Unit
@@ -399,7 +408,7 @@ fun AttachmentSelectorPopupPanel(
     }
 
     val panelItems =
-            listOf(
+            listOfNotNull(
                     AttachmentPanelItem(
                             icon = Icons.Default.EmojiEmotions,
                             label = context.getString(R.string.sticker_title),
@@ -444,6 +453,12 @@ fun AttachmentSelectorPopupPanel(
                                 onDismiss()
                             }
                     ),
+                    onOpenGames?.let { open ->
+                        AttachmentPanelItem(Icons.Default.SportsEsports, "游戏屋") {
+                            onDismiss()
+                            open()
+                        }
+                    },
                     AttachmentPanelItem(
                             icon = Icons.Default.LocationOn,
                             label = context.getString(R.string.attachment_location),

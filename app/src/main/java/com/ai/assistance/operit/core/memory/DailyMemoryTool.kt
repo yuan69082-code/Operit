@@ -17,6 +17,7 @@ internal object DailyMemoryTool {
                 else ids.getJSONObject(i)
             DailyMemoryContract.keys(row, setOf("draft_id", "expected_version"))
             require(seen.add(DailyMemoryContract.text(row, "draft_id", 200))) { "草稿ID重复" }
+            DailyMemoryContract.integer(row, "expected_version", 1, Int.MAX_VALUE.toLong())
             JSONObject(row.toString()).put("decision", "discard").put("reason", reason)
         }
     }
@@ -38,6 +39,7 @@ internal object DailyMemoryTool {
     }
 
     fun contract() = JSONObject().put("rules", DailyMemoryContract.instructions)
+        .put("device", "双机整理归用户手动指定。先查status的sync_state与organizer。writer表示本机可整理，reader表示由另一台整理，unassigned为用户尚未指定或已取消。waiting和connecting先等待联网确认，不抢占、不循环提交。暂停或换机后可继续读，接手前的旧一轮不能借新权限。")
         .put("how_to_read", DailyMemoryContract.readingGuide).put("how_to_write", DailyMemoryContract.writingGuide)
         .put("revision_review",DailyMemoryRevisionReview.rules)
         .put("actions", "revision_reviews|revision_review|revision_dependencies|revision_decision|thread_list|thread_get|thread_save|imports|import_items|import_original|import_metadata|backup_rows|status|capture_current|sources|source|pool|pool_item|get|history|search|story|links|timeline|batches|retry_collection|operations|receipt|retry|repair_index|save|review_status|review_batch|review_decision|review_resume|edit_draft|maintenance_status|maintenance_item|maintenance_decision|maintenance_resume|contract")
@@ -53,6 +55,7 @@ internal object DailyMemoryTool {
         .put("recovery", "operations分页尚未确认的提交；receipt用id核对；retry用id按持久请求继续原操作，不重写原请求。repair_index须给details.reason说明已排除什么问题，每次仅补一条待建索引，索引未成功不重存正文。失败仍保留待处理，已完成的不重放。")
         .put("collection_recovery", "batches分页查看辅助收集错误；字段当轮纠正，本轮最近${DailyMemoryCollector.REPEAT_WINDOW}次答复中同一无效内容出现${DailyMemoryCollector.REPEAT_LIMIT}次，或后${DailyMemoryCollector.REPEAT_LIMIT}次全部重复前面的错稿，则保留原批次稍后重试。连续3轮未能收集会暂停该批自动请求、保留原话。确认模型配置/所报原因后可用retry_collection和批次id恢复；不要无理由循环触发。")
         .put("review", "review_status查每日进度；review_batch用details:{day:YYYY-MM-DD}普通读取最多3条，compact=true读取精简列表。discard可用draft_ids:[未改过的ID或{draft_id,expected_version}]和reason批量舍弃，只改草稿，保留原话。review_decision用details:{draft_id,expected_version,decision:publish|link|discard|defer,reason,operations:[真实保存操作ID]}；defer另给after_days:1..30有效互动日。publish/link只补池进度，不再写正文；回执须覆盖每个point_id。edit_draft用id及details:{expected_version,payload:{title,text,kind,tags,evidence},reason}修正辅助归拢，旧版本保留。review_resume用details:{day,reason}恢复已暂停的日期。")
+        .put("review_retry", DailyMemoryReview.retryGuide)
         .put("limits", JSONObject().put("page", DailyMemoryContract.PAGE).put("source_chars", DailyMemoryContract.SOURCE_CHARS)
             .put("batch_input_chars", DailyMemoryContract.INPUT_CHARS).put("response_chars", DailyMemoryContract.RESPONSE_CHARS)
             .put("correction_attempts", "while_progressing").put("repeat_window", DailyMemoryCollector.REPEAT_WINDOW)
@@ -68,12 +71,20 @@ internal object DailyMemoryTool {
         if (action == "status") {
             val sync = DailyMemoryCloud(context).status(actor)
             return store.status(actor).put("sync_state", sync.getString("state"))
-                .put("sync_note", "sync_state 是当前本机同步状态，config.last_error 是上次收集结果。接手前开始的旧一轮没有新写入权。")
+                .put("organizer", sync.getString("owner"))
+                .put("sync_note", "organizer 是用户上次指定的设备，只有用户能转交或取消。双机仅 sync_state=writer 的本机可整理，reader 表示另一台负责，unassigned 表示还未指定。waiting 时等联网核对。config.last_error 是上次收集结果。接手后从新一轮开始。")
         }
         require(store.config(actor) != null) { "本助手尚未启用当日记忆，先在记忆设置查看接管状态" }
         if (action !in setOf("revision_reviews", "revision_review", "revision_dependencies", "thread_list", "thread_get", "imports", "import_items", "import_original", "import_metadata", "backup_rows", "sources", "source", "pool", "pool_item", "get", "history", "search", "story", "links", "timeline", "batches", "operations", "receipt", "review_status", "review_batch", "maintenance_status", "maintenance_item"))
             require(store.enabled(actor)) { "记忆整理已暂停，仍可查阅。恢复整理后再提交；旧自动入库不会重新开启。" }
-        if (action in setOf("review_decision", "edit_draft", "maintenance_decision", "save", "retry")) DailyMemoryCloud(context).ensureWriter(actor)
+        // Local actions have no server commit to check the choice again. Verify
+        // them immediately, so a recent handover cannot reuse a cached proof.
+        when (action) {
+            "revision_decision", "retry_collection", "review_resume", "maintenance_resume", "capture_current", "repair_index" ->
+                DailyMemoryCloud(context).ensureWriter(actor, verifyNow = true)
+            "review_decision", "edit_draft", "maintenance_decision", "save", "retry", "thread_save" ->
+                DailyMemoryCloud(context).ensureWriter(actor)
+        }
         fun requiredId() = requireNotNull(id?.takeIf { it.isNotBlank() }) { "需要 id；先分页查询取得当前助手的ID" }
         return when (action) {
             "revision_reviews" -> DailyMemoryRevisionReview(context).page(actor,offset)
@@ -125,21 +136,9 @@ internal object DailyMemoryTool {
             }
             "review_batch" -> DailyMemoryReview(context).batch(actor, DailyMemoryContract.text(details, "day", 10), details.optBoolean("compact"))
             "review_decision" -> {
-                val review = DailyMemoryReview(context)
                 val cloud = DailyMemoryCloud(context)
-                suspend fun applyOne(item: JSONObject): JSONObject {
+                DailyMemoryReview(context).submit(actor, details, { key -> cloud.originalPayload(actor, "draft", key) }) { item ->
                     cloud.draft(actor, "review", item.getString("draft_id"), item)
-                    return review.decide(actor, item)
-                }
-                if (details.has("draft_ids")) {
-                    val requests = discardRequests(details)
-                    requests.forEach { review.decide(actor, it, validateOnly = true) }
-                    // Each ID retains its own versioned cloud receipt across an interrupted batch.
-                    requests.forEach { applyOne(it) }
-                    JSONObject().put("saved", true).put("state", "discarded").put("count", requests.size)
-                } else {
-                    review.decide(actor, details, validateOnly = true)
-                    applyOne(details)
                 }
             }
             "review_resume" -> {

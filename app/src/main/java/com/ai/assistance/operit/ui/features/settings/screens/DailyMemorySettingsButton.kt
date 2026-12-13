@@ -121,15 +121,25 @@ internal fun DailyMemoryPanel(modifier: Modifier, owner: String) {
     }
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(name.ifBlank { "当前助手" }, style = MaterialTheme.typography.titleMedium)
-        if (actor.isNotBlank() && status?.optJSONObject("config") != null) key(actor) { MemoryTurnButton(actor) }
+        val config = status?.optJSONObject("config")
+        val sync = status?.optJSONObject("sync")?.takeUnless { it.optString("state") == "local" }
+        if (sync != null && actor.isNotBlank()) key(actor) {
+            if (config != null) DailyMemoryDeviceControls(actor, name, sync)
+            else Text("启用当日记忆库后，可指定负责整理的手机。", style = MaterialTheme.typography.bodySmall)
+        }
+        if (actor.isNotBlank() && config != null) key(actor) { MemoryTurnButton(actor) }
         Text("每位助手各有自己的库。白天收集原话，辅助模型归拢进池；夜间由本助手整理。长短期便签与人格关系继续使用现有内部状态。", style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(value = hour, onValueChange = { hour = it.take(2) }, label = { Text("当地时间几点后开始整理（0–23）") }, singleLine = true)
-        val config = status?.optJSONObject("config")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !busy && name.isNotEmpty() && status != null, onClick = { run {
                 val h = requireNotNull(hour.toIntOrNull()) { "请输入0–23的整数" }
                 service.enable(actor, h); refresh()
-            } }) { Text(if (config == null) "启用并接管" else "保存并继续整理") }
+            } }) { Text(when {
+                sync == null -> if (config == null) "启用并接管" else "保存并继续整理"
+                config == null -> "启用当日记忆库"
+                config.optInt("enabled") == 1 -> "保存时间"
+                else -> "恢复整理"
+            }) }
             if (config?.optInt("enabled") == 1) OutlinedButton(enabled = !busy, onClick = { run { service.pause(actor); refresh() } }) { Text("暂停整理") }
         }
         DailyMemoryTransferControls(actor) { refresh() }
@@ -143,7 +153,9 @@ internal fun DailyMemoryPanel(modifier: Modifier, owner: String) {
             Text("原话片段 ${mb("source_bytes")} MiB · 向量 ${mb("vector_bytes")} MiB · 设备可用 ${mb("free_bytes")} MiB\n断联不扣记忆权重。沉底不删除；存储不足时暂停并保留断点。", style = MaterialTheme.typography.bodySmall)
             Text("当前应用堆内存 ${mb("managed_heap_bytes")} MiB · 备份文件 ${mb("archive_files_bytes")} MiB · 共享数据库 ${mb("shared_database_bytes")} MiB\n${s.optString("quantization")}",style=MaterialTheme.typography.bodySmall)
             if(s.optJSONObject("sync")?.optString("state")!="local") Text("原始迁移资料待同步 ${s.optLong("legacy_fragments_waiting_sync")} 片",style=MaterialTheme.typography.bodySmall)
-            config?.optString("last_error")?.takeIf { it.isNotBlank() }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            config?.optString("last_error")?.takeIf { it.isNotBlank() }?.let {
+                Text("上次收集未完成 · $it", color = MaterialTheme.colorScheme.error)
+            }
         }
         OutlinedTextField(value = query, onValueChange = { query = it.take(200) }, label = { Text("查标题、正文或主题词") }, singleLine = true)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

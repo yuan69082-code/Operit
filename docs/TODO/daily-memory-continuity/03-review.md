@@ -33,3 +33,22 @@ Tests cover configured review hour, receipt-before-ack, retry recovery, draft ve
 absence protection, uncollected-source barriers, summary provenance, midnight chat,
 the exact moving boundary, cross-date cards, capped carry and no auto-completion.
 The final executable result belongs to checkpoint 06, not this source review.
+
+## Interrupted review decisions
+
+The local retry label identifies a failed tool call for diagnostics. The durable cloud
+request belongs to one actor, draft ID and expected version. On retry, only a change
+of wording in `reason` can reuse that request. The original body and reason stay
+intact. Edits, different decisions, changed links and different deferral lengths
+require review. Publication and link decisions still validate all source receipts.
+
+Bulk discard validates the request shape and duplicate IDs before submitting any
+item. An already discarded draft is skipped. A missing, changed or conflicting
+draft leaves later rows free to proceed. A connection failure or loss of authority
+stops at the first unconfirmed row. No change is made to old request IDs or data.
+
+The response reports the confirmed `count`, including `skipped`, and the number
+of applied rows that were `resumed`. `remaining` is the unconfirmed count in this
+batch. `conflicts[].at` and `unconfirmed_from` are one-based input positions.
+Check only those rows after synchronization. An incomplete batch returns
+`saved=false`. Never retry already confirmed rows to compensate for a failure.

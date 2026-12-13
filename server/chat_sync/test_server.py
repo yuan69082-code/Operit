@@ -57,6 +57,37 @@ class SyncTests(unittest.TestCase):
     def seed(self):
         return self.push([op("chat", "chat-1", chat(), mode="seed"), op("message", "chat-1:10", message(), mode="seed")])
 
+    def test_manual_memory_owner_protocol_requires_an_explicit_current_selection(self):
+        self.assertEqual(self.request("GET", "/v1/health")[1]["memory_protocol"], 2)
+        path = "/v1/memory/owner"
+        query = dict(device="new-phone", action="status", expected_generation=None)
+        status, state = self.request("POST", path, query)
+        self.assertEqual(status, 200)
+        self.assertEqual(state, dict(protocol=2, owner="unassigned", generation=state["generation"]))
+        self.assertEqual(self.request("POST", path, dict(query, device="unknown"))[0], 403)
+        for malformed in (dict(query, expected_generation=0), dict(query, action="select"),
+                          dict(query, action="release", expected_generation=False),
+                          dict(query, action="rotate", expected_generation=-1),
+                          dict(query, action="lease"), dict(query, takeover=True),
+                          dict(device="new-phone", action="status")):
+            self.assertEqual(self.request("POST", path, malformed)[0], 400)
+        select = dict(query, action="select", expected_generation=state["generation"])
+        status, owner = self.request("POST", path, select)
+        self.assertEqual(status, 200)
+        self.assertEqual(owner["owner"], "this_device")
+        self.assertEqual(owner["valid_for_seconds"], 90)
+        self.assertEqual(self.request("POST", path, select), (409, {"error": "memory_owner_changed"}))
+        self.store.ready("new-phone")
+        self.store.enroll("old-phone", False)
+        legacy = dict(device="old-phone", takeover=True, fence=None)
+        self.assertEqual(self.request("POST", "/v1/memory/lease", legacy),
+                         (426, {"error": "memory_manual_upgrade_required"}))
+        self.assertEqual(self.request("POST", path, dict(query, device="old-phone")),
+                         (200, dict(protocol=2, owner="other_device", generation=owner["generation"])))
+        self.assertEqual(self.request("POST", path, query), (200, owner))
+        self.assertEqual(self.request("GET", "/v1/memory/changes?after=0")[0], 200)
+        self.assertEqual(self.seed()[0]["status"], "applied")
+
     def test_companion_offline_rejoin_and_stale_retry(self):
         self.store.ready("new-phone")
         self.store.enroll("old-phone", False)

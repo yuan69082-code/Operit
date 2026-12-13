@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.ai.assistance.operit.core.companion.SubjectLife
 import com.ai.assistance.operit.data.db.AppDatabase
+import com.ai.assistance.operit.data.sync.SyncHttpError
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -16,6 +18,7 @@ internal class DailyMemoryReview(private val db: SupportSQLiteDatabase) {
     private val store = DailyMemoryStore(db)
     companion object {
         const val PREFIX = "memory-review:"
+        const val retryGuide = "review_decision按草稿ID和版本逐条确认。retry_key仅是报错标识。仅改理由会沿用原提交，已舍弃的跳过。批量结果中count为已确认数，含skipped；resumed为续接数。conflicts.at和unconfirmed_from从1开始。冲突只查对应pool_item，不能盲改版本。断线或失权先停，恢复后先同步并核对未确认项，不重做成功项。"
         fun install(db: SupportSQLiteDatabase) {
             val columns = db.query("PRAGMA table_info(dm_review)").use { c -> buildSet {
                 while (c.moveToNext()) add(c.getString(c.getColumnIndexOrThrow("name")))
@@ -40,7 +43,7 @@ internal class DailyMemoryReview(private val db: SupportSQLiteDatabase) {
             review_decision按draft_id/expected_version填写publish|link|discard|defer、reason和operations。publish/link必须引用真实保存回执，且覆盖该条目每个来源记忆点；不是一句“已记住”就完成。已入库但引用片段不同，可按旧UUID/当前version修订补上准确来源后link，不能重复造一段经历。
             不重要的可discard，原来源仍可查；尚不能核实的可defer并给after_days（有效互动日），或保存为uncertain。约定、账目和未完成目标保持保护，不以日期或断联自动结案。
             当前人格、关系、情绪、关注和安排仍用既有工具；记忆入库不表示这些操作已经成功。不同模块分别查回执，只续接失败部分，不重复外部动作。普通整理每批最多3条。纯碎片用review_batch加compact=true读取精简列表，再用review_decision传decision=discard、draft_ids和reason批量舍弃，不受3条限制。已编辑条目用{draft_id,expected_version}，只舍弃已核对的草稿。留出正常收尾；不要把整个池复制进聊天。
-        """.trimIndent()
+        """.trimIndent() + "\n" + retryGuide
     }
     private fun one(sql: String, vararg args: Any): JSONObject? = db.query(sql, args).use { c ->
         if (!c.moveToFirst()) null else JSONObject().apply { c.columnNames.forEachIndexed { i, key ->
@@ -135,6 +138,92 @@ internal class DailyMemoryReview(private val db: SupportSQLiteDatabase) {
             .put("unfinished_threads", threads).put("thread_rules", DailyMemoryThreads.rules).put("source_collection_pending", uncovered(actor, day)).put("unfinished_publications", unfinishedPublications).put("rules", instructions)
     }
 
+    private class Conflict(val code: String) : IllegalArgumentException("草稿冲突 $code，请先同步并用 pool_item 核对原决定和版本")
+
+    /** The wire unit is one draft version, never the entire discard list. An
+     * interrupted request can resume with its original reason. All other
+     * fields, including receipt IDs and deferral length, remain immutable. */
+    private suspend fun submitOne(
+        actor: String, input: JSONObject, original: (String) -> JSONObject?, write: suspend (JSONObject) -> Unit
+    ): JSONObject {
+        val id = DailyMemoryContract.text(input, "draft_id", 200)
+        val version = DailyMemoryContract.integer(input, "expected_version", 1, Int.MAX_VALUE.toLong())
+        DailyMemoryContract.text(input, "reason", 800)
+        if (input.optString("decision") == "discard") {
+            DailyMemoryContract.keys(input, setOf("draft_id", "expected_version", "decision", "reason", "operations", "after_days"))
+            val row = one("SELECT day,version,state,result FROM dm_draft WHERE actor=? AND id=?", actor, id)
+                ?: throw Conflict("not_found")
+            val state = row.getString("state")
+            val actual = row.getLong("version")
+            if (state == "discarded" && actual in version..(version + 1) && row.getString("result").isNotBlank()) {
+                // Never replace the reason or increment a finished draft's version.
+                return JSONObject().put("saved", true).put("state", state).put("draft_id", id)
+                    .put("skipped", true).put("remaining", unfinished(actor, row.getString("day")))
+            }
+            if (actual != version || state !in setOf("pending", "deferred")) throw Conflict("changed")
+        }
+        val frozen = original("$id:$version")
+        val submission = if (frozen == null) input else {
+            if (frozen.getString("action") != "review" || frozen.getString("id") != id)
+                throw Conflict("different_action")
+            val prior = frozen.getJSONObject("details")
+            fun intent(value: JSONObject) = store.canonical(JSONObject(value.toString()).apply { remove("reason") })
+            if (intent(input) != intent(prior)) throw Conflict("different_decision")
+            prior
+        }
+        // Run all normal checks even on a resumed request. The same exact
+        // details must reach the server and local draft after an interrupted ACK.
+        decide(actor, submission, validateOnly = true)
+        write(submission)
+        return decide(actor, submission).put("resumed", frozen != null)
+    }
+
+    suspend fun submit(
+        actor: String, details: JSONObject, original: (String) -> JSONObject?, write: suspend (JSONObject) -> Unit
+    ): JSONObject {
+        if (!details.has("draft_ids")) return submitOne(actor, details, original, write)
+        val items = DailyMemoryTool.discardRequests(details)
+        val conflicts = JSONArray()
+        var applied = 0
+        var skipped = 0
+        var resumed = 0
+        val result = JSONObject()
+        for ((index, item) in items.withIndex()) {
+            try {
+                val receipt = submitOne(actor, item, original, write)
+                if (receipt.optBoolean("skipped")) skipped++ else applied++
+                if (receipt.optBoolean("resumed")) resumed++
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // Only conflicts confined to one draft let us continue. A network
+                // break, revoked owner or uncertain ACK stops all further writes.
+                val code = when (failure) {
+                    is Conflict -> failure.code
+                    is DailyMemoryCloud.OperationChanged -> "different_decision"
+                    is SyncHttpError -> failure.code.takeIf { it in setOf("memory_operation_changed", "memory_version_changed",
+                        "memory_draft_version_changed", "memory_draft_already_handled") }
+                    else -> null
+                }
+                if (code == null) {
+                    result.put("unconfirmed_from", index + 1)
+                        .put("failure", if (failure is SyncHttpError) failure.code else failure.javaClass.simpleName)
+                    break
+                }
+                conflicts.put(JSONObject().put("at", index + 1).put("code", code).apply {
+                    if (conflicts.length() < DailyMemoryContract.PAGE) put("draft_id", item.getString("draft_id"))
+                })
+            }
+        }
+        val confirmed = applied + skipped
+        val done = confirmed == items.size
+        return result.put("saved", done).put("state", if (done) "discarded" else "incomplete")
+            .put("count", confirmed).put("applied", applied).put("skipped", skipped).put("resumed", resumed)
+            .put("conflicts", conflicts).put("remaining", items.size - confirmed).apply {
+                if (!done) put("stop_repair", has("unconfirmed_from")).put("next", retryGuide)
+            }
+    }
+
     fun decide(actor: String, input: JSONObject, validateOnly: Boolean = false): JSONObject = store.transaction {
         DailyMemoryContract.keys(input, setOf("draft_id", "expected_version", "decision", "reason", "operations", "after_days"))
         val id = DailyMemoryContract.text(input, "draft_id", 200)
@@ -167,9 +256,14 @@ internal class DailyMemoryReview(private val db: SupportSQLiteDatabase) {
             after = store.effectiveDays(actor) + DailyMemoryContract.integer(input, "after_days", 1, 30).toInt()
         }
         val state = mapOf("publish" to "published", "link" to "linked", "discard" to "discarded", "defer" to "deferred").getValue(decision)
-        if (validateOnly) {
-            require(draft.getInt("version") == version && draft.getString("state") in setOf("pending", "deferred") || draft.getString("state") == state && draft.getString("result").isNotBlank() && store.canonical(JSONObject(draft.getString("result"))) == store.canonical(result)) { "池条目已变化，请重读" }
-            return@transaction JSONObject().put("validated", true)
+        if (validateOnly || decision == "discard") {
+            // A replica may advance between validation and acknowledgement.
+            // Classify this draft alone while still inside the local transaction.
+            val current = draft.getInt("version") == version && draft.getString("state") in setOf("pending", "deferred")
+            val replay = draft.getString("state") == state && draft.getString("result").isNotBlank() &&
+                store.canonical(JSONObject(draft.getString("result"))) == store.canonical(result)
+            if (!current && !replay) throw Conflict("changed")
+            if (validateOnly) return@transaction JSONObject().put("validated", true)
         }
         store.markDraft(actor, id, version, state, result, after)
         seal(actor, draft.getString("day"))

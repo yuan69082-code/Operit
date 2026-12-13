@@ -90,6 +90,14 @@ object CompanionContext {
             val metadata = history.getChatMetadata(chatId)
             // No private cross-window material enters a group or another assistant's request.
             if (metadata?.characterCardId == roleId && metadata.characterGroupId.isNullOrBlank()) {
+                try {
+                    val game = com.ai.assistance.operit.core.companion.games.GameHouse(context).hint(roleId)
+                    if (game.isNotEmpty()) state.append(game).append("\n")
+                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (e: Exception) {
+                    // An unreadable game save must not block the user's ordinary chat.
+                    com.ai.assistance.operit.util.AppLogger.w("CompanionContext","Game hint unavailable: " + e.javaClass.simpleName)
+                }
                 if (wakeId != null) wakeClockRole = roleId
                 if (internalEnabled) {
                     instructions.append(AutonomousRuntimeControl.instructions).append("\n")
