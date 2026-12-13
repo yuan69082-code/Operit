@@ -300,6 +300,47 @@ class CloudSyncStoreTest {
         assertEquals("unchanged", text()); assertNull(text(20)); assertEquals(0L, store.cursor())
     }
 
+    @Test fun sentVoiceAndDirectFilesOpenWithoutTheSendingDevice() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val archive = CloudSyncAssets(context)
+        val folder = java.io.File(context.getExternalFilesDir(null), "voice_recordings").apply { mkdirs() }
+        val wav = java.io.File(folder, "voice-$name.wav").apply { writeText("RIFF-original-$name") }
+        val original = wav.readBytes()
+        val tag = archive.voiceTag(wav, 12)
+        val tmp = java.io.File(com.ai.assistance.operit.util.OperitPaths.cleanOnExitDir(), "$name.pdf")
+            .apply { writeText("PDF-original-$name") }
+        val pdf = tmp.readBytes()
+        val attachment = archive.retain(com.ai.assistance.operit.data.model.AttachmentInfo(
+            tmp.absolutePath, tmp.name, "application/pdf", tmp.length()))
+        val direct = SentMedia.attach("""<link type="file" id="local" filename="test.pdf">PDF</link>""", attachment)
+        val voice = "[语音条转写]【原话】试音\n【声音】已处理\n【语音文件】$tag"
+        val op = JSONObject().put("kind", "message").put("payload", JSONObject().put("content", voice)
+            .put("duplicates", JSONArray().put(JSONObject().put("content", direct))))
+        wav.delete()
+        tmp.delete()
+        val wire = archive.encode(op)
+        val cloud = mutableMapOf<String, ByteArray>()
+        val transport = object : CompanionWire {
+            override suspend fun post(path: String, data: JSONObject): JSONObject = error("unexpected")
+            override suspend fun upload(digest: String, file: java.io.File) { cloud[digest] = file.readBytes() }
+            override suspend fun download(digest: String, file: java.io.File) { file.writeBytes(cloud.getValue(digest)) }
+        }
+        archive.upload(wire, transport)
+        assertEquals(2, cloud.size)
+        assertFalse(wire.toString().contains("<link"))
+        // Drop every source copy, so a successful read requires a real download and local commit.
+        cloud.keys.forEach { java.io.File(context.filesDir, "cloud_sync_assets/$it").delete() }
+        val received = archive.decode(wire, transport).getJSONObject("payload")
+        cloud.clear()
+        val display = com.ai.assistance.operit.util.VoiceCallMessageText.forDisplay(received.getString("content"))
+        assertTrue(display.startsWith("[语音条]\n试音\n<attachment"))
+        assertFalse(display.contains("已处理"))
+        fun read(content: String) = java.io.File(requireNotNull(
+            com.ai.assistance.operit.util.ChatMarkupRegex.attachmentDataTag.find(content)).groupValues[1]).readBytes()
+        assertArrayEquals(original, read(display))
+        assertArrayEquals(pdf, read(received.getJSONArray("duplicates").getJSONObject(0).getString("content")))
+    }
+
     @Test fun groupAttachmentsIncludeSiblingFilesAndRestoreBothReferences() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val folder = java.io.File(context.filesDir, "sent_stickers").apply { mkdirs() }

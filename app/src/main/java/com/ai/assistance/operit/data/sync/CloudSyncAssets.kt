@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.data.sync
 
 import android.content.Context
+import com.ai.assistance.operit.data.model.AttachmentInfo
 import com.ai.assistance.operit.util.ChatMarkupRegex
 import com.ai.assistance.operit.util.OperitPaths
 import java.io.File
@@ -13,6 +14,39 @@ internal class CloudSyncAssets(private val context: Context) {
     private val wire = Regex("operit-sync-asset://([a-f0-9]{64})")
     private val missing = Regex("operit-sync-missing://([a-f0-9]{64})")
     private val maxBytes = 64L * 1024L * 1024L
+
+    /** Only explicit composer attachments can leave the ephemeral directory. No directory scans. */
+    fun retain(attachment: AttachmentInfo): AttachmentInfo {
+        val source = File(attachment.filePath).canonicalFile
+        if (!source.path.startsWith(OperitPaths.cleanOnExitDir().canonicalPath + File.separator) ||
+            !source.isFile || source.length() > maxBytes) return attachment
+        return attachment.copy(filePath = stage(source).absolutePath, fileSize = source.length())
+    }
+
+    /** Keep the WAV with its exact message even after the outbox receipt is removed. */
+    fun voiceTag(file: File, at: Long): String {
+        val source = file.canonicalFile
+        val recordings = File(checkNotNull(context.getExternalFilesDir(null)), "voice_recordings").canonicalFile
+        require(source.parentFile == recordings && source.extension == "wav" && source.isFile && source.length() > 0) {
+            "找不到本条原始录音"
+        }
+        val original = if (source.length() <= maxBytes) stage(source) else source
+        return """<attachment id="${original.absolutePath}" filename="voice-$at.wav" type="audio/wav" size="${original.length()}"></attachment>"""
+    }
+
+    private fun stage(source: File): File {
+        val digest = hash(source)
+        val copy = File(root, digest)
+        if (copy.isFile && (source == copy || hash(copy) == digest)) return copy
+        val temp = File.createTempFile("asset-", ".tmp", root)
+        try {
+            source.copyTo(temp, overwrite = true)
+            require(temp.length() <= maxBytes && hash(temp) == digest) { "Attachment changed while copying" }
+            if (!temp.renameTo(copy)) throw SyncDataError("attachment_copy_commit_failed")
+        } finally { temp.delete() }
+        return copy
+    }
+
     private fun hash(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { stream ->
@@ -46,33 +80,31 @@ internal class CloudSyncAssets(private val context: Context) {
                 if (wire.matches(ref) || missing.matches(ref) || ref.startsWith("https://")) continue
                 if (!ref.startsWith("/") && !ref.startsWith("file://")) continue
                 val file = File(ref.removePrefix("file://")).canonicalFile
-                if (allowed.none { file.path.startsWith(it.path + File.separator) }) continue
-                val replacement = if (!file.isFile) {
-                    // Historic cleanOnExit files may already be gone. Preserve the chat and explicitly
-                    // identify unavailable attachment bytes, rather than pretending the old path works.
-                    "operit-sync-missing://" + MessageDigest.getInstance("SHA-256").digest(ref.toByteArray()).joinToString("") { "%02x".format(it) }
-                } else {
-                    require(file.length() in 0..maxBytes) { "Attachment exceeds 64 MiB sync limit" }
-                    val digest = hash(file)
-                    val copy = File(root, digest)
-                    if (!copy.exists()) {
-                        val temp = File.createTempFile("asset-", ".tmp", root)
-                        try {
-                            file.copyTo(temp, overwrite = true)
-                            require(hash(temp) == digest) { "Attachment changed while copying" }
-                            if (!temp.renameTo(copy)) throw SyncDataError("attachment_copy_commit_failed")
-                        } finally { temp.delete() }
+                // Never extend the upload allowlist to the private recording directory.
+                if (allowed.none { file.path.startsWith(it.path + File.separator) }) {
+                    if (file.length() > maxBytes && file.parentFile == context.getExternalFilesDir(null)?.resolve("voice_recordings")?.canonicalFile) {
+                        content = content.replace("id=\"$ref\"", "id=\"operit-sync-too-large://voice\"")
                     }
-                    "operit-sync-asset://$digest"
+                    continue
+                }
+                val replacement = when {
+                    !file.isFile || file.length() > maxBytes -> {
+                        // One unavailable original must not strand every later message in the outbox.
+                        val reason = if (file.isFile) "too-large" else "missing"
+                        val id = MessageDigest.getInstance("SHA-256").digest(ref.toByteArray()).joinToString("") { "%02x".format(it) }
+                        "operit-sync-$reason://$id"
+                    }
+                    else -> "operit-sync-asset://${stage(file).name}"
                 }
                 content = content.replace("id=\"$ref\"", "id=\"$replacement\"")
             }
-            payload.put("content", content)
+            // Local media-pool IDs only exist on the sending device. The paired original is portable.
+            payload.put("content", SentMedia.withoutLocalLinks(content))
         }
         return result
     }
 
-    suspend fun upload(operation: JSONObject, client: SyncTransport) {
+    suspend fun upload(operation: JSONObject, client: CompanionWire) {
         contentRows(operation).flatMap { references(it.getString("content")) }
             .mapNotNull { wire.matchEntire(it)?.groupValues?.get(1) }.distinct().forEach { digest ->
             val file = File(root, digest)
@@ -81,7 +113,7 @@ internal class CloudSyncAssets(private val context: Context) {
         }
     }
 
-    suspend fun decode(record: JSONObject, client: SyncTransport): JSONObject {
+    suspend fun decode(record: JSONObject, client: CompanionWire): JSONObject {
         val result = JSONObject(record.toString())
         for (payload in contentRows(result)) {
             val original = payload.getString("content")

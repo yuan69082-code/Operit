@@ -46,6 +46,10 @@ fun VoiceMessageOutboxRows(viewModel: ChatViewModel, chatId: String?) {
                     if (item.failed) TextButton(onClick = { detailsExpanded = !detailsExpanded }) {
                         Text(if (detailsExpanded) "收起错误详情" else "展开错误详情")
                     }
+                    if (item.failed && !item.interrupted &&
+                        (item.text.isBlank() || (item.analysisFailed && !item.sendWithoutAnalysis))) {
+                        TextButton(onClick = { viewModel.saveVoiceOriginal(item.id) }) { Text("仅保存录音到聊天") }
+                    }
                     if (item.interrupted) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             TextButton(onClick = { viewModel.discardInterruptedVoiceMessage(item.id) }) { Text("重录") }

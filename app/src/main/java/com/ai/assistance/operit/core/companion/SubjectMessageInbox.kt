@@ -10,7 +10,8 @@ import org.json.JSONObject
  * rewritten by sleep, compression or a background cancellation. */
 internal class SubjectMessageInbox(private val context: Context) {
     private val store = CompanionStore(context)
-    fun accept(role: String, chat: String, id: String, text: String, attachments: List<AttachmentInfo>, reply: com.ai.assistance.operit.data.model.ChatMessage? = null): JSONObject = synchronized(lock) {
+    fun accept(role: String, chat: String, id: String, text: String, attachments: List<AttachmentInfo>, reply: com.ai.assistance.operit.data.model.ChatMessage? = null,
+               voiceTimestamp: Long? = null): JSONObject = synchronized(lock) {
         store.activityRead(role, "message_inbox", id)?.let {
             check(it.getString("source_chat") == chat && it.getString("text") == text)
             return it
@@ -20,7 +21,7 @@ internal class SubjectMessageInbox(private val context: Context) {
                 check(old.getString("source_chat") == chat && old.getString("text") == text)
                 old
             } else JSONObject().put("id", id).put("parent", "queued").put("owner", role)
-                .put("source_chat", chat).put("text", text).put("timestamp", ChatMessageTimestampAllocator.next())
+                .put("source_chat", chat).put("text", text).put("timestamp", voiceTimestamp ?: ChatMessageTimestampAllocator.next())
                 .put("at", System.currentTimeMillis()).put("status", "queued")
                 .put("reply", reply?.let { kotlinx.serialization.json.Json.encodeToString(com.ai.assistance.operit.data.model.ChatMessage.serializer(), it) } ?: JSONObject.NULL)
                 .put("attachments", JSONArray(attachments.map { a -> JSONObject().put("filePath", a.filePath)

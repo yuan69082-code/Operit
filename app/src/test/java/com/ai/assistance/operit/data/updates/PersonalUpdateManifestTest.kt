@@ -6,6 +6,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PersonalUpdateManifestTest {
+    @Test fun checkOnlyTheNewestManifestInEachPreviewLine() {
+        val tags = (1..100).map { "shared-v1.12.2-pc.1+$it" }.reversed() +
+            listOf("shared-v1.13.0-pc.1+2", "v9+999", "shared-vbad+invalid")
+        assertEquals(setOf("shared-v1.12.2-pc.1+100", "shared-v1.13.0-pc.1+2"),
+            PersonalUpdateManifest.heads(tags))
+    }
+
     @Test
     fun `release list order cannot hide build 12 behind build 9`() {
         val build9 = PersonalUpdateManifest("1.12.2-pc.1+9", 5300009)

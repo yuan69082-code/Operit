@@ -373,20 +373,24 @@ class MessageCoordinationDelegate(
                 !com.ai.assistance.operit.core.engine.EngineWindow.associated(context, targetRole) &&
                 com.ai.assistance.operit.core.companion.InternalStateStore(context).enabled(targetRole)) {
                 val captured = messageTextOverride ?: messageProcessingDelegate.userMessage.value.text
-                val capturedAttachments = if (turnOptions.notificationReply) emptyList() else attachmentDelegate.attachments.value.toList()
-                val capturedReply = if (turnOptions.notificationReply) null else uiBridge.getReplyToMessage()?.copy()
+                val fromComposer = !turnOptions.notificationReply && turnOptions.voiceMessageTimestamp == null
+                val capturedAttachments = if (fromComposer) attachmentDelegate.attachments.value.toList() else emptyList()
+                val capturedReply = if (fromComposer) uiBridge.getReplyToMessage()?.copy() else null
                 if (captured.isBlank() && capturedAttachments.isEmpty()) return
                 val inputId = java.util.UUID.randomUUID().toString()
                 coroutineScope.launch {
                     try {
                         val inbox = com.ai.assistance.operit.core.companion.SubjectMessageInbox(context)
-                        val row = withContext(Dispatchers.IO) {
-                            val acceptedInput = inbox.accept(targetRole, targetChat, inputId, captured, capturedAttachments, capturedReply)
+                        val (row, originals) = withContext(Dispatchers.IO) {
+                            val originals = if (capturedAttachments.isEmpty()) emptyList() else
+                                capturedAttachments.map(com.ai.assistance.operit.data.sync.CloudSyncAssets(context)::retain)
+                            val acceptedInput = inbox.accept(targetRole, targetChat, inputId, captured, originals,
+                                capturedReply, voiceTimestamp = turnOptions.voiceMessageTimestamp)
                             com.ai.assistance.operit.core.companion.ReplyPrediction(context).invalidate(targetRole)
-                            acceptedInput
+                            acceptedInput to originals
                         }
                         val accepted = turnOptions.copy(subjectInboxId = inputId, subjectDispatch = true, subjectInputTimestamp = row.getLong("timestamp"),
-                            acceptedAttachments = capturedAttachments, acceptedReplyTo = capturedReply)
+                            acceptedAttachments = originals, acceptedReplyTo = capturedReply)
                         if (turnOptions.notificationReply) turnOptions.onUserMessagePersisted?.invoke()
                         if (messageTextOverride == null && messageProcessingDelegate.userMessage.value.text == captured) {
                             messageProcessingDelegate.clearUserMessageDraft(targetChat)

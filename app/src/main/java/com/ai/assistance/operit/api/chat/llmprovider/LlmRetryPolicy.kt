@@ -11,7 +11,15 @@ internal object LlmRetryPolicy {
         private var accountRejections = 0
 
         suspend fun terminal(error: Exception): Boolean {
-            val code = (error as? HttpStatusCodeException)?.statusCode ?: return false
+            // Preserve deterministic rejections even when a streaming adapter wrapped the HTTP error.
+            val causes = generateSequence<Throwable>(error) { it.cause }.take(8)
+            val code = causes.filterIsInstance<HttpStatusCodeException>().firstOrNull()?.statusCode
+                ?: return causes.any { cause ->
+                    val detail = cause.message.orEmpty()
+                    detail.contains("context_length_exceeded", ignoreCase = true) ||
+                        (detail.contains("maximum context length", ignoreCase = true) &&
+                            detail.contains("tokens", ignoreCase = true))
+                }
             return when (code) {
                 408, 409, 425, 429 -> false
                 401, 402, 403 -> ++accountRejections >= keys.getCandidateKeyCount()

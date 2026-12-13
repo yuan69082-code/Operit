@@ -142,7 +142,7 @@ class UpdateManager private constructor(private val context: Context) {
                 if (BuildConfig.APPLICATION_ID == "com.ai.assistance.operit.debug") {
                     val api = GitHubApiService(context)
                     val releases = api.getRepositoryReleases(
-                        owner = "yuan69082-code", repo = "Operit", perPage = 100
+                        owner = "yuan69082-code", repo = "Operit", perPage = 12
                     ).getOrThrow()
                     // Personal updates follow the paired preview channel, including prereleases.
                     // /releases/latest excludes it and used to offer the old standalone +114 APK.
@@ -151,9 +151,8 @@ class UpdateManager private constructor(private val context: Context) {
                             candidate.assets.any { it.name == "shared-release.json" } &&
                             candidate.assets.any { it.name == "app-debug.apk" }
                     }
-                    // GitHub can return +9 before +12; neither list order nor the separate
-                    // workflow counters determine Android's installation order.
-                    val resolved = candidates.map { candidate ->
+                    val heads = PersonalUpdateManifest.heads(candidates.map { it.tag_name })
+                    val resolved = candidates.filter { it.tag_name in heads }.map { candidate ->
                         val asset = candidate.assets.first { it.name == "shared-release.json" }
                         val manifest = PersonalUpdateManifest.parse(
                             api.downloadReleaseAsset(asset.browser_download_url).getOrThrow().toString(Charsets.UTF_8)

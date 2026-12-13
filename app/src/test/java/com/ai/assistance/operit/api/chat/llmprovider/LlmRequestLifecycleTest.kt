@@ -19,6 +19,10 @@ class LlmRequestLifecycleTest {
     }
 
     @Test fun rejectsInvalidRequestsButPreservesTransientRetriesAndKeyRotation() = runBlocking {
+        val errors = LlmRetryPolicy.RequestErrors(keys(3))
+        assertTrue(errors.terminal(java.io.IOException("request failed", OpenAIProvider.HttpStatusException("bad", 400))))
+        assertTrue(errors.terminal(java.io.IOException("maximum context length is 1048576 tokens, requested 2178772")))
+        assertFalse(errors.terminal(java.io.IOException("connection reset")))
         for (code in listOf(401, 402, 403)) {
             val error = OpenAIProvider.HttpStatusException("rejected", code)
             assertTrue(LlmRetryPolicy.RequestErrors(keys(1)).terminal(error))

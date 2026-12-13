@@ -79,10 +79,12 @@ fun AttachmentViewerDialog(
     onDismiss: () -> Unit
 ) {
     if (!visible || attachment == null) return
-    if (attachment.id.startsWith("operit-sync-missing://")) {
+    val tooLarge = attachment.id.startsWith("operit-sync-too-large://")
+    if (tooLarge || attachment.id.startsWith("operit-sync-missing://")) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = onDismiss,
-            text = { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.cloud_sync_attachment_missing)) },
+            text = { androidx.compose.material3.Text(if (tooLarge) "文件超过双机同步的 64 MiB 上限，请从发送设备取回原件。"
+                else androidx.compose.ui.res.stringResource(R.string.cloud_sync_attachment_missing)) },
             confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) {
                 androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(android.R.string.ok))
             } }

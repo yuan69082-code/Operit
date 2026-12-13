@@ -1514,6 +1514,39 @@ class ChatViewModel(private val context: Context) : ViewModel() {
         }
     }
 
+    /** Explicitly save a failed recording. Never dispatch an unfinished turn to the model. */
+    fun saveVoiceOriginal(id: Long) {
+        if (voiceJobs[id]?.isActive == true) return
+        val item = voiceOutbox.items.value.firstOrNull { it.id == id && it.failed && !it.interrupted } ?: return
+        // Once dispatch has started there may already be a durable inbox receipt.
+        if (item.text.isNotBlank() && (!item.analysisFailed || item.sendWithoutAnalysis)) return
+        voiceJobs[id] = viewModelScope.launch {
+            try {
+                val history = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context)
+                checkNotNull(history.getChatMetadata(item.chatId)) { "原会话不存在" }
+                val tag = withContext(Dispatchers.IO) {
+                    com.ai.assistance.operit.data.sync.CloudSyncAssets(context).voiceTag(java.io.File(item.path), id)
+                }
+                val existing = history.loadChatMessagesWindow(item.chatId, id, id)
+                if (existing.isEmpty()) {
+                    chatHistoryDelegate.addMessageToChat(ChatMessage(sender = "user",
+                        content = "[仅保存录音，未要求回复]\n$tag", timestamp = id,
+                        roleName = context.getString(R.string.message_role_user)), item.chatId)
+                }
+                check(history.loadChatMessagesWindow(item.chatId, id, id).any {
+                    it.sender == "user" && it.content.contains(tag)
+                }) { "未能确认录音已写入聊天" }
+                voiceOutbox.sent(id)
+                showToast("录音已保存到聊天，按当前双机设置同步")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                com.ai.assistance.operit.util.AppLogger.e("VoiceMessage", "Save failed", failure)
+                showToast("录音仍保留在本机。"+failure.message.orEmpty())
+            }
+        }
+    }
+
     fun sendVoiceMessageWithoutAnalysis(id: Long) {
         if (voiceJobs[id]?.isActive == true) return
         val item = voiceOutbox.items.value.firstOrNull { it.id == id } ?: return
@@ -1577,6 +1610,9 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     item = item.copy(acoustic = acoustic, analysisFailed = false)
                     voiceOutbox.update(item)
                 }
+                val original = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    com.ai.assistance.operit.data.sync.CloudSyncAssets(app).voiceTag(file, item.id)
+                }
                 stage("发送中 · 等待 AI 空闲")
                 activeStreamingChatIds.first { item.chatId !in it }
                 val chat = checkNotNull(history.getChatMetadata(item.chatId)) { "原会话不存在；录音仍已保存" }
@@ -1584,8 +1620,9 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 val accepted = kotlinx.coroutines.CompletableDeferred<Unit>()
                 messageCoordinationDelegate.sendUserMessage(
                     chatIdOverride = item.chatId, roleCardIdOverride = chat.characterCardId,
-                    messageTextOverride = item.text + if (item.sendWithoutAnalysis)
-                        com.ai.assistance.operit.util.VoiceCallMessageText.LOCAL_ANALYSIS_FAILED_NOTICE else item.acoustic,
+                    messageTextOverride = item.text + (if (item.sendWithoutAnalysis)
+                        com.ai.assistance.operit.util.VoiceCallMessageText.LOCAL_ANALYSIS_FAILED_NOTICE else item.acoustic) +
+                        "\n【语音文件】$original",
                     turnOptions = com.ai.assistance.operit.data.model.ChatTurnOptions(
                         voiceMessageTimestamp = item.id,
                         onUserMessagePersisted = { voiceOutbox.sent(id); accepted.complete(Unit) },
