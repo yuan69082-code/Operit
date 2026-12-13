@@ -2221,7 +2221,7 @@
     <string name="shell_executor_collapse">Collapse</string>
     <string name="shell_executor_execute_failed">Command execution failed: %s</string>
     <string name="tool_log_viewer">Log Viewer</string>
-    <string name="tool_log_viewer_desc">Real-time capture and view system and application logs with filtering and search support</string>
+    <string name="tool_log_viewer_desc">Review the bug notebook and export issues or app logs</string>
     <string name="tool_sql_viewer">SQL Viewer</string>
     <string name="tool_sql_viewer_desc">Browse built-in tables and run SQL commands</string>
     <string name="tool_token_config_desc">Open the API key acquisition and configuration page for quick model setup</string>
@@ -3763,6 +3763,7 @@
     <string name="layout_reset_settings_desc">Reset all layout adjustment settings to default values</string>
     
     <string name="settings_data_permissions">Data and Permissions</string>
+    <string name="settings_data_statistics">Data, usage and performance</string>
     <string name="settings_tool_permissions_subtitle">Tool permissions and security settings</string>
     <string name="settings_privacy_data_cleanup">Privacy and Data Cleanup</string>
     <string name="settings_clear_cookies">Clear Cookies</string>
@@ -4526,6 +4527,8 @@
     <string name="github_account_not_logged_in">Not logged in</string>
     <string name="github_account_login_desc">Login with GitHub to use MCP market publish/manage features</string>
     <string name="github_account_logout_desc">Logout from current GitHub account</string>
+    <string name="github_logout_only">Sign out of GitHub only</string>
+    <string name="github_logout_clear_webview">Sign out and clear cookies and web storage for all sites in the app</string>
 
     <string name="github_account_info_title">Account info</string>
     <string name="github_account_info_id">ID</string>

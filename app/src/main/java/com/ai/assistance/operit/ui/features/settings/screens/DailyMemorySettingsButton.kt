@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.core.memory.DailyMemoryIndex
 import com.ai.assistance.operit.core.memory.DailyMemorySettings
 import com.ai.assistance.operit.core.memory.DailyMemoryStore
+import com.ai.assistance.operit.data.preferences.AssistantScope
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -22,34 +23,19 @@ import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
 
+/** A group stays on its own library until the user explicitly picks an assistant. */
 @Composable
-internal fun DailyMemorySettingsButton() {
-    var open by remember { mutableStateOf(false) }
-    OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) { Text("当日记忆库 · 设置与查阅") }
-    if (open) AlertDialog(onDismissRequest = { open = false }, title = { Text("当日记忆库") },
-        text = {
-            MemoryBrowser(Modifier.fillMaxWidth().heightIn(max = 640.dp), settings = true) {}
-        },
-        confirmButton = { TextButton(onClick = { open = false }) { Text("关闭") } })
-}
-
-/** Settings and Life share an explicit, persistent viewing choice. Preserve the
- * legacy library and the group route until an individual library is selected. */
-@Composable
-internal fun MemoryBrowser(modifier: Modifier, settings: Boolean, original: @Composable (String) -> Unit) {
+internal fun MemoryBrowser(modifier: Modifier, content: @Composable (String) -> Unit) {
     val context = LocalContext.current
     val manager = remember(context) { CharacterCardManager.getInstance(context) }
-    val active by remember(context) { com.ai.assistance.operit.data.preferences.AssistantScope.idFlow(context) }
+    val active by remember(context) { AssistantScope.idFlow(context) }
         .collectAsState(initial = "")
     val pinned by manager.memoryBrowserOwner.collectAsState(initial = null)
     val selected = pinned ?: return
     if (active.isBlank()) return
-    val group = com.ai.assistance.operit.data.preferences.AssistantScope.isGroup(active)
-    if (!settings && group && selected.isEmpty()) {
-        original(active)
-        return
-    }
-    val owner = if (selected.isNotEmpty()) selected else if (group) null else active
+    val group = AssistantScope.isGroup(active)
+    val owner = selected.ifEmpty { active }
+    val viewingGroup = AssistantScope.isGroup(owner)
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
     fun choose(id: String?) {
@@ -62,17 +48,17 @@ internal fun MemoryBrowser(modifier: Modifier, settings: Boolean, original: @Com
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
-                AssistantTargetPicker(owner, enabled = true, showExplanation = false) { choose(it) }
+                AssistantTargetPicker(owner.takeUnless { viewingGroup }, enabled = true, showExplanation = false) { choose(it) }
             }
-            if (selected.isNotEmpty()) TextButton(onClick = { choose(null) }) { Text("跟随当前助手") }
-            else if (owner != null) TextButton(onClick = { choose(owner) }) { Text("固定查看") }
+            if (selected.isNotEmpty()) TextButton(onClick = { choose(null) }) { Text(if (group) "返回当前群聊" else "跟随当前助手") }
+            else if (!viewingGroup) TextButton(onClick = { choose(owner) }) { Text("固定查看") }
         }
-        Text(if (selected.isEmpty()) "选定后会记住查看对象。聊天仍使用各自的记忆库。"
+        Text(if (viewingGroup) "正在查看群聊记忆库。选择一位助手后，可查看和设置他的个人记忆库。"
+             else if (selected.isEmpty()) "选定后会记住查看对象。聊天仍使用各自的记忆库。"
              else "已固定查看这位助手的记忆。不会切换聊天助手。", style = MaterialTheme.typography.bodySmall)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (owner != null) key(owner) {
-            if (settings) DailyMemoryPanel(Modifier.fillMaxWidth().weight(1f, fill = false), owner)
-            else Box(Modifier.fillMaxWidth().weight(1f)) { original(owner) }
+        key(owner) {
+            Box(Modifier.fillMaxWidth().weight(1f)) { content(owner) }
         }
     }
 }

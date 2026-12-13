@@ -32,6 +32,18 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
+internal val roomTabs = listOf("房间", "情侣游戏屋", "储物柜", "通知中心", "布置")
+
+// Published shortcuts and the room widgets still open the corresponding study section.
+internal fun initialRoomTab(initialTab: String) = when (initialTab) {
+    "阅读角", "资料库", "书房", "日记" -> "书房"
+    "外观" -> "房间"
+    "设置" -> "布置"
+    else -> initialTab
+}
+
+internal fun returnToRoom(startTab: String, tab: String) = tab == "书房" && startTab != "书房"
+
 @Composable
 fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间", onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -40,13 +52,8 @@ fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间
     val revision by AssistantRoom.revision.collectAsState()
     var data by remember(role) { mutableStateOf(JSONObject()) }
     var name by remember(role) { mutableStateOf("") }
-    // Keep previously published tab names usable by existing shortcuts.
-    var tab by remember(role) { mutableStateOf(when (initialTab) {
-        "阅读角", "资料库", "书房", "日记" -> "书房"
-        "外观" -> "房间"
-        "设置" -> "布置"
-        else -> initialTab
-    }) }
+    val startTab = initialRoomTab(initialTab)
+    var tab by remember(role, startTab) { mutableStateOf(startTab) }
     var bookSection by remember(role) { mutableStateOf(if (initialTab == "资料库") "资料" else "书架") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -63,16 +70,18 @@ fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间
             catch (failure: Exception) { error = failure.message.orEmpty() }
             finally { busy = false } }
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    fun back() {
+        if (returnToRoom(startTab, tab)) tab = "房间" else onDismiss()
+    }
+    Dialog(onDismissRequest = { back() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = if (tab == "书房") 0.dp else 16.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    SpaceHeader("$name · $tab",
-                        { if (tab == "书房") tab = "房间" else onDismiss() }, onDismiss, enabled = !busy)
+                    SpaceHeader(name, { back() }, onDismiss, enabled = !busy)
                 }
                 if (tab != "书房") Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("房间", "书房", "情侣游戏屋", "储物柜", "通知中心", "布置").forEach { label ->
-                        FilterChip(modifier = Modifier.inspectRender("room_tabs", if (label == tab) com.ai.assistance.operit.ui.theme.StudioComponents.color("room_tabs", MaterialTheme.colorScheme.secondaryContainer) else androidx.compose.ui.graphics.Color.Transparent, details = label), shape = com.ai.assistance.operit.ui.theme.StudioComponents.shape("room_tabs", RoundedCornerShape(8.dp)), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = com.ai.assistance.operit.ui.theme.StudioComponents.color("room_tabs", MaterialTheme.colorScheme.secondaryContainer)), selected = label == tab, onClick = { tab = label; error = "" }, label = { Text(label) }, leadingIcon = { Icon(when (label) { "房间" -> Icons.Default.Home; "日记" -> Icons.Default.EditNote; "书房" -> Icons.Default.MenuBook; "情侣游戏屋" -> Icons.Default.SportsEsports; else -> Icons.Default.Tune }, null, Modifier.size(18.dp)) })
+                    roomTabs.forEach { label ->
+                        FilterChip(modifier = Modifier.inspectRender("room_tabs", if (label == tab) com.ai.assistance.operit.ui.theme.StudioComponents.color("room_tabs", MaterialTheme.colorScheme.secondaryContainer) else androidx.compose.ui.graphics.Color.Transparent, details = label), shape = com.ai.assistance.operit.ui.theme.StudioComponents.shape("room_tabs", RoundedCornerShape(8.dp)), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = com.ai.assistance.operit.ui.theme.StudioComponents.color("room_tabs", MaterialTheme.colorScheme.secondaryContainer)), selected = label == tab, onClick = { tab = label; error = "" }, label = { Text(label) }, leadingIcon = { Icon(when (label) { "房间" -> Icons.Default.Home; "情侣游戏屋" -> Icons.Default.SportsEsports; else -> Icons.Default.Tune }, null, Modifier.size(18.dp)) })
                     }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -86,7 +95,6 @@ fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间
                                     "外观" -> advanced = true
                                     "阅读角", "日记" -> { bookSection = "书架"; tab = "书房" }
                                     "资料库" -> { bookSection = "资料"; tab = "书房" }
-                                    "设置" -> tab = "布置"
                                     else -> tab = it
                                 }
                             }, { work(it) })
@@ -139,10 +147,7 @@ private fun RoomHome(room: AssistantRoom, data: JSONObject, chat: String, revisi
             }
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(onClick = { arranging = !arranging }) { Icon(if (arranging) Icons.Default.Check else Icons.Default.DashboardCustomize, null); Spacer(Modifier.width(6.dp)); Text(if (arranging) "完成布置" else "布置组件") }
-        IconButton(onClick = { navigate("设置") }) { Icon(Icons.Default.Edit, "房间名字与封面") }
-    }
+    FilledTonalButton(onClick = { arranging = !arranging }) { Icon(if (arranging) Icons.Default.Check else Icons.Default.DashboardCustomize, null); Spacer(Modifier.width(6.dp)); Text(if (arranging) "完成布置" else "布置组件") }
     SpaceLinkCard("主题与外观", "调整这位助手的聊天背景、气泡和字体", Icons.Default.Palette, onClick = { navigate("外观") })
     val widgets = RoomPolicy.layout(data)
     for (index in 0 until widgets.length()) {
@@ -179,7 +184,7 @@ private fun RoomHome(room: AssistantRoom, data: JSONObject, chat: String, revisi
                         entries.sortedByDescending { it.optLong("updated") }.take(count).forEach { entry -> Text(entry.optString("title"), maxLines = 2) }
                         FilledTonalButton(onClick = { navigate("资料库") }) { Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(6.dp)); Text("在书房查看资料") } }
                     "dates" -> { val dates = data.optJSONArray("dates")
-                        if (dates == null || dates.length() == 0) Text("可以在设置里留下值得记住的日期")
+                        if (dates == null || dates.length() == 0) Text("可以在「布置」里留下值得记住的日期")
                         else for (i in 0 until dates.length()) { val date = dates.getJSONObject(i); val days = ChronoUnit.DAYS.between(LocalDate.parse(date.getString("date")), LocalDate.now())
                             Text("${date.getString("title")} · ${date.getString("date")} · ${if (days >= 0) "已经${days}天" else "还有${-days}天"}") } }
                 }

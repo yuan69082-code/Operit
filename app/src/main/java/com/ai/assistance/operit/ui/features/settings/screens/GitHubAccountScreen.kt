@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Logout
@@ -62,6 +64,7 @@ fun GitHubAccountScreen() {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -115,7 +118,16 @@ fun GitHubAccountScreen() {
                         }
 
                         Spacer(modifier = Modifier.height(8.dp))
-
+                    }
+                    if (isLoggedIn) {
+                        // The original Settings action keeps existing WebView sessions.
+                        OutlinedButton(onClick = { scope.launch { githubAuth.logout() } }) {
+                            Icon(Icons.Default.Logout, contentDescription = null)
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(stringResource(R.string.github_logout_only))
+                        }
+                    }
+                    if (isLoggedIn && userInfo != null) {
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
@@ -126,7 +138,7 @@ fun GitHubAccountScreen() {
                         ) {
                             Icon(Icons.Default.Logout, contentDescription = null)
                             Spacer(modifier = Modifier.size(8.dp))
-                            Text(stringResource(R.string.logout))
+                            Text(stringResource(R.string.github_logout_clear_webview))
                         }
                     } else {
                         Icon(

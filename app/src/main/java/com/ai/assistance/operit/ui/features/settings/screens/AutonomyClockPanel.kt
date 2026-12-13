@@ -197,7 +197,7 @@ internal fun AutonomyDayPanel(role: String) {
         PrivateFold("后台运行与空闲设置") { AutonomousRuntimePanel(role) }
         PrivateFold("通话中的主动接话") { CompanionCallSilencePanel() }
         PrivateFold("唤醒与活动记录") { CompanionActivityPanel(CompanionStore(LocalContext.current), role) }
-        PrivateFold("运行诊断") { AutonomousJournalPanel(role) }
+        PrivateFold("运行日志与诊断") { AutonomousJournalPanel(role) }
     }
 }
 

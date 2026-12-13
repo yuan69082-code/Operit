@@ -25,7 +25,7 @@ import com.ai.assistance.operit.core.tools.defaultTool.standard.CookiePrivacyMan
 import com.ai.assistance.operit.data.model.FunctionType
 import com.ai.assistance.operit.data.preferences.GitHubAuthPreferences
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
-import com.ai.assistance.operit.ui.features.github.GitHubLoginDialog
+import com.ai.assistance.operit.ui.main.layout.LocalVioTabs
 import com.ai.assistance.operit.ui.theme.LocalThemePreferenceSnapshot
 import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.launch
@@ -60,7 +60,7 @@ fun SettingsScreen(
         val context = LocalContext.current
         val githubAuth = remember { GitHubAuthPreferences.getInstance(context) }
         val scope = rememberCoroutineScope()
-        var showGitHubLogin by remember { mutableStateOf(false) }
+        val hasTabs = LocalVioTabs.current
         var showClearCookieConfirm by remember { mutableStateOf(false) }
 
         val isGitHubLoggedIn = githubAuth.isLoggedInFlow.collectAsState(initial = false).value
@@ -104,34 +104,10 @@ fun SettingsScreen(
                                 icon = Icons.Default.Person,
                                 onClick = navigateToGitHubAccount
                         )
-
-                        if (isGitHubLoggedIn) {
-                                CompactSettingsItem(
-                                        title = stringResource(R.string.logout),
-                                        subtitle = stringResource(R.string.github_account_logout_desc),
-                                        icon = Icons.Default.Logout,
-                                        onClick = {
-                                                scope.launch { githubAuth.logout() }
-                                        }
-                                )
-                        } else {
-                                CompactSettingsItem(
-                                        title = stringResource(R.string.login_github),
-                                        subtitle = stringResource(R.string.github_account_login_desc),
-                                        icon = Icons.Default.Login,
-                                        onClick = { showGitHubLogin = true }
-                                )
-                        }
-                }
-
-                if (showGitHubLogin) {
-                        GitHubLoginDialog(
-                                onDismissRequest = { showGitHubLogin = false }
-                        )
                 }
 
                 // ======= 个性化配置 =======
-                CompanionSettingsButton()
+                if (!hasTabs) CompanionSettingsButton()
                 SettingsSection(
                         title = stringResource(id = R.string.settings_section_personalization),
                         icon = Icons.Default.Person,
@@ -192,8 +168,13 @@ fun SettingsScreen(
                                 icon = Icons.Default.Tune,
                                 onClick = navigateToFunctionalConfig
                         )
-                        
-                        
+
+                        CompactSettingsItem(
+                                title = stringResource(id = R.string.settings_section_context_summary),
+                                subtitle = stringResource(id = R.string.settings_context_summary_subtitle),
+                                icon = Icons.Default.Analytics,
+                                onClick = navigateToContextSummarySettings
+                        )
                 }
 
                 // ======= 提示词配置 =======
@@ -226,34 +207,21 @@ fun SettingsScreen(
                         )
                 }
 
-                // ======= 上下文和总结设置 =======
-                SettingsSection(
-                        title = stringResource(id = R.string.settings_section_context_summary),
-                        icon = Icons.Default.Analytics,
-                        containerColor = cardContainerColor
-                ) {
-                        CompactSettingsItem(
-                                title = stringResource(id = R.string.settings_section_context_summary),
-                                subtitle = stringResource(id = R.string.settings_context_summary_subtitle),
-                                icon = Icons.Default.Tune,
-                                onClick = navigateToContextSummarySettings
-                        )
-                }
-
                 // ======= 数据和权限 =======
                 CloudSyncSettingsButton()
-                DailyMemorySettingsButton()
                 SettingsSection(
-                        title = stringResource(id = R.string.settings_data_permissions),
+                        title = stringResource(if (hasTabs) R.string.settings_data_statistics else R.string.settings_data_permissions),
                         icon = Icons.Default.Security,
                         containerColor = cardContainerColor
                 ) {
-                        CompactSettingsItem(
-                                title = stringResource(id = R.string.settings_tool_permissions),
-                                subtitle = stringResource(id = R.string.settings_tool_permissions_subtitle),
-                                icon = Icons.Default.AdminPanelSettings,
-                                onClick = navigateToToolPermissions
-                        )
+                        if (!hasTabs) {
+                                CompactSettingsItem(
+                                        title = stringResource(id = R.string.settings_tool_permissions),
+                                        subtitle = stringResource(id = R.string.settings_tool_permissions_subtitle),
+                                        icon = Icons.Default.AdminPanelSettings,
+                                        onClick = navigateToToolPermissions
+                                )
+                        }
 
                         CompactSettingsItem(
                                 title = stringResource(id = R.string.settings_data_backup),
@@ -262,12 +230,14 @@ fun SettingsScreen(
                                 onClick = navigateToChatBackupSettings
                         )
                         
-                        CompactSettingsItem(
-                                title = stringResource(id = R.string.settings_chat_history_management),
-                                subtitle = stringResource(id = R.string.settings_chat_history_management_subtitle),
-                                icon = Icons.Default.ManageHistory,
-                                onClick = navigateToChatHistorySettings
-                        )
+                        if (!hasTabs) {
+                                CompactSettingsItem(
+                                        title = stringResource(id = R.string.settings_chat_history_management),
+                                        subtitle = stringResource(id = R.string.settings_chat_history_management_subtitle),
+                                        icon = Icons.Default.ManageHistory,
+                                        onClick = navigateToChatHistorySettings
+                                )
+                        }
 
                         CompactSettingsItem(
                                 title = stringResource(id = R.string.settings_token_usage_stats),
