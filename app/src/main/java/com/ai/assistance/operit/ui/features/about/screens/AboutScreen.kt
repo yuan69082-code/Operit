@@ -920,9 +920,8 @@ fun AboutScreen(
                         onClick = {
                             when (updateStatus) {
                                 is UpdateStatus.Available,
-                                is UpdateStatus.PatchAvailable,
-                                is UpdateStatus.UpToDate,
-                                is UpdateStatus.Error -> showUpdateDialog = true
+                                is UpdateStatus.PatchAvailable -> showUpdateDialog = true
+                                is UpdateStatus.UpToDate, is UpdateStatus.Error -> checkForUpdates()
                                 is UpdateStatus.Checking -> Unit
                                 else -> checkForUpdates()
                             }

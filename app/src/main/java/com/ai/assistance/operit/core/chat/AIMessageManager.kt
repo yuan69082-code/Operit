@@ -206,7 +206,9 @@ object AIMessageManager {
         // 3. 构建附件标签
         val attachmentTagsStartTime = messageTimingNow()
         val attachmentTags = if (attachments.isNotEmpty()) {
-            attachments.joinToString(" ") { attachment ->
+            val archive = com.ai.assistance.operit.data.sync.CloudSyncAssets(context)
+            val originals = kotlinx.coroutines.withContext(Dispatchers.IO) { attachments.map(archive::retain) }
+            originals.joinToString(" ") { attachment ->
                 // 如果启用直接图片处理且附件是图片，转换为link标签
                 if (attachment.stickerCategory != null) {
                     val markdown = com.ai.assistance.operit.util.StickerProtocol.markdown(
@@ -259,14 +261,14 @@ object AIMessageManager {
                     check(fileId != "error") {
                         "Failed to add PDF attachment to the media pool: ${attachment.filePath}"
                     }
-                    MediaLinkBuilder.file(context, fileId, attachment.fileName)
+                    com.ai.assistance.operit.data.sync.SentMedia.attach(MediaLinkBuilder.file(context, fileId, attachment.fileName), attachment)
                 } else if (enableDirectAudioProcessing && attachment.mimeType.startsWith("audio/", ignoreCase = true)) {
                     try {
                         val audioId = MediaPoolManager.addMedia(attachment.filePath, attachment.mimeType)
                         if (audioId == "error") {
                             throw IllegalStateException("addMedia returned error")
                         }
-                        MediaLinkBuilder.audio(context, audioId)
+                        com.ai.assistance.operit.data.sync.SentMedia.attach(MediaLinkBuilder.audio(context, audioId), attachment)
                     } catch (e: Exception) {
                         AppLogger.e(TAG, "添加音频到池失败: ${attachment.filePath}", e)
                         val attributes = buildString {
@@ -285,7 +287,7 @@ object AIMessageManager {
                         if (videoId == "error") {
                             throw IllegalStateException("addMedia returned error")
                         }
-                        MediaLinkBuilder.video(context, videoId)
+                        com.ai.assistance.operit.data.sync.SentMedia.attach(MediaLinkBuilder.video(context, videoId), attachment)
                     } catch (e: Exception) {
                         AppLogger.e(TAG, "添加视频到池失败: ${attachment.filePath}", e)
                         val attributes = buildString {
@@ -729,6 +731,34 @@ object AIMessageManager {
         // reading segment notes must not inherit the caller's main dispatcher.
         Dispatchers.IO + com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId)
     ) {
+        val last = messages.indexOfLast { it.sender == "summary" }
+        val canReadThoughts = !isGroupChat &&
+            com.ai.assistance.operit.core.companion.HumanThoughtAccess(context).enabled(roleCardId)
+        val fresh = messages.drop(last + 1).filter { it.sender == "user" || it.sender == "ai" }
+        val windows = SummaryWindows.plan(fresh.map { SummaryWindows.source(it, chatId, canReadThoughts) })
+        var approved = messages.getOrNull(last)
+        if (windows.isEmpty()) return@withContext null
+        for ((index, window) in windows.withIndex()) {
+            if (summaryProgress && windows.size > 1) {
+                com.ai.assistance.operit.core.tools.ToolProgressBus.update(
+                    com.ai.assistance.operit.core.tools.ToolProgressBus.SUMMARY_PROGRESS_TOOL_NAME,
+                    index.toFloat() / windows.size, "正在压缩第 ${index + 1}/${windows.size} 段")
+            }
+            // Only the caller can commit a result. Never persist an intermediate window on failure.
+            approved = summarizeWindow(enhancedAiService, listOfNotNull(approved) + window,
+                autoContinue && index == windows.lastIndex, isGroupChat, summaryConfig, chatId, roleCardId,
+                chatModelConfigIdOverride, chatModelIndexOverride, summaryProgress, batchLabel, cachedOnly)
+                ?: return@withContext null
+        }
+        approved
+    }
+
+    private suspend fun summarizeWindow(
+        enhancedAiService: EnhancedAIService, messages: List<ChatMessage>,
+        autoContinue: Boolean, isGroupChat: Boolean, summaryConfig: ConversationSummaryConfig,
+        chatId: String?, roleCardId: String?, chatModelConfigIdOverride: String?,
+        chatModelIndexOverride: Int?, summaryProgress: Boolean, batchLabel: String, cachedOnly: Boolean
+    ): ChatMessage? {
         // Generate the optional segment draft BEFORE the existing review, so nothing
         // generated is appended after approval. This reorders existing calls, not an extra review.
         val lastSummary = messages.indexOfLast { it.sender == "summary" }
@@ -754,7 +784,7 @@ object AIMessageManager {
             // 这次没生成出来，至少把旧段落带上，不让它们丢
             it.substring(it.indexOf(SegmentedSummary.HEADER), it.indexOf(SegmentedSummary.END) + SegmentedSummary.END.length)
         } else null
-        summarizeMemoryInScope(enhancedAiService, messages, autoContinue, isGroupChat, summaryConfig,
+        return summarizeMemoryInScope(enhancedAiService, messages, autoContinue, isGroupChat, summaryConfig,
             chatId, roleCardId, chatModelConfigIdOverride, chatModelIndexOverride, summaryProgress, batchLabel, cachedOnly,
             block, segmentSources)
     }
@@ -776,7 +806,7 @@ object AIMessageManager {
         segmentSources: List<Pair<String, String>> = emptyList()
     ): ChatMessage? {
         val lastSummaryIndex = messages.indexOfLast { it.sender == "summary" }
-        val previousSummary = if (lastSummaryIndex != -1) SegmentedSummary.stripBlock(messages[lastSummaryIndex].content).trim() else null
+        val previousSummary = if (lastSummaryIndex != -1) SummaryPromptBudget.project(SegmentedSummary.stripBlock(messages[lastSummaryIndex].content).trim(), 32_000) else null
 
         val messagesToSummarize = when {
             lastSummaryIndex == -1 -> messages.filter { it.sender == "user" || it.sender == "ai" }
@@ -1260,7 +1290,7 @@ object AIMessageManager {
                 )
                 // Review the actual complete draft, including generated dialogue excerpts.
                 requireNotNull(reviewer).review(proposed, conversationToSummarize + segmentSources,
-                    messages.getOrNull(lastSummaryIndex)?.content, protectedMemory)
+                    messages.getOrNull(lastSummaryIndex)?.content?.let { SummaryPromptBudget.project(it, 48_000) }, protectedMemory)
             }, stage = { stage, hit, millis ->
                 AppLogger.d("SummaryTiming", "batch=$batchLabel stage=$stage cache=$hit elapsed_ms=$millis source_chars=${conversationToSummarize.sumOf { it.second.length }}")
             }, reviewEnabled = summaryConfig.aiReviewEnabled)

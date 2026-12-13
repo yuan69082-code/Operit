@@ -15,6 +15,15 @@ internal data class PersonalUpdateManifest(
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
 
+        // Each shared-desktop run increments the numeric suffix within its version line.
+        // Separate version lines still need their own manifest to compare Android version codes.
+        fun heads(tags: List<String>): Set<String> = tags.mapNotNull { tag ->
+            val run = tag.substringAfterLast('+', "").toLongOrNull() ?: return@mapNotNull null
+            if (!tag.startsWith("shared-v") || run < 1) return@mapNotNull null
+            tag to run
+        }.groupBy { it.first.substringBeforeLast('+') }
+            .values.map { group -> group.maxBy { it.second }.first }.toSet()
+
         fun newest(candidates: List<PersonalUpdateManifest>): PersonalUpdateManifest? =
             candidates.maxByOrNull { it.versionCode }
 

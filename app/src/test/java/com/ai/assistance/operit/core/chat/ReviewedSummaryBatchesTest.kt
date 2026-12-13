@@ -21,6 +21,26 @@ class ReviewedSummaryBatchesTest {
         assertNotEquals(ReviewedSummaryBatches.modelFingerprint(config), ReviewedSummaryBatches.modelFingerprint(config.copy(modelName = "different")))
     }
 
+    @Test fun coldWindowsKeepEveryCharacterAndBoundSingleTurnsAndLargeTails() {
+        val giant = "字".repeat(SummaryWindows.CHARS - 1) + "🐾" + "尾".repeat(2_178_772)
+        val messages = listOf(ChatMessage("user", giant, 123)) + List(400) { ChatMessage("ai", "回复$it") }
+        val windows = SummaryWindows.plan(messages)
+        assertTrue(windows.all { it.size <= SummaryWindows.ROWS && it.sumOf { row -> row.content.length } <= SummaryWindows.CHARS })
+        val rows = windows.flatten()
+        assertTrue(rows.none { it.content.last().isHighSurrogate() })
+        assertEquals(giant, rows.filter { it.timestamp == 123L }.joinToString("") { it.content })
+        assertEquals(messages.drop(1), rows.filter { it.sender == "ai" })
+    }
+
+    @Test fun oversizedSavedToolDataIsExcerptedOnlyForTheSummary() {
+        val raw = """前文<tool_result name="companion_memory" status="success"><content>${"a".repeat(100000)}</content></tool_result>后文"""
+        val row = ChatMessage("ai", raw, timestamp = 100L, completedAt = 101L)
+        val input = SummaryWindows.source(row, "chat", false).content
+        assertTrue(input.startsWith("前文") && input.endsWith("后文") && input.contains("message_at=100"))
+        assertTrue(input.length < 4096)
+        assertEquals(raw, row.content)
+    }
+
     private fun turn(index: Int) = listOf(ChatMessage("user", "问题$index", timestamp = index * 2L),
         ChatMessage("ai", "答".repeat(8000), timestamp = index * 2L + 1))
 

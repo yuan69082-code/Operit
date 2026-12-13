@@ -718,6 +718,8 @@ private fun AttachmentTag(
                                 attachment.id.startsWith("content://") ||
                                 attachment.id.startsWith("file://") ||
                                 attachment.id.startsWith("media_pool:") ||
+                                attachment.id.startsWith("operit-sync-missing://") ||
+                                attachment.id.startsWith("operit-sync-too-large://") ||
                                 attachment.type.startsWith("image/")
                         ),
                 onClick = { onClick(attachment) }

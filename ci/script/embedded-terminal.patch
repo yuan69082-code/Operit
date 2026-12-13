@@ -1,0 +1,297 @@
+diff --git a/src/main/java/com/ai/assistance/operit/terminal/TerminalEnv.kt b/src/main/java/com/ai/assistance/operit/terminal/TerminalEnv.kt
+index ecb0552..37ac257 100644
+--- a/src/main/java/com/ai/assistance/operit/terminal/TerminalEnv.kt
++++ b/src/main/java/com/ai/assistance/operit/terminal/TerminalEnv.kt
+@@ -53,7 +53,16 @@ class TerminalEnv(
+ 
+     fun onSetup(commands: List<String>) {
++        if (commands.isEmpty()) return
+         val fullCommand = commands.joinToString(separator = " && ")
+         terminalManager.coroutineScope.launch {
+-            terminalManager.sendCommand(fullCommand)
++            // SetupScreen disposes its check session. Never run installers in the user's active shell.
++            try {
++                val session = terminalManager.createNewSession("环境配置")
++                terminalManager.sendCommandToSession(session.id, fullCommand)
++            } catch (cancelled: kotlinx.coroutines.CancellationException) {
++                throw cancelled
++            } catch (failure: Exception) {
++                Log.e("TerminalEnv", "Setup session unavailable", failure)
++            }
+         }
+     }
+diff --git a/src/main/java/com/ai/assistance/operit/terminal/TerminalManager.kt b/src/main/java/com/ai/assistance/operit/terminal/TerminalManager.kt
+index 7fb3485..10f140a 100644
+--- a/src/main/java/com/ai/assistance/operit/terminal/TerminalManager.kt
++++ b/src/main/java/com/ai/assistance/operit/terminal/TerminalManager.kt
+@@ -64,4 +64,14 @@ class TerminalManager private constructor(
+     // 核心组件
+     private val sessionManager = SessionManager(this)
++    // Failed PTYs must be removed, but their diagnosis must survive the tab closing.
++    private val startupError = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
++    val lastStartupError: StateFlow<String?> = startupError
++    fun dismissStartupError() { startupError.value = null }
++
++    private fun failStartup(id: String, reason: String) {
++        if (sessionManager.getSession(id)?.isInitializing != true) return
++        startupError.value = reason
++        sessionManager.closeSession(id)
++    }
+     private val outputProcessor = OutputProcessor(
+         onCommandExecutionEvent = { event ->
+@@ -174,5 +184,5 @@ class TerminalManager private constructor(
+             terminalState.first { state ->
+                 val session = state.sessions.find { it.id == newSession.id }
+-                session?.initState == com.ai.assistance.operit.terminal.data.SessionInitState.READY
++                session == null || session.initState == SessionInitState.READY
+             }
+         }
+@@ -181,10 +191,13 @@ class TerminalManager private constructor(
+             Log.e(TAG, "Session initialization timeout for session: ${newSession.id}")
+             // 初始化失败，移除会话
+-            sessionManager.closeSession(newSession.id)
++            failStartup(newSession.id, "终端启动超时。请检查 Ubuntu 环境后新建会话。")
+             throw Exception("Session initialization timeout")
+         }
+ 
+         Log.d(TAG, "Session ${newSession.id} initialized successfully")
+-        return sessionManager.getSession(newSession.id) ?: newSession
++        val ready = sessionManager.getSession(newSession.id)
++            ?: throw IOException("Terminal exited before the first prompt")
++        startupError.value = null
++        return ready
+     }
+ 
+@@ -425,5 +438,7 @@ class TerminalManager private constructor(
+         coroutineScope.launch {
+             val success = initializeEnvironment()
+-            if (success) {
++            if (!success) {
++                failStartup(sessionId, "终端环境初始化失败，请检查可用存储空间和安装状态。")
++            } else if (sessionManager.getSession(sessionId) != null) {
+                 startSession(sessionId)
+             }
+@@ -448,4 +463,7 @@ class TerminalManager private constructor(
+                 val readJob = launch {
+                     var reachedEof = false
++                    var probeTail = ""
++                    var probeFailed = false
++                    var unsupported = false
+                     try {
+                         terminalSession.stdout.use { inputStream ->
+@@ -455,4 +473,11 @@ class TerminalManager private constructor(
+                                 val chunk = String(buffer, 0, bytesRead)
+                                 Log.d(TAG, "Read chunk: '$chunk'")
++                                if (sessionManager.getSession(sessionId)?.isInitializing == true && provider is LocalTerminalProvider) {
++                                    // Recognize split reads without showing a command, environment or private path.
++                                    val probe = probeTail + chunk
++                                    probeFailed = probeFailed || "PRoot startup probe failed" in probe
++                                    unsupported = unsupported || "Function not implemented" in probe
++                                    probeTail = probe.takeLast(48)
++                                }
+                                 outputProcessor.processOutput(sessionId, chunk, sessionManager)
+                             }
+@@ -468,5 +493,5 @@ class TerminalManager private constructor(
+                         }
+                         if (reachedEof || !terminalSession.process.isAlive) {
+-                            handleTerminalSessionExit(sessionId, terminalSession)
++                            handleTerminalSessionExit(sessionId, terminalSession, probeFailed, unsupported)
+                         }
+                     }
+@@ -484,9 +509,11 @@ class TerminalManager private constructor(
+             } catch (e: Exception) {
+                 Log.e(TAG, "Error starting session", e)
++                failStartup(sessionId, "终端进程启动失败（${e.javaClass.simpleName}）。")
+             }
+         }
+     }
+ 
+-    private fun handleTerminalSessionExit(sessionId: String, terminalSession: TerminalSession) {
++    private fun handleTerminalSessionExit(sessionId: String, terminalSession: TerminalSession,
++                                          probeFailed: Boolean, unsupported: Boolean) {
+         if (sessionManager.getSession(sessionId) == null) {
+             return
+@@ -505,4 +532,14 @@ class TerminalManager private constructor(
+ 
+         Log.i(TAG, "Terminal session $sessionId exited with code $exitCode")
++        if (sessionManager.getSession(sessionId)?.isInitializing == true) {
++            startupError.value = when {
++                probeFailed && unsupported && !prefs.getBoolean("proot_compatibility", false) ->
++                    "Ubuntu 启动失败（Function not implemented）。请在终端齿轮中打开「PRoot 兼容模式」，再点 ＋。"
++                probeFailed && unsupported ->
++                    "PRoot 兼容模式下仍无法启动 /usr/bin/env（Function not implemented）。请保留日志，无需重置。"
++                probeFailed -> "Ubuntu 启动检查失败，退出码 $exitCode。请保留启动日志。"
++                else -> "终端启动时退出，退出码 $exitCode。请检查终端配置。"
++            }
++        }
+         outputProcessor.handleSessionExit(
+             sessionId = sessionId,
+diff --git a/src/main/java/com/ai/assistance/operit/terminal/provider/type/LocalTerminalProvider.kt b/src/main/java/com/ai/assistance/operit/terminal/provider/type/LocalTerminalProvider.kt
+index a38dd4f..c063486 100644
+--- a/src/main/java/com/ai/assistance/operit/terminal/provider/type/LocalTerminalProvider.kt
++++ b/src/main/java/com/ai/assistance/operit/terminal/provider/type/LocalTerminalProvider.kt
+@@ -562,4 +562,10 @@ class LocalTerminalProvider(
+         env["TERMUX_PREFIX"] = usrDir.absolutePath
+         env["LD_LIBRARY_PATH"] = "${nativeLibDir}:${binDir.absolutePath}"
++        // Both PTY and hidden analysis processes must use the same per-device PRoot mode.
++        val settings = context.getSharedPreferences("terminal_settings", Context.MODE_PRIVATE)
++        if (!settings.getBoolean("chroot_enabled", false) &&
++            settings.getBoolean("proot_compatibility", false)) {
++            env["PROOT_NO_SECCOMP"] = "1"
++        }
+         env["PROOT_LOADER"] = File(binDir, "loader").absolutePath
+         env["TMPDIR"] = File(filesDir, "tmp").absolutePath
+diff --git a/src/main/java/com/ai/assistance/operit/terminal/ui/SettingsScreen.kt b/src/main/java/com/ai/assistance/operit/terminal/ui/SettingsScreen.kt
+index ff8b6c2..4d75b65 100644
+--- a/src/main/java/com/ai/assistance/operit/terminal/ui/SettingsScreen.kt
++++ b/src/main/java/com/ai/assistance/operit/terminal/ui/SettingsScreen.kt
+@@ -62,5 +62,5 @@ fun SettingsScreen(
+     
+     val cacheSize by viewModel.cacheSize.collectAsState()
+-    val updateStatus by viewModel.updateStatus.collectAsState()
++    val compatible by viewModel.prootCompatibility.collectAsState()
+     val isCalculatingCache by viewModel.isCalculatingCache.collectAsState()
+     
+@@ -71,5 +71,4 @@ fun SettingsScreen(
+     
+     // 更新相关状态
+-    val hasUpdateAvailable by viewModel.hasUpdateAvailable.collectAsState()
+     
+     // 源管理相关状态
+@@ -295,77 +294,25 @@ fun SettingsScreen(
+             }
+             
+-            // 项目地址和更新检查区域
+             Card(
+-                modifier = Modifier
+-                    .fillMaxWidth()
+-                    .padding(16.dp),
++                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                 colors = CardDefaults.cardColors(containerColor = SettingsTheme.surfaceColor)
+             ) {
+-                Column(
+-                    modifier = Modifier.padding(16.dp)
+-                ) {
+-                    Text(
+-                        text = context.getString(com.ai.assistance.operit.terminal.R.string.project_address_title),
+-                        fontSize = 18.sp,
+-                        fontWeight = FontWeight.Bold,
+-                        color = SettingsTheme.onSurfaceColor
+-                    )
+-                    Spacer(modifier = Modifier.height(8.dp))
+-                    Text(
+-                        text = context.getString(com.ai.assistance.operit.terminal.R.string.project_name),
+-                        color = SettingsTheme.onSurfaceVariant,
+-                        fontSize = 14.sp
+-                    )
+-                    Spacer(modifier = Modifier.height(8.dp))
+-                    Text(
+-                        text = updateStatus,
+-                        color = if (hasUpdateAvailable) SettingsTheme.primaryColor else SettingsTheme.onSurfaceVariant,
+-                        fontSize = 12.sp
+-                    )
+-                    Spacer(modifier = Modifier.height(12.dp))
+-                    
+-                    Row(
+-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+-                    ) {
+-                        OutlinedButton(
+-                            onClick = { viewModel.openGitHubRepo() },
+-                            enabled = true,
+-                            modifier = Modifier.weight(1f),
+-                            colors = ButtonDefaults.outlinedButtonColors(
+-                                contentColor = SettingsTheme.primaryColor
+-                            ),
+-                            border = androidx.compose.foundation.BorderStroke(1.dp, SettingsTheme.primaryColor)
+-                        ) {
+-                            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+-                            Spacer(modifier = Modifier.width(4.dp))
+-                            Text(context.getString(com.ai.assistance.operit.terminal.R.string.visit_project))
+-                        }
+-                        
+-                        Button(
+-                            onClick = { 
+-                                if (hasUpdateAvailable) {
+-                                    viewModel.openGitHubReleases()
+-                                } else {
+-                                    viewModel.checkForUpdates()
+-                                }
+-                            },
+-                            enabled = true,
+-                            colors = ButtonDefaults.buttonColors(
+-                                containerColor = if (hasUpdateAvailable) SettingsTheme.primaryColor else SettingsTheme.surfaceColor
+-                            ),
+-                            modifier = Modifier.weight(1f)
+-                        ) {
+-                            if (hasUpdateAvailable) {
+-                                Icon(Icons.Default.GetApp, contentDescription = null, modifier = Modifier.size(16.dp))
+-                            } else {
+-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+-                            }
+-                            Spacer(modifier = Modifier.width(4.dp))
+-                            Text(if (hasUpdateAvailable) context.getString(com.ai.assistance.operit.terminal.R.string.update_now) else context.getString(com.ai.assistance.operit.terminal.R.string.check_updates))
+-                        }
++                Column(Modifier.padding(16.dp)) {
++                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
++                        Text("PRoot 兼容模式", Modifier.weight(1f), color = SettingsTheme.onSurfaceColor,
++                            fontSize = 18.sp, fontWeight = FontWeight.Bold)
++                        Switch(checked = compatible, enabled = !sshEnabled && !chrootEnabled,
++                            onCheckedChange = viewModel::changeProotCompatibility)
++                    }
++                    Text("适用于启动时出现 Function not implemented 的设备。关闭 PRoot 的系统调用加速，运行可能变慢。只影响本机新建的本地会话，无需 Root。",
++                        color = SettingsTheme.onSurfaceVariant, fontSize = 13.sp)
++                    Text("内置终端随应用更新。请在应用的「关于」页面检查更新。",
++                        color = SettingsTheme.onSurfaceVariant, fontSize = 13.sp)
++                    TextButton(onClick = { viewModel.openGitHubRepo() }) {
++                        Text(context.getString(com.ai.assistance.operit.terminal.R.string.visit_project))
+                     }
+                 }
+             }
+-            
++
+             // SSH配置区域
+             Card(
+diff --git a/src/main/java/com/ai/assistance/operit/terminal/ui/SettingsViewModel.kt b/src/main/java/com/ai/assistance/operit/terminal/ui/SettingsViewModel.kt
+index 8179c07..e645337 100644
+--- a/src/main/java/com/ai/assistance/operit/terminal/ui/SettingsViewModel.kt
++++ b/src/main/java/com/ai/assistance/operit/terminal/ui/SettingsViewModel.kt
+@@ -107,7 +107,12 @@ class SettingsViewModel(
+     val virtualKeyboardLayout = _virtualKeyboardLayout.asStateFlow()
+ 
+-    // 自动检测更新，但不自动计算缓存大小
++    // The embedded module ships with the host APK, not the standalone terminal app.
++    val prootCompatibility = MutableStateFlow(prefs.getBoolean("proot_compatibility", false))
++    fun changeProotCompatibility(enabled: Boolean) {
++        prefs.edit().putBoolean("proot_compatibility", enabled).apply()
++        prootCompatibility.value = enabled
++    }
++
+     init {
+-        checkForUpdates()
+         updateFtpServerStatus()
+         loadSourceConfigs()
+diff --git a/src/main/java/com/ai/assistance/operit/terminal/ui/TerminalHome.kt b/src/main/java/com/ai/assistance/operit/terminal/ui/TerminalHome.kt
+index fe1fc9e..05d30fc 100644
+--- a/src/main/java/com/ai/assistance/operit/terminal/ui/TerminalHome.kt
++++ b/src/main/java/com/ai/assistance/operit/terminal/ui/TerminalHome.kt
+@@ -78,4 +78,6 @@ fun TerminalHome(
+ ) {
+     val context = LocalContext.current
++    val manager = remember(context) { com.ai.assistance.operit.terminal.TerminalManager.getInstance(context) }
++    val startupError by manager.lastStartupError.collectAsState()
+     val keyboardController = LocalSoftwareKeyboardController.current
+     val rootView = LocalView.current
+@@ -300,4 +302,13 @@ fun TerminalHome(
+             .background(Color.Black)
+     ) {
++        startupError?.let { reason ->
++            Surface(color = Color(0xFF392723), modifier = Modifier.fillMaxWidth()) {
++                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
++                    SelectionContainer(Modifier.weight(1f)) { Text(reason, color = Color.White) }
++                    TextButton(onClick = onNavigateToSettings) { Text("设置", color = Color.White) }
++                    TextButton(onClick = { manager.dismissStartupError() }) { Text("关闭", color = Color.White) }
++                }
++            }
++        }
+         if (env.isFullscreen) {
+             Column(

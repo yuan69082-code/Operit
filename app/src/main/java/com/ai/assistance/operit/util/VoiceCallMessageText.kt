@@ -13,10 +13,15 @@ object VoiceCallMessageText {
             return "[语音通话 · 打字]\n$body"
         }
         if (text.startsWith("[语音条转写]")) {
+            val original = ChatMarkupRegex.attachmentDataTag.findAll(text).lastOrNull {
+                it.groupValues[2].matches(Regex("""voice-\d+\.wav""")) && it.groupValues[3] == "audio/wav" &&
+                    it.range.last == text.trimEnd().lastIndex
+            }
             val failed = text.contains(LOCAL_ANALYSIS_FAILED_NOTICE)
-            val display = forDisplay(text.replace(LOCAL_ANALYSIS_FAILED_NOTICE, "").replaceFirst("[语音条转写]", "[语音通话转写]"))
+            val display = forDisplay(text.substringBeforeLast("\n【语音文件】").replace(LOCAL_ANALYSIS_FAILED_NOTICE, "").replaceFirst("[语音条转写]", "[语音通话转写]"))
                 .replaceFirst("[语音通话]", "[语音条]")
-            return if (failed) "$display\n[本地声学分析失败]" else display
+            val label = if (failed) "$display\n[本地声学分析失败]" else display
+            return if (original == null) label else label + "\n" + original.value
         }
         if (text.startsWith("[语音通话转写]")) {
             val body = text.removePrefix("[语音通话转写]").trim()
@@ -28,6 +33,6 @@ object VoiceCallMessageText {
             return if (text.contains("转写失败")) "[语音通话]\n转写失败，录音已保存" else "[语音通话]\n已发送语音"
         }
         if (text.startsWith("[通话事件]")) return "[语音通话]\n已接通"
-        return content
+        return com.ai.assistance.operit.data.sync.SentMedia.withoutLocalLinks(content)
     }
 }
