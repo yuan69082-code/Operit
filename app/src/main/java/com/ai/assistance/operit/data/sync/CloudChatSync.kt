@@ -117,7 +117,8 @@ class CloudChatSync private constructor(private val context: Context) {
     private suspend fun runCompanion(saved: JSONObject, client: SyncTransport) {
         while (currentCoroutineContext().isActive) {
             try {
-                if (client.get("/v1/health").optInt("companion_protocol") != 1)
+                val health = client.get("/v1/health")
+                if (health.optInt("companion_protocol") != 1)
                     throw SyncDataError("upgrade_server")
                 CompanionSync(context, saved, client).use { companion ->
                     modules.value = mapOf("runner" to if (saved.getBoolean("first")) "here" else "peer")
@@ -126,6 +127,13 @@ class CloudChatSync private constructor(private val context: Context) {
                             modules.value = modules.value + (module to result)
                         }
                         modules.value = modules.value + ("copies" to copies.toString())
+                        if (health.optInt("game_protocol") == 1) {
+                            try {
+                                com.ai.assistance.operit.core.companion.games.GameHouse(context)
+                                    .synchronize(saved.getString("role"))
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (e: Exception) { AppLogger.w("CloudChatSync","Game sync: " + syncFailureCode(e)) }
+                        }
                         withTimeoutOrNull(if ("more" in modules.value.values) 1500L else 10000L) { wake.receive() }
                     }
                 }
@@ -135,6 +143,16 @@ class CloudChatSync private constructor(private val context: Context) {
                 withTimeoutOrNull(30000L) { wake.receive() }
             }
         }
+    }
+
+    /** A bound game can only be advanced on the same registered subject.
+     * Keep transport credentials out of both the game ledger and model input. */
+    internal suspend fun gameRequest(role: String, subject: String, body: JSONObject): JSONObject {
+        val saved = requireNotNull(vault.read()) { "双机连接不可用" }
+        check(saved.getString("role") == role && saved.getString("subject") == subject && saved.getBoolean("enabled")) {
+            "双机同步已暂停或绑定已变化，保留原对局"
+        }
+        return SyncTransport(saved).post("/v1/game",body.put("device",saved.getString("device")))
     }
 
     /** Memory reuses this connection, but receives no copy of its credentials. */

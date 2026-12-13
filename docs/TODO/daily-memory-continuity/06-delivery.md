@@ -20,17 +20,18 @@ Migration original/metadata/mapping fragments also synchronize, with separate pr
 from formal text. Missing fragments remain explicit. Imported sources are not collected
 as today's experiences on either phone, and imports do not increase interaction days.
 
-The additive server memory protocol uses generation/token fencing on every mutation,
-including pool acknowledgements and thread updates. Requests retain their original wire
-body and receipt. Accepted publication UUID/version is canonical; pulling data never
-calls a model or executes old tools. Chat protocol 2 remains unchanged. Activation
-rejects servers lacking memory_protocol=1 before retiring the old route.
+Memory protocol 2 keeps the user-selected device for the bound subject in the
+server database. Chat protocol 2 is unchanged. Upgrading from the automatic
+lease protocol starts unassigned. Only an explicit selection or release changes
+the device. Network loss, pause and server restart keep that choice.
 
-Temporary network failures retain the in-process credential for server renewal.
-The local deadline still blocks writes. A stale response can invalidate only its
-own lease and a previous turn cannot use a new generation. In `companion_memory`
-status, `sync_state` describes the local sync role and `config.last_error` records
-the previous collection result.
+Status renews a 90-second proof only for the chosen device. Each mutation
+checks its generation and token. A turn retains a fingerprint of its original
+assignment, so a delayed reply cannot borrow a newer selection. Restoring a
+backup rotates the proof on the selected device and never transfers authority.
+In `companion_memory` status, `organizer` is the last confirmed choice and
+`sync_state` describes current access. Check `config.last_error` separately
+for the last collection result.
 
 Versioned encrypted backups stream bounded AES-GCM frames and verify the manifest,
 row count, hash, actor and source references before offering restore. Restore retains
@@ -62,7 +63,7 @@ These are executable acceptance requirements, not claims that testing has passed
 | Publication before pool acknowledgement | Complete publication; terminate before pool status/cursor update; restart | Read the actual publication receipt, attach its exact UUID/version, finish pool progress once; do not write the content again |
 | Collection before coverage advancement | Interrupt before or within the pool/coverage transaction | Either both drafts and coverage commit, or neither does; the original source range stays recoverable |
 | Partial multi-module work | Memory succeeds while a state/attention/action step fails | Preserve each module's own receipt; continue only the failed dependency; never replay a successful external action |
-| Two-device takeover | Old device disconnects with in-flight work; new device acquires execution ownership; old device reconnects and delivers its delayed result | Authority includes a monotonically changing fencing generation, checked at every mutation/acknowledgement; old generation cannot publish, advance cursors or reclaim ownership. Preserve rejected output as a bounded, reviewable conflict, not an active instruction |
+| Two-device takeover | Old device disconnects with in-flight work; user explicitly selects the new phone; old device reconnects and delivers its delayed result | Authority includes a monotonically changing fencing generation, checked at every mutation/acknowledgement; old generation cannot publish, advance cursors or reclaim ownership. Preserve rejected output as a bounded, reviewable conflict, not an active instruction |
 | Restore yesterday's deleted memory today | Today changes permissions and completes an action; restore a historical memory snapshot | Recover records/provenance/links as historical data; current permissions, execution ownership and completed-action receipts remain authoritative. Restoring a ledger must not repeat its payment |
 | Full disaster recovery | Restore into an isolated destination and validate before activation | Verify references/checksums/identity; invalidate old device leases and in-flight work; no automatic replay of past actions or silent restoration of revoked credentials/permissions |
 

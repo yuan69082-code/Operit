@@ -148,8 +148,6 @@ fun CompanionPlayPanel(role: String, section: String) {
                 for (index in 0 until extra.length()) {
                     KeepsakeDisplay(play, role, extra.getJSONObject(index))
                 }
-                Text("更多玩法以后可以加入这个游戏屋；现在不会额外创建积分、等级或重复记忆系统。",
-                    style = MaterialTheme.typography.bodySmall)
             }
 
             "储物柜" -> {

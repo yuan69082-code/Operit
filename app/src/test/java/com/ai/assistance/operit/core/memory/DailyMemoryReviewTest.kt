@@ -7,6 +7,7 @@ import com.ai.assistance.operit.data.db.AppDatabase
 import com.ai.assistance.operit.data.model.ChatEntity
 import com.ai.assistance.operit.data.model.ChatMessage
 import com.ai.assistance.operit.data.model.MessageEntity
+import com.ai.assistance.operit.data.sync.SyncHttpError
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,6 +54,94 @@ class DailyMemoryReviewTest {
     }
     private fun decision(id: String, choice: String) = JSONObject().put("draft_id", id).put("expected_version", 1)
         .put("decision", choice).put("reason", "核对后决定")
+
+    private fun several(count: Int): List<String> {
+        source("one")
+        val batch = requireNotNull(store.nextBatch("a", at)).getString("id")
+        val events = JSONArray(List(count) { payload().put("title", "片段$it") })
+        store.collect("a", batch, JSONObject().put("events", events).put("empty_sources", JSONArray()))
+        return List(count) { "$batch:$it" }
+    }
+    private fun discard(ids: List<String>) = JSONObject().put("draft_ids", JSONArray(ids))
+        .put("decision", "discard").put("reason", "重试时改了说法")
+    private fun packet(id: String, details: JSONObject) = JSONObject()
+        .put("action", "review").put("id", id).put("details", details)
+
+    @Test fun sameDiscardResumesOriginalReasonAndSkipsTheFinishedFirstRow() = runBlocking {
+        val ids = several(3)
+        review.decide("a", decision(ids[0], "discard"))
+        val frozen = packet(ids[1], decision(ids[1], "discard"))
+        val sent = mutableListOf<JSONObject>()
+        val receipt = review.submit("a", discard(ids), { if (it == ids[1] + ":1") frozen else null }) {
+            sent.add(it)
+        }
+        assertTrue(receipt.getBoolean("saved"))
+        assertEquals(3, receipt.getInt("count"))
+        assertEquals(2, receipt.getInt("applied"))
+        assertEquals(1, receipt.getInt("resumed"))
+        assertEquals(1, receipt.getInt("skipped"))
+        assertEquals(ids.drop(1), sent.map { it.getString("draft_id") })
+        assertEquals("核对后决定", sent.first().getString("reason"))
+        for ((index, id) in ids.withIndex()) {
+            val row = store.draft("a", id)
+            assertEquals(2, row.getInt("version"))
+            assertEquals(if (index == 2) "重试时改了说法" else "核对后决定",
+                JSONObject(row.getString("result")).getString("reason"))
+        }
+        val replay = review.submit("a", decision(ids[0], "discard").put("reason", "又一次"), { null }) {
+            fail("sent a second discard")
+        }
+        assertTrue(replay.getBoolean("skipped"))
+    }
+
+    @Test fun editedDraftAnotherDecisionAndRemoteVersionConflictDoNotBlockLaterRows() = runBlocking {
+        val ids = several(5)
+        store.amendDraft("a", ids[0], 1, payload().put("title", "已修订"), "保留修订")
+        val pending = packet(ids[1], decision(ids[1], "defer").put("after_days", 2))
+        val sent = mutableListOf<String>()
+        val result = review.submit("a", discard(ids), { if (it == ids[1] + ":1") pending else null }) {
+            val id = it.getString("draft_id")
+            sent.add(id)
+            if (id == ids[2]) throw SyncHttpError("memory_draft_version_changed")
+        }
+        assertFalse(result.getBoolean("saved"))
+        assertFalse(result.getBoolean("stop_repair"))
+        assertEquals(3, result.getInt("remaining"))
+        assertEquals(2, result.getInt("count"))
+        assertEquals(ids.drop(2), sent)
+        val conflicts = result.getJSONArray("conflicts")
+        assertEquals(listOf(1, 2, 3), (0 until conflicts.length()).map { conflicts.getJSONObject(it).getInt("at") })
+        for (id in ids.take(3)) assertEquals("pending", store.draft("a", id).getString("state"))
+        for (id in ids.drop(3)) assertEquals("discarded", store.draft("a", id).getString("state"))
+        assertFalse(review.seal("a", "2026-12-06"))
+    }
+
+    @Test fun lostAckStopsRemainingWritesAndDoesNotReportTheBatchSaved() = runBlocking {
+        val ids = several(3)
+        var calls = 0
+        val result = review.submit("a", discard(ids), { null }) {
+            if (++calls == 2) throw java.io.IOException("connection closed")
+        }
+        assertEquals(2, calls)
+        assertFalse(result.getBoolean("saved"))
+        assertTrue(result.getBoolean("stop_repair"))
+        assertEquals(2, result.getInt("unconfirmed_from"))
+        assertEquals(1, result.getInt("count"))
+        assertEquals(2, result.getInt("remaining"))
+        assertEquals("discarded", store.draft("a", ids[0]).getString("state"))
+        for (id in ids.drop(1)) assertEquals("pending", store.draft("a", id).getString("state"))
+    }
+
+    @Test fun resumingAnOriginalPublicationStillRequiresProof() {
+        val id = collected()
+        val original = decision(id, "publish").put("operations", JSONArray().put("unknown"))
+        val retry = JSONObject(original.toString()).put("reason", "重试")
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { review.submit("a", retry, { packet(id, original) }) { fail("unverified publication sent") } }
+        }
+        assertEquals("pending", store.draft("a", id).getString("state"))
+    }
+
     @Test fun reviewUsesLocalConfiguredHourAndRecoveryDoesNotAcceptTheOldTicket() {
         collected()
         assertNull(review.next("a", "chat", due - 1))

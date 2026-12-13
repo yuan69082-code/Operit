@@ -41,6 +41,17 @@ class DailyMemoryStoreTest {
         .put("kind", "event").put("tags", JSONArray().put("牛奶")).put("evidence", JSONArray().put(point(id)))
     private fun reply(vararg events: JSONObject) = JSONObject().put("events", JSONArray(events.toList())).put("empty_sources", JSONArray())
 
+    @Test fun bindingBlocksLocalCollectionBeforeTheFirstOwnerRefresh() {
+        val db = database.openHelper.writableDatabase
+        assertTrue(DailyMemoryCloud.mayWork(db, "a"))
+        com.ai.assistance.operit.data.sync.CloudSyncStore(db).apply {
+            install()
+            bind("a", "subject", "phone")
+        }
+        assertFalse(DailyMemoryCloud.mayWork(db, "a"))
+        assertTrue(DailyMemoryCloud.mayWork(db, "b"))
+    }
+
     @Test fun ignoreOnlyMachineReceiptsAndKeepTheSurroundingWords() {
         val text = "说好明天见<tool_abcd>工具回执</tool_abcd><operit_state_report>状态</operit_state_report>我会记得"
         assertEquals("说好明天见我会记得", DailyMemorySourceFilter.read(text, 0, "", true).spans.joinToString("") { it.text })

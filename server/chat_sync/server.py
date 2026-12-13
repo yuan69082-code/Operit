@@ -22,6 +22,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 PROTOCOL = 2
+MEMORY_PROTOCOL = 2
+MEMORY_VALID_SECONDS = 90
+GAME_PROTOCOL = 1
+GAME_CLAIM_SECONDS = 300
+GAME_PACKET_LIMIT = 384 * 1024
+GAME_PAGE_LIMIT = 4 * 1024 * 1024
 MAX_BODY = 8 * 1024 * 1024
 MAX_RECORD = 2 * 1024 * 1024
 MAX_ASSET = 64 * 1024 * 1024
@@ -48,6 +54,7 @@ class Store:
         require(bool(ID.fullmatch(subject)), "invalid_subject")
         self.path, self.subject = str(path), subject
         self.memory_clock = time.monotonic
+        self.game_clock = time.monotonic
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -70,6 +77,11 @@ class Store:
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,domain TEXT NOT NULL,
                     key TEXT NOT NULL,value TEXT NOT NULL,UNIQUE(domain,key));
                 CREATE INDEX IF NOT EXISTS companion_pull ON companion(domain,seq);
+                CREATE TABLE IF NOT EXISTS game_packets(
+                    seq INTEGER PRIMARY KEY, packet TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS game_claim(
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL,
+                    device TEXT NOT NULL, reservation TEXT NOT NULL, expires REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS memory_lease(
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1), device TEXT NOT NULL,
                     generation INTEGER NOT NULL, token TEXT NOT NULL, expires REAL NOT NULL);
@@ -90,10 +102,16 @@ class Store:
             db.execute("INSERT OR IGNORE INTO meta VALUES('subject',?)", (subject,))
             require(db.execute("SELECT value FROM meta WHERE key='subject'").fetchone()[0] == subject,
                     "database_subject_mismatch", 409)
+            # Reservations use this process's monotonic clock. A restart can
+            # invalidate a running inference, but never drops a saved turn.
+            db.execute("DELETE FROM game_claim")
             db.execute("INSERT OR IGNORE INTO memory_lease VALUES(1,'',0,'',0)")
-            # Restart/DR never restores an execution lease. The fresh opaque token
-            # also rejects a pre-restore generation that happens to have the same number.
-            db.execute("UPDATE memory_lease SET device='',generation=generation+1,token=?,expires=0 WHERE singleton=1", (secrets.token_hex(32),))
+            # The pre-v2 lease was won by polling. Never infer a manual selection
+            # from it. Keep the choice, but invalidate in-flight work on restart.
+            db.execute("INSERT OR IGNORE INTO meta VALUES('memory_owner','')")
+            db.execute("""UPDATE memory_lease SET device=(SELECT value FROM meta WHERE key='memory_owner'),
+                       generation=max(generation+1,?),token=?,expires=0 WHERE singleton=1""",
+                       (time.time_ns() // 1000, secrets.token_hex(32)))
 
     @contextmanager
     def connect(self):
@@ -318,38 +336,139 @@ class Store:
                 records.append(dict(key=key, revision=seq, value=json.loads(value)))
             return dict(records=records, ready=ready, more=more)
 
-    def memory_lease(self, device, takeover=False, fence=None):
-        require(isinstance(device, str) and bool(ID.fullmatch(device)))
-        require(type(takeover) is bool)
-        now = self.memory_clock()
+    @staticmethod
+    def game_packet(packet, seq, reserved):
+        require(isinstance(packet, dict) and set(packet) == {"state", "event"})
+        state, event = packet["state"], packet["event"]
+        require(isinstance(state, dict) and isinstance(event, dict))
+        require(type(state.get("revision")) is int and state["revision"] == seq)
+        require(type(event.get("seq")) is int and event["seq"] == seq)
+        require(isinstance(state.get("id"), str) and (state["id"] == "" or ID.fullmatch(state["id"])))
+        require(state.get("status") in ("idle", "invited", "playing", "paused", "ended"))
+        if state["status"] in ("playing", "paused") or "position" in state:
+            require(isinstance(state.get("position"), dict))
+        require(type(event.get("actor")) is int and event["actor"] in (0, 1))
+        require(not reserved or event["actor"] == 1)
+        require(isinstance(event.get("type"), str) and ID.fullmatch(event["type"]))
+        require(isinstance(event.get("text"), str))
+        for key in ("at", "step"):
+            require(type(event.get(key)) is int and 0 <= event[key] < 2**63)
+            if key in state:
+                require(type(state[key]) is int and state[key] == event[key])
+        encoded = encode(packet)
+        require(len(encoded.encode()) <= GAME_PACKET_LIMIT, "game_packet_too_large", 413)
+        return encoded
+
+    def game(self, body):
+        fields = {"device", "after", "action"}
+        require(isinstance(body, dict) and fields <= set(body))
+        device, after, action = body["device"], body["after"], body["action"]
+        require(isinstance(device, str) and ID.fullmatch(device))
+        require(type(after) is int and 0 <= after < 2**63)
+        require(action in ("pull", "claim", "commit", "release"))
+        if action == "commit":
+            fields.add("packet")
+        if action in ("claim", "release") or (action == "commit" and "claim" in body):
+            fields.add("claim")
+            require(isinstance(body.get("claim"), str) and re.fullmatch(
+                r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", body["claim"], re.I))
+        require(set(body) == fields)
         with self.connect() as db:
+            # One subject owns one ordered stream, including invitations,
+            # conversation, rematches and changes to the wake interval.
+            db.execute("BEGIN" if action == "pull" else "BEGIN IMMEDIATE")
+            require(db.execute("SELECT 1 FROM devices WHERE id=?", (device,)).fetchone() is not None,
+                    "unknown_device", 403)
+            high = db.execute("SELECT COALESCE(MAX(seq),0) FROM game_packets").fetchone()[0]
+            require(after <= high, "game_changed", 409)
+            if action == "pull":
+                packets, cursor = [], after
+                size = len(encode(dict(packets=[], more=False)).encode())
+                for seq, packet in db.execute(
+                        "SELECT seq,packet FROM game_packets WHERE seq>? ORDER BY seq LIMIT 24", (after,)):
+                    size += len(packet.encode()) + int(bool(packets))
+                    if size > GAME_PAGE_LIMIT:
+                        break
+                    packets.append(json.loads(packet))
+                    cursor = seq
+                return dict(packets=packets, more=cursor < high)
+            now = self.game_clock()
+            pending = db.execute("SELECT * FROM game_claim WHERE singleton=1").fetchone()
+            active = pending is not None and pending["revision"] == high and pending["expires"] > now
+            matches = active and pending["device"] == device and pending["reservation"] == body.get("claim")
+            if action == "release":
+                if matches and after == high:
+                    db.execute("DELETE FROM game_claim")
+                    return dict(released=True)
+                return dict(released=False)
+            if action == "claim":
+                if after != high or (active and pending["device"] != device):
+                    return dict(claimed=False)
+                if matches:
+                    return dict(claimed=True)
+                # Reopening the room on the same phone supersedes its canceled
+                # call. A different phone still waits for expiry or a commit.
+                db.execute("INSERT OR REPLACE INTO game_claim VALUES(1,?,?,?,?)",
+                           (high, device, body["claim"], now + GAME_CLAIM_SECONDS))
+                return dict(claimed=True)
+            # Pausing or taking another direct action supersedes a pending
+            # model reply. That reply cannot be replayed on a newer position.
+            require(after == high and ("claim" not in body or matches), "game_changed", 409)
+            packet = self.game_packet(body["packet"], high + 1, "claim" in body)
+            db.execute("INSERT INTO game_packets VALUES(?,?)", (high + 1, packet))
+            db.execute("DELETE FROM game_claim")
+            return dict(saved=True, revision=high + 1)
+
+    def memory_owner(self, device, action, expected_generation):
+        require(isinstance(device, str) and bool(ID.fullmatch(device)))
+        require(action in ("status", "select", "release", "rotate"))
+        if action == "status":
+            require(expected_generation is None)
+        else:
+            require(type(expected_generation) is int and expected_generation >= 0)
+        with self.connect() as db:
+            # Serialize manual changes with publication and check the generation
+            # the user saw, so delayed requests cannot undo a later choice.
             db.execute("BEGIN IMMEDIATE")
             require(db.execute("SELECT 1 FROM devices WHERE id=?", (device,)).fetchone() is not None, "unknown_device", 403)
             old = db.execute("SELECT * FROM memory_lease WHERE singleton=1").fetchone()
-            if fence is not None:
-                require(self.valid_memory_fence(old, device, fence, now), "stale_memory_executor", 409)
-                generation, token = old["generation"], old["token"]
-            elif old["device"] == device and old["expires"] > now and not takeover:
-                # A polling old phone must possess its lease token to renew it.
-                raise SyncError(409, "memory_lease_token_required")
-            else:
-                require(takeover or old["expires"] <= now, "memory_executor_elsewhere", 409)
-                generation, token = old["generation"] + 1, secrets.token_hex(32)
-            db.execute("UPDATE memory_lease SET device=?,generation=?,token=?,expires=? WHERE singleton=1",
-                       (device, generation, token, now + 90))
-        return dict(protocol=1, generation=generation, token=token, valid_for_seconds=90)
+            owner, generation, token = old["device"], old["generation"], old["token"]
+            if action != "status":
+                require(expected_generation == generation, "memory_owner_changed", 409)
+                if action == "rotate":
+                    require(owner == device, "memory_executor_elsewhere", 409)
+                elif action == "select":
+                    owner = device
+                elif action == "release":
+                    owner = ""
+                if owner != old["device"] or action == "rotate":
+                    generation += 1
+                    token = secrets.token_hex(32)
+                    db.execute("UPDATE meta SET value=? WHERE key='memory_owner'", (owner,))
+                    db.execute("UPDATE memory_lease SET device=?,generation=?,token=?,expires=0 WHERE singleton=1",
+                               (owner, generation, token))
+            role = "this_device" if owner == device else "other_device" if owner else "unassigned"
+            result = dict(protocol=MEMORY_PROTOCOL, owner=role, generation=generation)
+            if owner == device:
+                # Only this phone can renew. Expiry stops writes without changing
+                # the selection, even if the other phone polls for hours.
+                db.execute("UPDATE memory_lease SET expires=? WHERE singleton=1",
+                           (self.memory_clock() + MEMORY_VALID_SECONDS,))
+                result.update(token=token, valid_for_seconds=MEMORY_VALID_SECONDS)
+            return result
 
     @staticmethod
     def valid_memory_fence(lease, device, fence, now):
         return (isinstance(fence, dict) and set(fence) == {"generation", "token"}
                 and type(fence["generation"]) is int and isinstance(fence["token"], str)
-                and lease["device"] == device and lease["generation"] == fence["generation"]
+                and fence["token"].isascii() and lease["device"] == device and lease["generation"] == fence["generation"]
                 and hmac.compare_digest(lease["token"], fence["token"]) and lease["expires"] > now)
 
     def memory_commit(self, device, fence, operation):
         require(isinstance(device, str) and bool(ID.fullmatch(device)))
         require(isinstance(fence, dict) and set(fence) == {"generation", "token"}
-                and type(fence["generation"]) is int and isinstance(fence["token"], str))
+                and type(fence["generation"]) is int and 0 <= fence["generation"] < 2**63
+                and isinstance(fence["token"], str))
         require(isinstance(operation, dict) and set(operation) == {"id", "kind", "key", "base", "payload"})
         require(all(isinstance(operation[k], str) and bool(ID.fullmatch(operation[k])) for k in ("id", "key")))
         require(operation["kind"] in ("batch", "publication", "draft", "day", "maintenance", "interaction", "import"))
@@ -484,7 +603,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_request(self):
         try:
-            require(hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + self.server.token), "unauthorized", 401)
+            require(hmac.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + self.server.token).encode()), "unauthorized", 401)
             require(self.headers.get("X-Sync-Protocol") == str(PROTOCOL), "protocol_mismatch", 426)
             require(self.headers.get("X-Sync-Subject") == self.server.store.subject, "subject_mismatch", 403)
             url = urlsplit(self.path)
@@ -526,7 +645,9 @@ class Handler(BaseHTTPRequestHandler):
                             temporary.unlink(missing_ok=True)
                     return self.reply(200, dict(stored=True))
             if self.command == "GET" and url.path == "/v1/health":
-                return self.reply(200, dict(protocol=PROTOCOL, subject=self.server.store.subject, memory_protocol=1, companion_protocol=1))
+                return self.reply(200, dict(protocol=PROTOCOL, subject=self.server.store.subject,
+                                            memory_protocol=MEMORY_PROTOCOL, companion_protocol=1,
+                                            game_protocol=GAME_PROTOCOL))
             if self.command == "GET" and url.path == "/v1/memory/changes":
                 query = parse_qs(url.query, strict_parsing=True)
                 require(set(query) == {"after"} and len(query["after"]) == 1)
@@ -535,7 +656,7 @@ class Handler(BaseHTTPRequestHandler):
                 query = parse_qs(url.query, strict_parsing=True)
                 require(set(query) == {"after"} and len(query["after"]) == 1)
                 return self.reply(200, self.server.store.pull(int(query["after"][0])))
-            if self.command == "POST" and url.path in ("/v1/companion", "/v1/push", "/v1/enroll", "/v1/ready", "/v1/memory/lease", "/v1/memory/commit"):
+            if self.command == "POST" and url.path in ("/v1/companion", "/v1/game", "/v1/push", "/v1/enroll", "/v1/ready", "/v1/memory/lease", "/v1/memory/owner", "/v1/memory/commit"):
                 require(self.headers.get("Transfer-Encoding") is None)
                 length = int(self.headers.get("Content-Length", "0"))
                 require(0 < length <= MAX_BODY, "request_too_large", 413)
@@ -543,11 +664,15 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.rfile.read(length)
                 require(len(data) == length)
                 body = json.loads(data)
+                if url.path == "/v1/game":
+                    return self.reply(200, self.server.store.game(body))
                 if url.path == "/v1/companion":
                     return self.reply(200, self.server.store.companion(body))
                 if url.path == "/v1/memory/lease":
-                    require(isinstance(body, dict) and set(body) == {"device", "takeover", "fence"})
-                    return self.reply(200, self.server.store.memory_lease(body["device"], body["takeover"], body["fence"]))
+                    raise SyncError(426, "memory_manual_upgrade_required")
+                if url.path == "/v1/memory/owner":
+                    require(isinstance(body, dict) and set(body) == {"device", "action", "expected_generation"})
+                    return self.reply(200, self.server.store.memory_owner(body["device"], body["action"], body["expected_generation"]))
                 if url.path == "/v1/memory/commit":
                     require(isinstance(body, dict) and set(body) == {"device", "fence", "operation"})
                     return self.reply(200, self.server.store.memory_commit(body["device"], body["fence"], body["operation"]))

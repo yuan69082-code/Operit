@@ -287,6 +287,14 @@ val actualViewModel: ChatViewModel = viewModel ?: viewModel { ChatViewModel(cont
     val currentChatView = remember(chatHistories, currentChatId) {
         chatHistories.find { it.id == currentChatId }
     }
+    val gameRole = currentChatView?.takeIf { it.characterGroupId.isNullOrBlank() }
+        ?.characterCardId?.takeUnless { it.isBlank() || it.startsWith("unassigned:") }
+    var showGames by rememberSaveable(currentChatId, gameRole) { mutableStateOf(false) }
+    if (showGames && gameRole != null && currentChatView != null) {
+        com.ai.assistance.operit.ui.features.settings.screens.AssistantRoomDialog(
+            gameRole, currentChatView.id, initialTab = "情侣游戏屋"
+        ) { showGames = false }
+    }
     DisposableEffect(chatViewId, currentChatView?.id, currentChatView?.characterCardId, currentChatView?.characterGroupId, isCurrentScreen) {
         if (!isFloatingMode) com.ai.assistance.operit.core.awareness.SoftwareAwareness.view(context,
             chatViewId, currentChatView?.id?.takeIf { isCurrentScreen }, currentChatView?.characterCardId,
@@ -1146,6 +1154,8 @@ val actualViewModel: ChatViewModel = viewModel ?: viewModel { ChatViewModel(cont
                                         characterCardBoundChatModelIndex,
                                 characterCardBoundMemoryProfileId =
                                         characterCardBoundMemoryProfileId,
+                                gameRole = gameRole,
+                                onOpenGames = if (gameRole != null) ({ showGames = true }) else null,
                                 onShowMemoryFolderDialog = {
                                     showMemoryFolderDialog = true
                                 },
@@ -1544,6 +1554,8 @@ private fun ChatInputBottomBar(
     characterCardBoundChatModelIndex: Int,
     characterCardBoundMemoryProfileId: String?,
     onShowMemoryFolderDialog: () -> Unit,
+    gameRole: String?,
+    onOpenGames: (() -> Unit)?,
     onRequestAutoScrollToBottom: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1942,6 +1954,9 @@ private fun ChatInputBottomBar(
     }
 
     Column {
+        if (gameRole != null && currentChatId != null && onOpenGames != null) {
+            com.ai.assistance.operit.ui.features.settings.screens.GameHouseStrip(gameRole, currentChatId, onOpenGames)
+        }
         com.ai.assistance.operit.ui.features.chat.components.VoiceMessageOutboxRows(actualViewModel, currentChatId)
         Box {
     if (inputStyle == UserPreferencesManager.INPUT_STYLE_AGENT) {
@@ -1964,6 +1979,7 @@ private fun ChatInputBottomBar(
                 onAttachNotifications = actualViewModel::captureNotifications,
                 onAttachLocation = actualViewModel::captureLocation,
                 onAttachMemory = onShowMemoryFolderDialog,
+                onOpenGames = onOpenGames,
                 onAttachPackage = actualViewModel::attachPackage,
                 onTakePhoto = actualViewModel::handleTakenPhoto,
                 hasBackgroundImage = hasBackgroundImage,
@@ -2060,6 +2076,7 @@ private fun ChatInputBottomBar(
                 onAttachNotifications = actualViewModel::captureNotifications,
                 onAttachLocation = actualViewModel::captureLocation,
                 onAttachMemory = onShowMemoryFolderDialog,
+                onOpenGames = onOpenGames,
                 onAttachPackage = actualViewModel::attachPackage,
                 onTakePhoto = actualViewModel::handleTakenPhoto,
                 hasBackgroundImage = hasBackgroundImage,

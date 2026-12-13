@@ -5,6 +5,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -12,10 +13,134 @@ import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.core.memory.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+
+private enum class MemoryDeviceAction { TAKE_OVER, RELEASE }
+
+@Composable
+internal fun DailyMemoryDeviceControls(actor: String, name: String, initial: JSONObject) {
+    val context = LocalContext.current
+    val cloud = remember(context) { DailyMemoryCloud(context) }
+    val scope = rememberCoroutineScope()
+    var sync by remember(actor) { mutableStateOf(initial) }
+    var busy by remember(actor) { mutableStateOf(false) }
+    var failure by remember(actor) { mutableStateOf<String?>(null) }
+
+    suspend fun request(action: suspend () -> JSONObject) {
+        if (busy) return
+        busy = true
+        try {
+            sync = withContext(Dispatchers.IO) { action() }
+            failure = null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            // A lost reply leaves the outcome unknown. Keep the last confirmed choice.
+            failure = e.message?.takeIf { it.isNotBlank() }?.take(300) ?: "未收到服务器确认"
+        } finally {
+            busy = false
+        }
+    }
+
+    LaunchedEffect(actor) { request { cloud.refreshOwner(actor) } }
+    // The existing sync worker contacts the server. Only read its local snapshot here.
+    LaunchedEffect(actor, busy) {
+        while (isActive && !busy) {
+            delay(3_000)
+            try {
+                val current = withContext(Dispatchers.IO) { cloud.status(actor) }
+                if (!busy) {
+                    sync = current
+                    if (current.optString("state") in setOf("writer", "reader", "paused", "unassigned") &&
+                        current.optString("error").isEmpty()) failure = null
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                failure = e.message?.takeIf { it.isNotBlank() }?.take(300) ?: "无法读取整理设备"
+            }
+        }
+    }
+
+    val state = sync.optString("state")
+    if (state == "local") return
+    val owner = sync.optString("owner")
+    val generation = sync.optLong("generation", -1L)
+    val error = failure ?: sync.optString("error")
+    val label = when (owner) {
+        "this_device" -> "本机"
+        "other_device" -> "另一台手机"
+        "unassigned" -> "未指定"
+        else -> "待确认"
+    }
+    val stale = error.isNotBlank() || state == "waiting" || state == "connecting"
+    // Invalidate an open confirmation if the other device changed the assignment.
+    var pending by remember(actor, generation) { mutableStateOf<MemoryDeviceAction?>(null) }
+    fun change(action: MemoryDeviceAction) {
+        scope.launch {
+            request {
+                when (action) {
+                    MemoryDeviceAction.TAKE_OVER -> cloud.takeover(actor, generation)
+                    MemoryDeviceAction.RELEASE -> cloud.release(actor, generation)
+                }
+            }
+        }
+    }
+
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (stale && generation >= 0) "上次指定 · $label" else "整理设备 · $label",
+                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton(enabled = !busy, onClick = { scope.launch { request { cloud.refreshOwner(actor) } } }) {
+                    Text("刷新")
+                }
+            }
+            Text(when {
+                error.isNotBlank() -> error
+                state == "connecting" || state == "waiting" -> "正在等待同步确认。"
+                generation < 0 -> "请刷新以确认当前整理设备。"
+                state == "paused" -> "整理已暂停，设备选择保留。"
+                owner == "unassigned" -> "请在负责整理的手机上接手。指定前两台手机都不会整理。"
+                owner == "this_device" -> "本机负责整理。接手前已开始的对话请从下一轮继续。"
+                else -> "本机可以查阅。只有你确认接手后，整理才会转到本机。"
+            }, style = MaterialTheme.typography.bodySmall,
+                color = if (error.isNotBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
+            if (generation >= 0) Row(verticalAlignment = Alignment.CenterVertically) {
+                if (owner == "unassigned" || owner == "other_device") {
+                    OutlinedButton(enabled = !busy, contentPadding = PaddingValues(horizontal = 12.dp), onClick = {
+                        if (owner == "other_device") pending = MemoryDeviceAction.TAKE_OVER
+                        else change(MemoryDeviceAction.TAKE_OVER)
+                    }) { Text("由本机接手整理") }
+                }
+                if (owner == "this_device" || owner == "other_device") {
+                    TextButton(enabled = !busy, onClick = { pending = MemoryDeviceAction.RELEASE }) { Text("取消指定") }
+                }
+            }
+        }
+    }
+    pending?.let { action ->
+        val release = action == MemoryDeviceAction.RELEASE
+        AlertDialog(onDismissRequest = { pending = null },
+            title = { Text(if (release) "取消指定整理设备？" else "由本机接手整理？") },
+            text = {
+                Text(if (release) "取消后，两台手机都会停止整理「$name」的记忆，直到重新指定。已有记忆仍可查阅。"
+                    else "「$name」的记忆将改由本机整理，另一台手机会停止整理。选择会一直保留，直到你更改或取消。")
+            },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = { pending = null; change(action) }) {
+                    Text(if (release) "确认取消指定" else "确认接手")
+                }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("返回") } })
+    }
+}
 
 @Composable
 internal fun DailyMemoryTransferControls(actor: String, changed: suspend () -> Unit) {
@@ -26,7 +151,7 @@ internal fun DailyMemoryTransferControls(actor: String, changed: suspend () -> U
     var token by remember { mutableStateOf("") }; var repository by remember { mutableStateOf("") }; var newRepository by remember { mutableStateOf("operit-memory-backups") }
     var hours by remember { mutableStateOf("24") }; var keep by remember { mutableStateOf("5") }
     var file by remember { mutableStateOf<File?>(null) }; var backup by remember { mutableStateOf<JSONObject?>(null) }
-    var imports by remember { mutableStateOf<JSONObject?>(null) }; var sync by remember { mutableStateOf<JSONObject?>(null) }
+    var imports by remember { mutableStateOf<JSONObject?>(null) }
     var pool by remember { mutableStateOf<JSONObject?>(null) }; var poolOffset by remember { mutableStateOf(0) }
     var stagedRestore by remember { mutableStateOf<String?>(null) }
     var threads by remember(actor) { mutableStateOf<JSONObject?>(null) }
@@ -37,7 +162,6 @@ internal fun DailyMemoryTransferControls(actor: String, changed: suspend () -> U
     var rawId by remember(actor) { mutableStateOf("") }
     suspend fun refresh() { withContext(Dispatchers.IO) {
         imports=DailyMemoryTransfer(context).status(actor); backup=DailyMemoryBackup(context).state(actor)
-        sync=DailyMemoryCloud(context).status(actor)
     }; changed() }
     fun run(action: suspend () -> Unit) { scope.launch {
         busy=true; message=""
@@ -63,8 +187,6 @@ internal fun DailyMemoryTransferControls(actor: String, changed: suspend () -> U
     if(!expanded) return
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Text("运行状态",style=MaterialTheme.typography.titleSmall)
-        Text("双机记忆：${sync?.optString("state") ?: "未读取"} ${sync?.optString("error").orEmpty()}",style=MaterialTheme.typography.bodySmall)
-        if(sync?.optString("state")!="local") OutlinedButton(enabled=!busy,onClick={ run { withContext(Dispatchers.IO) { DailyMemoryCloud(context).takeover(actor) }; message="本机已接手。之前已经开始的旧一轮不能借新资格提交，请开启新一轮。" } }) { Text("由本机接手整理") }
         OutlinedTextField(value=reserve,onValueChange={reserve=it.take(4)},singleLine=true,label={Text("为聊天和事务预留空间（MiB，32–2048）")})
         TextButton(enabled=!busy,onClick={run { withContext(Dispatchers.IO) { DailyMemoryResources.setReserve(context,requireNotNull(reserve.toIntOrNull())) }; message="预留空间已保存；不清理原记忆。" }}) { Text("保存容量预警设置") }
         OutlinedButton(enabled=!busy,onClick={run { poolOffset=0; pool=withContext(Dispatchers.IO) { DailyMemoryStore(context).pool(actor,null,0) } }}) { Text("查看记忆池（草稿）") }

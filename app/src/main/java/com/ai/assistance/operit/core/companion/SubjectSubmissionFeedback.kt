@@ -11,7 +11,11 @@ internal object SubjectSubmissionFeedback {
         tool.parameters.filterNot { it.name.startsWith("__operit_") }.forEach { draft.put(it.name,it.value) }
         val bounded=draft.toString().length<=SubjectContracts.JSON_CHARS
         val details=runCatching { JSONObject(draft.optString("details")) }.getOrNull()
-        val target=details?.optString("operation_id")?.takeIf(String::isNotBlank) ?: draft.optString("id")
+        // Draft reviews have neither a top-level id nor an operation_id. Avoid
+        // attaching the same diagnostic key to every unrelated batch.
+        val target = if (tool.name == "companion_memory" && draft.optString("action") == "review_decision")
+            draft.optString("details")
+        else details?.optString("operation_id")?.takeIf(String::isNotBlank) ?: draft.optString("id")
         val retryKey=InnerStructure.hash(tool.name+":"+draft.optString("action")+":"+target)
         val memoryIssue=failure as? com.ai.assistance.operit.core.memory.DailyMemoryContract.Issue
         return JSONObject().put("saved",false).put("field",memoryIssue?.field ?: issue.path).put("rule",memoryIssue?.rule ?: issue.rule)
