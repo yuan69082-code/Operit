@@ -97,38 +97,60 @@ internal class GameSubject(context: Context) {
     }
 
     private suspend fun ask(config: String, index: Int, system: String, observation: String): String {
-        // The foreground chat's service, counters and cancellation controls
-        // must not be shared with this disposable, tool-free request.
-        val manager = MultiServiceManager(app)
+        // D8 rejects the coroutine stack map generated for nested suspend
+        // finally blocks around the stream. Keep a single cleanup boundary.
+        val call = GameCall(app)
         try {
-            val lease = manager.acquireServiceForConfig(config, index)
-            try {
-                val selected = lease.modelConfig
-                require(selected.id == config && index in getModelList(selected.modelName).indices) {
-                    "该助手选择的模型已变化，请核对模型设置"
-                }
-                val window = SubjectRequestWindow.check(SubjectMaterialBudget.estimate(system + observation),
-                    lease.modelParameters, (selected.contextLength * 1024).toInt())
-                require(!window.exceeds) {
-                    "本次游戏请求超过该模型的窗口，局面已保留，未压缩聊天"
-                }
-                val result = StringBuilder()
-                lease.service.sendMessage(
-                    context = app,
-                    chatHistory = listOf(PromptTurn(PromptTurnKind.SYSTEM, system), PromptTurn(PromptTurnKind.USER, observation)),
-                    modelParameters = lease.modelParameters,
-                    availableTools = emptyList(), stream = true, enableRetry = false, recordTokenUsage = true
-                ).collect { chunk ->
-                    require(result.length + chunk.length <= 12_000) { "游戏回复过长，未提交动作" }
-                    result.append(chunk)
-                }
-                return result.toString()
-            } finally {
-                withContext(NonCancellable) { lease.close() }
-            }
+            val lease = call.open(config, index)
+            return streamReply(lease, config, index, system, observation)
         } finally {
-            withContext(NonCancellable) { manager.refreshAllServices() }
+            call.release()
         }
+    }
+
+    private class GameCall(context: Context) {
+        private val manager = MultiServiceManager(context)
+        private var lease: MultiServiceManager.ServiceLease? = null
+
+        suspend fun open(config: String, index: Int): MultiServiceManager.ServiceLease {
+            val acquired = manager.acquireServiceForConfig(config, index)
+            lease = acquired
+            return acquired
+        }
+
+        suspend fun release() = withContext(NonCancellable) {
+            try {
+                lease?.close()
+            } finally {
+                manager.refreshAllServices()
+            }
+        }
+    }
+
+    private suspend fun streamReply(
+        lease: MultiServiceManager.ServiceLease, config: String, index: Int,
+        system: String, observation: String
+    ): String {
+        val selected = lease.modelConfig
+        require(selected.id == config && index in getModelList(selected.modelName).indices) {
+            "该助手选择的模型已变化，请核对模型设置"
+        }
+        val window = SubjectRequestWindow.check(SubjectMaterialBudget.estimate(system + observation),
+            lease.modelParameters, (selected.contextLength * 1024).toInt())
+        require(!window.exceeds) {
+            "本次游戏请求超过该模型的窗口，局面已保留，未压缩聊天"
+        }
+        val result = StringBuilder()
+        lease.service.sendMessage(
+            context = app,
+            chatHistory = listOf(PromptTurn(PromptTurnKind.SYSTEM, system), PromptTurn(PromptTurnKind.USER, observation)),
+            modelParameters = lease.modelParameters,
+            availableTools = emptyList(), stream = true, enableRetry = false, recordTokenUsage = true
+        ).collect { chunk ->
+            require(result.length + chunk.length <= 12_000) { "游戏回复过长，未提交动作" }
+            result.append(chunk)
+        }
+        return result.toString()
     }
 }
 
@@ -146,7 +168,21 @@ internal object GameSubjectProtocol {
         // A raw save contains both players' information. Only the host's
         // bounded seat view is accepted, never a restored state object.
         require(!input.has("position") && !input.has("state")) { "对局必须使用本方视角" }
-        return input.toString().also { require(it.length <= 32_768) { "游戏视角超长，请缩小本次回查范围" } }
+        val original = input.toString()
+        if (original.length <= 32_768) return original
+        // Preserve the board and newest exchange. The complete original text
+        // stays in the ledger, including rows outside this request's budget.
+        val limited = JSONObject(original).put("historyLimited", true)
+        val recent = limited.optJSONArray("events")
+        val matches = limited.optJSONArray("lookupResults")
+        while (limited.toString().length > 32_768) {
+            when {
+                recent != null && recent.length() > 1 -> recent.remove(0)
+                matches != null && matches.length() > 1 -> matches.remove(matches.length() - 1)
+                else -> error("游戏局面超出模型请求上限，已保存当前进度")
+            }
+        }
+        return limited.toString()
     }
 
     private val fields = setOf("action", "value", "say", "minutes")

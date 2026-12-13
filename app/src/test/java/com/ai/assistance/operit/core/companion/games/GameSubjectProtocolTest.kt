@@ -44,6 +44,20 @@ class GameSubjectProtocolTest {
         assertThrows(IllegalArgumentException::class.java) { GameSubjectProtocol.parse(query, view("lookup")) }
     }
 
+    @Test fun longHistoryLeavesTheLatestTextAndBoardWithoutEditingTheArchive() {
+        val records = org.json.JSONArray()
+        repeat(40) { records.put(JSONObject().put("seq", it).put("text", "旧".repeat(1200))) }
+        val raw = view("turn").put("scene", JSONObject().put("text", "棋盘")).put("events", records)
+        val input = GameSubjectProtocol.observation(raw)
+        assertTrue(input.length <= 32_768)
+        val limited = JSONObject(input)
+        val visible = limited.getJSONArray("events")
+        assertEquals(39, visible.getJSONObject(visible.length() - 1).getInt("seq"))
+        assertEquals("棋盘", limited.getJSONObject("scene").getString("text"))
+        assertEquals(40, records.length())
+        assertFalse(raw.has("historyLimited"))
+    }
+
     @Test fun unprojectedSavedPositionIsNeverAModelInput() {
         assertThrows(IllegalArgumentException::class.java) {
             GameSubjectProtocol.observation(view("turn").put("position", JSONObject().put("deck", "secret")))
