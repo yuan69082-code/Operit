@@ -312,7 +312,7 @@ object CompanionRuntime {
                                                     subjectInboxId = input.getString("id"), subjectDispatch = true, subjectInputTimestamp = input.getLong("timestamp"),
                                                     acceptedAttachments = SubjectMessageInbox(app).attachments(input), acceptedReplyTo = SubjectMessageInbox(app).reply(input)))
                                         } else if (work.dream) {
-                                            AutonomousJournal(app).execute(work.role, work.chat, work.id, "梦境") {
+                                            AutonomousJournal(app).execute(work.role, work.chat, work.id, if (work.question != null) "睡眠中询问是否继续做梦" else "梦境") {
                                                 ParticipatoryDreams(app).run(work)
                                             }
                                         }
@@ -339,7 +339,7 @@ object CompanionRuntime {
                                     attemptError = if (expired) "本次执行到达时间边界，已保存进度并暂停" else "模型或工具执行超时，结果未确认；请核对已保存的步骤和回执"
                                     if (!expired) com.ai.assistance.operit.util.BugNotebook.capture(app, "Calendar", "活动执行超时", timeout,
                                         role = work.role, chat = work.chat, event = work.id)
-                                    store.log(work.chat, "生活续接超时", if (work.dream && !expired) "保留梦境断点，同次睡眠约三分钟后重试" else "保留已完成片段与回执")
+                                    store.log(work.chat, "生活续接超时", if (work.question != null) "仍在本次睡眠且时间充足时十分钟后再问" else if (work.dream && !expired) "保留梦境断点，同次睡眠按剩余重试次数续接" else "保留已完成片段与回执")
                                 } catch (cancelled: CancellationException) {
                                     outcome = "interrupted"
                                     throw cancelled

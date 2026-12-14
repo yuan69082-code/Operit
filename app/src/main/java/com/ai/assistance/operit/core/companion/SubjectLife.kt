@@ -139,7 +139,7 @@ internal class SubjectLife(private val context: Context) {
     }
 
     data class Work(val role: String, val chat: String, val id: String, val text: String, val activity: String? = null, val dream: Boolean = false,
-        val input: JSONObject? = null)
+        val input: JSONObject? = null, val question: DreamSeries.Question? = null)
 
     fun next(role: String, chat: String, now: Long): Work? {
         // Preserve the existing external-engine window's ownership. Dormant local
@@ -153,7 +153,12 @@ internal class SubjectLife(private val context: Context) {
         if (c?.optString("state") == "resting") {
             // Recover an interruption between the two durable writes without replaying a scene.
             val sleepingId = c.optString("session_id")
-            val ending = store.activityRead(role, "dream_process", "dream:$sleepingId")?.optString("end_reason")
+            val series = DreamSeries(context)
+            val state = series.read(role, sleepingId)
+            val number = DreamSeries.number(state)
+            val activeId = DreamSeries.processId(sleepingId, number)
+            val process = store.activityRead(role, "dream_process", activeId)
+            val ending = process?.optString("end_reason")
             if (sleepingId.isNotBlank() && ending != null && ending in DreamResponse.awakenings) {
                 SleepWakeDecision(context).fromDream(role, chat, sleepingId, ending)
                 return null
@@ -169,7 +174,14 @@ internal class SubjectLife(private val context: Context) {
             }
             nextInterrupt(role, chat, r, now)?.let { return it }
             // Look up this sleep directly: an old ready/retrying dream cannot take its slot.
-            claimDreamResume(role, chat, c, now)?.let { return it }
+            if (process != null) {
+                claimDreamResume(role, chat, c, now, process)?.let { return it }
+                return series.reserve(role, chat, c, process, state, now)
+            }
+            if (number > 1) {
+                if (!DreamSeries.hasTime(c, now)) return null
+                return claim(role, chat, activeId, DreamSeries.plan(requireNotNull(state), session).toString(), dream = true)
+            }
             if (c.has("dream_plan")) claim(role, chat, "dream:$session", c.getJSONObject("dream_plan").toString(), dream = true)?.let { return it }
             else if (c.optString("mode") == "sleep" && DreamNightPreset(context).requiresDream(role, c.getLong("started_at"), now)) {
                 // A user-enabled one-shot dream joins the same session claim and runner.
@@ -181,8 +193,9 @@ internal class SubjectLife(private val context: Context) {
         val input = SubjectMessageInbox(context).next(role)
         if (input != null) return Work(role, input.getString("source_chat"), "input:${input.getString("id")}", input.getString("text"), input = input)
         DreamRecall(context).pending(role, r)?.let { recall ->
-            claim(role, chat, "wake-dream:${recall.getString("rest_session")}" + (if (recall.has("page_start")) ":${recall.getInt("page_start")}" else ""),
-                "你已醒来。本轮若浮现梦的内容，可自然感受它，并自行决定是否影响眼下的选择或更新内在理解。醒来的梦不是新的现实经历。")?.let { return it }
+            val suffix = if (recall.optInt("episode", 1) == 1) "" else ":part" + recall.getInt("episode")
+            claim(role, chat, "wake-dream:${recall.getString("rest_session")}$suffix" + (if (recall.has("page_start")) ":${recall.getInt("page_start")}" else ""),
+                "你已醒来。本轮可能浮现一场或多场梦的片段，按各自来源分辨，可自然感受它们，并自行决定是否影响眼下的选择或更新内在理解。醒来的梦不是新的现实经历。")?.let { return it }
         }
         val ready = store.activityPage(role, "life_activity", "ready", 0)
         val calendarResume = ready.firstOrNull { activity ->
@@ -249,9 +262,8 @@ internal class SubjectLife(private val context: Context) {
         }
     }
 
-    private fun claimDreamResume(role: String, chat: String, rest: JSONObject, now: Long): Work? {
-        val id = "dream:${rest.getString("session_id")}"
-        val row = store.activityRead(role, "dream_process", id) ?: return null
+    private fun claimDreamResume(role: String, chat: String, rest: JSONObject, now: Long, row: JSONObject): Work? {
+        val id = row.getString("id")
         fun eligible(p: JSONObject) = DreamContinuation.sameSleep(p, rest) &&
             (p.optString("status") == "resume_authorized" || DreamContinuation.retryDue(p, rest, now))
         if (!eligible(row)) return null
@@ -297,7 +309,7 @@ internal class SubjectLife(private val context: Context) {
         return if (claimed) Work(role, chat, id, text, activity, dream) else null
     }
     fun finish(work: Work, outcome: String) {
-        if (work.input != null) return
+        if (work.input != null || work.question != null) return
         if (work.id.startsWith(com.ai.assistance.operit.core.memory.DailyMemoryThreads.PREFIX)) {
             com.ai.assistance.operit.core.memory.DailyMemoryThreads(context).finish(work.role,work.id)
             return
@@ -321,7 +333,8 @@ internal class SubjectLife(private val context: Context) {
         require(choice in setOf("resume", "retry_step", "end") && note.isNotBlank())
         val prior = SubjectContracts.dreamProcess(store.activityRead(role, "dream_process", id))
         check(prior.getString("status") in DreamContinuation.paused) { "只有暂停的梦可以继续；不能重复已完成或正在运行的梦" }
-        check(choice == "end" || DreamContinuation.canResume(prior, rest(role)?.getJSONObject("content"), System.currentTimeMillis())) {
+        check(choice == "end" || DreamContinuation.canResume(prior, rest(role)?.getJSONObject("content"), System.currentTimeMillis()) &&
+            DreamSeries(context).latest(role, prior.getString("rest_session")) == id) {
             "这场梦所属的睡眠已结束；保留原片段，不带入下一次睡眠"
         }
         return DreamProjection.subjectRecord(store.activityWrite(role, "dream_process", id, if (choice == "end") "pending" else "ready") {
@@ -344,7 +357,9 @@ internal class SubjectLife(private val context: Context) {
                 store.activityWrite(role, "dream_process", row.getString("id"), "pending") {
                     requireNotNull(it).put("status", "interrupted").put("interruption", "process_recreated")
                         .put("end_reason", "process_recreated").apply {
-                            if (DreamContinuation.canResume(this, rest(role)?.getJSONObject("content"), System.currentTimeMillis()))
+                            put("stopped_at", System.currentTimeMillis())
+                            if (optInt("retry_count") < DreamContinuation.MAX_RETRIES &&
+                                DreamContinuation.canResume(this, rest(role)?.getJSONObject("content"), System.currentTimeMillis()))
                                 put("next_retry_at", System.currentTimeMillis() + DreamContinuation.RETRY_DELAY)
                             else remove("next_retry_at")
                         }

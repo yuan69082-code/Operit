@@ -51,13 +51,21 @@ internal class DreamArchive(private val context: Context) {
         val now = System.currentTimeMillis()
         return card(dream).put("segments", JSONArray(segments(role, dream, offset, 20).map { it.json() }))
             .put("next_segment_offset", if (dream.optInt("next_step").toLong() > offset.toLong() + 20) offset + 20 else JSONObject.NULL)
-            .put("can_resume", kind == "dream_process" && DreamContinuation.canResume(dream, rest, now))
+            .put("can_resume", kind == "dream_process" && DreamContinuation.canResume(dream, rest, now) &&
+                DreamSeries(context).latest(role, dream.getString("rest_session")) == id)
             .put("same_sleep", kind == "dream_process" && DreamContinuation.sameSleep(dream, rest) && !SubjectRestPolicy.due(rest, now))
     }
 
     private fun card(row: JSONObject): JSONObject {
         val kind = row.getString("storage_kind")
         val original = row.optJSONObject("content")
+        val plan = row.optJSONObject("plan")
+        val title = when {
+            original != null -> original.getString("title")
+            plan != null && plan.has("episode") -> "第" + plan.getInt("episode") + " 场 · " +
+                (if (plan.has("continue_from")) "接着上场梦" else "重新抽签")
+            else -> "参与式梦"
+        }
         return JSONObject().put("id", row.getString("id")).put("kind", kind)
             .put("at", row.getLong("at")).put("status", row.optString("status", "saved"))
             .put("design", row.optJSONObject("design"))
@@ -65,6 +73,6 @@ internal class DreamArchive(private val context: Context) {
             .put("planned_turns", row.optJSONObject("design")?.optInt("interactions") ?: row.optJSONObject("plan")?.optInt("steps") ?: 0)
             .put("end_reason", row.optString("end_reason")).put("last_error", row.optString("last_error"))
             .put("next_retry_at", row.optLong("next_retry_at")).put("retry_count", row.optInt("retry_count"))
-            .put("content", JSONObject().put("title", original?.getString("title") ?: "参与式梦"))
+            .put("content", JSONObject().put("title", title))
     }
 }

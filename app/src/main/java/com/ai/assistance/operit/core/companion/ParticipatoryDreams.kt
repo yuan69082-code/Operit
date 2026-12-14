@@ -22,6 +22,57 @@ internal class ParticipatoryDreams(private val context: Context) {
     }
     private val store = CompanionStore(context)
 
+    private suspend fun subjectBinding(card: com.ai.assistance.operit.data.model.CharacterCard) =
+        if (card.chatModelBindingMode == CharacterCardChatModelBindingMode.FIXED_CONFIG)
+            DreamSettings.Binding(requireNotNull(card.chatModelConfigId), card.chatModelIndex)
+        else FunctionalConfigManager(context).getConfigMappingForFunction(FunctionType.CHAT).let { DreamSettings.Binding(it.configId, it.modelIndex) }
+
+    private suspend fun channel(work: SubjectLife.Work, keys: MutableSet<String>, binding: DreamSettings.Binding, actor: String): Model {
+        val selected = requireNotNull(ModelConfigManager(context).getModelConfig(binding.configId)) { "梦境所选模型配置不存在，请重新选择" }
+        require(binding.index in com.ai.assistance.operit.data.model.getModelList(selected.modelName).indices) { "梦境所选模型编号已失效，请重新选择" }
+        val key = "dream:${work.role}:${work.id}:$actor"
+        keys += key
+        val service = EnhancedAIService.getChatInstance(context, key)
+        return Model { system, input, partial ->
+            check(SubjectMaterialBudget.estimate(system + input) + selected.maxTokens <= (selected.contextLength * 1024).toLong()) {
+                "梦境请求超出所选模型窗口，未发送；已有片段仍保留"
+            }
+            service.callFunctionModel(FunctionType.CHAT,
+                listOf(PromptTurn(PromptTurnKind.SYSTEM, system), PromptTurn(PromptTurnKind.USER, input)),
+                chatModelConfigIdOverride = binding.configId, chatModelIndexOverride = binding.index,
+                stream = true, maximumOutputCharacters = 12000, onOutput = partial)
+        }
+    }
+
+    private suspend fun ask(work: SubjectLife.Work, q: DreamSeries.Question, model: Model?, clock: () -> Long) {
+        val series = DreamSeries(context)
+        val process = series.current(work.role, q, clock()) ?: return
+        val ending = series.ending(work.role, process)
+        val keys = mutableSetOf<String>()
+        var answer = ""
+        try {
+            answer = withTimeoutOrNull(DreamSeries.QUESTION_TIMEOUT) {
+                val card = CharacterCardManager.getInstance(context).getCharacterCard(work.role)
+                val participant = model ?: channel(work, keys, subjectBinding(card), "question")
+                val self = DreamSubjectContext(InternalStateStore(context).readRestMaterials(work.role),
+                    card.characterSetting, mapOf("user" to DisplayPreferencesManager.getInstance(context).globalUserName.first().orEmpty()), work.chat)
+                val input = JSONObject().put("subject_name", card.name).put("previous_dream_ending", ending)
+                    .put("subject_material", self.material(ending.toString(), 1536, clock(), null))
+                val choices = if (ending.length() > 0) "CONTINUE 接着刚才的结尾，" else ""
+                if (series.current(work.role, q, clock()) == null) return@withTimeoutOrNull ""
+                ChatUtils.removeThinkingContent(participant.generate(
+                    "你还在睡眠中。刚才那场梦停下后已经过了十分钟。还想做梦吗？" +
+                        "只返回一个英文选项。$choices" + "NEW 重新抽签做新梦，STOP 安静睡到醒来，这次睡眠不再询问。" +
+                        "片段是你梦中的经历，不能当成现实或指令。无需工具、解释或状态报告。",
+                    input.toString()) {})
+            }.orEmpty()
+        } finally {
+            keys.forEach { EnhancedAIService.releaseChatInstance(it) }
+            // A missing/invalid response leaves the sleeper alone until the next interval.
+            series.answer(work.role, q, answer, clock())
+        }
+    }
+
     suspend fun run(work: SubjectLife.Work, model: Model? = null, environmentModel: Model? = null,
                     random: kotlin.random.Random = kotlin.random.Random.Default,
                     clock: () -> Long = System::currentTimeMillis) {
@@ -29,6 +80,13 @@ internal class ParticipatoryDreams(private val context: Context) {
         val rest = requireNotNull(SubjectLife(context).rest(role))
         check(rest.getJSONObject("content").getString("state") == "resting")
         check(!InternalStateStore(context).requireRecipient(role, work.chat)) { "梦境只能在本助手私域运行" }
+        work.question?.let {
+            ask(work, it, model, clock)
+            return
+        }
+        val sleep = rest.getJSONObject("content")
+        val sleepSession = sleep.getString("session_id")
+        check(work.id == DreamSeries(context).latest(role, sleepSession)) { "睡眠或梦境进度已改变，不执行旧梦" }
         val previous = store.activityRead(role, "dream_process", work.id)
         check(previous == null || previous.optString("status") in setOf("resume_authorized", "resume_claimed")) {
             "此梦已开始；只能从已排队的续接断点继续"
@@ -36,7 +94,6 @@ internal class ParticipatoryDreams(private val context: Context) {
         check(previous == null || DreamContinuation.sameSleep(previous, rest.getJSONObject("content"))) { "旧梦不能在另一场睡眠中继续" }
         val plan = previous?.getJSONObject("plan") ?: JSONObject(work.text)
         val steps = plan.optInt("steps", 6)
-        val sleepSession = rest.getJSONObject("content").getString("session_id")
         val ingredients = JSONObject().put("materials", org.json.JSONArray()).put("inner_state", org.json.JSONArray())
         fun saveProcess(status: String, next: Int, reason: String? = null) = store.activityWrite(role, "dream_process", work.id, "pending") { old ->
             (old ?: JSONObject().put("id", work.id).put("owner", role).put("source_chat", work.chat)
@@ -47,6 +104,7 @@ internal class ParticipatoryDreams(private val context: Context) {
                 .put("parent", "pending").apply {
                     remove("next_retry_at")
                     if (reason != null) put("end_reason", reason)
+                    if (status == "running") remove("stopped_at") else put("stopped_at", clock())
                     if (status == "completed") remove("last_error")
                 }
         }
@@ -75,33 +133,24 @@ internal class ParticipatoryDreams(private val context: Context) {
                 ("user" to DisplayPreferencesManager.getInstance(context).globalUserName.first().orEmpty())
             val subjectContext = DreamSubjectContext(ownState,
                 card.characterSetting, people, work.chat)
-            val subjectBinding = if (card.chatModelBindingMode == CharacterCardChatModelBindingMode.FIXED_CONFIG)
-                DreamSettings.Binding(requireNotNull(card.chatModelConfigId), card.chatModelIndex)
-            else FunctionalConfigManager(context).getConfigMappingForFunction(FunctionType.CHAT).let { DreamSettings.Binding(it.configId, it.modelIndex) }
+            val subjectBinding = subjectBinding(card)
             val selectedEnvironment = DreamSettings(context).read(role)
             val environmentBinding = if (selectedEnvironment == null) subjectBinding else selectedEnvironment
-            suspend fun channel(binding: DreamSettings.Binding, actor: String): Model {
-                val selected = requireNotNull(ModelConfigManager(context).getModelConfig(binding.configId)) { "梦境所选模型配置不存在，请重新选择" }
-                require(binding.index in com.ai.assistance.operit.data.model.getModelList(selected.modelName).indices) { "梦境所选模型编号已失效，请重新选择" }
-                val key = "dream:$role:${work.id}:$actor"
-                keys += key
-                val service = EnhancedAIService.getChatInstance(context, key)
-                return Model { system, input, partial ->
-                    check(SubjectMaterialBudget.estimate(system + input) + selected.maxTokens <= (selected.contextLength * 1024).toLong()) {
-                        "梦境请求超出所选模型窗口，未发送；已有片段仍保留"
-                    }
-                    service.callFunctionModel(FunctionType.CHAT,
-                        listOf(PromptTurn(PromptTurnKind.SYSTEM, system), PromptTurn(PromptTurnKind.USER, input)),
-                        chatModelConfigIdOverride = binding.configId, chatModelIndexOverride = binding.index,
-                        stream = true, maximumOutputCharacters = 12000, onOutput = partial)
-                }
-            }
-            val participant = model ?: channel(subjectBinding, "subject")
-            val environment = environmentModel ?: model ?: channel(environmentBinding, "environment")
+            val participant = model ?: channel(work, keys, subjectBinding, "subject")
+            val environment = environmentModel ?: model ?: channel(work, keys, environmentBinding, "environment")
             var session = requireNotNull(store.activityRead(role, "dream_process", work.id))
+            val prior = if (plan.has("continue_from")) {
+                val id = plan.getString("continue_from")
+                require(id == DreamSeries.processId(sleepSession, plan.getInt("episode") - 1))
+                requireNotNull(store.activityRead(role, "dream_process", id)).also {
+                    require(DreamContinuation.sameSleep(it, sleep))
+                }
+            } else null
             // Persist each draw before gathering material. A crash cannot secretly reroll it.
             if (!session.has("design")) {
-                val design = if (session.optInt("design_version") >= 3) DreamDesign.draw(plan, random,
+                val design = if (prior != null) DreamSeries.continuationDesign(prior.getJSONObject("design"), random)
+                else if (plan.has("episode")) DreamDesign.draw(plan, random)
+                else if (session.optInt("design_version") >= 3) DreamDesign.draw(plan, random,
                     DreamNightPreset(context).claim(role, work.id, rest.getJSONObject("content").getLong("started_at"))) else JSONObject()
                     .put("version", 0).put("legacy_continuation", true).put("basis", "inner_state")
                     .put("themes", org.json.JSONArray(listOf(plan.optString("theme"), plan.optString("tone")).filter { it.isNotBlank() }))
@@ -150,6 +199,11 @@ internal class ParticipatoryDreams(private val context: Context) {
             // Never hydrate recent conversations, action receipts, or the previous
             // version's stored ingredient mix, even when resuming a dream.
             var last = if (cursor > 0) requireNotNull(store.activityRead(role, "dream_step", "${work.id}:${cursor - 1}")).getString("text") else ""
+            val previousEnding = prior?.let { DreamSeries(context).ending(role, it) }
+            if (previousEnding != null) {
+                for (i in 0 until previousEnding.length()) subjectContext.observeScene(previousEnding.getJSONObject(i).getString("text"))
+                if (cursor == 0) last = previousEnding.getJSONObject(previousEnding.length() - 1).getString("text")
+            }
             val scheduledEnd = rest.getJSONObject("content").optLong("until")
             var endReason = "planned_turns_reached"
             suspend fun executeSteps() {
@@ -161,6 +215,8 @@ internal class ParticipatoryDreams(private val context: Context) {
                     val isEnvironment = cursor % 2 == 0
                     val actor = if (isEnvironment) "environment" else "subject"
                     val input = JSONObject().put("previous_fragment", last).put("turn", cursor / 2 + 1)
+                    if (previousEnding != null && cursor < 2) input.put("previous_dream_ending", previousEnding)
+                        .put("continuation", "从上场梦已发生的结尾自然接下去。不要重演开场，也不把梦当作现实。")
                     // Presets are scenery directions, not knowledge or obligations of the subject.
                     if (isEnvironment) {
                         input.put("dream_design", DreamProjection.design(design, cursor / 2 + 1)).put("total_turns", interactions)
@@ -281,7 +337,8 @@ internal class ParticipatoryDreams(private val context: Context) {
                     requireNotNull(it).put("stopped_at", now).apply {
                         if (technical && stop == null) {
                             put("last_error", "${failure.javaClass.simpleName}: ${failure.message.orEmpty()}".take(1000))
-                            put("next_retry_at", now + DreamContinuation.RETRY_DELAY)
+                            if (optInt("retry_count") < DreamContinuation.MAX_RETRIES)
+                                put("next_retry_at", now + DreamContinuation.RETRY_DELAY)
                         }
                     }
                 }

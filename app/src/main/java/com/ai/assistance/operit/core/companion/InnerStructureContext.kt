@@ -44,7 +44,7 @@ internal object InnerStructureContext {
                     (if (group) emptyList() else SubjectMaterials.read(context, role, selectionInput, chat, wake, persist) +
                         store.readRestMaterials(role).let { data ->
                             SubjectRestDreams.materials(data, selectionInput, chat) +
-                                (if (persist) listOfNotNull(DreamRecall(context).pending(role, CategoryEvents.row(data, "rest", "current")))
+                                (if (persist) DreamRecall(context).pendingBatch(role, CategoryEvents.row(data, "rest", "current"))
                                  else emptyList())
                         } +
                         ActivityNotes.materials(context, role) +

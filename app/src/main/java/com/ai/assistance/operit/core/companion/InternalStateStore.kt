@@ -846,10 +846,10 @@ class InternalStateStore(private val context: Context) {
             val materialDecisions = candidateDecisions
             val baseLimit = capabilities.optInt("subject_material_tokens",
                 data.optInt("material_budget_tokens", if (dailyMemory) 4096 else SubjectMaterialBudget.DEFAULT_TOKENS))
-            // Reserve a one-time allowance for the actual forced-wake page only.
-            val recallTokens = if (groupInput) 0 else cleanRetrieved.firstOrNull {
-                it.optBoolean("waking_recall") && it.has("page_start")
-            }?.let { SubjectMaterialBudget.estimate(it.toString()).toInt() + 256 } ?: 0
+            // A bounded batch of fragments can have multiple independent source records.
+            val waking = cleanRetrieved.filter { it.optBoolean("waking_recall") }
+            val recallTokens = if (groupInput || waking.isEmpty() || waking.size == 1 && !waking.first().has("page_start")) 0
+                else waking.sumOf { SubjectMaterialBudget.estimate(it.toString()).toInt() } + 256
             payload = SubjectMaterialBudget.select(payload,
                 (baseLimit + recallTokens).coerceIn(SubjectMaterialBudget.DEFAULT_TOKENS, SubjectMaterialBudget.MAX_TOKENS), materialDecisions)
             frame = frame?.copy(dailyMemory = dailyMemory, memoryWake = wake, materialDecisions = (0 until materialDecisions.length()).map { materialDecisions.getJSONObject(it).toString() })

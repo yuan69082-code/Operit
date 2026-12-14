@@ -78,6 +78,7 @@ internal fun InternalStatePanel(role: String, onOpenModelSettings: () -> Unit) {
                 Text("休息由主体自己的选择承接。锁屏、断网和程序恢复不自动算作入睡或醒来。")
                 PrivateRows(role, "rest")
                 SubjectLifePanel(role)
+                PrivateFold("梦醒随记") { ActivityNotesPanel(role, wakingOnly = true) }
                 DreamSettingsPanel(role, onOpenModelSettings)
                 DreamArchivePanel(role)
             }

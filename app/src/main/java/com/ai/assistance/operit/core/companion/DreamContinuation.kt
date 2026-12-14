@@ -5,6 +5,9 @@ import org.json.JSONObject
 /** Retry receipts belong to one sleep, never to the next night's queue. */
 internal object DreamContinuation {
     const val RETRY_DELAY = 180_000L
+    const val MAX_RETRIES = 2
+    fun hasRetry(process: JSONObject) =
+        process.optInt("retry_count") < MAX_RETRIES && process.optLong("next_retry_at") > 0
     val paused = setOf("failed", "interrupted", "refused", "invalid_response")
 
     fun sameSleep(process: JSONObject, rest: JSONObject?): Boolean = rest != null &&
@@ -15,7 +18,7 @@ internal object DreamContinuation {
         process.optString("status") in paused && sameSleep(process, rest) && !SubjectRestPolicy.due(rest, now)
 
     fun retryDue(process: JSONObject, rest: JSONObject?, now: Long): Boolean =
-        canResume(process, rest, now) && process.optLong("next_retry_at") > 0 && process.getLong("next_retry_at") <= now
+        canResume(process, rest, now) && hasRetry(process) && process.getLong("next_retry_at") <= now
 
     fun reasonLabel(reason: String): String = when (reason) {
         "planned_turns_reached", "drawn_rhythm_reached", "planned_steps_reached" -> "已完成计划次数"

@@ -7,19 +7,36 @@ import org.json.JSONObject
 internal class DreamRecall(private val context: Context) {
     private val store = CompanionStore(context)
 
-    fun pending(role: String, rest: JSONObject?): JSONObject? {
-        val content = rest?.optJSONObject("content") ?: return null
-        if (content.optString("state") != "awake" || !content.has("previous_rest_version")) return null
-        val session = content.getString("previous_rest").takeIf { it.isNotBlank() } ?: return null
-        val delivery = store.activityRead(role, "life_run", receipt(session))
-        if (delivery != null && delivery.optString("status") != "partial") return null
+    fun pending(role: String, rest: JSONObject?) = pendingBatch(role, rest).firstOrNull()
+
+    fun pendingBatch(role: String, rest: JSONObject?): List<JSONObject> {
+        val content = rest?.optJSONObject("content") ?: return emptyList()
+        if (content.optString("state") != "awake" || !content.has("previous_rest_version")) return emptyList()
+        val session = content.getString("previous_rest").takeIf { it.isNotBlank() } ?: return emptyList()
+        val delivered = store.activityRead(role, "life_run", receipt(session))
+        val count = DreamSeries.number(DreamSeries(context).read(role, session))
+        val batch = mutableListOf<JSONObject>()
+        // Offer the last (possibly interrupted) dream first. Each fragment keeps its own
+        // locator so a waking interpretation never cites another dream as its source.
+        for (episode in count downTo 1) {
+            val cursor = if (episode == 1) delivered else delivered?.optJSONObject("episodes")?.optJSONObject(episode.toString())
+            if (cursor?.optString("status") == "delivered") continue
+            val row = material(role, content, session, episode, cursor) ?: continue
+            batch += row.put("episode", episode)
+            if (row.has("page_start") || batch.size == 4) break
+        }
+        return batch
+    }
+
+    private fun material(role: String, content: JSONObject, session: String, episode: Int, delivery: JSONObject?): JSONObject? {
         val archive = DreamArchive(context)
-        val process = store.activityRead(role, "dream_process", "dream:$session")
+        val process = store.activityRead(role, "dream_process", DreamSeries.processId(session, episode))
         // Awake is the boundary. A timeout/crash or queued retry can leave an old
         // process status behind; that must not hide its committed dream fragments.
         // Read only the segments needed on this request. Dream length is
         // configurable; never materialize a long archive for every page.
         val processSize = process?.let { archive.completedEnd(role, it) } ?: 0
+        if (episode > 1 && processSize == 0) return null
         val dream = process?.takeIf { processSize > 0 }
             ?: store.activityPage(role, "dream", null, 0).firstOrNull { row ->
                 val record = row.getJSONObject("content")
@@ -37,7 +54,7 @@ internal class DreamRecall(private val context: Context) {
             .put("locator", JSONObject().put("kind", kind).put("id", id).put("version", version))
             .put("retrieval", if (kind == "dream_process") "companion_internal_state get section=dream_step id=$id offset=0"
                 else "companion_internal_state get section=dream id=$id")
-        val digest = InnerStructure.hash(session)
+        val digest = InnerStructure.hash(if (episode == 1) session else id)
         // A forced awakening delivers the whole committed transcript, including an
         // unfinished dream. Oversized transcripts advance only on actual delivery.
         if (dream.optString("end_reason") in DreamResponse.awakenings) {
@@ -83,17 +100,26 @@ internal class DreamRecall(private val context: Context) {
     }
 
     fun delivered(frame: InternalStateFrame) {
-        val recall = frame.materialSources.entries.firstOrNull { it.key.startsWith("material:waking_recall:") } ?: return
-        val row = JSONObject(recall.value)
-        if (!row.optBoolean("waking_recall") || row.optString("owner") != frame.roleId) return
-        val id = receipt(row.getString("rest_session"))
+        val rows = frame.materialSources.filterKeys { it.startsWith("material:waking_recall:") }.values
+            .map { JSONObject(it) }.filter { it.optBoolean("waking_recall") && it.optString("owner") == frame.roleId }
+        if (rows.isEmpty()) return
+        val id = receipt(rows.first().getString("rest_session"))
         store.activityWrite(frame.roleId, "life_run", id, "dream_recall") { old ->
-            if (old != null && (old.optString("status") != "partial" ||
-                    old.optInt("next_offset") != row.optInt("page_start"))) old
-            else JSONObject().put("id", id).put("owner", frame.roleId).put("parent", "dream_recall")
-                .put("next_offset", row.optInt("next_offset"))
-                .put("next_step", row.optInt("next_step")).put("within_step", row.optInt("within_step"))
-                .put("status", if (row.optBoolean("more")) "partial" else "delivered").put("at", System.currentTimeMillis())
+            // The first dream keeps the published cursor. Only mark fragments actually sent.
+            val delivery = old ?: JSONObject().put("id", id).put("owner", frame.roleId).put("parent", "dream_recall")
+            for (row in rows) {
+                val episode = row.optInt("episode", 1)
+                val cursor = if (episode == 1) delivery else {
+                    val parts = delivery.optJSONObject("episodes") ?: JSONObject().also { delivery.put("episodes", it) }
+                    parts.optJSONObject(episode.toString()) ?: JSONObject().also { parts.put(episode.toString(), it) }
+                }
+                if (cursor.optString("status") == "delivered" || cursor.optInt("next_offset") != row.optInt("page_start")) continue
+                cursor.put("next_offset", row.optInt("next_offset"))
+                    .put("next_step", row.optInt("next_step")).put("within_step", row.optInt("within_step"))
+                    .put("status", if (row.optBoolean("more")) "partial" else "delivered")
+                delivery.put("at", System.currentTimeMillis())
+            }
+            delivery
         }
     }
 

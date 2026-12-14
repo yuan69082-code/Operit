@@ -24,6 +24,7 @@ internal fun DreamNightPresetPanel(role: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saved by remember(role) { mutableStateOf<JSONObject?>(null) }
+    var expanded by remember(role) { mutableStateOf(false) }
     var usePreset by remember(role) { mutableStateOf(false) }
     var date by remember(role) { mutableStateOf(DreamNightPreset.tonight().toString()) }
     var useDate by remember(role) { mutableStateOf(false) }
@@ -62,6 +63,9 @@ internal fun DreamNightPresetPanel(role: String) {
                 sourceKinds = selection.optJSONArray("source_kinds")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
                     ?: DreamMaterialCatalog.kinds.keys.toSet()
             }
+            expanded = usePreset && saved?.let {
+                it.optString("status") == "pending" && (!it.has("expires_at") || it.optLong("expires_at") > System.currentTimeMillis())
+            } == true
             ready = true
             error = ""
         } catch (cancelled: CancellationException) { throw cancelled }
@@ -85,6 +89,7 @@ internal fun DreamNightPresetPanel(role: String) {
                         try {
                             withContext(Dispatchers.IO) { DreamNightPreset(context).setEnabled(role, enabled) }
                             usePreset = enabled
+                            expanded = enabled
                             error = ""
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (failure: Exception) { error = failure.message ?: "更新预设开关失败" }
@@ -92,6 +97,18 @@ internal fun DreamNightPresetPanel(role: String) {
                     }
                 })
                 Text("使用预设梦境")
+                TextButton(enabled = ready && !busy, onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "收起" else "展开设置")
+                }
+            }
+            if (!expanded) {
+                Text(if (usePreset && saved?.optString("status") == "pending") "已有预定，展开查看详情"
+                    else "未启用待用预定时，按原有方式做梦。", style = MaterialTheme.typography.bodySmall)
+                if (error.isNotBlank()) {
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                    TextButton(enabled = !busy, onClick = { refresh++ }) { Text("重新读取") }
+                }
+                return@Column
             }
             Text(if (usePreset) "开启：使用已保存且待取用的预定；没有待用预定时仍按原机制安排。" else
                 "关闭：按原来的主体选择、随机触发等机制安排，预设内容保留但不使用。",
@@ -168,7 +185,7 @@ internal fun DreamNightPresetPanel(role: String) {
                 label = { Text("梦境次数") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 isError = count == null, supportingText = { Text(if (count == null) "请输入正整数" else "$count 次主体参与，共 ${count.toLong() * 2} 次模型调用") },
                 modifier = Modifier.fillMaxWidth())
-            Text("每次包括一次场景生成和一次主体回应。主体主动结束、正常醒来或约定的打扰仍可停止；报错约三分钟后在同次睡眠续接。不预设时随机短梦3～5次、长梦5～10次。", style = MaterialTheme.typography.bodySmall)
+            Text("每次包括一次场景生成和一次主体回应。主体主动结束、正常醒来或约定的打扰仍可停止；报错后每隔约三分钟自动续接，最多重试两次。不预设时随机短梦3～5次、长梦5～10次。", style = MaterialTheme.typography.bodySmall)
             Text("每轮给辅助模型的安排", style = MaterialTheme.typography.titleSmall)
             Text("一个框对应一轮，辅助模型写到你指定的落点后，交给主体回应。留空或写“自由发挥”都表示顺着已有剧情继续。", style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { showHelp = !showHelp }) { Text(if (showHelp) "收起填写说明" else "填写说明与示例") }

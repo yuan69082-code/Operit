@@ -1060,6 +1060,107 @@ class SubjectLifeEntryPointsTest {
         assertEquals(4, archive.detail(role, "dream_process", work.id, 20)!!.getJSONArray("segments").length())
     }
 
+    @Test fun longSleepOffersFreshAndContinuingDreamsAndDeliversTheirOwnFragments(): Unit = runBlocking {
+        val setup = rest(JSONObject().put("steps", 6))
+        val start = System.currentTimeMillis()
+        setup.getJSONObject("rest").put("until", start + 7_200_000)
+        DreamNightPreset(context).save(role, null, "预设未演出的字句", "日常", "normal", "custom", interactions = 1)
+        adopt(setup)
+        var now = start
+        val life = SubjectLife(context)
+        val runner = ParticipatoryDreams(context)
+        val store = CompanionStore(context)
+        suspend fun dream(label: String, previous: String?): String {
+            val work = requireNotNull(life.next(role, chat, now))
+            assertTrue(work.dream && work.question == null)
+            runner.run(work, ParticipatoryDreams.Model { _, raw, _ ->
+                val input = JSONObject(raw)
+                if (input.has("dream_design")) {
+                    if (previous == null) assertFalse(input.has("previous_dream_ending"))
+                    else {
+                        assertTrue(input.getString("previous_fragment").contains(previous))
+                        assertTrue(input.getJSONObject("dream_design").getBoolean("continuation"))
+                    }
+                }
+                if (label != "海风") assertFalse(raw.contains("预设未演出的字句"))
+                dreamResponse(raw, label, if (input.has("subject_material")) "end" else "continue")
+            }, clock = { now })
+            life.finish(work, "completed")
+            return work.id
+        }
+        suspend fun invite(choice: String, last: String) {
+            assertNull(life.next(role, chat, now + DreamSeries.INTERVAL - 1))
+            now += DreamSeries.INTERVAL
+            val question = requireNotNull(SubjectLife(context).next(role, chat, now))
+            assertNotNull(question.question)
+            assertNull(life.next(role, chat, now))
+            runner.run(question, ParticipatoryDreams.Model { system, raw, _ ->
+                assertTrue("CONTINUE" in system && "STOP" in system)
+                assertTrue(last in raw)
+                assertFalse("预设未演出的字句" in raw)
+                choice
+            }, clock = { now })
+            life.finish(question, "completed")
+        }
+        val first = dream("海风", null)
+        invite("", "海风")
+        invite("CONTINUE", "海风")
+        val second = dream("灯塔", "海风")
+        invite("NEW", "灯塔")
+        val third = dream("大雪", null)
+        assertEquals(3, setOf(first, second, third).size)
+        invite("STOP", "大雪")
+        assertNull(SubjectLife(context).next(role, chat, now + 2 * DreamSeries.INTERVAL))
+        assertEquals("resting", life.rest(role)!!.getJSONObject("content").getString("state"))
+        assertEquals("completed", store.activityRead(role, "dream_process", first)!!.getString("status"))
+
+        adopt(JSONObject().put("rest", JSONObject().put("expected_version", 1).put("state", "awake")
+            .put("meaning", "睡醒了").put("evidence", JSONArray())))
+        val recall = DreamRecall(context)
+        val awake = life.rest(role)
+        val batch = recall.pendingBatch(role, awake)
+        assertEquals(listOf(third, second, first), batch.map { it.getJSONObject("locator").getString("id") })
+        listOf("大雪", "灯塔", "海风").forEachIndexed { i, name -> assertTrue(name in batch[i].getString("text")) }
+        val frame = InnerStructureContext.prepare(context, role, chat, true, wake = true,
+            input = "醒来时的片段").internalStateFrame!!
+        val delivered = frame.materialSources.filterKeys { it.startsWith("material:waking_recall:") }
+        assertEquals(3, delivered.size)
+        recall.delivered(frame.copy(materialSources = delivered.entries.take(1).associate { it.key to it.value }))
+        assertEquals(2, recall.pendingBatch(role, awake).size)
+        recall.delivered(frame)
+        assertNull(recall.pending(role, awake))
+    }
+
+    @Test fun failedDreamAfterTwoRetriesCanStartAnotherAndStaleAnswerCannotWakeOrRestart(): Unit = runBlocking {
+        adopt(rest(JSONObject().put("steps", 6)))
+        var now = System.currentTimeMillis()
+        val runner = ParticipatoryDreams(context)
+        val life = SubjectLife(context)
+        repeat(3) { index ->
+            if (index > 0) now += DreamContinuation.RETRY_DELAY
+            val work = requireNotNull(life.next(role, chat, now))
+            try {
+                runner.run(work, ParticipatoryDreams.Model { _, raw, _ ->
+                    if (JSONObject(raw).has("subject_material")) error("网络中断")
+                    dreamResponse(raw, "未完成的梦里看见一朵云")
+                }, clock = { now })
+                fail("missing simulated error")
+            } catch (failure: IllegalStateException) { assertEquals("网络中断", failure.message) }
+        }
+        assertNull(life.next(role, chat, now + DreamContinuation.RETRY_DELAY))
+        now += DreamSeries.INTERVAL
+        val question = requireNotNull(life.next(role, chat, now))
+        assertNotNull(question.question)
+        val until = life.rest(role)!!.getJSONObject("content").getLong("until")
+        assertNull(life.next(role, chat, until - DreamSeries.INTERVAL))
+        assertTrue(requireNotNull(life.next(role, chat, until)).id.startsWith("wake:"))
+        adopt(JSONObject().put("rest", JSONObject().put("expected_version", 1).put("state", "awake")
+            .put("meaning", "到点醒来").put("evidence", JSONArray())))
+        DreamSeries(context).answer(role, requireNotNull(question.question), "NEW", now)
+        assertEquals(1, DreamSeries.number(DreamSeries(context).read(role, question.question!!.session)))
+        assertTrue("一朵云" in requireNotNull(DreamRecall(context).pending(role, life.rest(role))).getString("text"))
+    }
+
     @Test fun errorRetriesOnlyTheIncompleteStepEveryThreeMinutesWithinTheSameSleep() = runBlocking {
         DreamNightPreset(context).save(role, null, "原来的场景", "日常", "normal", "custom", interactions = 6)
         adopt(rest(JSONObject().put("steps", 6)))

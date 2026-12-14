@@ -59,5 +59,7 @@ internal fun DreamSettingsPanel(role: String, onOpenModelSettings: () -> Unit) {
             TextButton(onClick = onOpenModelSettings) { Text(stringResource(R.string.functional_dream_model_moved)) }
         }
     }
+    Text("每场梦结束 10 分钟后，若离起床还有 10 分钟以上，他可以接着梦、重新抽签或安静睡觉。未回答会隔 10 分钟再问，明确拒绝后这次睡眠不再问。",
+        style = MaterialTheme.typography.bodySmall)
     DreamNightPresetPanel(role)
 }
