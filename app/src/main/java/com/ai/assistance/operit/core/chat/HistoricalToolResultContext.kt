@@ -22,7 +22,7 @@ internal object HistoricalToolResultContext {
     /** Caller must establish that group_chat history_message can read this private chat. */
     fun compact(turns: List<PromptTurn>, chatId: String, daily: Boolean = false): List<PromptTurn> {
         require(chatId.isNotBlank())
-        return turns.map { turn ->
+        return ToolHistoryView.deduplicatePages(turns, saved = true).map { turn ->
             val memoryResult = daily && turn.kind == PromptTurnKind.TOOL_RESULT &&
                 (turn.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY] as? Long ?: 0L) > 0L &&
                 (turn.metadata[PromptTurn.SOURCE_COMPLETED_AT_METADATA_KEY] as? Long ?: 0L) > 0L
@@ -61,7 +61,7 @@ internal object HistoricalToolResultContext {
                     append("\n需要完整内容时读取已保存消息，不要重新执行原操作：")
                     append("group_chat action=history_message chat_id=\"")
                         .append(escapeXml(chatId)).append("\" message_at=").append(at)
-                    append(" part=tools offset=0；按 next_offset 续读，直到 complete=true。")
+                    append(" part=tools offset=0，按需用 next_offset 续读相关页。")
                 }
                 if (preview.length >= content.length) return@replace result.value
                 val compactedBody = if (envelope != null) {

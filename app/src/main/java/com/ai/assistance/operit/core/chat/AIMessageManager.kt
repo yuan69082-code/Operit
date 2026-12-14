@@ -735,7 +735,7 @@ object AIMessageManager {
         val canReadThoughts = !isGroupChat &&
             com.ai.assistance.operit.core.companion.HumanThoughtAccess(context).enabled(roleCardId)
         val fresh = messages.drop(last + 1).filter { it.sender == "user" || it.sender == "ai" }
-        val windows = SummaryWindows.plan(fresh.map { SummaryWindows.source(it, chatId, canReadThoughts) })
+        val windows = SummaryWindows.plan(fresh.map { SummaryWindows.source(it, chatId, canReadThoughts, privateChat = !isGroupChat) })
         var approved = messages.getOrNull(last)
         if (windows.isEmpty()) return@withContext null
         for ((index, window) in windows.withIndex()) {
@@ -1417,11 +1417,12 @@ object AIMessageManager {
         tokenUsageThreshold: Double,
         enableSummary: Boolean,
         enableSummaryByMessageCount: Boolean,
-        summaryMessageCountThreshold: Int
+        summaryMessageCountThreshold: Int,
+        privateChat: Boolean = false
     ): Boolean {
         val shouldGenerate = SummaryTriggerPolicy.shouldGenerateSummary(
             messages, currentTokens, maxTokens, tokenUsageThreshold, enableSummary,
-            enableSummaryByMessageCount, summaryMessageCountThreshold
+            enableSummaryByMessageCount, summaryMessageCountThreshold, privateChat = privateChat
         )
         AppLogger.d(TAG, "自动总结检查: trigger=$shouldGenerate new_user_turns=${SummaryTriggerPolicy.newUserTurns(messages)} " +
             "token_usage=${if (maxTokens > 0) currentTokens.toDouble() / maxTokens else 0.0}")

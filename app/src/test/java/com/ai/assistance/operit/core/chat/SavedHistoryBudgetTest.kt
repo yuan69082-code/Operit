@@ -37,7 +37,8 @@ class SavedHistoryBudgetTest {
         assertTrue(result.containsAll(original.takeLast(9)))
         assertEquals(snapshot, original)
         assertTrue(result.any { it.content.contains("action=history") && it.content.contains("after=100") })
-        assertTrue(result.any { it.content.contains("part=raw") && it.content.contains("不是新摘要") })
+        assertTrue(result.any { it.content.contains("正常接话直接用现有上下文") && it.content.contains("不是新摘要") })
+        assertFalse(result.any { it.content.contains("part=raw") || it.content.contains("先查 group_chat") })
     }
 
     @Test fun toolCallsAndResultsFromOneSavedMessageAreRemovedTogether() {

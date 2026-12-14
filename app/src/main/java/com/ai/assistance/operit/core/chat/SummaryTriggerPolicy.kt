@@ -14,6 +14,10 @@ internal object SummaryTriggerPolicy {
         }
     }
 
+    fun hasSavedTools(message: ChatMessage): Boolean =
+        message.sender == "ai" && message.completedAt > 0 &&
+            com.ai.assistance.operit.util.ChatMarkupRegex.containsToolResultTag(message.content)
+
     fun newUserTurns(messages: List<ChatMessage>): Int =
         freshMessages(messages).count { it.sender == "user" }
 
@@ -24,7 +28,9 @@ internal object SummaryTriggerPolicy {
         tokenUsageThreshold: Double,
         enableSummary: Boolean,
         enableSummaryByMessageCount: Boolean,
-        summaryMessageCountThreshold: Int
+        summaryMessageCountThreshold: Int,
+        measuredAfterTools: Boolean = false,
+        privateChat: Boolean = false
     ): Boolean {
         if (!enableSummary) return false
         val fresh = freshMessages(messages)
@@ -34,15 +40,15 @@ internal object SummaryTriggerPolicy {
         val newTurns = if (newUsers > 0) newUsers else fresh.asSequence()
             .filter { it.sender == "ai" }.map { it.sentAt }.distinct().count()
         if (newTurns == 0) return false
-        // Request-only excerpts must not suppress consolidation indefinitely. The provider's
-        // projected window can be small while the unsummarized saved source keeps growing.
-        val sourceTokens = SummaryContextSlice.activeHistory(messages).sumOf {
-            com.ai.assistance.operit.util.ChatUtils.estimateTokenCount(it.content)
-        }
-        val pressure = maxOf(currentTokens, sourceTokens)
+        // The measured private request includes tool receipts, context and dialogue. The
+        // stored XML and a message count cannot tell us how much of that window is in use.
+        val active = SummaryContextSlice.activeHistory(messages)
+        val toolWindow = privateChat && active.any(::hasSavedTools)
+        val pressure = if (measuredAfterTools || toolWindow) currentTokens else maxOf(currentTokens,
+            active.sumOf { com.ai.assistance.operit.util.ChatUtils.estimateTokenCount(it.content) })
         val hasSummary = messages.any { it.sender == "summary" }
         if (hasSummary && newTurns < 3 && maxTokens > 0 && pressure < maxTokens * 0.95) return false
         if (maxTokens > 0 && pressure.toDouble() / maxTokens >= tokenUsageThreshold) return true
-        return enableSummaryByMessageCount && newUsers >= summaryMessageCountThreshold
+        return !toolWindow && enableSummaryByMessageCount && newUsers >= summaryMessageCountThreshold
     }
 }

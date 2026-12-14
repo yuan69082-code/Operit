@@ -820,7 +820,8 @@ class MessageCoordinationDelegate(
                     tokenUsageThreshold = tokenUsageThresholdForSend,
                     enableSummary = chatContextSettings.enableSummary,
                     enableSummaryByMessageCount = chatContextSettings.enableSummaryByMessageCount,
-                    summaryMessageCountThreshold = chatContextSettings.summaryMessageCountThreshold
+                    summaryMessageCountThreshold = chatContextSettings.summaryMessageCountThreshold,
+                    privateChat = !isGroupChatSession(chatId)
                 ) }
 
                 if (!isShouldGenerateSummary && chatContextSettings.enableSummary &&
@@ -832,6 +833,12 @@ class MessageCoordinationDelegate(
                         chatContextSettings.enableSummaryByMessageCount &&
                         com.ai.assistance.operit.core.chat.SummaryTriggerPolicy.newUserTurns(currentMessages) >=
                             chatContextSettings.summaryMessageCountThreshold * 0.7)) {
+                    // A tool-heavy prompt may shrink below threshold without an LLM call.
+                    // Do not prepay for a draft before the request has had that chance.
+                    if (!isGroupChatSession(chatId) && withContext(Dispatchers.Default) {
+                            com.ai.assistance.operit.core.chat.SummaryContextSlice.activeHistory(currentMessages)
+                                .any(com.ai.assistance.operit.core.chat.SummaryTriggerPolicy::hasSavedTools)
+                        }) return@launch
                     val prefix = com.ai.assistance.operit.core.chat.ReviewedSummaryBatches.preparationPrefix(currentMessages)
                     if (prefix.isNotEmpty()) {
                         summaryPreparationChatId = chatId
@@ -1431,12 +1438,12 @@ class MessageCoordinationDelegate(
                     if (!AIMessageManager.shouldGenerateSummary(
                             messages, window, maxTokens, settings.summaryTokenThreshold.toDouble(),
                             settings.enableSummary, settings.enableSummaryByMessageCount,
-                            settings.summaryMessageCountThreshold
+                            settings.summaryMessageCountThreshold, privateChat = !isGroupChatSession(chatId)
                         )) return@withContext
                     val success = summarizeHistory(
                         chatIdOverride = chatId, roleCardIdOverride = owner,
                         chatModelConfigIdOverride = model.first, chatModelIndexOverride = model.second,
-                        memorySpaceIdOverride = memory
+                        memorySpaceIdOverride = memory, automatic = true
                     )
                     if (!success) summaryRetryAfter[chatId] = android.os.SystemClock.elapsedRealtime() + 300_000
                 }
@@ -1712,7 +1719,8 @@ class MessageCoordinationDelegate(
                 roleCardIdOverride = roleCardId,
                 isGroupChat = isGroupChatSession(chatId),
                 isGroupOrchestrationTurn = isGroupOrchestrationTurn,
-                groupParticipantNamesText = groupParticipantNamesText
+                groupParticipantNamesText = groupParticipantNamesText,
+                automatic = true
             ) } finally { summaryJob = null }
         }.also { it.start() }
     }
@@ -1846,7 +1854,7 @@ class MessageCoordinationDelegate(
                     roleCardIdOverride = roleCardId,
                     chatModelConfigIdOverride = chatModelConfigIdOverride,
                     chatModelIndexOverride = chatModelIndexOverride,
-                    memorySpaceIdOverride = memorySpaceIdOverride
+                    memorySpaceIdOverride = memorySpaceIdOverride, automatic = true
                 )
                 if (!success) summaryRetryAfter[originalChatId] = android.os.SystemClock.elapsedRealtime() + 300_000
             } finally {
@@ -1869,7 +1877,8 @@ class MessageCoordinationDelegate(
         roleCardIdOverride: String? = null,
         isGroupChat: Boolean = false,
         isGroupOrchestrationTurn: Boolean = false,
-        groupParticipantNamesText: String? = null
+        groupParticipantNamesText: String? = null,
+        automatic: Boolean = false
     ): Boolean {
         val targetChatId = chatIdOverride ?: chatHistoryDelegate.currentChatId.value ?: return false
         if (_isSummarizing.value) return false
@@ -1886,7 +1895,7 @@ class MessageCoordinationDelegate(
                     summarizeIdleHistory(
                         targetChatId,
                         chatModelConfigIdOverride, chatModelIndexOverride, memorySpaceIdOverride,
-                        owner, isGroupChat, isGroupOrchestrationTurn, groupParticipantNamesText
+                        owner, isGroupChat, isGroupOrchestrationTurn, groupParticipantNamesText, automatic
                     )
                 }
             }
@@ -1913,7 +1922,8 @@ class MessageCoordinationDelegate(
         roleCardIdOverride: String? = null,
         isGroupChat: Boolean = false,
         isGroupOrchestrationTurn: Boolean = false,
-        groupParticipantNamesText: String? = null
+        groupParticipantNamesText: String? = null,
+        automatic: Boolean = false
     ): Boolean {
         val currentChatId = requireNotNull(chatIdOverride)
         messageProcessingDelegate.setSuppressIdleCompletedStateForChat(currentChatId, true)
@@ -1968,6 +1978,27 @@ class MessageCoordinationDelegate(
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { AppLogger.w(TAG, "压缩前占用统计失败", failure) }
+            // A live result can fill the window. Only after the turn is persisted can the
+            // normal private-chat projection fold it and safely decide whether text must go.
+            val pressure = beforeSummary?.beforeTextRemoval
+            if (automatic && !effectiveIsGroupChat && pressure != null) {
+                val limit = (contextSettings.effectiveContextLength * 1024).toLong()
+                    .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                val needed = com.ai.assistance.operit.core.chat.SummaryTriggerPolicy.shouldGenerateSummary(
+                    currentMessages, pressure, limit, contextSettings.summaryTokenThreshold.toDouble(),
+                    contextSettings.enableSummary, contextSettings.enableSummaryByMessageCount,
+                    contextSettings.summaryMessageCountThreshold, measuredAfterTools = true, privateChat = true)
+                if (!needed) {
+                    AppLogger.d(TAG, "Tool-adjusted context fits or summary not due: $pressure / $limit")
+                    val usage = requireNotNull(beforeSummary)
+                    com.ai.assistance.operit.core.chat.ContextUsageDiagnostics.record(currentChatId, usage)
+                    val (input, output) = tokenStatsDelegate.getCumulativeTokenCounts(currentChatId)
+                    withContext(Dispatchers.Main) {
+                        tokenStatsDelegate.setTokenCounts(currentChatId, input, output, usage.windowTokens)
+                    }
+                    return true
+                }
+            }
             val summaryConfig = readSummaryConfig(resolveRoleCardId(currentChatId, roleCardIdOverride))
             val summaryMessage =
                 AIMessageManager.summarizeMemory(

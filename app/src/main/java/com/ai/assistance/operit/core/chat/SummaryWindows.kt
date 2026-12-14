@@ -12,12 +12,15 @@ internal object SummaryWindows {
     const val CHARS = 48_000
     const val ROWS = 128
 
-    fun source(message: ChatMessage, chatId: String?, allowThoughts: Boolean): ChatMessage {
+    fun source(message: ChatMessage, chatId: String?, allowThoughts: Boolean, privateChat: Boolean = true): ChatMessage {
         // Process whole markup before slicing so a split cannot expose hidden data.
         val body = if (message.sender == "user") {
             UserInnerThought.forModel(message.content, allowThoughts).replace(ChatMarkupRegex.memoryTag, "")
         } else ChatUtils.removeThinkingContent(message.content)
         val clean = ChatUtils.stripOpenAiResponsesProtocolMarkup(ChatUtils.stripGeminiThoughtSignatureMeta(body))
+        if (privateChat && !chatId.isNullOrBlank() && SummaryTriggerPolicy.hasSavedTools(message)) {
+            return message.copy(content = ToolHistoryView.dialogue(clean, message.timestamp))
+        }
         if (message.sender != "ai" || clean.length <= 4096 || chatId.isNullOrBlank()) {
             return if (clean == message.content) message else message.copy(content = clean)
         }

@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.core.group
 
 import com.ai.assistance.operit.core.chat.RuntimeContextSections
+import com.ai.assistance.operit.core.chat.ToolHistoryView
 import android.content.Context
 import com.ai.assistance.operit.core.tools.ToolInputs
 import com.ai.assistance.operit.data.model.ChatMessage
@@ -118,13 +119,18 @@ object GroupContext {
         return true to if (member) (1L..Long.MAX_VALUE) else (seen!!.getLong("first")..seen.getLong("through"))
     }
 
-    private fun historyText(message: ChatMessage, isGroup: Boolean, part: String): String {
-        ToolInputs.expect(part in setOf("body", "raw", "tools", "attachments"), "part 须为 body/raw/tools/attachments")
+    internal fun historyText(message: ChatMessage, isGroup: Boolean, part: String): String {
+        ToolInputs.expect(part in setOf("dialogue", "body", "raw", "tools", "attachments"), "part 须为 dialogue/body/raw/tools/attachments")
         // Group secret tool arguments remain private even when a long message is expanded.
         require(!isGroup || part == "body") { "群记录只能读取公开正文" }
         val text = if (isGroup) GroupGamePrivacy.publicText(message.content) else message.content
         val markup = com.ai.assistance.operit.util.ChatMarkupRegex
         return when (part) {
+            "dialogue" -> if (message.sender == "ai") {
+                ToolHistoryView.dialogue(text, message.timestamp)
+            } else {
+                ToolHistoryView.withoutAttachments(text).replace(markup.toolOrToolResultBlock, "[工具记录]").trim()
+            }
             "raw" -> text
             "tools" -> markup.toolOrToolResultBlock.findAll(text).joinToString("\n") { it.value }
             "attachments" -> markup.attachmentTag.findAll(text).joinToString("\n") { it.value }
@@ -152,29 +158,31 @@ object GroupContext {
         val visible = page.filter { after == null || it.sender != "summary" }
         val chronological = if (after != null) visible else visible.asReversed()
         return JSONObject().put("chat_id", chatId).put("messages", JSONArray(chronological.map { message ->
-            val full = historyText(message, isGroup, "body")
+            val view = if (isGroup) "body" else "dialogue"
+            val full = historyText(message, isGroup, view)
             JSONObject().put("at", message.timestamp)
                 .put("speaker", if (isGroup) GroupProvenance.label(context, chatId, message) else message.roleName.ifBlank { message.sender })
                 .put("text", full.take(1200)).put("content_length", full.length)
                 .put("text_complete", full.length <= 1200)
-                .put("expand", "history_message: chat_id=$chatId message_at=${message.timestamp} offset=0 part=body")
+                .put("expand", "history_message: chat_id=$chatId message_at=${message.timestamp} offset=0 part=$view")
                 .put("has_tools", !isGroup && com.ai.assistance.operit.util.ChatMarkupRegex.toolOrToolResultBlock.containsMatchIn(message.content))
                 .put("has_attachments", !isGroup && com.ai.assistance.operit.util.ChatMarkupRegex.attachmentTag.containsMatchIn(message.content))
         })).put("before", page.lastOrNull()?.timestamp ?: JSONObject.NULL)
             .put("after", if (after != null && hasMore) page.last().timestamp + 1 else JSONObject.NULL)
             .put("end", end ?: JSONObject.NULL).put("has_more", hasMore).put("range_list_complete", !hasMore)
-            .put("note", "正文为预览；text_complete=false 时用 history_message 继续读。raw 包含已保存的工具和附件标签，附件文件本体需按标签路径用相应工具打开；文件已删除时不能恢复。")
+            .put("note", "已知内容无需重复查询。预览不足时只续读相关消息，工具长结果为节选。")
     }
 
     suspend fun historyMessage(
-        context: Context, actor: String, chatId: String, at: Long, offset: Int, part: String
+        context: Context, actor: String, chatId: String, at: Long, offset: Int, part: String?
     ): JSONObject {
         val (isGroup, allowed) = readable(context, actor, chatId)
         check(at in allowed) { "消息不在可读取的参与范围内" }
         val message = ChatHistoryManager.getInstance(context).loadChatMessagesWindow(chatId, at, at).singleOrNull()
             ?: error("原消息不存在或已删除")
-        val page = com.ai.assistance.operit.core.chat.HistoryTextPage.read(historyText(message, isGroup, part), offset)
-        return JSONObject().put("chat_id", chatId).put("message_at", at).put("part", part)
+        val view = part ?: if (isGroup) "body" else "dialogue"
+        val page = com.ai.assistance.operit.core.chat.HistoryTextPage.read(historyText(message, isGroup, view), offset)
+        return JSONObject().put("chat_id", chatId).put("message_at", at).put("part", view)
             .put("text", page.text).put("total_characters", page.total).put("offset", offset)
             .put("next_offset", page.next ?: JSONObject.NULL).put("complete", page.next == null)
     }

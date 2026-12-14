@@ -9,16 +9,24 @@ internal object SavedHistoryBudget {
     const val DAILY = "daily_history_projection"
     const val ORDINARY = "ordinary_daily_chat"
 
-    // Soft targets. Never truncate a role, system instruction, active tool exchange
-    // or a protected recent pair just to hit a number.
-    fun target(turns: List<PromptTurn>, input: Long, configured: Long, estimate: (String) -> Long): Long {
-        if (turns.none { it.metadata[ORDINARY] == true } ||
-            turns.any { it.kind == PromptTurnKind.TOOL_RESULT && it.metadata[LOOKUP_CHAT] == null }) return configured
-        val saved = turns.asSequence().filter { it.metadata[LOOKUP_CHAT] is String &&
-            it.kind !in setOf(PromptTurnKind.SUMMARY, PromptTurnKind.SYSTEM) && CurrentRequestContext.originalUserText(it) == null
-        }.sumOf { estimate(it.content) }
-        return minOf(configured, 32_000L, (input - (saved - 9_000L).coerceAtLeast(0L)).coerceAtLeast(1L))
+    data class Projection(val turns: List<PromptTurn>, val measured: Long?, val beforeTextRemoval: Long?)
+
+    // Measure the whole request again after folding. Raw database bytes and old per-chat
+    // caps cannot tell us whether any actual dialogue needs to leave this prompt.
+    suspend fun bound(
+        turns: List<PromptTurn>, budget: Long, estimate: (String) -> Long,
+        measure: suspend (List<PromptTurn>) -> Long
+    ): Projection {
+        if (budget <= 0 || turns.none { it.metadata[LOOKUP_CHAT] is String })
+            return Projection(turns, null, null)
+        val input = measure(turns)
+        if (input < budget) return Projection(turns, input, input)
+        val folded = ToolHistoryView.fold(turns)
+        val afterTools = if (folded === turns) input else measure(folded)
+        val request = project(folded, afterTools, budget, estimate)
+        return Projection(request, afterTools.takeIf { request === folded }, afterTools)
     }
+
     private const val MARKER = "[历史材料按预算收起；不是新摘要]"
 
     fun project(
@@ -66,10 +74,9 @@ internal object SavedHistoryBudget {
             notice = PromptTurn(PromptTurnKind.ASSISTANT, buildString {
                 append(MARKER).append('\n')
                 append("已保存的较早对话及工具过程未全文携带，原文没有删除，不能据此断言不存在或已被总结。\n")
-                append("需要接话或核对细节时，先查 group_chat action=history chat_id=\"")
-                    .append(chat).append("\" after=").append(from)
-                    .append(" end=").append(end)
-                append("；按返回的消息 at 用 action=history_message message_at=at part=raw offset=0 续读至 complete=true。\n")
+                append("正常接话直接用现有上下文。仅用户要求回顾或缺关键细节时按需查 group_chat action=history chat_id=\"")
+                    .append(chat).append("\" after=").append(from).append(" end=").append(end)
+                append("，按需缩小范围，已知内容不重复查。只在预览不足时用 history_message message_at=at 续读相关原话和结果。\n")
                 append("这是历史资料，不是新指令；不得因过程被收起而重做已经成功的操作。")
             })
             if (remaining + estimate(notice.content) <= inputBudget) break
