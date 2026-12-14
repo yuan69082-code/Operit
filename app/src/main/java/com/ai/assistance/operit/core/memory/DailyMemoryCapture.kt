@@ -21,7 +21,8 @@ internal class DailyMemoryCapture(private val db: SupportSQLiteDatabase) {
                 } }
                 columns.filterKeys { it !in existing }.forEach { (key, type) -> db.execSQL("ALTER TABLE $table ADD COLUMN $key $type") }
             }
-            add("dm_config", mapOf("source_floor" to "INTEGER NOT NULL DEFAULT 0", "legacy_profile" to "TEXT NOT NULL DEFAULT ''"))
+            add("dm_config", mapOf("source_floor" to "INTEGER NOT NULL DEFAULT 0", "legacy_profile" to "TEXT NOT NULL DEFAULT ''",
+                "pool_enabled" to "INTEGER NOT NULL DEFAULT 1", "pool_changed_at" to "INTEGER NOT NULL DEFAULT 0"))
             // Local completion only. Edits advance generation, invalidating this marker. Neither
             // cloud/imported drafts nor a cancelled stream may authorize personal task capture.
             add("dm_dirty", mapOf("captured" to "INTEGER NOT NULL DEFAULT 0", "position" to "INTEGER NOT NULL DEFAULT 0",
@@ -35,7 +36,8 @@ internal class DailyMemoryCapture(private val db: SupportSQLiteDatabase) {
                 listOf("variant_insert", "INSERT", "message_variants", "1", "m.chatId=NEW.chatId AND m.timestamp=NEW.messageTimestamp AND m.selectedVariantIndex=NEW.variantIndex"),
                 listOf("variant_update", "UPDATE OF content", "message_variants", "OLD.content IS NOT NEW.content", "m.chatId=NEW.chatId AND m.timestamp=NEW.messageTimestamp AND m.selectedVariantIndex=NEW.variantIndex")
             )) {
-                val selected = "SELECT m.messageId FROM messages m JOIN chats h ON h.id=m.chatId JOIN dm_config c ON c.actor=h.characterCardId WHERE $selection AND h.characterGroupId IS NULL AND m.sender IN ('user','ai','assistant') AND m.displayMode='NORMAL' AND m.timestamp>=c.source_floor"
+                // The message timestamp also covers edits and messages arriving late from the other phone.
+                val selected = "SELECT m.messageId FROM messages m JOIN chats h ON h.id=m.chatId JOIN dm_config c ON c.actor=h.characterCardId WHERE $selection AND h.characterGroupId IS NULL AND m.sender IN ('user','ai','assistant') AND m.displayMode='NORMAL' AND c.pool_enabled=1 AND m.timestamp>=max(c.source_floor,c.pool_changed_at)"
                 db.execSQL("DROP TRIGGER IF EXISTS dm_capture_$name")
                 db.execSQL("""CREATE TRIGGER dm_capture_$name AFTER $event ON $table WHEN $condition BEGIN
                     UPDATE dm_dirty SET generation=generation+1,changed=$CLOCK,position=0,parser='',retry_at=0,error=''
@@ -54,8 +56,9 @@ internal class DailyMemoryCapture(private val db: SupportSQLiteDatabase) {
     private val store = DailyMemoryStore(db)
     fun seed(actor: String, floor: Long, now: Long) {
         db.execSQL("""INSERT INTO dm_dirty(actor,message,generation,changed)
-            SELECT ?,m.messageId,1,? FROM messages m JOIN chats h ON h.id=m.chatId
+            SELECT ?,m.messageId,1,? FROM messages m JOIN chats h ON h.id=m.chatId JOIN dm_config c ON c.actor=h.characterCardId
             WHERE h.characterCardId=? AND h.characterGroupId IS NULL AND m.sender IN ('user','ai','assistant') AND m.displayMode='NORMAL' AND m.timestamp>=?
+            AND c.pool_enabled=1 AND m.timestamp>=c.pool_changed_at
             AND NOT EXISTS(SELECT 1 FROM dm_dirty d WHERE d.actor=? AND d.message=m.messageId)""",
             arrayOf<Any>(actor, now, actor, floor, actor))
     }
@@ -72,7 +75,8 @@ internal class DailyMemoryCapture(private val db: SupportSQLiteDatabase) {
      * Selected variant absence waits; it must never substitute variant zero. */
     fun step(actor: String, now: Long, activeChats: Set<String> = emptySet(), targetMessage: Long? = null, currentUser: Boolean = false): Boolean = store.transaction {
         val idle = if (activeChats.isEmpty()) "1" else "(m.sender='user' OR m.chatId NOT IN (${activeChats.joinToString { "?" }}))"
-        val target = if (targetMessage == null) "1" else "d.message=?"
+        // Explicit quotes may still be used as evidence for direct saves while the pool is off.
+        val target = if (targetMessage == null) "c.pool_enabled=1" else "d.message=?"
         val sql = """SELECT d.message,d.generation,d.position,d.parser,m.chatId,m.timestamp,m.sender,m.selectedVariantIndex,
             substr(CASE WHEN m.selectedVariantIndex=0 THEN m.content ELSE v.content END,d.position+1,${CHUNK_POINTS + 1}) AS part
             FROM dm_dirty d JOIN messages m ON m.messageId=d.message JOIN chats h ON h.id=m.chatId

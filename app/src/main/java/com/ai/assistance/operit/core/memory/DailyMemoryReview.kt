@@ -59,7 +59,9 @@ internal class DailyMemoryReview(private val db: SupportSQLiteDatabase) {
     }
     private fun uncovered(actor: String, day: String): Boolean {
         val (start, end) = bounds(actor, day)
-        return count("SELECT count(*) FROM dm_source WHERE actor=? AND day=? AND status!='collected'", actor, day) > 0 ||
+        // A frozen helper queue must not keep a finished day open.
+        if (!store.poolEnabled(actor)) return false
+        return count("SELECT count(*) FROM dm_source WHERE actor=? AND day=? AND status IN ('pending','batched')", actor, day) > 0 ||
             count("SELECT count(*) FROM dm_dirty d JOIN messages m ON m.messageId=d.message WHERE d.actor=? AND d.captured<d.generation AND m.timestamp>=? AND m.timestamp<?", actor, start, end) > 0
     }
 

@@ -49,7 +49,7 @@ internal object DailyMemoryOutcomeFeed {
 
     fun capture(context: Context, actor: String) {
         val memory = DailyMemoryStore(context)
-        if (!memory.enabled(actor)) return
+        if (!memory.enabled(actor) || !memory.poolEnabled(actor)) return
         val host = CompanionStore(context)
         for (source in host.memoryFeedPage(actor)) {
             memory.putSource(actor, source) // Immutable ID makes a crash before acknowledgement replay-safe.

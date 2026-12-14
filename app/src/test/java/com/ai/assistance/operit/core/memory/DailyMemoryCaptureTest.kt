@@ -59,6 +59,33 @@ class DailyMemoryCaptureTest {
         for (i in 0 until 100) if (!capture.step("a", later, active)) return
         fail("capture did not finish within bounded fixture")
     }
+    @Test fun disabledPoolKeepsDirectQuotesButSkipsChatEditsLateSyncAndReseeding(): Unit = runBlocking {
+        store.setPool("a", false, now)
+        val original = message("不要补进池", at = now + 1)
+        message("这句要直接记住", at = now + 2)
+        assertEquals(0, store.status("a").getInt("dirty_messages"))
+        val point = capture.currentQuote("a", "chat", "这句要直接记住")
+        assertEquals("outside_pool", store.source("a", point.getString("source")).getString("status"))
+        assertNull(store.nextBatch("a", later))
+        store.setPool("a", true, now + 10)
+        store.activate("a", "Asia/Shanghai", now + 11)
+        database.messageDao().updateMessageContent(original, "改过也不要补")
+        message("另一台手机迟到的消息", at = now + 4)
+        message("现在重新开始", at = now + 12)
+        drain()
+        val batch = requireNotNull(store.nextBatch("a", later))
+        assertEquals("现在重新开始", store.batchSources("a", batch).values.single().getString("text"))
+        assertEquals(2, all().size)
+    }
+
+    @Test fun initialPairingAppliesTheSwitchBeforeSeedingHistory(): Unit = runBlocking {
+        message("另一台已经关闭新增", chat = "other")
+        store.activate("b", "Asia/Shanghai", now, pool = JSONObject().put("enabled", false).put("changed_at", now))
+        assertFalse(store.poolEnabled("b"))
+        assertEquals(0, store.status("b").getInt("dirty_messages"))
+        assertTrue(store.poolEnabled("a"))
+    }
+
     @Test fun quickSaveUsesOnlyUniqueLiteralInCurrentUserTurn(): Unit = runBlocking {
         message("🥛这次牛奶很好喝，牛奶还剩半杯")
         val point = capture.currentQuote("a", "chat", "这次牛奶很好喝")

@@ -49,13 +49,15 @@ internal class DailyMemoryContext(private val db: SupportSQLiteDatabase) {
     fun sections(actor: String, chat: String, now: Long = System.currentTimeMillis()): RuntimeContextSections {
         if (store.routesChat(chat) != actor) return RuntimeContextSections()
         val cut = boundary(chat, now)
-        val today = DailyMemoryContract.day(now, requireNotNull(store.config(actor)).getString("zone"))
+        val config = requireNotNull(store.config(actor))
+        val collecting = config.getInt("pool_enabled") == 1
+        val today = DailyMemoryContract.day(now, config.getString("zone"))
         val pending = db.query("SELECT id,day FROM dm_draft WHERE actor=? AND day<? AND state IN ('pending','deferred') ORDER BY day,id LIMIT 3", arrayOf<Any>(actor, today)).use { c ->
             JSONArray().apply { while (c.moveToNext()) put(JSONObject().put("id", c.getString(0)).put("day", c.getString(1))) }
         }
         val count = scalar("SELECT count(*) FROM dm_draft WHERE actor=? AND day<? AND state IN ('pending','deferred')", actor, today) ?: 0L
-        val midnight = LocalDate.parse(today).atStartOfDay(ZoneId.of(requireNotNull(store.config(actor)).getString("zone"))).toInstant().toEpochMilli()
-        val raw = db.query("SELECT m.chatId,m.messageId,m.timestamp FROM dm_dirty d JOIN messages m ON m.messageId=d.message WHERE d.actor=? AND d.captured<d.generation AND m.timestamp<? ORDER BY m.timestamp,d.message LIMIT 3", arrayOf<Any>(actor, midnight)).use { c ->
+        val midnight = LocalDate.parse(today).atStartOfDay(ZoneId.of(config.getString("zone"))).toInstant().toEpochMilli()
+        val raw = if (!collecting) JSONArray() else db.query("SELECT m.chatId,m.messageId,m.timestamp FROM dm_dirty d JOIN messages m ON m.messageId=d.message WHERE d.actor=? AND d.captured<d.generation AND m.timestamp<? ORDER BY m.timestamp,d.message LIMIT 3", arrayOf<Any>(actor, midnight)).use { c ->
             JSONArray().apply { while (c.moveToNext()) put(JSONObject().put("chat", c.getString(0)).put("message", c.getLong(1)).put("at", c.getLong(2))) }
         }
         return RuntimeContextSections(
@@ -66,6 +68,7 @@ internal class DailyMemoryContext(private val db: SupportSQLiteDatabase) {
                 .put("handoff", if (cut == null) "尚未接管" else "有效摘要加近期原话，按篇幅携带；跨日保留话题衔接，旧原话按需回查")
                 .put("revision_reviews",DailyMemoryRevisionReview(db).page(actor,limit=3))
                 .put("unfinished_carry", DailyMemoryThreads(db).carry(actor,now)).put("older_unresolved", count).put("older_lookup_only", pending).put("older_raw_pending", raw)
-                .put("older_raw_lookup", "原日期材料尚在收集，可用group_chat action=history_message、chat_id=chat、message_at=at、part=body、offset=0起读；不是今天新发生，也不恢复过去的权限或动作").toString() + "\n")
+                .put("older_raw_lookup", if (!collecting) "今日池自动新增已关闭。已有草稿可继续整理，仍可直接保存正式记忆。不要补收、重试或代用户开启。"
+                    else "原日期材料尚在收集，可用group_chat action=history_message、chat_id=chat、message_at=at、part=body、offset=0起读；不是今天新发生，也不恢复过去的权限或动作").toString() + "\n")
     }
 }

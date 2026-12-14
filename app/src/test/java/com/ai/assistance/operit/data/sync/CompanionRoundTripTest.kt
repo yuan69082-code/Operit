@@ -59,6 +59,40 @@ class CompanionRoundTripTest {
         }
     }
 
+    @org.robolectric.annotation.SQLiteMode(org.robolectric.annotation.SQLiteMode.Mode.NATIVE)
+    @Test fun dailyPoolChoiceTravelsBothWaysWithoutChangingTheReviewRoute(): Unit = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val wire = Wire()
+        val store = com.ai.assistance.operit.core.memory.DailyMemoryStore(app)
+        val settings = com.ai.assistance.operit.core.memory.DailyMemorySettings(app)
+        val now = System.currentTimeMillis()
+        suspend fun sync(role: String) {
+            val saved = JSONObject().put("role", role).put("subject", "pool-pair").put("device", role).put("first", role == "a")
+            CompanionSync(app, saved, wire).use { sync ->
+                val source = DailySource(app, role)
+                repeat(5) { if (sync.exchange(source)) return }
+                error("Daily settings did not converge")
+            }
+        }
+        try {
+            for (role in listOf("a", "b")) store.activate(role, "Asia/Shanghai", now)
+            sync("a"); sync("b")
+            settings.setPool("b", false)
+            sync("b"); sync("a")
+            assertFalse(store.poolEnabled("a"))
+            assertTrue(store.enabled("a"))
+            assertEquals(1, requireNotNull(store.config("a")).getInt("hour"))
+            settings.setPool("a", true)
+            sync("a"); sync("b")
+            assertTrue(store.poolEnabled("b"))
+            val seq = wire.seq
+            sync("a"); sync("b")
+            assertEquals(seq, wire.seq)
+        } finally {
+            com.ai.assistance.operit.data.db.AppDatabase.closeDatabase()
+        }
+    }
+
     @Test fun twoInstallationsRecoverInterruptedStudyThenReverseAndKeepBothOfflineNotes() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val a = StudyStore(app,"writer")
