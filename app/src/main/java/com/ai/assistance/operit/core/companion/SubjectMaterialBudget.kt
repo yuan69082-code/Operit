@@ -143,10 +143,11 @@ internal object SubjectMaterialBudget {
             }
         }
         lanes.firstOrNull { it.path == "retrieved_materials" }?.let { materials ->
-            val index = materials.rows.indexOfFirst { it is JSONObject && it.optBoolean("waking_recall") }
-            if (index >= 0) {
-                include(materials, materials.rows[index])
-                prioritized += materials.path to index
+            materials.rows.forEachIndexed { index, row ->
+                if (row is JSONObject && row.optBoolean("waking_recall")) {
+                    include(materials, row)
+                    prioritized += materials.path to index
+                }
             }
         }
         // Constantly held concerns enter as compact life projections, once, within the

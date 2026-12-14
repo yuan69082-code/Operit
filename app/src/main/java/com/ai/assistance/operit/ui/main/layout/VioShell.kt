@@ -238,17 +238,7 @@ private fun PrivatePage(onOpenModelSettings: () -> Unit) {
         val selected = role
         if (selected == null) Text("先选择一位助手。")
         else key(selected) {
-            var privateSection by remember { mutableStateOf("内部状态") }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("内部状态", "梦醒随记").forEach { label ->
-                    FilterChip(selected = privateSection == label, onClick = { privateSection = label }, label = { Text(label) })
-                }
-            }
-            if (privateSection == "内部状态") InternalStatePanel(selected, onOpenModelSettings)
-            else {
-                com.ai.assistance.operit.ui.features.settings.screens.ActivityNotesPanel(selected, wakingOnly = true)
-                TextButton(onClick = { privateSection = "内部状态" }) { Text("返回内部状态") }
-            }
+            InternalStatePanel(selected, onOpenModelSettings)
         }
     }
 }
