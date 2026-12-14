@@ -39,16 +39,12 @@ class MemoryHistoryProjectionTest {
         assertEquals(full.drop(1), projected.drop(1))
     }
 
-    @Test fun targetProtectsRecentPairAndDoesNotRewriteHistoryOrComplexTurns() {
-        val turns = (1L..4L).map { user(it, "$it".repeat(5000)) }
-        val target = SavedHistoryBudget.target(turns, 26000, 65000) { it.length.toLong() }
-        assertEquals(15000L, target)
-        val projection = SavedHistoryBudget.project(turns, 26000, target) { it.length.toLong() }
-        assertEquals(turns.takeLast(2), projection.takeLast(2))
-        assertTrue(projection.first().content.contains("group_chat"))
-        assertEquals(5000, turns.first().content.length)
-        val complex = turns.map { it.copy(metadata = it.metadata - SavedHistoryBudget.ORDINARY) }
-        assertEquals(65000L, SavedHistoryBudget.target(complex, 26000, 65000) { it.length.toLong() })
+    @Test fun ordinaryChatKeepsAllProseBelowTheConfiguredWindowThreshold() = kotlinx.coroutines.runBlocking {
+        val turns = (1L..4L).map { user(it, "$it".repeat(10000)) }
+        val projection = SavedHistoryBudget.bound(turns, 65000L, { it.length.toLong() }) { 46000L }
+        assertSame(turns, projection.turns)
+        assertEquals(46000L, projection.measured)
+        assertEquals(46000L, projection.beforeTextRemoval)
     }
 
     @Test fun summaryBudgetRetainsAReadRoute() {

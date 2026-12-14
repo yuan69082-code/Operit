@@ -107,6 +107,8 @@ import com.ai.assistance.operit.core.config.SystemToolPrompts
 import com.ai.assistance.operit.data.model.ToolPrompt
 import com.ai.assistance.operit.data.model.ToolParameterSchema
 import com.ai.assistance.operit.util.ChatUtils
+import com.ai.assistance.operit.core.chat.SavedHistoryBudget
+import com.ai.assistance.operit.core.chat.ToolHistoryView
 import com.ai.assistance.operit.util.LocaleUtils
 
 /**
@@ -814,21 +816,16 @@ class EnhancedAIService private constructor(private val context: Context) {
     private suspend fun boundSavedHistory(
         history: List<PromptTurn>, service: AIService, tools: List<ToolPrompt>?,
         parameters: List<ModelParameter<*>>, window: Int, threshold: Double
-    ): Pair<List<PromptTurn>, Long?> {
-        if (window <= 0 || history.none {
-                it.metadata[com.ai.assistance.operit.core.chat.SavedHistoryBudget.LOOKUP_CHAT] is String
-            }) return history to null
-        val input = service.calculateInputTokens(chatHistory = history, availableTools = tools)
+    ): SavedHistoryBudget.Projection {
+        // The threshold is a proportion of the full window. Reserve output space once,
+        // without subtracting it again from the unused portion above that threshold.
         val reserve = com.ai.assistance.operit.core.companion.SubjectRequestWindow.check(0, parameters, window).outputReserve ?: 0L
-        val budget = ((window * threshold.coerceIn(0.1, 0.95)).toLong() - reserve).coerceAtLeast(1L)
-        val projected = com.ai.assistance.operit.core.chat.SavedHistoryBudget.project(
-            history, input, com.ai.assistance.operit.core.chat.SavedHistoryBudget.target(
-                history, input, budget, ChatUtils::estimateTokenCount), ChatUtils::estimateTokenCount)
-        if (projected !== history) {
-            AppLogger.d(TAG, "Saved history budget: input=$input target=$budget turns=${history.size}->${projected.size}; originals retained")
+        val budget = minOf((window * threshold.coerceIn(0.1, 0.95)).toLong(), (window - reserve).coerceAtLeast(1L))
+        return SavedHistoryBudget.bound(history, budget, ChatUtils::estimateTokenCount) { turns ->
+            service.calculateInputTokens(chatHistory = turns, availableTools = tools)
+        }.also {
+            if (it.turns !== history) AppLogger.d(TAG, "History after tool folding: input=${it.beforeTextRemoval} target=$budget turns=${history.size}->${it.turns.size}")
         }
-        // A measurement is reusable only for the identical list within this request.
-        return projected to input.takeIf { projected === history }
     }
 
     private suspend fun estimatePreparedRequestWindow(
@@ -1022,7 +1019,7 @@ class EnhancedAIService private constructor(private val context: Context) {
             finalPreparedHistory = ChatUtils.stripGeminiThoughtSignatureMetaTurns(finalPreparedHistory)
         }
 
-        val (requestHistory, measuredTokens) =
+        val (requestHistory, measuredTokens, beforeTextRemoval) =
             applyFinalizedCurrentUserTurn(
                 preparedHistory = finalPreparedHistory,
                 originalCurrentMessage = if (roleCardId.isNullOrBlank()) message else com.ai.assistance.operit.core.experience.RoleRules(context).transform(roleCardId, message, "input"),
@@ -1045,7 +1042,7 @@ class EnhancedAIService private constructor(private val context: Context) {
             publishEstimate = publishEstimate,
             measured = measuredTokens
         )
-        onBreakdown?.invoke(com.ai.assistance.operit.core.chat.ContextUsageDiagnostics.measure(requestHistory, availableTools, window))
+        onBreakdown?.invoke(com.ai.assistance.operit.core.chat.ContextUsageDiagnostics.measure(requestHistory, availableTools, window).copy(beforeTextRemoval = beforeTextRemoval))
         return window
     }
 
@@ -1259,7 +1256,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                         finalProcessedInput = ChatUtils.stripGeminiThoughtSignatureMeta(finalProcessedInput)
                         finalPreparedHistory = ChatUtils.stripGeminiThoughtSignatureMetaTurns(finalPreparedHistory)
                     }
-                    val (requestHistory, measuredTokens) =
+                    val (requestHistory, measuredTokens, beforeTextRemoval) =
                         applyFinalizedCurrentUserTurn(
                             preparedHistory = finalPreparedHistory,
                             originalCurrentMessage = if (roleCardId.isNullOrBlank()) message else com.ai.assistance.operit.core.experience.RoleRules(context).transform(roleCardId, message, "input"),
@@ -1285,6 +1282,9 @@ class EnhancedAIService private constructor(private val context: Context) {
                         measured = measuredTokens
                     )
                     checkSubjectRequestWindow(fullInputEstimate, modelParameters, maxTokens, requestHistory, serviceForFunction)
+                    if (maxTokens > 0 && beforeTextRemoval != null && beforeTextRemoval >= maxTokens * tokenUsageThreshold) {
+                        onTokenLimitExceeded?.invoke()
+                    }
                     
                     // 使用新的Stream API
                     AppLogger.d(TAG, "sendMessage请求前准备耗时: ${tAfterGetTools - startTime}ms, 流式输出: $stream")
@@ -2778,9 +2778,6 @@ class EnhancedAIService private constructor(private val context: Context) {
             return
         }
 
-        // Get current conversation history is now just the normalized context history
-        val currentChatHistory = context.conversationHistory
-
         // executeInvocations 已按调用顺序输出最终 XML；这里复用同一份文本，不能再次输出。
         // 单独格式化或输出分段结果会让保存的历史与当前模型请求产生不同的工具结果。
 
@@ -2815,17 +2812,21 @@ class EnhancedAIService private constructor(private val context: Context) {
             modelConfig = modelSnapshot.config
         )
  
+        val (currentChatHistory, measuredTokens, beforeTextRemoval) = boundSavedHistory(
+            ToolHistoryView.deduplicatePages(context.conversationHistory),
+            serviceForFunction, availableTools, modelParameters, maxTokens, tokenUsageThreshold)
         val currentTokens = estimatePreparedRequestWindow(
             serviceForFunction = serviceForFunction,
             preparedHistory = currentChatHistory,
             availableTools = availableTools,
-            publishEstimate = true
+            publishEstimate = true,
+            measured = measuredTokens
         )
         checkSubjectRequestWindow(currentTokens, modelParameters, maxTokens, currentChatHistory, serviceForFunction)
 
         // After a tool call, check if token usage exceeds the threshold
         if (maxTokens > 0) {
-            val usageRatio = currentTokens.toDouble() / maxTokens.toDouble()
+            val usageRatio = (beforeTextRemoval ?: currentTokens).toDouble() / maxTokens.toDouble()
 
             if (usageRatio >= tokenUsageThreshold) {
                 AppLogger.w(TAG, "Token usage ($usageRatio) exceeds threshold ($tokenUsageThreshold) after tool call. Triggering summary.")

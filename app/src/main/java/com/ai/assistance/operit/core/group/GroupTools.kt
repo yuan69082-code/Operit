@@ -26,7 +26,7 @@ object GroupTools {
     private fun param(name: String, description: String, required: Boolean = false) =
         ToolParameterSchema(name = name, type = "string", description = description, required = required)
     fun prompts() = listOf(
-        ToolPrompt(name = "group_chat", description = "群聊与连续记忆。events 查自己的私聊事件，每页10件。只需 action=events，按需加 query、from/end 毫秒、chat_id、status。查全部状态直接省略 status，例如 action=events query=日记。只查未结加 status=悬着，已结用 status=已结束。history 用 after=from/end=to 分页查看事件原文，返回预览和has_more；history_message 用 message_at/part/offset 续读完整已存内容，直到complete=true；feelings 按窗口和时间范围续读自己保存的感受。不能读取别人的私聊。status 查看本群成员与讨论状态；所有成员自主决定接话，无需点名。respond 仅表达邀请，不限制其他人；quiet 表示本轮无新内容，不必重复上句话；end 表示自己聊完并给 reason；schedule 自定下一次在本群醒来的分钟数和目的；cancel_schedule 取消自己的唤醒。groups 列出你已加入的群；whisper 在群里用 text 向自己的活跃私聊单独联系用户，不公开私聊内容；send 可从私聊向已有群发送公开消息，指定 chat_id 和 text，targets 可选。无需用户先在群内开口。mute 仅主助手可用，targets 可为多人，all=true 为全员。tasks 返回群待办简表；get_task 用 task_id 读取详情，offset 为历史分页起点；save_task 创建或更新共同计划及自己想做的事。comment_task 用 task_id/text 写署名批注；submit_task 用 task_id/assignee/minutes 自主安排接手助手继续，不必等用户审批；只有确需用户决定时填 needs_decision。wait_user 表示自己等待用户，不停止其他成员，可保留本轮给用户的正文。quiet 会丢弃本轮全部公开正文，禁止把‘我只需要等待’当聊天发出。每条公开新消息都让其他成员自主决定潜水或冒泡；quiet、wait_user、end只管自己，不能替别人闭麦。不要复述来源标签。", parametersStructured = listOf(
+        ToolPrompt(name = "group_chat", description = "群聊与连续记忆。events 查自己的私聊事件，每页10件。只需 action=events，按需加 query、from/end 毫秒、chat_id、status。查全部状态直接省略 status，例如 action=events query=日记。只查未结加 status=悬着，已结用 status=已结束。正常接话直接用上下文。用户要求回顾或关键事实缺失时才用 history 按 after=from/end=to 查相关原话和结果，不重复查已有内容。仅缺细节时用 history_message 按 message_at/offset 续读所需片段；feelings 按窗口和时间范围续读自己保存的感受。不能读取别人的私聊。status 查看本群成员与讨论状态；所有成员自主决定接话，无需点名。respond 仅表达邀请，不限制其他人；quiet 表示本轮无新内容，不必重复上句话；end 表示自己聊完并给 reason；schedule 自定下一次在本群醒来的分钟数和目的；cancel_schedule 取消自己的唤醒。groups 列出你已加入的群；whisper 在群里用 text 向自己的活跃私聊单独联系用户，不公开私聊内容；send 可从私聊向已有群发送公开消息，指定 chat_id 和 text，targets 可选。无需用户先在群内开口。mute 仅主助手可用，targets 可为多人，all=true 为全员。tasks 返回群待办简表；get_task 用 task_id 读取详情，offset 为历史分页起点；save_task 创建或更新共同计划及自己想做的事。comment_task 用 task_id/text 写署名批注；submit_task 用 task_id/assignee/minutes 自主安排接手助手继续，不必等用户审批；只有确需用户决定时填 needs_decision。wait_user 表示自己等待用户，不停止其他成员，可保留本轮给用户的正文。quiet 会丢弃本轮全部公开正文，禁止把‘我只需要等待’当聊天发出。每条公开新消息都让其他成员自主决定潜水或冒泡；quiet、wait_user、end只管自己，不能替别人闭麦。不要复述来源标签。", parametersStructured = listOf(
             param("action", "windows/events/history/history_message/feelings/groups/send/whisper/status/respond/quiet/wait_user/end/schedule/cancel_schedule/mute/tasks/get_task/save_task/comment_task/submit_task/memories/save_memory/delete_memory/group_state。memories查看自己的群记忆；save_memory以text编辑并用deletable决定是否保护；delete_memory只删指定记忆不删聊天。group_state用exists结束或重新开放本群，结束后保留记录但停止群发言与唤醒。", true),
             param("owner", "群记忆所属助手ID，默认自己；主助手可管理其他助手"),
             param("deletable", "save_memory必填true/false；false保护记忆，删除前须明确解除"),
@@ -37,7 +37,7 @@ object GroupTools {
             param("from", "events/feelings 的起始时间戳；事件索引的 from"),
             param("query", "events 事件关键词，空格分隔多个条件；省略 chat_id 检索自己的所有私聊窗口。windows 按窗口标题查找，包括尚无摘要的窗口"),
             param("message_at", "history_message 必填，消息的 at 时间戳，也可用事件的 summary_at 读取窗口摘要"),
-            param("part", "history_message: body正文/raw完整已存内容/tools工具参数和结果/attachments附件标签；群聊只允许body。附件本体按标签路径调用对应文件或媒体工具读取"),
+            param("part", "history_message: 私聊默认dialogue原话和结果节选，body只看正文，tools完整工具，attachments附件标签，raw完整原记录。群聊仅body。附件本体按标签路径调用对应文件或媒体工具读取"),
             param("targets", "respond或send可选的邀请助手ID JSON数组，不是发言许可"), param("reason", "安静或结束的原因"),
             param("minutes", "schedule 为1–43200分钟；submit_task 可为0，表示尽快"), param("purpose", "下次活动目的"),
             param("text", "send公开消息或whisper私聊正文，仅发送主动选择的这段文字"),
@@ -88,7 +88,7 @@ object GroupTools {
                         result = GroupContext.history(context, actor, arg("chat_id") ?: chat, timestamp("before"), timestamp("after"), timestamp("end"))
                     } else if (name == "group_chat" && action == "history_message") {
                         result = GroupContext.historyMessage(context, actor, arg("chat_id") ?: chat,
-                            timestamp("message_at") ?: throw ToolInputs.Invalid("缺少 message_at，请填毫秒时间戳"), offset(), arg("part") ?: "body")
+                            timestamp("message_at") ?: throw ToolInputs.Invalid("缺少 message_at，请填毫秒时间戳"), offset(), arg("part"))
                     } else if (name == "group_chat" && action == "events") {
                         result = com.ai.assistance.operit.core.chat.WindowEventLookup.search(context, actor,
                             arg("chat_id"), arg("query").orEmpty(), timestamp("from"), timestamp("end"), arg("status"), offset())

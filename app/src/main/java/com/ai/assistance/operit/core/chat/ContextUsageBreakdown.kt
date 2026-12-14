@@ -9,7 +9,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /** Text-only estimates of the final request. Never counts or stores model output or raw prompts. */
-data class ContextUsageBreakdown(val windowTokens: Long, val parts: Map<String, Long>) {
+data class ContextUsageBreakdown(
+    val windowTokens: Long,
+    val parts: Map<String, Long>,
+    // Private, readable history only. Body eviction must not mask real summary pressure.
+    val beforeTextRemoval: Long? = null
+) {
     val textTokens: Long get() = parts.values.sum()
 }
 
