@@ -562,6 +562,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Invalid parameter: missing chat_id"
                 )
             }
@@ -573,6 +574,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Invalid parameter: order must be asc/desc"
                 )
             }
@@ -584,6 +586,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Invalid parameter: limit must be an integer"
                 )
             }
@@ -633,6 +636,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Invalid parameter: missing chat_id"
                 )
             }
@@ -644,6 +648,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Invalid parameter: order must be asc/desc"
                 )
             }
@@ -655,6 +660,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Invalid parameter: start must be an integer"
                 )
             }
@@ -666,6 +672,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Invalid parameter: end must be an integer"
                 )
             }
@@ -675,6 +682,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Invalid parameter: start and end are required"
                 )
             }
@@ -684,6 +692,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Invalid parameter: range requires 0 <= start <= end"
                 )
             }
@@ -744,6 +753,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = AgentStatusResultData(chatId = "", state = "unknown"),
+                    correctableInput = true,
                     error = "Invalid parameter: missing chat_id"
                 )
             }
@@ -867,6 +877,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatFindResultData(matchedCount = 0, chat = null),
+                    correctableInput = true,
                     error = "Invalid parameter: missing query"
                 )
             }
@@ -880,6 +891,7 @@ class StandardChatManagerTool(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = ChatFindResultData(matchedCount = 0, chat = null),
+                        correctableInput = true,
                         error = "Invalid parameter: match must be contains/exact/regex"
                     )
             }
@@ -891,6 +903,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatFindResultData(matchedCount = 0, chat = null),
+                    correctableInput = true,
                     error = "Invalid parameter: index must be an integer"
                 )
             }
@@ -960,6 +973,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatTitleUpdateResultData(chatId = "", title = ""),
+                    correctableInput = true,
                     error = "Invalid parameter: missing chat_id"
                 )
             }
@@ -971,6 +985,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatTitleUpdateResultData(chatId = chatId, title = ""),
+                    correctableInput = true,
                     error = "Invalid parameter: missing title"
                 )
             }
@@ -1015,6 +1030,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatDeleteResultData(chatId = ""),
+                    correctableInput = true,
                     error = "Invalid parameter: missing chat_id"
                 )
             }
@@ -1246,6 +1262,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatServiceStartResultData(isConnected = false),
+                    correctableInput = true,
                     error = "Invalid parameter: initial_mode is invalid: $initialModeParam"
                 )
             }
@@ -1264,6 +1281,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatServiceStartResultData(isConnected = false),
+                    correctableInput = true,
                     error = "Invalid parameter: auto_enter_voice_chat must be true/false"
                 )
             }
@@ -1274,6 +1292,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatServiceStartResultData(isConnected = false),
+                    correctableInput = true,
                     error = "Invalid parameter: wake_launched must be true/false"
                 )
             }
@@ -1284,6 +1303,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatServiceStartResultData(isConnected = false),
+                    correctableInput = true,
                     error = "Invalid parameter: timeout_ms must be an integer (milliseconds)"
                 )
             }
@@ -1294,6 +1314,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatServiceStartResultData(isConnected = false),
+                    correctableInput = true,
                     error = "Invalid parameter: keep_if_exists must be true/false"
                 )
             }
@@ -1415,6 +1436,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatCreationResultData(chatId = ""),
+                    correctableInput = true,
                     error = "Invalid parameter: set_as_current_chat must be true/false"
                 )
             }
@@ -1525,6 +1547,7 @@ class StandardChatManagerTool(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = ChatListResultData(totalCount = 0, currentChatId = currentChatId, chats = emptyList()),
+                        correctableInput = true,
                         error = "Invalid parameter: match must be contains/exact/regex"
                     )
             }
@@ -1536,6 +1559,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatListResultData(totalCount = 0, currentChatId = currentChatId, chats = emptyList()),
+                    correctableInput = true,
                     error = "Invalid parameter: limit must be an integer"
                 )
             }
@@ -1550,6 +1574,7 @@ class StandardChatManagerTool(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = ChatListResultData(totalCount = 0, currentChatId = currentChatId, chats = emptyList()),
+                        correctableInput = true,
                         error = "Invalid parameter: sort_by must be updatedAt/createdAt/messageCount"
                     )
             }
@@ -1563,6 +1588,7 @@ class StandardChatManagerTool(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = ChatListResultData(totalCount = 0, currentChatId = currentChatId, chats = emptyList()),
+                        correctableInput = true,
                         error = "Invalid parameter: sort_order must be asc/desc"
                     )
             }
@@ -1641,6 +1667,7 @@ class StandardChatManagerTool(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = ChatSwitchResultData(chatId = "", chatTitle = ""),
+                    correctableInput = true,
                     error = "Invalid parameter: missing chat_id"
                 )
             }
@@ -1758,6 +1785,7 @@ class StandardChatManagerTool(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = MessageSendResultData(chatId = "", message = ""),
+                        correctableInput = true,
                         error = "Invalid parameter: runtime must be main/floating"
                     )
                 )
@@ -1772,6 +1800,7 @@ class StandardChatManagerTool(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = MessageSendResultData(chatId = "", message = ""),
+                        correctableInput = true,
                         error = "Invalid parameter: missing message"
                     )
                 )
@@ -1811,6 +1840,7 @@ class StandardChatManagerTool(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = MessageSendResultData(chatId = "", message = message),
+                        correctableInput = true,
                         error = "Invalid parameter: persist_turn must be true/false"
                     )
                 )
@@ -1823,6 +1853,7 @@ class StandardChatManagerTool(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = MessageSendResultData(chatId = "", message = message),
+                        correctableInput = true,
                         error = "Invalid parameter: notify_reply must be true/false"
                     )
                 )
@@ -1835,6 +1866,7 @@ class StandardChatManagerTool(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = MessageSendResultData(chatId = "", message = message),
+                        correctableInput = true,
                         error = "Invalid parameter: hide_user_message must be true/false"
                     )
                 )
@@ -1847,6 +1879,7 @@ class StandardChatManagerTool(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = MessageSendResultData(chatId = "", message = message),
+                        correctableInput = true,
                         error = "Invalid parameter: disable_warning must be true/false"
                     )
                 )
@@ -1859,6 +1892,7 @@ class StandardChatManagerTool(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = MessageSendResultData(chatId = "", message = message),
+                        correctableInput = true,
                         error = "Invalid parameter: timeout_ms must be a positive integer (milliseconds)"
                     )
                 )

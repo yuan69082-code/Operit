@@ -57,6 +57,7 @@ class StandardIntentToolExecutor(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = validationResult.errorMessage
             )
         }
@@ -175,6 +176,7 @@ class StandardIntentToolExecutor(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = "Intent must have either an action or component specified"
                 )
             }

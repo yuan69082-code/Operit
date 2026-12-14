@@ -11,6 +11,7 @@ object PathValidator {
                 toolName = toolName,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "$paramName parameter is required"
             )
         }
@@ -24,6 +25,7 @@ object PathValidator {
                     successful = false,
                     details = "Invalid path: '$path'. Path must be an absolute path starting with '/'."
                 ),
+                correctableInput = true,
                 error = "Invalid path: '$path'. Path must be an absolute path starting with '/'."
             )
         }
@@ -36,6 +38,7 @@ object PathValidator {
                 toolName = toolName,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "$paramName parameter is required"
             )
         }
@@ -50,6 +53,7 @@ object PathValidator {
                     successful = false,
                     details = "Invalid path: '$path'. Path must start with '/' or '~'."
                 ),
+                correctableInput = true,
                 error = "Invalid path: '$path'. Path must start with '/' or '~'."
             )
         }

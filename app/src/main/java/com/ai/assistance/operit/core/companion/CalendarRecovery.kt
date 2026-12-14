@@ -96,20 +96,36 @@ internal class CalendarRecovery(private val context: Context) {
         }
         val original = row.getJSONObject("item")
         val duration = original.getLong("end") - original.getLong("start")
-        val checks = CalendarRepeatPolicy.recoveryLimit(duration)
         val limit = 3
         row.put("attempts", maxOf(row.optInt("attempts"), item.optInt("recovery_attempt")))
         val failure = item.optString("failure")
+        // A new working checkpoint is a request to carry on, not proof of a completed
+        // write. Never promote old notes after a failure, pause, expiry or in a catch-up slot.
+        val note = item.optString("progress").trim()
+        val longSlot = duration > CalendarRepeatPolicy.LONG_WINDOW_MS && !item.has("recovery_root")
+        val checkpoint = if (longSlot && item.optString("status") == "working" && note.isNotEmpty() &&
+            failure.isEmpty() && now < item.getLong("end")) InnerStructure.hash(note) else ""
+        val advancing = checkpoint.isNotEmpty() && checkpoint != row.optString("progress_hash")
+        val attempts = row.optInt("attempts")
         val repeatedError = failure.isNotBlank() && row.optString("last_error") == failure && row.optInt("attempts") > 0
+        val blocked = repeatedError || (!advancing && attempts >= limit)
         val reason = when {
+            advancing -> "已保存阶段进度，等待原时段内继续"
             repeatedError -> "同一错误再次出现，停止自动补做：$failure"
             row.optInt("attempts") >= limit -> "已用完本次活动的 $limit 次自动续接，保留进度，可手动重试"
             else -> "未完成，等待原时段内续接或空档补做"
         }
+        val interrupted = item.optString("status") in setOf("failed", "paused")
+        val readyAt = CalendarRepeatPolicy.readyAt(original.getLong("start"), duration, now, attempts, interrupted)
+        // Respect the assistant's chosen checkpoint. Normal appointments are delivered first.
+        val checks = item.optJSONArray("checks")
+        val scheduled = if (advancing && checks != null)
+            (0 until checks.length()).map { checks.getLong(it) }.filter { it > now }.minOrNull() else null
+        if (advancing) row.put("progress_hash", checkpoint)
         row.put("active_date", date).put("active_id", item.getString("id"))
-            .put("last_error", failure).put("reason", reason)
-            .put("ready_at", maxOf(now + 30_000, original.getLong("start") + duration * (row.optInt("attempts") + 1) / (checks + 1)))
-        write(role, row, if (repeatedError || row.optInt("attempts") >= limit) "blocked" else "pending")
+            .put("last_error", failure).put("reason", reason).put("continue_work", advancing)
+            .put("ready_at", scheduled ?: readyAt)
+        write(role, row, if (blocked) "blocked" else "pending")
     }
 
     /** Retire expired slots locally, not by buying an extra model turn before the next task. */
@@ -173,10 +189,15 @@ internal class CalendarRecovery(private val context: Context) {
             if (active != null && (active.optString("status") in PrivateTimePolicy.terminal || deliberatePause(active) && !manual)) {
                 finished(role, activeDate, active, now); continue
             }
-            val attempt = row.getInt("attempts") + 1
             val within = active != null && now < active.getLong("end")
+            val continuing = within && row.optBoolean("continue_work") && active?.optString("status") == "working"
+            val attempt = row.getInt("attempts") + if (continuing) 0 else 1
+            if (attempt > 3) {
+                write(role, row.put("reason", "已用完本次活动的 3 次自动续接，保留进度，可手动重试"), "blocked")
+                continue
+            }
             if (within && (!CalendarRepeatPolicy.canRecover(now, active!!.getLong("end")) ||
-                    row.optInt("window_attempts") >= CalendarRepeatPolicy.recoveryLimit(active.getLong("end") - active.getLong("start")))) continue
+                    (!continuing && row.optInt("window_attempts") >= CalendarRepeatPolicy.recoveryLimit(active.getLong("end") - active.getLong("start"))))) continue
             if (reservations.any { it.getLong("start") <= now && it.getLong("end") > now &&
                     !(within && it.getString("id") == active!!.getString("id")) }) continue
             val slotDate: String
@@ -210,16 +231,21 @@ internal class CalendarRecovery(private val context: Context) {
                     }
                 }
             }
+            val step = if (continuing) row.optInt("work_steps") + 1 else 0
+            val purpose = if (continuing) "长活动第 $step 次接续，沿最新阶段进度继续。"
+                else "这是未完成活动的第 $attempt 次有限续接。"
             val text = (if (manual) {
                 if (row.optString("requested_by") == "assistant") "你明确选择接着补做，先核对已做部分。"
                 else "用户点击了提醒补做；这是用户的提醒，不是已完成证明。"
             } else "") +
-                "这是未完成活动的第 $attempt 次有限续接。原安排 $date / ${row.getString("slot_id")}，当前安排 $slotDate / $slotId。" +
+                purpose + "原安排 $date / ${row.getString("slot_id")}，当前安排 $slotDate / $slotId。" +
                 "上次续接索引 $activeDate / ${row.optString("active_id", row.getString("slot_id"))}。先free_status读取原安排、上次续接与当前安排的进度、recovery_previous及activity_ids，沿链接核对activity_part/action真实回执，仅补未完成部分；结果未知的操作先查询核实，不能重复发送或保存。" +
                 "本轮真正执行工具前仍检查时间，到期保存进度让出后续安排。可以明确paused/declined停止自动续接。原因：${row.optString("last_error")}。"
-            write(role, row.put("attempts", attempt).put("window_attempts", if (within) row.optInt("window_attempts") + 1 else 0)
+            if (continuing) row.put("work_steps", step)
+            else row.put("window_attempts", if (within) row.optInt("window_attempts") + 1 else 0)
+            write(role, row.put("attempts", attempt).put("continue_work", false)
                 .put("active_date", slotDate).put("active_id", slotId), "running")
-            time.recoveryNotice(role, slotDate, slotId, attempt, text, row.optInt("cycle"))
+            time.recoveryNotice(role, slotDate, slotId, attempt, text, row.optInt("cycle"), step)
             return true
         }
         false

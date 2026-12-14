@@ -27,6 +27,7 @@ open class DebuggerSystemOperationTools(context: Context) :
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide setting and value parameters"
             )
         }
@@ -37,6 +38,7 @@ open class DebuggerSystemOperationTools(context: Context) :
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Namespace must be one of: ${validNamespaces.joinToString(", ")}"
             )
         }
@@ -83,6 +85,7 @@ open class DebuggerSystemOperationTools(context: Context) :
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide setting parameter"
             )
         }
@@ -93,6 +96,7 @@ open class DebuggerSystemOperationTools(context: Context) :
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Namespace must be one of: ${validNamespaces.joinToString(", ")}"
             )
         }
@@ -142,6 +146,7 @@ open class DebuggerSystemOperationTools(context: Context) :
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide apk_path parameter"
             )
         }
@@ -213,6 +218,7 @@ open class DebuggerSystemOperationTools(context: Context) :
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide package_name parameter"
             )
         }
@@ -283,6 +289,7 @@ open class DebuggerSystemOperationTools(context: Context) :
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide package_name parameter"
             )
         }
@@ -368,6 +375,7 @@ open class DebuggerSystemOperationTools(context: Context) :
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Must provide package_name parameter"
             )
         }

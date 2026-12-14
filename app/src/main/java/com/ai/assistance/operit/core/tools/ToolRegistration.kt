@@ -113,7 +113,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
         val allowedParamNames = setOf("tool_name", "params") + packageContextParamNames
         val unknownParamNames = tool.parameters.map { it.name }.filter { it !in allowedParamNames }
         if (unknownParamNames.isNotEmpty()) {
-            return null to buildToolErrorResult(
+            return null to ToolInputs.rejected(
                 tool,
                 "Unexpected parameters: ${unknownParamNames.joinToString(", ")}. Only tool_name, params, and supported system context parameters are allowed"
             )
@@ -121,21 +121,21 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
 
         val toolNameParams = tool.parameters.filter { it.name == "tool_name" }
         if (toolNameParams.size != 1) {
-            return null to buildToolErrorResult(
+            return null to ToolInputs.rejected(
                 tool,
                 "Exactly one tool_name parameter is required"
             )
         }
         val targetToolName = toolNameParams.first().value.trim()
         if (targetToolName.isBlank()) {
-            return null to buildToolErrorResult(
+            return null to ToolInputs.rejected(
                 tool,
                 "Missing required parameter: tool_name"
             )
         }
 
         if (requireQualifiedTarget && !targetToolName.contains(':')) {
-            return null to buildToolErrorResult(
+            return null to ToolInputs.rejected(
                 tool,
                 "tool_name must use packageName:toolName format"
             )
@@ -143,20 +143,20 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
 
         val paramsParams = tool.parameters.filter { it.name == "params" }
         if (paramsParams.size != 1) {
-            return null to buildToolErrorResult(
+            return null to ToolInputs.rejected(
                 tool,
                 "Exactly one params parameter is required"
             )
         }
         val paramsRaw = paramsParams.first().value.trim()
         if (paramsRaw.isBlank()) {
-            return null to buildToolErrorResult(tool, "params must be a JSON object")
+            return null to ToolInputs.rejected(tool, "params must be a JSON object")
         }
 
         val paramsObject = try {
             JSONObject(paramsRaw)
         } catch (_: Exception) {
-            return null to buildToolErrorResult(tool, "params must be a valid JSON object")
+            return null to ToolInputs.rejected(tool, "params must be a valid JSON object")
         }
 
         val forwardedParameters = mutableListOf<ToolParameter>()
@@ -263,12 +263,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
 
         handler.notifyToolPermissionChecked(proxiedTool, granted = true)
         val proxiedResult = handler.executeTool(proxiedTool)
-        return ToolResult(
-            toolName = targetToolName,
-            success = proxiedResult.success,
-            result = proxiedResult.result,
-            error = proxiedResult.error
-        )
+        return proxiedResult.copy(toolName = targetToolName)
     }
 
     // Exposed in the basic tool prompt so the model can actually request an incoming call.
@@ -1088,7 +1083,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
                     ?.trim()
                     .orEmpty()
                 if (query.isBlank()) {
-                    return@registerTool buildToolErrorResult(tool, "Missing required parameter: query")
+                    return@registerTool ToolInputs.rejected(tool, "Missing required parameter: query")
                 }
 
                 val limit = tool.parameters
@@ -1215,12 +1210,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
                     parameters = resolvedInvocation.forwardedParameters
                 )
                 val proxiedResult = handler.executeTool(proxiedTool)
-                ToolResult(
-                    toolName = resolvedInvocation.targetToolName,
-                    success = proxiedResult.success,
-                    result = proxiedResult.result,
-                    error = proxiedResult.error
-                )
+                proxiedResult.copy(toolName = resolvedInvocation.targetToolName)
             }
     )
 

@@ -868,6 +868,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -1420,6 +1421,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -1521,6 +1523,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -1582,6 +1585,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -1700,6 +1704,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -1829,6 +1834,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     successful = false,
                     details = "Path parameter is required"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -1966,6 +1972,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     successful = false,
                     details = "Path parameter is required"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -2082,6 +2089,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     successful = false,
                     details = "Path parameter is required"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -2201,6 +2209,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -2279,6 +2288,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     details =
                     "Source and destination parameters are required"
                 ),
+                correctableInput = true,
                 error = "Source and destination parameters are required"
             )
         }
@@ -2765,6 +2775,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     details =
                     "Source and destination parameters are required"
                 ),
+                correctableInput = true,
                 error = "Source and destination parameters are required"
             )
         }
@@ -2985,6 +2996,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     successful = false,
                     details = "Path parameter is required"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -3106,6 +3118,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     files = emptyList(),
                     env = "android"
                 ),
+                correctableInput = true,
                 error = "Path and pattern parameters are required"
             )
         }
@@ -3400,6 +3413,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     rawStatOutput = "",
                     env = "android"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -3520,6 +3534,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = "include_root_directory must be true or false"
                     )
             }
@@ -3534,6 +3549,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Source and destination parameters are required"
             )
         }
@@ -3691,6 +3707,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Source and destination parameters are required"
             )
         }
@@ -3892,6 +3909,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                             successful = false,
                             details = "Path parameter is required"
                         ),
+                        correctableInput = true,
                         error = "Path parameter is required"
                     )
                 )
@@ -3911,6 +3929,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                                 successful = false,
                                 details = "Type parameter is required (replace | delete | create)"
                             ),
+                        correctableInput = true,
                         error = "Type parameter is required (replace | delete | create)"
                     )
                 )
@@ -3963,6 +3982,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                                     successful = false,
                                     details = "Parameter 'new' is required for type=create"
                                 ),
+                            correctableInput = true,
                             error = "Parameter 'new' is required for type=create"
                         )
                     )
@@ -4100,6 +4120,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                                             successful = false,
                                             details = "Both 'old' and 'new' are required for type=replace"
                                         ),
+                                    correctableInput = true,
                                     error = "Both 'old' and 'new' are required for type=replace"
                                 )
                             )
@@ -4128,6 +4149,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                                             successful = false,
                                             details = "Parameter 'old' is required for type=delete"
                                         ),
+                                    correctableInput = true,
                                     error = "Parameter 'old' is required for type=delete"
                                 )
                             )
@@ -4333,6 +4355,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                         successful = false,
                         details = "Either url or (visit_key + link_number/image_number) is required"
                     ),
+                    correctableInput = true,
                     error = "Either url or (visit_key + link_number/image_number) is required"
                 )
             }
@@ -4387,6 +4410,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     details =
                     "URL and destination parameters are required"
                 ),
+                correctableInput = true,
                 error = "URL and destination parameters are required"
             )
         }
@@ -4518,6 +4542,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     successful = false,
                     details = "Path parameter is required"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -4642,6 +4667,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -4651,6 +4677,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Pattern parameter is required"
             )
         }
@@ -4694,6 +4721,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }
@@ -4703,6 +4731,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Intent parameter is required"
             )
         }
@@ -4782,6 +4811,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     successful = false,
                     details = "Path parameter is required"
                 ),
+                correctableInput = true,
                 error = "Path parameter is required"
             )
         }

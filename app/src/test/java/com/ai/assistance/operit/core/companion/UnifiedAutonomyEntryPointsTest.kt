@@ -52,6 +52,49 @@ class UnifiedAutonomyEntryPointsTest {
         return JSONObject(result.result.toString())
     }
 
+    private fun events(vararg fields: Pair<String, String>) =
+        runBlocking(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(role)) {
+            val handler = AIToolHandler.getInstance(context)
+            com.ai.assistance.operit.core.group.GroupTools.register(handler, context)
+            handler.executeTool(AITool("group_chat", listOf(ToolParameter("action", "events"),
+                ToolParameter("__operit_package_chat_id", chat)) + fields.map { ToolParameter(it.first, it.second) }))
+        }
+
+    @Test fun diaryLookupAcceptsOmittedOrBlankFiltersButNeverRelaxesOwnership() {
+        val all = events()
+        assertTrue(all.error, all.success)
+        val blanks = events("status" to " \t", "offset" to "", "from" to "", "end" to "", "chat_id" to "")
+        assertTrue(blanks.error, blanks.success)
+        assertEquals(all.result.toString(), blanks.result.toString())
+        for (status in listOf("悬着", "已结束")) assertTrue(events("status" to status, "chat_id" to chat).success)
+        for (bad in listOf(events("status" to "open"), events("offset" to "x"),
+            events("from" to "120", "end" to "100"))) {
+            assertFalse(bad.success)
+            assertTrue(bad.error, bad.mayCorrectInput)
+        }
+        val denied = events("chat_id" to "not-my-window")
+        assertFalse(denied.success)
+        assertFalse(denied.mayCorrectInput)
+    }
+
+    @Test fun companionReadsCanCorrectMissingLocatorsWithoutRetryingAnUnknownWrite() {
+        for ((name, action, param) in listOf(
+            Triple("companion_diary", "get", ToolParameter("id", "")),
+            Triple("companion_life", "free_status", ToolParameter("details", "{")),
+            Triple("companion_life", "free_status", ToolParameter("details", "{\"date\":\"bad\"}")),
+            Triple("companion_internal_state", "get", ToolParameter("section", "activity_part")),
+            Triple("companion_todo", "list", ToolParameter("offset", "x")),
+            Triple("companion_library", "search", ToolParameter("query", ""))
+        )) {
+            val result = AIToolHandler.getInstance(context).executeTool(AITool(name, listOf(
+                ToolParameter("action", action), param, ToolParameter("__operit_package_chat_id", chat),
+                ToolParameter("__operit_package_caller_card_id", role))))
+            assertFalse(result.success)
+            assertTrue("$name ${result.error}", result.mayCorrectInput)
+            assertFalse(result.copy(executionStatus = "unknown").mayCorrectInput)
+        }
+    }
+
     private fun claim(at: Long): SubjectLife.Work = requireNotNull(time.next(role, chat, at) { id, text ->
         SubjectLife.Work(role, chat, id, text)
     })
@@ -200,12 +243,21 @@ class UnifiedAutonomyEntryPointsTest {
             CompanionRuntime.afterTool(context, chat, missing.toolName, false, missing.error.orEmpty(), missing.correctableInput)
             assertNull(CompanionRuntime.beforeTool(context, chat, "companion_todo", "list"))
             assertEquals(2, budget.used)
+            assertNull(CompanionRuntime.beforeTool(context, chat, "group_chat", "events"))
+            val rejected = events("status" to "open")
+            assertTrue(rejected.mayCorrectInput)
+            CompanionRuntime.afterTool(context, chat, rejected.toolName, false, rejected.error.orEmpty(), rejected.mayCorrectInput)
+            assertNull(CompanionRuntime.beforeTool(context, chat, "group_chat", "events"))
+            assertTrue(events("status" to "").success)
+            assertNull(CompanionRuntime.beforeTool(context, chat, "companion_diary", "save"))
+            assertEquals(5, budget.used)
             assertNull(CompanionRuntime.beforeTool(context, chat, "web_search", "search"))
             ReadingRoom::class.java.getDeclaredMethod("authorizeNetwork", Boolean::class.javaPrimitiveType, String::class.java)
                 .apply { isAccessible = true }.invoke(ReadingRoom(context, role), true, chat)
             budget.reset(12)
             CompanionRuntime.afterTool(context, chat, "web_search", false, "网络暂不可用")
             assertTrue("工具报错不能取消最终回复", decision.isActive)
+            assertNotNull(CompanionRuntime.beforeTool(context, chat, "companion_diary", "save"))
             assertNotNull(CompanionRuntime.beforeTool(context, chat, "web_search", "search"))
             assertNull(CompanionRuntime.beforeTool(context, chat, "companion_life", "free_progress"))
             assertNull(CompanionRuntime.beforeTool(context, chat, "companion_bug", "report"))

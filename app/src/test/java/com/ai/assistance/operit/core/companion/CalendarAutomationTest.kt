@@ -228,6 +228,78 @@ class CalendarAutomationTest {
         assertTrue(catchup.text.contains("真实回执"))
     }
 
+    @Test fun sevenHourDiaryContinuesOnlyFromFreshCheckpointsAndStopsAtCompletion() {
+        save(item("journal", at, at + 420 * minute).put("activity", "diary"))
+        var work = requireNotNull(next(at))
+        var now = at
+        val deliveries = mutableSetOf(work.id)
+        repeat(5) { turn ->
+            time.progress(role, JSONObject().put("date", date).put("slot_id", "journal")
+                .put("expected_version", plan().getInt("version")).put("status", "working")
+                .put("note", "已核对第 $turn 段，沿原记录继续"))
+            now += minute
+            time.finishAttempt(role, work.id, "completed", now = now)
+            val row = CalendarRecovery(context).status(role).single()
+            assertEquals(0, row.getInt("attempts"))
+            assertNull(next(now + 3 * minute - 1))
+            now += 3 * minute
+            work = requireNotNull(next(now))
+            assertTrue(deliveries.add(work.id))
+            assertTrue(work.text.contains("真实回执"))
+            assertEquals("journal", time.slot(role, work.id)!!.second.getString("id"))
+        }
+        progress("journal", "completed")
+        time.finishAttempt(role, work.id, "completed", now = now + minute)
+        assertNull(next(now + 10 * minute))
+        assertTrue(CalendarRecovery(context).status(role).isEmpty())
+    }
+
+    @Test fun longFailureDoesNotWaitForAQuarterOfTheWindowOrReplayTheSameFailure() {
+        save(item("journal", at, at + 420 * minute).put("activity", "diary"))
+        val first = requireNotNull(next(at))
+        val failedAt = at + 3 * minute
+        time.finishAttempt(role, first.id, "failed", "网络中断", failedAt)
+        assertNull(next(failedAt + 29_999))
+        val retry = requireNotNull(next(failedAt + 30_000))
+        assertTrue(retry.id.contains(":recover:"))
+        assertTrue(retry.text.contains("结果未知"))
+        time.finishAttempt(role, retry.id, "failed", "网络中断", failedAt + minute)
+        assertEquals("blocked", CalendarRecovery(context).status(role).single().getString("parent"))
+        assertNull(next(at + 120 * minute))
+    }
+
+    @Test fun longActivityHonoursChosenChecksAndPausedState() {
+        save(item("work", at, at + 420 * minute).put("checks", JSONArray().put(at + 60 * minute)))
+        val first = requireNotNull(next(at))
+        progress("work", "working")
+        time.finishAttempt(role, first.id, "completed", now = at + minute)
+        assertNull(next(at + 5 * minute))
+        val check = requireNotNull(next(at + 60 * minute))
+        assertTrue(check.id.contains(":check:"))
+        progress("work", "paused")
+        time.finishAttempt(role, check.id, "completed", now = at + 61 * minute)
+        assertNull(next(at + 70 * minute))
+    }
+
+    @Test fun unchangedNoteDoesNotBuyUnboundedWorkRounds() {
+        save(item("work", at, at + 420 * minute))
+        var work = requireNotNull(next(at))
+        var now = at
+        repeat(4) {
+            progress("work", "working")
+            time.finishAttempt(role, work.id, "completed", now = now + minute)
+            now += 4 * minute
+            work = requireNotNull(next(now))
+        }
+        progress("work", "working")
+        time.finishAttempt(role, work.id, "completed", now = now + minute)
+        assertNull(next(now + 10 * minute))
+        val row = CalendarRecovery(context).status(role).single()
+        assertEquals("blocked", row.getString("parent"))
+        assertEquals(3, row.getInt("attempts"))
+        assertEquals(1, row.getInt("work_steps"))
+    }
+
     @Test fun explicitPauseIsNeverAutomaticallyResumed() {
         save(item("A"))
         val work = requireNotNull(next(at))

@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.tools.defaultTool.standard
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.core.tools.HttpStreamEventData
@@ -223,11 +224,10 @@ class StandardHttpTools(private val context: Context) {
         val customCookiesParam = tool.parameters.find { it.name == "custom_cookies" }?.value
         val ignoreSslParam = tool.parameters.find { it.name == "ignore_ssl" }?.value
 
-        require(url.isNotBlank()) { "URL parameter cannot be empty" }
-        require(isValidUrl(url)) { "Invalid URL format: $url" }
-        require(method in listOf("GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "TRACE")) {
-            "Unsupported HTTP method: $method"
-        }
+        ToolInputs.expect(url.isNotBlank(), "URL parameter cannot be empty")
+        ToolInputs.expect(isValidUrl(url), "Invalid URL format")
+        ToolInputs.expect(method in listOf("GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "TRACE"),
+            "Unsupported HTTP method: $method")
 
         val headers = parseHeaders(headersParam)
         val customCookies =
@@ -290,7 +290,7 @@ class StandardHttpTools(private val context: Context) {
                             )
                         }
                         else -> {
-                            throw IllegalArgumentException("Unsupported request body type: $bodyType")
+                            throw ToolInputs.Invalid("Unsupported request body type: $bodyType")
                         }
                     }
 
@@ -336,6 +336,8 @@ class StandardHttpTools(private val context: Context) {
                             size = bodyBytes.size
                     )
             ToolResult(toolName = tool.name, success = true, result = httpResponseData, error = "")
+        } catch (invalid: ToolInputs.Invalid) {
+            ToolInputs.rejected(tool, invalid.message.orEmpty())
         } catch (e: Exception) {
             errorResult(tool.name, "Error executing HTTP request: ${e.message}")
         }
@@ -416,6 +418,8 @@ class StandardHttpTools(private val context: Context) {
                             size = finalBytes.size
                     )
             emit(ToolResult(toolName = tool.name, success = true, result = finalResponseData, error = ""))
+        } catch (invalid: ToolInputs.Invalid) {
+            emit(ToolInputs.rejected(tool, invalid.message.orEmpty()))
         } catch (e: Exception) {
             emit(errorResult(tool.name, "Error executing streaming HTTP request: ${e.message}"))
         }
@@ -555,6 +559,7 @@ class StandardHttpTools(private val context: Context) {
                                 toolName = tool.name,
                                 success = false,
                                 result = StringResultData(""),
+                                correctableInput = true,
                                 error = "setCookie requires domain parameter"
                         )
                     }
@@ -601,6 +606,7 @@ class StandardHttpTools(private val context: Context) {
                             toolName = tool.name,
                             success = false,
                             result = StringResultData(""),
+                            correctableInput = true,
                             error = "Unsupported action: $action, supported actions are: get, set, clear"
                     )
                 }
@@ -641,6 +647,7 @@ class StandardHttpTools(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "URL parameter cannot be empty"
             )
         }
@@ -651,6 +658,7 @@ class StandardHttpTools(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Invalid URL format: $url"
             )
         }
@@ -661,6 +669,7 @@ class StandardHttpTools(private val context: Context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Multipart form requests only support POST and PUT methods, not supported: $method"
             )
         }

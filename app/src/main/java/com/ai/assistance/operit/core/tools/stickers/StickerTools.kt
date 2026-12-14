@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.tools.stickers
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import android.content.Context
 import android.net.Uri
 import com.ai.assistance.operit.api.chat.EnhancedAIService
@@ -48,7 +49,7 @@ object StickerTools {
                     fun metadata(emoji: CustomEmoji) = JSONObject().put("id", emoji.id).put("category", emoji.emotionCategory)
                     val result = when (required("action")) {
                         "list" -> {
-                            val offset = StickerProtocol.pageOffset(arg("offset"))
+                            val offset = arg("offset")?.let { ToolInputs.integer("offset", it) } ?: 0
                             val filtered = emojis.filter { arg("category") == null || it.emotionCategory == arg("category") }
                             val page = filtered.drop(offset).take(12)
                             JSONObject().put("categories", JSONObject(emojis.groupingBy { it.emotionCategory }.eachCount()))
@@ -83,6 +84,7 @@ object StickerTools {
                     }
                     ToolResult(toolName = tool.name, success = true, result = StringResultData(result))
                 } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: ToolInputs.Invalid) { ToolInputs.rejected(tool, error.message.orEmpty()) }
                 catch (error: Exception) {
                     AppLogger.e("StickerTools", "Sticker operation failed", error)
                     ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = error.message.orEmpty())

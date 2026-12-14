@@ -37,6 +37,7 @@ class StandardTerminalCommandExecutor(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = context.getString(R.string.terminal_error_missing_session_name)
                     )
                 }
@@ -107,6 +108,7 @@ class StandardTerminalCommandExecutor(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = context.getString(R.string.terminal_error_missing_session_id)
                     )
                 }
@@ -216,6 +218,7 @@ class StandardTerminalCommandExecutor(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = context.getString(R.string.terminal_error_missing_session_id)
                     )
                 )
@@ -359,6 +362,7 @@ class StandardTerminalCommandExecutor(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = context.getString(R.string.terminal_error_missing_command)
                     )
                 }
@@ -436,6 +440,7 @@ class StandardTerminalCommandExecutor(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = context.getString(R.string.terminal_error_missing_session_id)
                     )
                 }
@@ -450,6 +455,7 @@ class StandardTerminalCommandExecutor(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = context.getString(R.string.terminal_error_missing_input_or_control)
                     )
                 }
@@ -515,6 +521,7 @@ class StandardTerminalCommandExecutor(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = context.getString(R.string.terminal_error_missing_session_id)
                     )
                 }
@@ -556,6 +563,7 @@ class StandardTerminalCommandExecutor(private val context: Context) {
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
+                        correctableInput = true,
                         error = context.getString(R.string.terminal_error_missing_session_id)
                     )
                 }

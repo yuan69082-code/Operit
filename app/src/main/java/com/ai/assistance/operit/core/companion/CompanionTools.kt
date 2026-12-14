@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.core.companion
 
 import android.content.Context
+import com.ai.assistance.operit.core.tools.ToolInputs
 import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.data.model.AITool
@@ -32,7 +33,7 @@ object CompanionTools {
                 param("target", "merge 同作用域目标维度ID；来源停用，历史保留"),
                 param("tokens", "budget 时主体材料预算2048至16384，非模型上下文总额度"),
                 param("offset", "分页起点；按返回的next_offset继续直到完整"),
-                param("section", "get 可选 concerns（便签索引/详情）、concern_config（名额配置）、contract（按id查询输入细则）、foundation（id=drive/need/desire/emotion/sentiment/feeling/personality/self_knowledge/value/stance/relation/preference）、legacy_handoff、foundation_history（id=基础类别ID）、inner/inner_pending/inner_family/episode_repair/inner_chunk/inner_record_chunk/episode/episode_category/focus/union/source/action/decision/feedback/activity/waking_note/rest/dream/dream_understanding等；每次按offset分页，私域内容仅本人私聊")
+                param("section", "get 可选 concerns（便签索引/详情）、concern_config（名额配置）、contract（按id查询输入细则）、foundation（id=drive/need/desire/emotion/sentiment/feeling/personality/self_knowledge/value/stance/relation/preference）、legacy_handoff、foundation_history（id=基础类别ID）、inner/inner_pending/inner_family/episode_repair/inner_chunk/inner_record_chunk/episode/episode_category/focus/union/source/action/decision/feedback/activity/activity_part（必填 id=活动ID，用 offset 分页核对真实回执）/waking_note/rest/dream/dream_understanding等；每次按offset分页，私域内容仅本人私聊")
             )),
         ToolPrompt(name = "companion_explore",
             description = "查询或安排自己的探索活动。action=status|schedule|pause；时间表开启后schedule用minutes（1–10080）和purpose增量安排一次探索，与联系、休息等共用同一时间表，无独立探索开关或轮次预算。pause暂停由此入口预约的后续探索，不影响其他活动；具体改期或取消用companion_life free_plan/free_progress。只在自己的私聊使用，执行跟随最近活跃私聊。工具与设备权限照常检查，不因安排而扩大授权。没有明确后续安排就结束，不自动续约。旧版尚未迁入时间表的预约仍可查询。资料与随记用companion_library保存，私人打算用companion_todo记录。",
@@ -80,11 +81,14 @@ object CompanionTools {
         names.filterNot { it == BugNotebookTools.name || it in RoomTools.names || it in com.ai.assistance.operit.core.experience.ExperienceTools.names }.forEach { name ->
             handler.registerTool(name = name, descriptionGenerator = { name }, executor = { tool ->
                 try {
-                    val chatId = required(tool, "__operit_package_chat_id")
+                    val chatId = checkNotNull(value(tool, "__operit_package_chat_id")) { "缺少当前会话身份" }
                     val roleId = value(tool, "__operit_package_caller_card_id")
                     val store = CompanionStore(context)
                     val scope = store.scope(chatId, roleId)
                     val action = value(tool, "action")
+                    // Validate paging before any todo mutation. A late parse failure can hide a successful save.
+                    val pageOffset = if (name in setOf("companion_todo", "companion_internal_state", "phone_awareness") && action != "form")
+                        value(tool, "offset")?.let { ToolInputs.integer("offset", it) } ?: 0 else 0
                     val scheduleActivity = if (name in setOf("companion_schedule", "companion_explore")) ActivityNotes.current(chatId) else null
                     var privateStateRead = false
                     val result = if (action == "form" && name in SubjectSubmissionForms.tools) kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) {
@@ -120,9 +124,9 @@ object CompanionTools {
                                     !(section == "category_versions" && value(tool, "id").orEmpty().startsWith("union:")))) {
                                     "私人联合须在该助手自己的私聊读取"
                                 }
-                                if (action == "budget") internal.materialBudget(actor, chatId, required(tool, "tokens").toInt())
-                                else if (action == "get" && section != null) internal.inspectCategory(actor, chatId, section, value(tool, "id"), value(tool, "offset")?.toInt() ?: 0)
-                                else internal.inspect(actor, chatId, value(tool, "offset")?.toInt() ?: 0)
+                                if (action == "budget") internal.materialBudget(actor, chatId, ToolInputs.integer("tokens", required(tool, "tokens")))
+                                else if (action == "get" && section != null) internal.inspectCategory(actor, chatId, section, value(tool, "id"), pageOffset)
+                                else internal.inspect(actor, chatId, pageOffset)
                             }
                         }
                         "companion_explore" -> kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) {
@@ -131,7 +135,7 @@ object CompanionTools {
                             exploration.authorize(actor, chatId)
                             val saved = when (action) {
                                 "status" -> exploration.read(actor)
-                                "schedule" -> exploration.schedule(actor, chatId, required(tool, "minutes").toInt(), required(tool, "purpose"))
+                                "schedule" -> exploration.schedule(actor, chatId, ToolInputs.integer("minutes", required(tool, "minutes")), required(tool, "purpose"))
                                 "pause" -> exploration.pause(actor)
                                 else -> error("action 须为 status、schedule 或 pause")
                             }
@@ -145,7 +149,7 @@ object CompanionTools {
                             else AttentionGear.set(context, chatId, roleId, level, value(tool, "hours")?.toDoubleOrNull(), value(tool, "reason"))
                         } else kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) {
                             com.ai.assistance.operit.core.awareness.SoftwareAwareness.query(context, chatId, roleId,
-                                required(tool, "action"), value(tool, "after")?.toLong() ?: 0L,
+                                required(tool, "action"), value(tool, "after")?.let { ToolInputs.long("after", it) } ?: 0L,
                                 value(tool, "kind"), value(tool, "assistant_id"))
                         }
                         "phone_awareness" -> if (value(tool, "action") == "gear") {
@@ -154,7 +158,7 @@ object CompanionTools {
                             else AttentionGear.set(context, chatId, roleId, level, value(tool, "hours")?.toDoubleOrNull(), value(tool, "reason"))
                         } else kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) {
                             com.ai.assistance.operit.core.awareness.PhoneAwareness.query(context, chatId, roleId,
-                                required(tool, "action"), value(tool, "package"), value(tool, "offset")?.toInt() ?: 0)
+                                required(tool, "action"), value(tool, "package"), pageOffset)
                         }
                         "companion_state" -> error("XC 专用连接已移除。旧回执保留为历史，不再连接、同步或写入。")
                         "companion_todo" -> if (action == "feel") {
@@ -165,9 +169,9 @@ object CompanionTools {
                             val actor = requireNotNull(roleId) { "请先选择独立助手" }
                             val result = JSONObject()
                             if (action == "thought") result.put("saved", ThoughtPool.save(context, actor, value(tool, "id"), value(tool, "content"),
-                                required(tool, "choice"), value(tool, "minutes")?.let { it.toIntOrNull() ?: error("minutes 须为整数") }))
+                                required(tool, "choice"), value(tool, "minutes")?.let { ToolInputs.integer("minutes", it) }))
                             val now = System.currentTimeMillis()
-                            val page = ThoughtPool.page(context, actor, value(tool, "offset")?.toInt() ?: 0)
+                            val page = ThoughtPool.page(context, actor, pageOffset)
                             val items = page.getJSONArray("items").objects()
                             result.put("surfaced", JSONArray(ThoughtPool.surfaced(items, now)))
                                 .put("page", page).put("notice", "分页列出全部念头；未显示不表示消失，用 offset 续读")
@@ -179,7 +183,7 @@ object CompanionTools {
                             when (action) {
                                 "list", "get" -> Unit
                                 "save" -> {
-                                    val patch = value(tool, "details")?.let { JSONObject(it) } ?: JSONObject()
+                                    val patch = value(tool, "details")?.let { ToolInputs.json(it) } ?: JSONObject()
                                     listOf("title", "urgency", "horizon", "status").forEach { key -> value(tool, key)?.let { patch.put(key, it) } }
                                     value(tool, "content")?.let { patch.put("detail", it) }
                                     if (value(tool, "id") == null) patch.put("assignee", requireNotNull(roleId))
@@ -189,13 +193,12 @@ object CompanionTools {
                                     savedItem = board.comment(required(tool, "id"), requireNotNull(roleId), required(tool, "content"))
                                 }
                                 "submit" -> {
-                                    savedItem = board.submit(required(tool, "id"), requireNotNull(roleId), roleId, setOf(roleId), value(tool, "minutes")?.toInt() ?: 0)
+                                    savedItem = board.submit(required(tool, "id"), requireNotNull(roleId), roleId, setOf(roleId), value(tool, "minutes")?.let { ToolInputs.integer("minutes", it) } ?: 0)
                                 }
                                 "delete", "distill" -> store.finishTodo(scope, required(tool, "id"), action, value(tool, "content").orEmpty())
-                                else -> error("未知待办操作")
+                                else -> throw ToolInputs.Invalid("未知待办操作，请检查 action")
                             }
-                            val offset = value(tool, "offset")?.toInt() ?: 0
-                            require(offset >= 0)
+                            val offset = pageOffset
                             if (action == "get") board.get(required(tool, "id"), offset)
                             else board.page(offset).let { page ->
                                 val rows = page.getJSONArray("items")
@@ -217,7 +220,7 @@ object CompanionTools {
                                 }
                                 check(InternalStateStore(context).enabled(role)) { "请先开启连续性内部状态" }
                                 if (action == "predict") ReplyPrediction(context).predict(role, chatId, required(tool, "request_id"),
-                                    required(tool, "minutes").toInt(), required(tool, "purpose"))
+                                    ToolInputs.integer("minutes", required(tool, "minutes")), required(tool, "purpose"))
                                 else SleepWakeDecision(context).choose(role, chatId, requireNotNull(action), value(tool, "minutes")?.toIntOrNull())
                             } else {
                             check(action == "get" || roleId?.let { PrivateTime(context).unified(it) } == true || !CompanionRuntime.isExplorationWake(chatId)) { "探索请用 companion_explore 安排继续，主动联系计划保持独立" }
@@ -230,7 +233,7 @@ object CompanionTools {
                             val saved = when (action) {
                                 "get" -> if (PrivateTime(context).unified(requireNotNull(roleId))) PrivateTime(context).status(roleId, null, false).put("calendar", true).put("schedule_scope", "shared_daily_calendar") else store.read(scheduleKey)
                                 "set" -> {
-                                    val minutes = required(tool, "minutes").toIntOrNull() ?: error("minutes 须为整数")
+                                    val minutes = ToolInputs.integer("minutes", required(tool, "minutes"))
                                     val purpose = required(tool, "purpose")
                                     require(purpose.length <= 500) { "目的最多500字。" }
                                     if (PrivateTime(context).unified(requireNotNull(roleId))) {
@@ -280,7 +283,7 @@ object CompanionTools {
                     AppLogger.e("CompanionTools", "Companion operation failed: $name", error)
                     ToolResult(toolName = tool.name, success = false, result = StringResultData(SubjectSubmissionFeedback.rejected(tool,error).toString()),
                         error = error.message.orEmpty(),
-                        correctableInput = error is com.ai.assistance.operit.core.tasks.TaskBoard.MissingTask ||
+                        correctableInput = error is ToolInputs.Invalid || error is com.ai.assistance.operit.core.tasks.TaskBoard.MissingTask ||
                             (name == "companion_internal_state" && value(tool, "action") == "get" &&
                                 error is InternalStateReportIssue && error.stage == "input"))
                 }
@@ -321,8 +324,7 @@ object CompanionTools {
         "list", "search" -> {
             val query = if (action == "search") required(tool, "query") else ""
             val category = value(tool, "category")
-            val offset = value(tool, "offset")?.let { it.toIntOrNull() ?: error("offset 须为非负整数") } ?: 0
-            require(offset >= 0) { "offset 须为非负整数" }
+            val offset = value(tool, "offset")?.let { ToolInputs.integer("offset", it) } ?: 0
             val found = store.entries(scope).filter {
                 (category == null || it.getString("category") == category) &&
                     (query.isBlank() || listOf("title", "content", "category").any { field -> it.optString(field).contains(query, ignoreCase = true) })
@@ -334,9 +336,9 @@ object CompanionTools {
             }
             JSONObject().put("total", found.size).put("offset", offset).put("entries", JSONArray(page))
         }
-        else -> error("未知资料库操作")
+        else -> throw ToolInputs.Invalid("未知资料库操作，请检查 action")
     }
 
     private fun value(tool: AITool, name: String): String? = tool.parameters.firstOrNull { it.name == name }?.value?.takeIf { it.isNotBlank() }
-    private fun required(tool: AITool, name: String): String = value(tool, name) ?: error("缺少参数 $name")
+    private fun required(tool: AITool, name: String): String = ToolInputs.required(name, value(tool, name))
 }

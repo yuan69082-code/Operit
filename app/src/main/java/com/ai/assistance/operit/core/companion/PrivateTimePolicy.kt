@@ -241,7 +241,7 @@ internal object PrivateTimePolicy {
                 key == "start" -> "时间表的活动到点了。同一格最多两件，先读计划选择先后，一次只做一件；可以拒绝或保持安静。" else -> "这是你自己选定的续接提醒；先核对进度与真实回执，再继续，不能重放已执行操作。" }
             return Notice("${plan.getString("date")}:${item.getString("id")}:$key", phase +
                 " 安排者=${item.optString("author", "assistant")}，叫醒留言=${item.optString("message")}。活动=${item.getString("activity")}，slot_id=${item.getString("id")}，目标=${item.getString("goal")}；" +
-                "用companion_life action=free_status details={date:${plan.getString("date")}}取得最新计划版本和进度。" +
+                "用 companion_life action=free_status details={\"date\":\"${plan.getString("date")}\"} 取得最新计划版本和进度。" +
                 if (item.getString("activity") == "sleep") "睡不睡仍由你决定。若现在睡，正常报告采用rest mode=sleep，按当前触发方式使用dream_plan；只安排睡眠，无须预写梦。" else
                 "可以改变安排，也可以在过程中给园园留言。开始/阶段进度/完成请free_progress保存；一次模型回复结束不表示整个活动完成。", item.getString("id"))
         }
@@ -259,7 +259,7 @@ internal object PrivateTimePolicy {
         diary 写自己的日记；write 在书房写作、续写、改稿、批注；sleep 睡觉，采用rest mode=sleep后按当前触发方式决定梦境；wander 看看世界或玩：天文、人文、历史、随兴趣逛网站，也可用已连接HY工具去玩，不要求产出学习成果；other 其他自己想做的事，说明目标。
         安排与内在状态双向承接：白天新经历、情绪、驱力、需要、关系或新认识可以让你重新考虑计划，保持/修改/暂停/结束都由你决定。用free_status读取真实现版本，free_plan或free_progress落实变化；可用既有__operit_action关联实际已读的决定、经验或状态来源，不只在回复里说改了。执行后核对真实工具回执，用已有action_feedback、life、episodes、inner、unions承接感触、方法、兴趣和状态变化；技术成功不等于满意，也不强制成长。新的理解随后可参与另一次计划与自主活动，未取得的结果不能编造。正常请求会获得一条有界相关计划索引，不带整晚历史；原状态与反馈仍使用同一个材料预算。你不必为了计划硬改情绪，也不必因情绪变化就改计划。
         所有活动都可以给园园留言/发消息，你不是只能埋头做这一项。使用实际可用的工具与权限；工具未连接就如实记录限制，不能编造完成。
-        每个时段可自选checks中途续接时间。另有本地异常检查：未完成且执行队列空闲时，按时长最多自动续接1～3次；明确暂停/拒绝/取消不会自动恢复。同一错误再次发生停止自动补做。临近结束不再发新续接请求；过期任务只在空档补做，不挤占后续安排。free_status计划中的activity_ids关联实际活动过程；先用companion_life activities按id核对，再按activity_part/action取真实回执；有索引不代表执行成功。计划与进度可靠保存后才算已预约；按需分页读取材料，不把全部记忆或菜单堆进每轮上下文。
+        每个时段可自选 checks。超过90分钟的原活动如要继续，每轮结束前用 free_progress 保存 status=working 和 note，写清新增进度、回执编号与下一步。进度有变化才分轮继续，有自定检查点按检查点，无检查点约3分钟后等空闲。没有新进展不要改写旧话刷次数。完成填 completed，主动暂停填 paused。异常或无进展时限量补做，同一错误再次发生停止自动补做。明确暂停、拒绝或取消不会自动恢复。临近结束不再发新续接请求；过期任务只在空档补做，不挤占后续安排。free_status计划中的activity_ids关联实际活动过程；先用companion_life activities按id核对，再按activity_part/action取真实回执；有索引不代表执行成功。计划与进度可靠保存后才算已预约；按需分页读取材料，不把全部记忆或菜单堆进每轮上下文。
     """.trimIndent()
     val help = """
         companion_life 自由时间操作（details为JSON）：

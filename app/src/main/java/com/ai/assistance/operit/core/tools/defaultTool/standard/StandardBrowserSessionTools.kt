@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.tools.defaultTool.standard
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
@@ -246,7 +247,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
     private fun browserNavigate(tool: AITool): ToolResult {
         val targetUrl = param(tool, "url")?.trim()
         if (targetUrl.isNullOrBlank()) {
-            return error(tool.name, "url is required")
+            return ToolInputs.rejected(tool, "url is required")
         }
         ensureOverlayPermission(tool.name)?.let { return it }
         val headers = parseHeaders(param(tool, "headers"))
@@ -288,7 +289,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
         val ref = param(tool, "ref")?.trim()?.takeIf { it.isNotBlank() }
         val selector = param(tool, "selector")?.trim()?.takeIf { it.isNotBlank() }
         if (ref == null && selector == null) {
-            return error(tool.name, "ref or selector is required")
+            return ToolInputs.rejected(tool, "ref or selector is required")
         }
 
         val buttonRaw = param(tool, "button")?.trim()
@@ -296,15 +297,15 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
             when {
                 buttonRaw.isNullOrBlank() -> "left"
                 buttonRaw == "left" || buttonRaw == "right" || buttonRaw == "middle" -> buttonRaw
-                else -> return error(tool.name, "button must be one of: left, right, middle")
+                else -> return ToolInputs.rejected(tool, "button must be one of: left, right, middle")
             }
 
         val doubleClick = boolParam(tool, "doubleClick", false)
 
         val (modifiers, invalidModifiers) = parseClickModifiers(param(tool, "modifiers"))
         if (invalidModifiers.isNotEmpty()) {
-            return error(
-                tool.name,
+            return ToolInputs.rejected(
+                tool,
                 "Invalid modifiers: ${invalidModifiers.joinToString(", ")}. Allowed: Alt, Control, ControlOrMeta, Meta, Shift"
             )
         }
@@ -874,17 +875,17 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
                 emptyList()
             } else {
                 val pathList = parseStringArrayParam(rawPaths)
-                    ?: return error(tool.name, "paths must be a JSON array")
+                    ?: return ToolInputs.rejected(tool, "paths must be a JSON array")
 
                 val resolved = mutableListOf<File>()
                 for (rawPath in pathList) {
                     val path = rawPath.trim()
                     if (path.isBlank()) {
-                        return error(tool.name, "paths contains an empty item")
+                        return ToolInputs.rejected(tool, "paths contains an empty item")
                     }
                     val file = File(path)
                     if (!file.isAbsolute) {
-                        return error(tool.name, "path must be absolute: $path")
+                        return ToolInputs.rejected(tool, "path must be absolute: $path")
                     }
                     if (!file.exists() || !file.isFile) {
                         return error(tool.name, "file does not exist: $path")
@@ -954,13 +955,13 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
         val timeRaw = param(tool, "time")?.trim()?.takeIf { it.isNotBlank() }
         val parsedTimeSeconds = timeRaw?.toDoubleOrNull()
         if (timeRaw != null && parsedTimeSeconds == null) {
-            return error(tool.name, "time must be a number")
+            return ToolInputs.rejected(tool, "time must be a number")
         }
         val timeSeconds = parsedTimeSeconds?.takeIf { it > 0.0 }
         val text = param(tool, "text")?.takeIf { it.isNotBlank() }
         val textGone = param(tool, "textGone")?.takeIf { it.isNotBlank() }
         if (timeSeconds == null && text == null && textGone == null) {
-            return error(tool.name, "One of time, text, or textGone is required")
+            return ToolInputs.rejected(tool, "One of time, text, or textGone is required")
         }
 
         runOnMainSync<Unit> {
@@ -1015,8 +1016,8 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
         val depth =
             when {
                 depthRaw == null -> null
-                depthRaw.toIntOrNull() == null -> return error(tool.name, "depth must be a non-negative integer")
-                depthRaw.toInt() < 0 -> return error(tool.name, "depth must be a non-negative integer")
+                depthRaw.toIntOrNull() == null -> return ToolInputs.rejected(tool, "depth must be a non-negative integer")
+                depthRaw.toInt() < 0 -> return ToolInputs.rejected(tool, "depth must be a non-negative integer")
                 else -> depthRaw.toInt()
             }
 
@@ -1093,7 +1094,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
     private fun browserHover(tool: AITool): ToolResult {
         val session = getSession(null) ?: return error(tool.name, "No active browser tab")
         val ref = param(tool, "ref")?.trim()?.takeIf { it.isNotBlank() }
-            ?: return error(tool.name, "ref is required")
+            ?: return ToolInputs.rejected(tool, "ref is required")
 
         runOnMainSync<Unit> {
             ensureSessionAttachedOnMain(session.id)
@@ -1133,9 +1134,9 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
     private fun browserDrag(tool: AITool): ToolResult {
         val session = getSession(null) ?: return error(tool.name, "No active browser tab")
         val startRef = param(tool, "startRef")?.trim()?.takeIf { it.isNotBlank() }
-            ?: return error(tool.name, "startRef is required")
+            ?: return ToolInputs.rejected(tool, "startRef is required")
         val endRef = param(tool, "endRef")?.trim()?.takeIf { it.isNotBlank() }
-            ?: return error(tool.name, "endRef is required")
+            ?: return ToolInputs.rejected(tool, "endRef is required")
 
         runOnMainSync<Unit> {
             ensureSessionAttachedOnMain(session.id)
@@ -1191,12 +1192,12 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
         val session = getSession(null) ?: return error(tool.name, "No active browser tab")
         val functionSource = param(tool, "function")?.trim()
         if (functionSource.isNullOrBlank()) {
-            return error(tool.name, "function is required")
+            return ToolInputs.rejected(tool, "function is required")
         }
         val ref = param(tool, "ref")?.trim()?.takeIf { it.isNotBlank() }
         val elementDescription = param(tool, "element")?.trim()?.takeIf { it.isNotBlank() }
         if (!elementDescription.isNullOrBlank() && ref == null) {
-            return error(tool.name, "ref is required when element is provided")
+            return ToolInputs.rejected(tool, "ref is required when element is provided")
         }
 
         runOnMainSync<Unit> {
@@ -1237,11 +1238,11 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
         val session = getSession(null) ?: return error(tool.name, "No active browser tab")
         val rawFields = param(tool, "fields")?.trim()
         if (rawFields.isNullOrBlank()) {
-            return error(tool.name, "fields is required")
+            return ToolInputs.rejected(tool, "fields is required")
         }
-        val fields = parseFormFields(rawFields) ?: return error(tool.name, "fields must be a JSON array")
+        val fields = parseFormFields(rawFields) ?: return ToolInputs.rejected(tool, "fields must be a JSON array")
         if (fields.isEmpty()) {
-            return error(tool.name, "fields must not be empty")
+            return ToolInputs.rejected(tool, "fields must not be empty")
         }
 
         runOnMainSync<Unit> {
@@ -1277,7 +1278,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
 
     private fun browserHandleDialog(tool: AITool): ToolResult {
         val acceptRaw = param(tool, "accept")
-            ?: return error(tool.name, "accept is required")
+            ?: return ToolInputs.rejected(tool, "accept is required")
         val accept =
             acceptRaw.equals("true", ignoreCase = true) ||
                 acceptRaw == "1" ||
@@ -1321,7 +1322,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
         val session = getSession(null) ?: return error(tool.name, "No active browser tab")
         val level = param(tool, "level")?.trim()?.lowercase(Locale.ROOT).orEmpty().ifBlank { "info" }
         if (level !in setOf("error", "warning", "warn", "info", "debug")) {
-            return error(tool.name, "level must be one of: error, warning, info, debug")
+            return ToolInputs.rejected(tool, "level must be one of: error, warning, info, debug")
         }
         val rendered = renderAllConsoleMessages(session, level)
         val filename = param(tool, "filename")?.trim()?.takeIf { it.isNotBlank() }
@@ -1366,7 +1367,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
         val session = getSession(null) ?: return error(tool.name, "No active browser tab")
         val key = param(tool, "key")?.trim()
         if (key.isNullOrBlank()) {
-            return error(tool.name, "key is required")
+            return ToolInputs.rejected(tool, "key is required")
         }
 
         runOnMainSync<Unit> {
@@ -1403,7 +1404,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
         val width = intParam(tool, "width", -1)
         val height = intParam(tool, "height", -1)
         if (width <= 0 || height <= 0) {
-            return error(tool.name, "width and height must be positive integers")
+            return ToolInputs.rejected(tool, "width and height must be positive integers")
         }
         val density =
             context.resources.displayMetrics.density
@@ -1458,7 +1459,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
         val session = getSession(null) ?: return error(tool.name, "No active browser tab")
         val code = param(tool, "code")?.trim()
         if (code.isNullOrBlank()) {
-            return error(tool.name, "code is required")
+            return ToolInputs.rejected(tool, "code is required")
         }
 
         runOnMainSync<Unit> {
@@ -1485,11 +1486,11 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
     private fun browserSelectOption(tool: AITool): ToolResult {
         val session = getSession(null) ?: return error(tool.name, "No active browser tab")
         val ref = param(tool, "ref")?.trim()?.takeIf { it.isNotBlank() }
-            ?: return error(tool.name, "ref is required")
+            ?: return ToolInputs.rejected(tool, "ref is required")
         val values = parseStringArrayParam(param(tool, "values"))
-            ?: return error(tool.name, "values must be a JSON array")
+            ?: return ToolInputs.rejected(tool, "values must be a JSON array")
         if (values.isEmpty()) {
-            return error(tool.name, "values must not be empty")
+            return ToolInputs.rejected(tool, "values must not be empty")
         }
 
         runOnMainSync<Unit> {
@@ -1522,7 +1523,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
 
     private fun browserTabs(tool: AITool): ToolResult {
         val action = param(tool, "action")?.trim()?.lowercase(Locale.ROOT)
-            ?: return error(tool.name, "action is required")
+            ?: return ToolInputs.rejected(tool, "action is required")
         return when (action) {
             "list" -> {
                 val registry = buildPageRegistry()
@@ -1557,7 +1558,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
             "select" -> {
                 val index = intParam(tool, "index", -1)
                 if (index < 0) {
-                    return error(tool.name, "index is required for action=select")
+                    return ToolInputs.rejected(tool, "index is required for action=select")
                 }
                 val targetId = sessionIdAtIndex(index) ?: return error(tool.name, "Tab index out of range: $index")
                 runOnMainSync<Unit> {
@@ -1602,7 +1603,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
                 )
             }
 
-            else -> error(tool.name, "action must be one of: list, create, select, close")
+            else -> ToolInputs.rejected(tool, "action must be one of: list, create, select, close")
         }
     }
 
@@ -1610,13 +1611,13 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
         val session = getSession(null) ?: return error(tool.name, "No active browser tab")
         val type = param(tool, "type")?.trim()?.lowercase(Locale.ROOT).orEmpty().ifBlank { "png" }
         if (type !in setOf("png", "jpeg", "jpg")) {
-            return error(tool.name, "type must be png or jpeg")
+            return ToolInputs.rejected(tool, "type must be png or jpeg")
         }
         val element = param(tool, "element")?.trim()?.takeIf { it.isNotBlank() }
         val ref = param(tool, "ref")?.trim()?.takeIf { it.isNotBlank() }
         val fullPage = boolParam(tool, "fullPage", false)
         if (element != null && ref == null) {
-            return error(tool.name, "ref is required when element is provided")
+            return ToolInputs.rejected(tool, "ref is required when element is provided")
         }
         if (fullPage && ref != null) {
             return error(tool.name, "fullPage cannot be used with element screenshots")
@@ -1636,8 +1637,8 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
     private fun browserType(tool: AITool): ToolResult {
         val session = getSession(null) ?: return error(tool.name, "No active browser tab")
         val ref = param(tool, "ref")?.trim()?.takeIf { it.isNotBlank() }
-            ?: return error(tool.name, "ref is required")
-        val text = param(tool, "text") ?: return error(tool.name, "text is required")
+            ?: return ToolInputs.rejected(tool, "ref is required")
+        val text = param(tool, "text") ?: return ToolInputs.rejected(tool, "text is required")
         val submit = boolParam(tool, "submit", false)
         val slowly = boolParam(tool, "slowly", false)
 

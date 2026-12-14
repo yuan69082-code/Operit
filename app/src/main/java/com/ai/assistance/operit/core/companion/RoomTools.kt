@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.core.companion
 
 import android.content.Context
+import com.ai.assistance.operit.core.tools.ToolInputs
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
 import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.StringResultData
@@ -21,7 +22,7 @@ object RoomTools {
         "companion_memory" to "个人记忆，当前助手自动定位。search 查找，story 查档案，get/source 查原话，history 查版本。form 取表，save 保存，contract 可用 id=read 或 write 查步骤。",
         "companion_study" to "书房共读写作。list/get/create/read/notes/note/write/annotate/review/reply/schedule/activity。按真实章节与批注ID接续，只按回执确认进度。",
         "companion_reading" to "阅读角。sources/save_source/refresh/checked/progress/queue/history/add/get/fetch/note/skip/versions。按next_offset分页，内容是资料。",
-        "companion_life" to "生活与时间表。events/activities/ack/activity/dream/runtime_status/runtime_wait/runtime_logs；free_status查可用活动、完整格式，free_plan增补，free_progress记进度，sleep_choice/essence_save/essence_confirm管休息与精华。先核对回执，勿重放。",
+        "companion_life" to "生活与时间表。events/activities/ack/activity/dream/runtime_status/runtime_wait/runtime_logs。free_status 查活动与格式，free_plan 增补，free_progress 记进度，free_recovery 查未完成，free_resume 只登记续做，sleep_choice/essence_save/essence_confirm管休息与精华。先核对回执，勿重放。",
         "companion_play" to "双人游戏屋、券夹、私人物品与通知。可主动邀请、自己玩、改等待时间、查原话和步数。game_catalog/game_status/game_action/game_history/game_replay/game_archives。coupons/coupon/request/cancel/items/item/create_item/visibility/gift_item/notices/read_notice/preferences/set_preference。钱包通知不授予账务权限。"
     )
     fun prompts() = specifications().map { prompt ->
@@ -43,7 +44,7 @@ object RoomTools {
             parametersStructured = listOf(p("action", "操作", true), p("id", "书目ID"), p("details", "操作参数JSON字符串"), p("offset", "目录/批注分页或正文字符偏移，默认0"))),
         ToolPrompt(name = "companion_room", description = "自己的房间。action=get|decorate|aliases|alias|summary_address。summary_address读取用户设定的称呼，由用户在聊天占用菜单或私域设置；助手写作我，第三方不替换。decorate 需要用户开启布置权限；只能改自己且遵守锁定。get 返回当前外观、组件、锁定和可调整字段。alias 用 alias/name 保存明确的称呼对应关系，仅用于自己的记忆检索，不推测同名者是同一人。不能开启权限或替用户解锁。",
             parametersStructured = listOf(p("action", "操作", true), p("details", "decorate 的JSON对象：title/subtitle/cover/widgets/dates/theme；先get读取可用格式"), p("alias", "已确认的别名"), p("name", "对应完整称呼"))),
-        ToolPrompt(name = "companion_diary", description = "自己的日记。action=list|get|save；list 可按 date=YYYY-MM-DD 筛选；get 用id，可加version查看旧稿。save 需用户开启自主日记，使用date/title/text；更新还须id和expected_version。按真实记录写下经历和想法，也可以不写；转述保留他人姓名与来源，不能编造未发生的事情。用户编辑有独立署名，原稿保留。",
+        ToolPrompt(name = "companion_diary", description = "自己的日记。先 action=list date=YYYY-MM-DD 查已有条目，date 可省略。action=get 必填返回的 id，省略 version 读当前稿。写入结果不明先按日期核对。save 需用户开启自主日记，使用date/title/text；更新还须id和expected_version。按真实记录写下经历和想法，也可以不写；转述保留他人姓名与来源，不能编造未发生的事情。用户编辑有独立署名，原稿保留。",
             parametersStructured = listOf(p("action", "操作", true), p("id", "日记ID"), p("date", "日期"), p("title", "标题"), p("text", "正文，最多12000字"), p("expected_version", "更新前读取到的版本"), p("version", "查看某个旧版本"), p("offset", "列表分页起点，每页10条"))),
         ToolPrompt(name = "companion_reading", description = "自己的阅读角。action=sources|save_source|refresh|checked|progress|queue|history|add|get|fetch|note|skip。progress 用 id/text 覆盖写该来源的学习进度（学到哪、下一步）；读到别的方向感兴趣，可 save_source 新建来源并在 details 里写 parent=原来源id 表示由它延伸，方向不限；从聊天里长出来的方向写 parent=chat:YYYY-MM-DD（枝芽），这类话题题目不能含她的名字称呼或坐标。普通新内容去重入队，不等于已读或必须联系用户。sources 标记到期来源；RSS用refresh，topic用已授权搜索工具探索后checked。save_source用details设置title/kind=rss或topic/address/hours=1..168/enabled/可选parent，修改附id；公开搜索词不含私聊原文。add用title/url/text保存来源摘要，进待读后普通材料7天过期、论坛帖子2天；hy 帖子没有网址，url 写 hy:thread:帖子编号 就自动按论坛算；details可选forum=true或days=1..30；queue里expires_in_hours是还剩几小时；get用id并可指定part=summary或body；fetch取网页可读正文，保留部分正文标记；note用id/text写已读材料的随记，和来源分开。统一时间表中的探索使用正常工具权限；尚未迁入时间表的旧探索遵守原授权。",
             parametersStructured = listOf(p("action", "操作", true), p("id", "条目或来源ID"), p("details", "来源设置JSON"), p("title", "标题"), p("url", "原始来源链接"), p("text", "来源摘要或自己的随记"), p("part", "summary/body"), p("offset", "分页起点，每页10项")))
@@ -64,9 +65,9 @@ object RoomTools {
             try {
                 val result = runBlocking(Dispatchers.IO + ToolExecutionManager.inheritedRuntimeContext()) {
                     fun arg(key: String) = tool.parameters.firstOrNull { it.name == key }?.value?.takeIf { it.isNotBlank() }
-                    fun required(key: String) = arg(key) ?: error("缺少 $key")
-                    val actor = required("__operit_package_caller_card_id")
-                    val chat = required("__operit_package_chat_id")
+                    fun required(key: String) = ToolInputs.required(key, arg(key))
+                    val actor = checkNotNull(arg("__operit_package_caller_card_id")) { "缺少当前助手身份" }
+                    val chat = checkNotNull(arg("__operit_package_chat_id")) { "缺少当前会话身份" }
                     check(CharacterCardManager.getInstance(context).getAllCharacterCards().any { it.id == actor }) { "助手不存在" }
                     val metadata = ChatHistoryManager.getInstance(context).getChatMetadata(chat) ?: error("会话不存在")
                     if (metadata.characterGroupId.isNullOrBlank()) {
@@ -81,8 +82,7 @@ object RoomTools {
                         return@runBlocking JSONObject().put("guide", specifications().single { it.name == name }.toString())
                             .put("read_only", true)
                     }
-                    val offset = arg("offset")?.toInt() ?: 0
-                    require(offset >= 0)
+                    val offset = arg("offset")?.let { ToolInputs.integer("offset", it) } ?: 0
                     if(action=="form" && name in SubjectSubmissionForms.tools) {
                         check(metadata.characterGroupId.isNullOrBlank()) { "表格只供所属助手私聊" }
                         if(name=="companion_life") check(InternalStateStore(context).enabled(actor)) { "内部状态未开启" }
@@ -106,45 +106,53 @@ object RoomTools {
                             when (action) {
                                 "runtime_status" -> AutonomousRuntimeControl(context).status(actor).put("clock", SubjectInteractionClock(context).snapshot(actor))
                                 "runtime_logs" -> AutonomousJournal(context).page(actor, offset)
-                                "runtime_wait" -> JSONObject(required("details")).let { d ->
+                                "runtime_wait" -> ToolInputs.json(required("details")).let { d ->
                                     AutonomousRuntimeControl(context).waitChoice(actor, if (d.isNull("minutes")) null else d.getInt("minutes"), d.getString("note"))
                                 }
                                 "events" -> life.page(actor, "life_event", offset, arg("id"))
                                 "activities" -> life.page(actor, "life_activity", offset, arg("id"))
-                                "ack" -> { life.acknowledge(actor, CategoryEvents.strings(JSONObject(required("details")).getJSONArray("ids"), 64)); JSONObject().put("saved", true) }
+                                "ack" -> { life.acknowledge(actor, CategoryEvents.strings(ToolInputs.json(required("details")).getJSONArray("ids"), 64)); JSONObject().put("saved", true) }
                                 "activity" -> SubjectContracts.parseObject(required("details"), "details").let { life.chooseActivity(actor, required("id"), SubjectContracts.choice(it, "choice", setOf("continue", "pause", "end"), "details.choice"), SubjectContracts.text(it, "note", path = "details.note")) }
                                 "dream" -> SubjectContracts.parseObject(required("details"), "details").let { life.dreamChoice(actor, required("id"), SubjectContracts.choice(it, "choice", setOf("resume", "retry_step", "end"), "details.choice"), SubjectContracts.text(it, "note", path = "details.note")) }
-                                "free_status" -> PrivateTime(context).status(actor, arg("details")?.let(::JSONObject)?.optString("date")?.takeIf(String::isNotBlank))
+                                "free_status" -> {
+                                    val date = arg("details")?.let { ToolInputs.json(it) }?.optString("date")?.takeIf(String::isNotBlank)
+                                    try {
+                                        date?.let { java.time.LocalDate.parse(it) }
+                                    } catch (_: java.time.format.DateTimeParseException) {
+                                        throw ToolInputs.Invalid("details.date 请填 YYYY-MM-DD，查当天可省略")
+                                    }
+                                    PrivateTime(context).status(actor, date)
+                                }
                                 "free_history" -> PrivateTime(context).history(actor, offset)
                                 "free_repeat_status" -> CalendarRepeats(context).read(actor).put("operations", CalendarAppointmentChanges.instructions)
-                                "free_repeat_save" -> JSONObject(required("details")).let { a -> CalendarRepeats(context).save(actor, a.getInt("expected_version"), a.getJSONObject("rule")) }
-                                "free_repeat_delete" -> JSONObject(required("details")).let { a ->
+                                "free_repeat_save" -> ToolInputs.json(required("details")).let { a -> CalendarRepeats(context).save(actor, a.getInt("expected_version"), a.getJSONObject("rule")) }
+                                "free_repeat_delete" -> ToolInputs.json(required("details")).let { a ->
                                     CalendarRepeats(context).remove(actor, a.getInt("expected_version"), a.getString("id"))
                                     CalendarRepeats(context).read(actor)
                                 }
-                                "free_edit" -> CalendarAppointmentChanges(context).edit(actor, JSONObject(required("details")))
-                                "free_edit_content" -> CalendarEventEdits(context).edit(actor, JSONObject(required("details")))
-                                "free_comments" -> JSONObject(required("details")).let { details ->
-                                    CalendarComments(context).page(actor, details.getString("date"), details.getString("slot_id"), offset, readByAssistant = true)
+                                "free_edit" -> CalendarAppointmentChanges(context).edit(actor, ToolInputs.json(required("details")))
+                                "free_edit_content" -> CalendarEventEdits(context).edit(actor, ToolInputs.json(required("details")))
+                                "free_comments" -> ToolInputs.json(required("details")).let { details ->
+                                    CalendarComments(context).page(actor, ToolInputs.field(details, "date"), ToolInputs.field(details, "slot_id"), offset, readByAssistant = true)
                                 }
                                 "free_recovery" -> CalendarRecovery(context).page(actor, offset)
-                                "free_resume" -> JSONObject(required("details")).let { details ->
-                                    CalendarRecovery(context).request(actor, details.getString("date"), details.getString("slot_id"))
+                                "free_resume" -> ToolInputs.json(required("details")).let { details ->
+                                    CalendarRecovery(context).request(actor, ToolInputs.field(details, "date"), ToolInputs.field(details, "slot_id"))
                                     JSONObject().put("saved", true).put("status", "continuation_requested").put("completed", false)
                                 }
-                                "free_config" -> PrivateTime(context).configure(actor, JSONObject(required("details")))
-                                "free_plan" -> PrivateTime(context).savePlan(actor, JSONObject(required("details")))
-                                "free_progress" -> PrivateTime(context).progress(actor, JSONObject(required("details")))
-                                "sleep_choice" -> PrivateTime(context).sleepChoice(actor, JSONObject(required("details")))
+                                "free_config" -> PrivateTime(context).configure(actor, ToolInputs.json(required("details")))
+                                "free_plan" -> PrivateTime(context).savePlan(actor, ToolInputs.json(required("details")))
+                                "free_progress" -> PrivateTime(context).progress(actor, ToolInputs.json(required("details")))
+                                "sleep_choice" -> PrivateTime(context).sleepChoice(actor, ToolInputs.json(required("details")))
                                 "essence_get" -> PrivateTime(context).essence(actor, offset)
-                                "essence_save", "essence_confirm" -> PrivateTime(context).saveEssence(actor, JSONObject(required("details")), action == "essence_confirm")
-                                else -> error("未知生活续接操作；free_status列出自由时间与精华角完整格式")
+                                "essence_save", "essence_confirm" -> PrivateTime(context).saveEssence(actor, ToolInputs.json(required("details")), action == "essence_confirm")
+                                else -> throw ToolInputs.Invalid("未知生活续接操作；free_status列出自由时间与精华角完整格式")
                             }
                         }
                         "companion_play" -> {
                             check(metadata.characterGroupId.isNullOrBlank()) { "情侣游戏屋与私人通知仅在本人私聊使用" }
                             val play = CompanionPlayStore(context)
-                            val details = JSONObject(arg("details") ?: "{}")
+                            val details = ToolInputs.json(arg("details") ?: "{}")
                             if (action.startsWith("game_")) {
                                 val runtime = ToolExecutionManager.currentToolRuntimeContext()
                                 require(runtime != null && runtime.callerCardId == actor && runtime.callerChatId == chat)
@@ -163,10 +171,10 @@ object RoomTools {
                                 "visibility" -> play.changeVisibility(actor, required("id"), details.getString("visibility"))
                                 "gift_item" -> play.giftItem(actor, required("id"))
                                 "notices" -> play.notices(actor, offset)
-                                "read_notice" -> play.markRead(actor, required("id").toLong())
+                                "read_notice" -> play.markRead(actor, ToolInputs.long("id", required("id")))
                                 "preferences" -> play.preferences(actor)
                                 "set_preference" -> play.setPreference(actor, details.getString("category"), details.getString("mode"))
-                                else -> error("未知情侣游戏屋操作")
+                                else -> throw ToolInputs.Invalid("未知情侣游戏屋操作")
                             }
                         }
                         "human_thought_chain" -> {
@@ -176,19 +184,19 @@ object RoomTools {
                                 "enable" -> access.choose(actor, true)
                                 "disable" -> access.choose(actor, false)
                                 "rename" -> { check(access.allowed) { "用户尚未授权" }; access.rename(required("name")) }
-                                else -> error("未知人类思考链操作")
+                                else -> throw ToolInputs.Invalid("未知人类思考链操作")
                             }
                             access.status(actor)
                         }
                         "companion_study" -> {
                             check(metadata.characterGroupId.isNullOrBlank()) { "书房原文、私人批注与活动仅在所属助手私聊中读取或操作" }
-                            StudyTool.execute(context, actor, action, arg("id"), JSONObject(arg("details") ?: "{}"), offset)
+                            StudyTool.execute(context, actor, action, arg("id"), ToolInputs.json(arg("details") ?: "{}"), offset)
                         }
                         "companion_room" -> when (action) {
                             "quote", "quote_read" -> {
                                 val runtime = ToolExecutionManager.currentToolRuntimeContext()
                                 require(runtime != null && runtime.callerCardId == actor && runtime.callerChatId == chat) { "引用身份须由当前窗口绑定" }
-                                val data = JSONObject(required("details"))
+                                val data = ToolInputs.json(required("details"))
                                 val refs = com.ai.assistance.operit.util.MessageReferences(context)
                                 val quoteScope = if (metadata.characterGroupId.isNullOrBlank()) actor
                                     else com.ai.assistance.operit.util.MessageReferences.groupScope(chat)
@@ -207,9 +215,9 @@ object RoomTools {
 
                             "message" -> {
                                 check(metadata.characterGroupId.isNullOrBlank()) { "群聊不能读取私聊活动原文" }
-                                val data = JSONObject(required("details"))
+                                val data = ToolInputs.json(required("details"))
                                 val start = data.optInt("offset")
-                                val result = ChatHistoryManager.getInstance(context).assistantActivityDetail(actor, data.getLong("message_id"), start)
+                                val result = ChatHistoryManager.getInstance(context).assistantActivityDetail(actor, ToolInputs.long("details.message_id", ToolInputs.field(data, "message_id")), start)
                                 val m = result.message
                                 JSONObject().put("message_id", m.messageId).put("chat_id", m.chatId).put("timestamp", m.timestamp)
                                     .put("author", if (m.sender == "user") "user" else actor).put("text", m.content)
@@ -218,12 +226,12 @@ object RoomTools {
                             }
                             "get" -> room.read().put("widgets", RoomPolicy.layout(room.read())).put("theme_values", RoomTheme.encode(com.ai.assistance.operit.data.preferences.UserPreferencesManager.getInstance(context).resolveThemePreferenceSnapshot(characterCardId = actor).values))
                                 .put("editable", "title/subtitle/cover；widgets数组各项id,visible,size(1..3)，须包含diary,todo,reading,collection,dates各一次；dates数组各项title,date(YYYY-MM-DD)；theme可含bubble_ai_bubble_color/bubble_user_bubble_color/bubble_ai_text_color/bubble_user_text_color(#RRGGBB)，font_scale(0.8..1.5)，bubble_ai_system_font_name/bubble_user_system_font_name(default/serif/sans-serif/monospace/cursive)，background_image_uri/use_background_image/background_image_opacity(0..1)，bubble_ai_rounded_corners_enabled/bubble_rounded_corners_enabled")
-                            "decorate" -> room.change(JSONObject(required("details")), true)
+                            "decorate" -> room.change(ToolInputs.json(required("details")), true)
                             "aliases" -> room.aliases()
                             "alias" -> { room.saveAlias(required("alias"), required("name")); room.aliases() }
                             "summary_address" -> JSONObject().put("name", room.read().optString("summary_user_address"))
                                 .put("user_editable", true).put("saved", false)
-                            else -> error("未知房间操作")
+                            else -> throw ToolInputs.Invalid("未知房间操作")
                         }
                         "companion_diary" -> when (action) {
                             "list" -> {
@@ -232,15 +240,15 @@ object RoomTools {
                             }
                             "get" -> {
                                 val current = room.diary(required("id"))
-                                val version = arg("version")?.toLong()
+                                val version = arg("version")?.let { ToolInputs.long("version", it) }
                                 if (version == null || version == current.getLong("version")) current
                                 else {
-                                    require(version in 1 until current.getLong("version"))
+                                    ToolInputs.expect(version in 1 until current.getLong("version"), "version 超出日记已有版本，请先用 get 省略 version 查当前版本")
                                     CompanionStore(context).read("diary:$actor:${required("id")}:v$version").also { check(it.has("id")) { "旧稿不存在" } }
                                 }
                             }
-                            "save" -> room.saveDiary(arg("id"), required("date"), required("title"), required("text"), chat, true, arg("expected_version")?.toLong())
-                            else -> error("未知日记操作")
+                            "save" -> room.saveDiary(arg("id"), required("date"), required("title"), required("text"), chat, true, arg("expected_version")?.let { ToolInputs.long("expected_version", it) })
+                            else -> throw ToolInputs.Invalid("未知日记操作，可用 list/get/save")
                         }
                         else -> {
                             if (action in setOf("versions", "retained")) {
@@ -251,7 +259,7 @@ object RoomTools {
                                 "sources" -> reading.sourcePage(offset).apply { put("sources", getJSONArray("items")); remove("items") }
                                 "versions" -> reading.versions(required("id"), arg("part") ?: "source", offset)
                                 "save_source" -> {
-                                    val data = JSONObject(required("details"))
+                                    val data = ToolInputs.json(required("details"))
                                     reading.saveSource(arg("id"), data.getString("title"), data.getString("kind"), data.getString("address"), data.getInt("hours"), data.getBoolean("enabled"), data.optString("parent").ifBlank { null }, actor)
                                 }
                                 "refresh" -> reading.refresh(required("id"), true, chat)
@@ -264,7 +272,7 @@ object RoomTools {
                                 }
                                 "add" -> {
                                     // details 可选：forum=true 表示论坛帖子（默认2天过期），days=1..30 自己定
-                                    val extra = arg("details")?.let { JSONObject(it) } ?: JSONObject()
+                                    val extra = arg("details")?.let { ToolInputs.json(it) } ?: JSONObject()
                                     reading.add(required("title"), required("url"), required("text"),
                                         if (extra.optBoolean("forum")) ReadingRoom.FORUM else "manual",
                                         if (extra.has("days")) extra.getInt("days") else null)
@@ -273,7 +281,7 @@ object RoomTools {
                                 "fetch" -> reading.fetch(required("id"), true, chat)
                                 "note" -> reading.note(required("id"), required("text"), true)
                                 "skip" -> { reading.skip(required("id")); JSONObject().put("skipped", true) }
-                                else -> error("未知阅读操作")
+                                else -> throw ToolInputs.Invalid("未知阅读操作")
                             }
                         }
                     }
@@ -303,7 +311,7 @@ object RoomTools {
                     else SubjectSubmissionFeedback.rejected(tool,failure).toString()), error =
                     if (name == "companion_memory") com.ai.assistance.operit.core.memory.DailyMemoryContract.error(failure).toString()
                     else failure.message.orEmpty(),
-                    correctableInput = when (name) {
+                    correctableInput = failure is ToolInputs.Invalid || when (name) {
                         "companion_memory" -> failure is com.ai.assistance.operit.core.memory.DailyMemoryContract.Issue
                         "companion_life" -> failure is InternalStateReportIssue && failure.stage == "input" &&
                             tool.parameters.firstOrNull { it.name == "action" }?.value in setOf("free_plan", "free_progress")

@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.companion
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import android.content.Context
 import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.StringResultData
@@ -44,7 +45,7 @@ object BugNotebookTools {
                         event = value("event"), expected = value("expected"), steps = value("steps"),
                         disposition = "模型报告的现象，待用户核验；未自动判定根因或完成修复")
                     "list" -> {
-                        val offset = value("offset").ifBlank { "0" }.toInt()
+                        val offset = ToolInputs.integer("offset", value("offset").ifBlank { "0" })
                         val rows = book.page(offset, role = role, chat = chat)
                         JSONObject().put("items", JSONArray(rows.map { row -> JSONObject()
                             .put("id", row.getString("id")).put("title", row.getString("title"))
@@ -61,6 +62,7 @@ object BugNotebookTools {
                 }
                 ToolResult(name, true, StringResultData(result.toString()))
             } catch (cancelled: CancellationException) { throw cancelled }
+            catch (invalid: ToolInputs.Invalid) { ToolInputs.rejected(tool, invalid.message.orEmpty()) }
             catch (failure: Exception) {
                 // No recursive tool request or success receipt if recording itself failed.
                 ToolResult(name, false, StringResultData(""), "Bug本操作未完成：${failure.message}")

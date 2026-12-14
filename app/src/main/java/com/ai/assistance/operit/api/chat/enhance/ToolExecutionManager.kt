@@ -7,6 +7,7 @@ import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.AIToolHookDecision
 import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.core.tools.ToolExecutor
+import com.ai.assistance.operit.core.tools.ToolInputs
 import com.ai.assistance.operit.core.tools.climode.CliToolModeSupport
 import com.ai.assistance.operit.core.tools.climode.ToolExposureMode
 import com.ai.assistance.operit.data.model.ToolInvocation
@@ -413,21 +414,10 @@ object ToolExecutionManager {
         executor: ToolExecutor,
         toolHandler: AIToolHandler? = null
     ): Flow<ToolResult> {
-        val validationResult = executor.validateParameters(invocation.tool)
-        if (!validationResult.valid) {
-            return flow {
-                emit(
-                    ToolResult(
-                        toolName = invocation.tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Invalid parameters: ${validationResult.errorMessage}"
-                    )
-                )
-            }
-        }
+        val tool = ToolInputs.normalize(invocation.tool)
+        ToolInputs.rejection(tool, executor)?.let { rejected -> return flow { emit(rejected) } }
 
-        return executor.invokeAndStream(invocation.tool).catch { e ->
+        return executor.invokeAndStream(tool).catch { e ->
             if (e is kotlinx.coroutines.CancellationException) throw e
             AppLogger.e(TAG, "Tool execution error: ${invocation.tool.name}", e)
             toolHandler?.notifyToolExecutionError(invocation.tool, e)
@@ -595,7 +585,8 @@ object ToolExecutionManager {
                 com.ai.assistance.operit.util.BugNotebook.capture(context, "tool", "工具失败：${resolveDisplayToolName(invocations[index].tool)}",
                     detail = result.error ?: "工具返回失败，未提供原因", role = callerCardId.orEmpty(), chat = callerChatId.orEmpty(),
                     event = actionIds[index] ?: invocations[index].hostInvocationId,
-                    disposition = "执行状态：${result.executionStatus ?: "failed"}。失败回执已返回；可能有部分步骤成功，先查实际结果。",
+                    disposition = if (result.mayCorrectInput) "本轮可修正失败的参数。保留已成功部分，不重放。"
+                        else "执行状态：${result.executionStatus ?: "failed"}。失败回执已返回；可能有部分步骤成功，先查实际结果。",
                     guidance = "查看原错误及该工具的参数说明，修正失败部分。若结果未知或有外部副作用，先读取记录核实再决定补做，禁止重放成功部分；权限或服务问题需如实说明。",
                     repairContext = org.json.JSONObject().put("tool", resolveDisplayToolName(invocations[index].tool))
                         .put("parameter_names", org.json.JSONArray(invocations[index].tool.parameters
@@ -811,7 +802,7 @@ object ToolExecutionManager {
             observe("唤醒工具日志未保存") {
                 com.ai.assistance.operit.core.companion.CompanionRuntime.afterTool(context, callerChatId,
                     resolveDisplayToolName(invocation.tool), result.success, result.error.orEmpty(),
-                    correctableInput = result.correctableInput && (result.executionStatus == null || result.executionStatus == "failed"))
+                    correctableInput = result.mayCorrectInput)
             }
             observe("工具结果状态索引未保存") {
                 com.ai.assistance.operit.core.companion.InternalStateStore.noteTool(context, callerCardId, callerChatId, resolveToolTarget(invocation.tool).tool, result.success, invocation.hostInvocationId)

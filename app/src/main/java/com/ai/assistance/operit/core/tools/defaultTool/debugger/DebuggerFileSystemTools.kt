@@ -108,6 +108,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Path parameter is required"
             )
         }
@@ -420,6 +421,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Path parameter is required"
             )
         }
@@ -540,6 +542,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Path parameter is required"
             )
         }
@@ -656,6 +659,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Path parameter is required"
             )
         }
@@ -875,6 +879,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                                     successful = false,
                                     details = "Path parameter is required"
                             ),
+                    correctableInput = true,
                     error = "Path parameter is required"
             )
         }
@@ -1101,6 +1106,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                                     successful = false,
                                     details = "Path parameter is required"
                             ),
+                    correctableInput = true,
                     error = "Path parameter is required"
             )
         }
@@ -1234,6 +1240,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Path parameter is required"
             )
         }
@@ -1331,6 +1338,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                                     successful = false,
                                     details = "Source and destination parameters are required"
                             ),
+                    correctableInput = true,
                     error = "Source and destination parameters are required"
             )
         }
@@ -1424,6 +1432,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                                     successful = false,
                                     details = "Source and destination parameters are required"
                             ),
+                    correctableInput = true,
                     error = "Source and destination parameters are required"
             )
         }
@@ -1582,6 +1591,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                                     successful = false,
                                     details = "Path parameter is required"
                             ),
+                    correctableInput = true,
                     error = "Path parameter is required"
             )
         }
@@ -1708,6 +1718,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                                     pattern = pattern,
                                     files = emptyList()
                             ),
+                    correctableInput = true,
                     error = "Path and pattern parameters are required"
             )
         }
@@ -1895,6 +1906,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                                     lastModified = "",
                                     rawStatOutput = ""
                             ),
+                    correctableInput = true,
                     error = "Path parameter is required"
             )
         }
@@ -2053,6 +2065,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                                     toolName = tool.name,
                                     success = false,
                                     result = StringResultData(""),
+                                    correctableInput = true,
                                     error = "include_root_directory must be true or false"
                             )
                 }
@@ -2068,6 +2081,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Source and destination parameters are required"
             )
         }
@@ -2303,6 +2317,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Source and destination parameters are required"
             )
         }
@@ -2622,6 +2637,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                                     successful = false,
                                     details = "Must provide path parameter"
                             ),
+                    correctableInput = true,
                     error = "Must provide path parameter"
             )
         }
@@ -2727,6 +2743,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                                     successful = false,
                                     details = "Must provide path parameter"
                             ),
+                    correctableInput = true,
                     error = "Must provide path parameter"
             )
         }
@@ -2870,7 +2887,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 //                             successful = false,
 //                             details = "Path parameter is required"
 //                     ),
-//                     error = "Path parameter is required"
+//                     correctableInput = true, error = "Path parameter is required"
 //             )
 //         }
 

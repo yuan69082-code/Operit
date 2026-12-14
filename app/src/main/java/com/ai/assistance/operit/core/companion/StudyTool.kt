@@ -1,20 +1,22 @@
 package com.ai.assistance.operit.core.companion
 
 import android.content.Context
+import com.ai.assistance.operit.core.tools.ToolInputs
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal object StudyTool {
     fun execute(context: Context, role: String, action: String, id: String?, data: JSONObject, offset: Int): JSONObject {
         val store = StudyStore(context, role)
-        fun bookId() = requireNotNull(id) { "缺少书目 id" }
+        fun bookId() = id ?: throw ToolInputs.Invalid("缺少书目 id，先用 list 查询")
         fun page(rows: List<JSONObject>, size: Int = 20) = JSONObject().put("total", rows.size).put("items", JSONArray(rows.drop(offset).take(size)))
             .put("next_offset", if (offset + size < rows.size) offset + size else JSONObject.NULL)
         return when (action) {
             "activity" -> store.recentActivity()
             "note" -> {
                 val book = store.book(bookId())
-                val note = book.getJSONArray("notes").objects().firstOrNull { it.getString("id") == data.getString("note_id") }
+                val noteId = ToolInputs.field(data, "note_id")
+                val note = book.getJSONArray("notes").objects().firstOrNull { it.getString("id") == noteId }
                     ?: error("此书目中不存在指定批注或回复")
                 JSONObject(note.toString()).put("book", bookId()).put("saved", true)
                     .put("awaiting_user_reminder", StudyAnnotations.awaitingReminder(book, note.getString("id")))
@@ -28,7 +30,7 @@ internal object StudyTool {
                 .put("chapters", page(book.getJSONArray("chapters").objects())).put("ai_read", book.optJSONObject("ai_read"))
                 .put("auto_annotation_replies", store.autoAnnotationReplies()) }
             "create" -> store.create(data.getString("title"), data.getString("section"), data.getString("category"), role, data.optString("source"))
-            "read" -> store.readForAI(bookId(), data.getString("version"), offset)
+            "read" -> store.readForAI(bookId(), ToolInputs.field(data, "version"), offset)
             "notes" -> store.book(bookId()).let { book -> page(book.getJSONArray("notes").objects().filter { !data.has("version") || it.optString("version") == data.getString("version") }.map {
                 JSONObject(it.toString()).apply { remove("lines"); put("quote", it.getString("quote").take(500)); put("quote_preview_only", it.getString("quote").length > 500)
                     put("awaiting_user_reminder", StudyAnnotations.awaitingReminder(book, it.getString("id"))) }

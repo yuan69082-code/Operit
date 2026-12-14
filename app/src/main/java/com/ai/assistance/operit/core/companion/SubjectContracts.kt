@@ -62,9 +62,10 @@ internal object SubjectContracts {
 
     fun queryId(section: String, id: String?) {
         val required = setOf("dream_step", "foundation", "foundation_history", "episode_category", "inner_family",
-            "inner_chunk", "inner_record_chunk", "source", "category_versions", "action_versions")
+            "inner_chunk", "inner_record_chunk", "source", "category_versions", "action_versions", "activity_part")
         if (section in required) expect(!id.isNullOrBlank(), "id", "QUERY_ID_REQUIRED",
             if (section == "dream_step") "dream_step需要id=参与式梦境过程ID；先get section=dream_process查询，offset只表示该梦的步骤分页。"
+            else if (section == "activity_part") "需要 id=活动ID，先用 companion_life free_status 查目标时段 activity_ids，逐个查询。"
             else "${section}查询必须提供id；字段含义见get section=contract。")
     }
 

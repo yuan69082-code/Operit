@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.core.companion
 
 import android.content.Context
+import com.ai.assistance.operit.core.tools.ToolInputs
 import com.ai.assistance.operit.data.ledger.LedgerAccount
 import com.ai.assistance.operit.data.ledger.LedgerDebt
 import com.ai.assistance.operit.data.ledger.LedgerEntry
@@ -44,12 +45,12 @@ internal object WalletTool {
             "list" -> list(snapshot, details, offset, zone)
             "get" -> {
                 WalletContract.keys(details, setOf("entity"))
-                get(snapshot, WalletContract.text(details, "entity"), requireNotNull(id) { "get必须填写顶层id" })
+                get(snapshot, WalletContract.text(details, "entity"), ToolInputs.required("id", id))
             }
             "period" -> period(snapshot, details, zone)
             "receipt" -> {
                 WalletContract.keys(details, emptySet())
-                val found = store.receiptForAssistant(actor, chat, requireNotNull(id) { "receipt必须填写原operation_id" })
+                val found = store.receiptForAssistant(actor, chat, id ?: throw ToolInputs.Invalid("receipt必须填写原operation_id"))
                 if (found == null) JSONObject().put("found", false).put("saved", JSONObject.NULL)
                     .put("message", "未找到此助手的近期回执；不代表未保存。先核对目标记录，不要换新ID重复记账。")
                 else receipt(found).put("found", true)

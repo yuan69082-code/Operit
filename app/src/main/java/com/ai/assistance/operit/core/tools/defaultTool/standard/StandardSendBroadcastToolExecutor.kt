@@ -46,6 +46,7 @@ class StandardSendBroadcastToolExecutor(private val context: Context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = validation.errorMessage
             )
         }

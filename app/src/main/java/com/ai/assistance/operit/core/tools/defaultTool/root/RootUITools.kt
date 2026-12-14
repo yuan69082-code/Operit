@@ -47,6 +47,7 @@ open class RootUITools(context: Context) : AdminUITools(context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing or invalid coordinates. Both 'x' and 'y' must be valid integers."
             )
         }
@@ -106,6 +107,7 @@ open class RootUITools(context: Context) : AdminUITools(context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing or invalid coordinates. Both 'x' and 'y' must be valid integers."
             )
         }
@@ -171,6 +173,7 @@ open class RootUITools(context: Context) : AdminUITools(context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error =
                             "Missing or invalid coordinates. 'start_x', 'start_y', 'end_x', and 'end_y' must be valid integers."
             )
@@ -233,6 +236,7 @@ open class RootUITools(context: Context) : AdminUITools(context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                correctableInput = true,
                 error =
                     "Missing element identifier. Provide at least one of: 'resourceId', 'className', 'contentDesc', or 'bounds'."
             )
@@ -247,6 +251,7 @@ open class RootUITools(context: Context) : AdminUITools(context) {
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
+                    correctableInput = true,
                     error = "Invalid bounds format. Should be: [left,top][right,bottom]"
                 )
         }
@@ -328,6 +333,7 @@ open class RootUITools(context: Context) : AdminUITools(context) {
                 toolName = tool.name,
                 success = false,
                 result = StringResultData(""),
+                correctableInput = true,
                 error = "Missing 'key_code' parameter."
             )
 
