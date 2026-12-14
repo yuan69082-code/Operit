@@ -85,7 +85,7 @@ internal class GameHouse(context: Context) {
                         " 步，" + s.getString("result") + "。对局编号 " + s.getString("id") + "，按需查阅双方公开记录。"
                     InternalStateStore(app).event(role,chat,id,"assistant_action",text,author=role)
                     val memory = DailyMemoryStore(app)
-                    if (memory.enabled(role)) memory.putSource(role,JSONObject().put("id",id).put("chat",chat)
+                    if (memory.enabled(role) && memory.poolEnabled(role)) memory.putSource(role,JSONObject().put("id",id).put("chat",chat)
                         .put("message",0L).put("generation",1L).put("variant",0).put("author","game_result")
                         .put("at",s.getLong("at")).put("start",0).put("text",text))
                     db.acknowledged(scope,seq)

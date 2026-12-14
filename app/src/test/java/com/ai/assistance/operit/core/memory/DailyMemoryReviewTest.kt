@@ -142,6 +142,22 @@ class DailyMemoryReviewTest {
         assertEquals("pending", store.draft("a", id).getString("state"))
     }
 
+    @Test fun closingIntakeLeavesOldDraftsReviewableAndAllowsTheDayToFinish() {
+        val id = collected()
+        source("waiting")
+        store.setPool("a", false, at + 1000)
+        assertEquals(1, store.status("a").getInt("pool_pending"))
+        assertNotNull(review.next("a", "chat", due))
+        val page = review.batch("a", "2026-12-06")
+        assertFalse(page.getBoolean("source_collection_pending"))
+        assertEquals(id, page.getJSONArray("items").getJSONObject(0).getString("id"))
+        review.decide("a", decision(id, "discard"))
+        assertEquals("published", review.status("a", 0).getJSONArray("items").getJSONObject(0).getString("state"))
+        assertEquals(0, store.status("a").getInt("pool_pending"))
+        assertEquals("牛奶很好喝", store.source("a", "one").getString("text"))
+        assertFalse(store.poolEnabled("a"))
+    }
+
     @Test fun reviewUsesLocalConfiguredHourAndRecoveryDoesNotAcceptTheOldTicket() {
         collected()
         assertNull(review.next("a", "chat", due - 1))

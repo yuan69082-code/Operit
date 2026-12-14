@@ -10,12 +10,17 @@ import com.ai.assistance.operit.data.preferences.MemorySearchSettingsPreferences
 import com.ai.assistance.operit.data.preferences.MemorySpaceProfileDocumentRepository
 import com.ai.assistance.operit.data.preferences.UserPreferencesManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.ZoneId
 
 internal class DailyMemorySettings(private val context: Context) {
+    companion object {
+        val poolChanges = MutableStateFlow(0L)
+    }
     private val store = DailyMemoryStore(context)
     private val db get() = AppDatabase.getDatabase(context).openHelper.writableDatabase
 
@@ -23,9 +28,27 @@ internal class DailyMemorySettings(private val context: Context) {
      * before this route changes. Repeated activation resumes the existing identity. */
     suspend fun enable(actor: String, hour: Int) = activate(actor, hour, true, true)
 
-    suspend fun attachReplica(actor: String, hour: Int, enabled: Boolean) = activate(actor, hour, enabled, false)
+    suspend fun setPool(actor: String, enabled: Boolean, remoteAt: Long? = null) = withContext(Dispatchers.IO) {
+        DailyMemoryCollector.withPoolLock(actor) {
+            val current = requireNotNull(store.config(actor))
+            val previous = current.getLong("pool_changed_at")
+            if (remoteAt != null && remoteAt <= previous) return@withPoolLock
+            if (remoteAt == null && store.poolEnabled(actor) == enabled) return@withPoolLock
+            val changedAt = remoteAt ?: maxOf(previous + 1, System.currentTimeMillis())
+            store.setPool(actor, enabled, changedAt)
+            poolChanges.update { it + 1 }
+            CompanionStore(context).memoryFeedEnabled(actor, enabled && store.enabled(actor))
+        }
+    }
 
-    private suspend fun activate(actor: String, hour: Int, enabled: Boolean, grantTool: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun attachReplica(actor: String, hour: Int, enabled: Boolean, pool: JSONObject?) {
+        val current = store.config(actor)
+        if (current == null || current.getInt("hour") != hour || (current.getInt("enabled") == 1) != enabled)
+            activate(actor, hour, enabled, false, pool)
+        else if (pool != null) setPool(actor, pool.getBoolean("enabled"), pool.getLong("changed_at"))
+    }
+
+    private suspend fun activate(actor: String, hour: Int, enabled: Boolean, grantTool: Boolean, pool: JSONObject? = null) = withContext(Dispatchers.IO) {
         require(hour in 0..23 && !actor.startsWith("group:"))
         MemoryLibrary.changeAutomaticMemoryRoute {
             DailyMemoryCloud(context).prepare(actor)
@@ -44,21 +67,25 @@ internal class DailyMemorySettings(private val context: Context) {
                 val documents = MemorySpaceProfileDocumentRepository.getInstance(context)
                 documents.save(profile, documents.load(oldProfile))
             }
-            // Enable the bounded receipt outbox before new memories can be collected.
-            CompanionStore(context).memoryFeedEnabled(actor, enabled)
-            store.activate(actor, ZoneId.systemDefault().id, System.currentTimeMillis(), oldProfile, enabled = false)
-            manager.updateCharacterCard(card.copy(memoryProfileBindingMode = CharacterCardMemoryProfileBindingMode.FIXED_PROFILE,
-                memoryProfileId = profile, toolAccessConfig = if (!grantTool) card.toolAccessConfig else card.toolAccessConfig.copy(enabled = true,
-                    allowedBuiltinTools = (card.toolAccessConfig.allowedBuiltinTools + "companion_memory").distinct())))
-            store.configure(actor, hour, enabled)
+            DailyMemoryCollector.withPoolLock(actor) {
+                store.activate(actor, ZoneId.systemDefault().id, System.currentTimeMillis(), oldProfile, enabled = false, pool = pool)
+                CompanionStore(context).memoryFeedEnabled(actor, enabled && store.poolEnabled(actor))
+                manager.updateCharacterCard(card.copy(memoryProfileBindingMode = CharacterCardMemoryProfileBindingMode.FIXED_PROFILE,
+                    memoryProfileId = profile, toolAccessConfig = if (!grantTool) card.toolAccessConfig else card.toolAccessConfig.copy(enabled = true,
+                        allowedBuiltinTools = (card.toolAccessConfig.allowedBuiltinTools + "companion_memory").distinct())))
+                store.configure(actor, hour, enabled)
+                poolChanges.update { it + 1 }
+            }
             DailyMemoryCloud(context).tick(actor)
         }
     }
     suspend fun pause(actor: String) = withContext(Dispatchers.IO) {
         MemoryLibrary.changeAutomaticMemoryRoute {
             val config = requireNotNull(store.config(actor))
-            store.configure(actor, config.getInt("hour"), false)
-            CompanionStore(context).memoryFeedEnabled(actor, false)
+            DailyMemoryCollector.withPoolLock(actor) {
+                store.configure(actor, config.getInt("hour"), false)
+                CompanionStore(context).memoryFeedEnabled(actor, false)
+            }
         }
     }
 

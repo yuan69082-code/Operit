@@ -189,7 +189,7 @@ internal class SubjectSource(private val context: Context, private val role: Str
     override fun close() = archive.close()
 }
 
-/** Replicate the route and hour. The daily protocol remains the sole writer of its records,
+/** Replicate the route, hour and pool choice. The daily protocol remains the sole writer of its records,
  * draft versions, evidence, leases and imports. Never copy device identifiers or API settings. */
 internal class DailySource(private val context: Context, private val role: String) : CompanionSource {
     override val domain = "daily"
@@ -199,7 +199,11 @@ internal class DailySource(private val context: Context, private val role: Strin
     override fun read(key: String): JSONObject? {
         require(key == "route")
         val config = store.config(role) ?: return null
-        return JSONObject().put("enabled", config.getInt("enabled") == 1).put("hour", config.getInt("hour"))
+        val route = JSONObject().put("enabled", config.getInt("enabled") == 1).put("hour", config.getInt("hour"))
+        // Keep the established representation until the user actually changes the switch.
+        if (config.getLong("pool_changed_at") > 0) route.put("pool", JSONObject()
+            .put("enabled", config.getInt("pool_enabled") == 1).put("changed_at", config.getLong("pool_changed_at")))
+        return route
     }
     override suspend fun apply(key: String, expected: String?, row: JSONObject?) {
         requireNotNull(row)
@@ -207,7 +211,7 @@ internal class DailySource(private val context: Context, private val role: Strin
         require(hour in 0..23)
         check(read(key)?.toString() == expected) { "companion_changed_locally" }
         val settings = DailyMemorySettings(context)
-        settings.attachReplica(role, hour, row.getBoolean("enabled"))
+        settings.attachReplica(role, hour, row.getBoolean("enabled"), row.optJSONObject("pool"))
     }
 }
 

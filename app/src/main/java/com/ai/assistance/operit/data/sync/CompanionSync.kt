@@ -81,9 +81,13 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
         // Previously published clients sent a different observation time on every read.
         // Compare the same representation on both sides before detecting conflicts.
         if (d == "state" && key == "internal-state") EstablishedWindowReceipt.projectForSync(requireNotNull(remote))
-        val remoteText = remote?.toString()
         val local = source.read(key)
         val expected = local?.toString()
+        // A phone predating the switch can echo just the hour. Keep the already synced
+        // choice without bouncing the missing field between versions on every poll.
+        if (d == "daily" && key == "route" && remote != null && !remote.has("pool") && signature(expected) == head.hash)
+            local?.optJSONObject("pool")?.let { remote.put("pool", it) }
+        val remoteText = remote?.toString()
         val decision = if (signature(expected) == head.hash)
             CompanionMerge.Result(remote,false)
         else CompanionMerge.merge(key,ledger.ancestor(key,head),local,remote)

@@ -105,16 +105,41 @@ internal fun DailyMemoryPanel(modifier: Modifier, owner: String) {
             status?.optJSONObject("config")?.let { hour = it.getInt("hour").toString() }
         }
     }
+    // Keep the visible switch in step when the other phone changes it while this page is open.
+    val poolRevision by DailyMemorySettings.poolChanges.collectAsState()
+    LaunchedEffect(actor, poolRevision) {
+        val current = status ?: return@LaunchedEffect
+        val updated = withContext(Dispatchers.IO) { DailyMemoryStore(context).config(actor) }
+        if (status === current && updated != null) status = JSONObject(current.toString()).put("config", updated)
+    }
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(name.ifBlank { "当前助手" }, style = MaterialTheme.typography.titleMedium)
         val config = status?.optJSONObject("config")
         val sync = status?.optJSONObject("sync")?.takeUnless { it.optString("state") == "local" }
+        if (config != null) {
+            val collecting = config.getInt("pool_enabled") == 1
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("今日池自动新增", style = MaterialTheme.typography.titleSmall)
+                    Text(if (collecting) "辅助模型会把新内容整理成草稿。关闭后保留已有草稿。"
+                        else "已停止新增。已有草稿仍可查阅和整理，重新开启不会补收关闭期间的聊天。",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = collecting, enabled = !busy, onCheckedChange = { value ->
+                    run { service.setPool(actor, value); refresh() }
+                })
+            }
+            Text("待整理 ${status?.optLong("pool_pending")} 条" +
+                (if (config.getInt("enabled") == 0) " · 整理已暂停" else "") +
+                (if (sync != null) " · 另一台手机同步后生效" else ""),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
         if (sync != null && actor.isNotBlank()) key(actor) {
             if (config != null) DailyMemoryDeviceControls(actor, name, sync)
             else Text("启用当日记忆库后，可指定负责整理的手机。", style = MaterialTheme.typography.bodySmall)
         }
         if (actor.isNotBlank() && config != null) key(actor) { MemoryTurnButton(actor) }
-        Text("每位助手各有自己的库。白天收集原话，辅助模型归拢进池；夜间由本助手整理。长短期便签与人格关系继续使用现有内部状态。", style = MaterialTheme.typography.bodySmall)
+        Text("每位助手各有自己的库。按下方时间整理已有草稿，关闭今日池自动新增不影响正式记忆和便签。", style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(value = hour, onValueChange = { hour = it.take(2) }, label = { Text("当地时间几点后开始整理（0–23）") }, singleLine = true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !busy && name.isNotEmpty() && status != null, onClick = { run {

@@ -12,10 +12,13 @@ import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.util.ChatUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 /** The existing memory scheduler owns this helper; it does not start a second
  * assistant turn or write personality, actions or formal memory. */
@@ -33,10 +36,12 @@ internal class DailyMemoryCollector(private val context: Context) {
             try {
                 if (!DailyMemoryCloud.mayWork(context, actor)) continue
                 DailyMemoryResources.requireSpace(context)
-                val capture = DailyMemoryCapture(context)
-                val activeChats = ChatRuntimeHolder.activeChatsIfCreated()
-                for (chunk in 0 until 12) if (!capture.step(actor, now, activeChats)) break
-                DailyMemoryOutcomeFeed.capture(context, actor)
+                if (config.getInt("pool_enabled") == 1) {
+                    val capture = DailyMemoryCapture(context)
+                    val activeChats = ChatRuntimeHolder.activeChatsIfCreated()
+                    for (chunk in 0 until 12) if (!capture.step(actor, now, activeChats)) break
+                    DailyMemoryOutcomeFeed.capture(context, actor)
+                }
                 DailyMemoryReview(context).sealReady(actor)
                 DailyMemoryPublisher(context).repairNextIndex(actor)
                 DailyMemoryIndex(context).repairNextVector(context, actor)
@@ -49,7 +54,7 @@ internal class DailyMemoryCollector(private val context: Context) {
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { store.recoveryNeedsReview(actor, operation, e.message.orEmpty()) }
                 }
-                if (config.getLong("next_collect") > now) continue
+                if (config.getInt("pool_enabled") == 0 || config.getLong("next_collect") > now) continue
                 val interval = MemorySearchSettingsPreferences(context, config.getString("profile")).loadAutoSaveIntervalMinutes() * 60_000L
                 val result = withContext(AssistantScope.executionContext(actor) + DailyMemoryCloud.executionContext(actor)) {
                     collect(store, actor, now, resumeReply = { batch -> DailyMemoryCloud(context).originalPayload(actor, "batch", batch.getString("id"))?.getJSONObject("reply") }, beforeSave = { batch, reply -> DailyMemoryCloud(context).collection(actor, batch, reply) }) { turns ->
@@ -62,6 +67,7 @@ internal class DailyMemoryCollector(private val context: Context) {
                         output.toString()
                     }
                 }
+                if (result.optBoolean("paused")) continue
                 if (!result.optBoolean("idle")) batches++
                 if (result.optBoolean("saved") && !result.optBoolean("replayed")) {
                     withContext(AssistantScope.executionContext(actor)) {
@@ -81,6 +87,11 @@ internal class DailyMemoryCollector(private val context: Context) {
     }
 
     companion object {
+        // A switch waits only for a final upload and its local receipt, never for the model.
+        private val poolLocks = ConcurrentHashMap<String, Mutex>()
+        suspend fun <T> withPoolLock(actor: String, block: suspend () -> T): T =
+            poolLocks.computeIfAbsent(actor) { Mutex() }.withLock { block() }
+
         const val REPEAT_LIMIT = 5
         const val REPEAT_WINDOW = 2 * REPEAT_LIMIT - 1
         val instructions = """你是记忆收集辅助模型，只归拢系统提供的原话，不替主体决定重要性、人格、关系、目标或行为。
@@ -101,9 +112,14 @@ internal class DailyMemoryCollector(private val context: Context) {
                             ask: suspend (List<Pair<String, String>>) -> String): JSONObject {
             val batch = store.nextBatch(actor, now) ?: return JSONObject().put("idle", true)
             val id = batch.getString("id")
+            fun paused() = JSONObject().put("saved", false).put("paused", true)
+            fun active() = store.enabled(actor) && store.poolEnabled(actor)
+            suspend fun save(reply: JSONObject): JSONObject = withPoolLock(actor) {
+                if (!active()) paused() else store.collect(actor, id, beforeSave(batch, reply))
+            }
             resumeReply(batch)?.let { reply ->
                 store.collect(actor, id, reply, validateOnly = true)
-                return store.collect(actor, id, beforeSave(batch, reply))
+                return save(reply)
             }
             val (ignored, sources) = store.batchSources(actor, batch).values.partition {
                 DailyMemorySourceFilter.mechanical(it.getString("author"), it.getString("text"))
@@ -116,7 +132,7 @@ internal class DailyMemoryCollector(private val context: Context) {
             }
             if (sources.isEmpty()) {
                 val reply = withSkipped(JSONObject().put("events", JSONArray()).put("empty_sources", JSONArray()))
-                return store.collect(actor, id, beforeSave(batch, reply))
+                return save(reply)
             }
             val input = JSONObject().put("batch", id).put("day", batch.getString("day"))
                 .put("sources", JSONArray(sources)).toString()
@@ -126,7 +142,7 @@ internal class DailyMemoryCollector(private val context: Context) {
             val recentFailures = ArrayDeque<String>()
             while (true) {
                 kotlinx.coroutines.yield()
-                if (!store.enabled(actor)) return JSONObject().put("saved", false).put("paused", true)
+                if (!active()) return paused()
                 val turns = mutableListOf("system" to instructions, "user" to input)
                 if (correction.isNotEmpty()) {
                     if (failed.isNotEmpty()) turns.add("assistant" to failed)
@@ -136,6 +152,7 @@ internal class DailyMemoryCollector(private val context: Context) {
                 val answer = try { withTimeoutOrNull(120_000L) { ask(turns) } }
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { reason = e.message.orEmpty().take(1000); break }
+                if (!active()) return paused()
                 if (answer == null) { reason = "辅助调用超时，原批次等待重试"; break }
                 // No answer to correct. Leave the same batch pending for the scheduler.
                 val visibleAnswer = ChatUtils.removeThinkingContent(answer)
@@ -165,8 +182,9 @@ internal class DailyMemoryCollector(private val context: Context) {
                     continue
                 }
                 // Cloud and persistence failures are never a reason to rewrite content.
-                return store.collect(actor, id, beforeSave(batch, parsed))
+                return save(parsed)
             }
+            if (!active()) return paused()
             store.failBatch(actor, id, reason, now)
             return JSONObject().put("saved", false).put("batch", id).put("error", reason).put("retry_pending", true)
         }

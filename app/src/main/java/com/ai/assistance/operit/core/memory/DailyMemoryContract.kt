@@ -124,7 +124,7 @@ internal object DailyMemoryContract {
         .put("reason", error.message?.take(1000) ?: error.javaClass.simpleName)
         .put("next", "先按 field 核对表格与版本。写入先查 receipt，只有未准备或 failed_uncommitted 才可修正后重交。已成功不重放，断网、写入权变化或结果不明时停止并保留进度。")
 
-    val instructions = """当前私聊自动绑定本助手记忆。直接用 companion_memory，不用指定库或请用户每轮重选。当天原话由系统保存，辅助模型只收集进池；池不是已确认事实，不自动放进日常上下文。
+    val instructions = """当前私聊自动绑定本助手记忆。直接用 companion_memory，不用指定库或请用户每轮重选。今日池开启时辅助模型从原话收集草稿；草稿不是已确认事实，不自动放进日常上下文。
         上下文按有效摘要和近期原话，跨边界正在继续的话题留简短衔接。话未聊完与事未解决区分，使用thread_list/thread_get/thread_save；需要行动或长期关注仍用既有便签和生活工具。
         原话、事实、当时理解、自我体验、约定、账目分别记录。相似主题不同时间的事件不可吞并；回忆不是新发生，体验是你的表达而非可证实的人类感官。
         search 用 details={"query":"关键词"}，story/get/history 的 id 取返回的 uuid，分别查档案、正文和旧版。短摘录不代表读完。续问沿已有线索，换题放下；偶然想起可以不提、不行动，不因回忆再加一次刺激。新理解按原报告引用本轮来源，牵挂解决后按原便签收尾。

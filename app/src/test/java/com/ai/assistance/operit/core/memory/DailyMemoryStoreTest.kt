@@ -41,6 +41,45 @@ class DailyMemoryStoreTest {
         .put("kind", "event").put("tags", JSONArray().put("牛奶")).put("evidence", JSONArray().put(point(id)))
     private fun reply(vararg events: JSONObject) = JSONObject().put("events", JSONArray(events.toList())).put("empty_sources", JSONArray())
 
+    @Test fun poolSwitchStopsInFlightGenerationBeforeUploadAndKeepsTheQueue() = runBlocking {
+        source()
+        source("other", actor = "b")
+        val result = DailyMemoryCollector.collect(store, "a", now,
+            beforeSave = { _, _ -> error("a disabled pool must not upload a new batch") }) {
+            store.setPool("a", false, now + 1)
+            reply(event()).toString()
+        }
+        assertTrue(result.getBoolean("paused"))
+        assertTrue(store.enabled("a"))
+        assertNull(store.nextBatch("a", now))
+        assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
+        val pending = store.batches("a", 0).getJSONArray("items").getJSONObject(0)
+        assertEquals(0, pending.getInt("attempts"))
+        assertTrue(store.collect("a", pending.getString("id"), reply(event())).getBoolean("paused"))
+        assertTrue(DailyMemoryCollector.collect(store, "a", now) { error("called model while disabled") }.getBoolean("idle"))
+        assertNotNull(store.nextBatch("b", now))
+        store.configure("a", 4, false)
+        store.activate("a", "Asia/Shanghai", now + 2)
+        DailyMemoryStore.install(database.openHelper.writableDatabase)
+        assertFalse(DailyMemoryStore(database.openHelper.writableDatabase).poolEnabled("a"))
+        store.setPool("a", true, now + 3)
+        assertEquals(pending.getString("id"), store.nextBatch("a", now + 4)?.getString("id"))
+    }
+
+    @Test fun disabledPoolAcceptsCommittedReplicaAndKeepsItsReviewHistory() {
+        source()
+        val source = store.source("a", "one")
+        store.setPool("a", false, now + 1)
+        val packet = JSONObject().put("id", "old").put("day", source.getString("day"))
+            .put("sources", JSONArray().put(DailyMemoryCloud.source(source))).put("reply", reply(event()))
+        store.receiveBatch("a", packet)
+        store.markDraft("a", "old:0", 1, "discarded", JSONObject().put("reason", "已核对"))
+        store.receiveBatch("a", packet)
+        assertEquals("discarded", store.draft("a", "old:0").getString("state"))
+        assertEquals(1, store.pool("a", null, 0).getJSONArray("items").length())
+        assertFalse(store.poolEnabled("a"))
+    }
+
     @Test fun bindingBlocksLocalCollectionBeforeTheFirstOwnerRefresh() {
         val db = database.openHelper.writableDatabase
         assertTrue(DailyMemoryCloud.mayWork(db, "a"))
