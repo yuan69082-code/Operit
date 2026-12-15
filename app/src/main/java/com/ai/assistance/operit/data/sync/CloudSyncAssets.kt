@@ -24,14 +24,19 @@ internal class CloudSyncAssets(private val context: Context) {
     }
 
     /** Keep the WAV with its exact message even after the outbox receipt is removed. */
-    fun voiceTag(file: File, at: Long): String {
+    fun voiceAttachment(file: File, at: Long): AttachmentInfo {
         val source = file.canonicalFile
         val recordings = File(checkNotNull(context.getExternalFilesDir(null)), "voice_recordings").canonicalFile
         require(source.parentFile == recordings && source.extension == "wav" && source.isFile && source.length() > 0) {
             "找不到本条原始录音"
         }
         val original = if (source.length() <= maxBytes) stage(source) else source
-        return """<attachment id="${original.absolutePath}" filename="voice-$at.wav" type="audio/wav" size="${original.length()}"></attachment>"""
+        return AttachmentInfo(original.absolutePath, "voice-$at.wav", "audio/wav", original.length())
+    }
+
+    fun voiceTag(file: File, at: Long): String {
+        val item = voiceAttachment(file, at)
+        return """<attachment id="${item.filePath}" filename="${item.fileName}" type="${item.mimeType}" size="${item.fileSize}"></attachment>"""
     }
 
     private fun stage(source: File): File {

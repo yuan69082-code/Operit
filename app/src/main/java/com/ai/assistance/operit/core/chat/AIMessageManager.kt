@@ -270,6 +270,7 @@ object AIMessageManager {
                         }
                         com.ai.assistance.operit.data.sync.SentMedia.attach(MediaLinkBuilder.audio(context, audioId), attachment)
                     } catch (e: Exception) {
+                        if (messageText == com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT) throw e
                         AppLogger.e(TAG, "添加音频到池失败: ${attachment.filePath}", e)
                         val attributes = buildString {
                             append("id=\"${attachment.filePath}\" ")
@@ -1499,6 +1500,10 @@ object AIMessageManager {
         // 清理思考内容
         val cleanedContent = ChatUtils.removeThinkingContent(message.content).trim()
         val contentWithoutStatus = removeStatusTags(cleanedContent)
+        val voiceText = com.ai.assistance.operit.util.VoiceCallMessageText.assistantSpeech(contentWithoutStatus)
+        val assistantContent = if (voiceText != null) {
+            com.ai.assistance.operit.util.VoiceCallMessageText.ASSISTANT_NOTE + "\n" + voiceText
+        } else message.content
         // Existing messages already store their provider/model. Keep that provenance through
         // request preparation so switching Gemini backends cannot replay the old backend's state.
         val sourceMetadata = mapOf(
@@ -1513,7 +1518,7 @@ object AIMessageManager {
         if (!isRoleScopedMode) {
             return PromptTurn(
                 kind = PromptTurnKind.ASSISTANT,
-                content = message.content,
+                content = assistantContent,
                 metadata = sourceMetadata
             )
         }
@@ -1524,7 +1529,7 @@ object AIMessageManager {
             // 当前角色的消息：作为 assistant 返回
             PromptTurn(
                 kind = PromptTurnKind.ASSISTANT,
-                content = message.content,
+                content = assistantContent,
                 metadata = sourceMetadata
             )
         } else {

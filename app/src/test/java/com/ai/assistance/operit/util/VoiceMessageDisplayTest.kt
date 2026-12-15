@@ -5,6 +5,20 @@ import org.junit.Test
 import com.ai.assistance.operit.data.model.VoiceCallUserOutcome
 
 class VoiceMessageDisplayTest {
+    @Test fun assistantVoiceCarriesOnlyPublicSpokenWords() {
+        val note = "<think>内部思考</think>【我发送的语音条】\n我到了。"
+        assertEquals("我到了。", VoiceCallMessageText.assistantSpeech(note))
+        assertNull(VoiceCallMessageText.assistantSpeech("举例：【我发送的语音条】我到了。"))
+        assertNull(VoiceCallMessageText.assistantSpeech("【我发送的语音条】"))
+        assertNull(VoiceCallMessageText.assistantSpeech("【我发送的语音条】<tool>内部动作</tool>"))
+    }
+
+    @Test fun directVoiceShowsOnePlayableAttachmentAndNoTranscript() {
+        val tag = """<attachment id="/a" filename="voice-123.wav" type="audio/wav" size="6444"></attachment>"""
+        val direct = VoiceCallMessageText.DIRECT + """ <link type="audio" id="clip">录音</link> """ + tag
+        assertEquals("[语音条 · 原声] $tag", VoiceCallMessageText.forDisplay(direct))
+    }
+
     @Test fun voiceMessageShowsOnlySourceAndSpeech() {
         val full = "[语音条转写] 【原话】你好，今天好吗？\n【声源判断】matched\n【声音】轻声\n【环境音】风声"
         assertEquals("[语音条]\n你好，今天好吗？", VoiceCallMessageText.forDisplay(full))

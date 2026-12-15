@@ -80,10 +80,23 @@ class TranscriptionInputTest(unittest.TestCase):
             self.assertTrue(calls["options"]["word_timestamps"])
             self.assertEqual("zh", calls["options"]["language"])
             self.assertIn("园园", calls["options"]["initial_prompt"])
-            self.assertTrue(calls["options"]["vad_filter"])
+            self.assertFalse(calls["options"]["vad_filter"])
             self.assertEqual(200, calls["options"]["vad_parameters"]["speech_pad_ms"])
             self.assertFalse(calls["options"]["condition_on_previous_text"])
             self.assertTrue(pathlib.Path(str(audio_path) + ".words.json").exists())
+
+    def test_short_nonverbal_recording_keeps_measurements_without_making_up_words(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = pathlib.Path(directory) / "short.wav"
+            module.save(str(source) + ".words.json", {"words": [], "duration": .08})
+            module.save(str(source) + ".frames.json", [
+                {"start": 0, "end": .08, "rms": .1, "pitch_hz": None}
+            ])
+            module.align(source)
+            report = module.json.loads(pathlib.Path(str(source) + ".analysis.json").read_text(encoding="utf-8"))
+            self.assertEqual([], report["words"])
+            self.assertIn("-20.0 dBFS", report["context"])
+            self.assertIn("无可靠基频", report["context"])
 
     def test_invalid_sample_rate_rejected_before_model_load(self):
         try:

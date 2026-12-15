@@ -23,86 +23,97 @@ import kotlinx.coroutines.launch
 internal fun isVoiceSwipeCancel(deltaYpx: Float, thresholdPx: Float): Boolean =
     deltaYpx <= -thresholdPx
 
-private enum class VoiceHoldEnd { SEND, CANCEL_BY_SWIPE, INTERRUPTED }
+private enum class VoiceEnd { REVIEW, CANCEL, INTERRUPTED }
 
-private class VoiceHoldSession(val pointerId: Int, val startY: Float) {
-    @Volatile var end: VoiceHoldEnd? = null
-    @Volatile var started = false
+private class Recording(val pointerId: Int, val startY: Float, val tap: Boolean) {
+    @Volatile var end: VoiceEnd? = null
     var cancelArmed = false
+    var started = false
+
+    fun finish(reason: VoiceEnd) {
+        if (end == null) end = reason
+    }
 }
 
-/**
- * Own the pointer from DOWN until UP/CANCEL, even if it moves far outside the 36dp button.
- * A finger leaving the button is not an Android ACTION_CANCEL.
- */
+/** A tap recording outlives ACTION_UP. Navigation, screen lock and loss of focus
+ * stop the recorder and leave a draft in the original conversation. */
 @Composable
-fun rememberVoiceMessageGesture(viewModel: ChatViewModel, enabled: Boolean, onTap: () -> Unit = {}): Modifier {
+fun rememberVoiceMessageGesture(viewModel: ChatViewModel, enabled: Boolean, onTap: (() -> Unit)? = null): Modifier {
     val context = LocalContext.current
     val view = LocalView.current
+    val prefs = remember { com.ai.assistance.operit.data.preferences.VoiceCallAnalysisPreferences(context) }
     val swipeCancelPx = with(LocalDensity.current) { 80.dp.toPx() }
     val chatId by viewModel.currentChatId.collectAsState()
-    val tapAction by rememberUpdatedState(onTap)
     val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
-    var foreground by remember { mutableStateOf(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) }
-    DisposableEffect(lifecycle) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, _ ->
-            foreground = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        viewModel.showToast(if (granted) "麦克风已开启，请重新录音" else "发送语音需要麦克风权限")
+    }
+    var session by remember { mutableStateOf<Recording?>(null) }
+    DisposableEffect(lifecycle, enabled, chatId) {
+        fun interrupt() {
+            session?.finish(VoiceEnd.INTERRUPTED)
+            if (session?.started == false) session = null
+            view.parent?.requestDisallowInterceptTouchEvent(false)
+        }
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) interrupt()
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        viewModel.showToast(if (granted) "麦克风已开启，请按住说话" else "发送语音需要麦克风权限")
-    }
-    val activeSession = remember { mutableStateOf<VoiceHoldSession?>(null) }
-    DisposableEffect(enabled, chatId) {
         onDispose {
-            activeSession.value?.let { if (it.end == null) it.end = VoiceHoldEnd.INTERRUPTED }
-            activeSession.value = null
-            view.parent?.requestDisallowInterceptTouchEvent(false)
+            lifecycle.removeObserver(observer)
+            interrupt()
         }
     }
     if (!enabled) return Modifier
     return Modifier.pointerInteropFilter { event ->
+        val current = session
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val target = chatId
-                if (!foreground || target == null) {
+                if (current != null || viewModel.voiceRecording.value.active) {
+                    if (current?.tap == true) current.finish(VoiceEnd.REVIEW)
+                    true
+                } else if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) || target == null) {
                     false
                 } else {
+                    val tap = prefs.tapToRecord
+                    // A visible stop button still stops the response. In hold mode it also
+                    // supports the existing long press to queue speech during a response.
+                    val stopResponse = onTap
+                    val recording = Recording(event.getPointerId(0), event.getY(0), tap)
+                    session = recording
                     view.parent?.requestDisallowInterceptTouchEvent(true)
-                    val session = VoiceHoldSession(event.getPointerId(0), event.getY(0))
-                    activeSession.value = session
-                    // Keep recording outside the composable's gesture scope. A cancelled touch
-                    // must request a clean finish, not cancel the AudioRecord coroutine.
+                    if (tap && stopResponse != null) return@pointerInteropFilter true
                     viewModel.viewModelScope.launch {
-                        delay(300)
-                        if (session.end != null) return@launch
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
-                            != PackageManager.PERMISSION_GRANTED) {
-                            permission.launch(Manifest.permission.RECORD_AUDIO)
-                            return@launch
-                        }
                         try {
+                            if (stopResponse != null) {
+                                delay(300)
+                                if (recording.end != null) return@launch
+                            }
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                                != PackageManager.PERMISSION_GRANTED) {
+                                permission.launch(Manifest.permission.RECORD_AUDIO)
+                                return@launch
+                            }
                             check(VoiceCallRuntime.controller == null && VoiceCallIncoming.pending == null) {
                                 "请先结束通话或处理来电"
                             }
-                            session.started = true
+                            // Capture from the first press on a mic. A 300 ms delay here can
+                            // discard the whole word before a short recording even starts.
+                            recording.started = true
                             val recorder = VoiceCallAudioRecorder(context.applicationContext)
-                            viewModel.updateVoiceRecording(true)
+                            viewModel.beginVoiceRecording(tap) { cancel ->
+                                recording.finish(if (cancel) VoiceEnd.CANCEL else VoiceEnd.REVIEW)
+                            }
                             val file = recorder.recordTurn(
-                                shouldSubmit = { session.end != null },
+                                shouldSubmit = { recording.end != null },
                                 manual = true,
-                                onProgress = { rms, millis, _ ->
-                                    viewModel.updateVoiceRecording(true, rms, millis)
-                                }
+                                onProgress = { rms, millis, _ -> viewModel.updateVoiceRecording(true, rms, millis) }
                             )
-                            when (session.end ?: VoiceHoldEnd.INTERRUPTED) {
-                                VoiceHoldEnd.SEND -> viewModel.sendVoiceMessage(file, recorder.lastQuietIntervals, target)
-                                VoiceHoldEnd.INTERRUPTED -> viewModel.saveInterruptedVoiceMessage(
-                                    file, recorder.lastQuietIntervals, target
-                                )
-                                VoiceHoldEnd.CANCEL_BY_SWIPE -> file.delete()
+                            when (recording.end ?: VoiceEnd.INTERRUPTED) {
+                                VoiceEnd.REVIEW -> viewModel.sendVoiceMessage(file, recorder.lastQuietIntervals, target)
+                                VoiceEnd.INTERRUPTED -> viewModel.saveInterruptedVoiceMessage(file, recorder.lastQuietIntervals, target)
+                                VoiceEnd.CANCEL -> file.delete()
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -110,55 +121,46 @@ fun rememberVoiceMessageGesture(viewModel: ChatViewModel, enabled: Boolean, onTa
                             com.ai.assistance.operit.util.AppLogger.e("VoiceMessage", "Recording failed", error)
                             viewModel.showToast(error.message.orEmpty())
                         } finally {
-                            viewModel.updateVoiceRecording(false)
+                            if (recording.started) viewModel.updateVoiceRecording(false)
+                            if (session === recording) session = null
+                            view.parent?.requestDisallowInterceptTouchEvent(false)
                         }
                     }
                     true
                 }
             }
             MotionEvent.ACTION_MOVE -> {
-                val session = activeSession.value
-                if (session != null && session.end == null) {
-                    val index = event.findPointerIndex(session.pointerId)
-                    if (index < 0) {
-                        session.end = VoiceHoldEnd.INTERRUPTED
-                        viewModel.updateVoiceCancelArmed(false)
-                    } else {
-                        val armed = isVoiceSwipeCancel(event.getY(index) - session.startY, swipeCancelPx)
-                        if (session.cancelArmed != armed) {
-                            session.cancelArmed = armed
+                if (current != null && !current.tap && current.end == null) {
+                    val index = event.findPointerIndex(current.pointerId)
+                    if (index < 0) current.finish(VoiceEnd.INTERRUPTED)
+                    else {
+                        val armed = isVoiceSwipeCancel(event.getY(index) - current.startY, swipeCancelPx)
+                        if (current.cancelArmed != armed) {
+                            current.cancelArmed = armed
                             viewModel.updateVoiceCancelArmed(armed)
                         }
                     }
                 }
-                session != null
+                current != null
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                val session = activeSession.value
-                if (session != null) {
-                    val matches = event.actionMasked == MotionEvent.ACTION_CANCEL ||
-                        event.getPointerId(event.actionIndex) == session.pointerId
-                    if (matches) {
-                        val interrupted = event.actionMasked == MotionEvent.ACTION_CANCEL
-                        if (session.end == null) {
-                            session.end = when {
-                                interrupted -> VoiceHoldEnd.INTERRUPTED
-                                session.cancelArmed -> VoiceHoldEnd.CANCEL_BY_SWIPE
-                                else -> VoiceHoldEnd.SEND
-                            }
+                if (current != null && (event.actionMasked == MotionEvent.ACTION_CANCEL ||
+                        event.getPointerId(event.actionIndex) == current.pointerId)) {
+                    when {
+                        event.actionMasked == MotionEvent.ACTION_CANCEL -> current.finish(VoiceEnd.INTERRUPTED)
+                        current.cancelArmed -> current.finish(VoiceEnd.CANCEL)
+                        !current.started && current.end == null -> {
+                            current.finish(VoiceEnd.CANCEL)
+                            onTap?.invoke()
                         }
-                        if (!session.started && !interrupted && !session.cancelArmed &&
-                            event.eventTime - event.downTime < 300) {
-                            tapAction()
-                        }
-                        activeSession.value = null
-                        viewModel.updateVoiceCancelArmed(false)
-                        view.parent?.requestDisallowInterceptTouchEvent(false)
+                        !current.tap -> current.finish(VoiceEnd.REVIEW)
                     }
+                    if (!current.started) session = null
+                    view.parent?.requestDisallowInterceptTouchEvent(false)
                 }
-                session != null
+                current != null
             }
-            else -> activeSession.value != null
+            else -> current != null
         }
     }
 }

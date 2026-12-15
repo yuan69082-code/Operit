@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.ui.features.chat.components
 
 import android.widget.Toast
+import com.ai.assistance.operit.util.VoiceCallMessageText
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
@@ -728,7 +729,27 @@ private fun MessageItem(
             ),
     ) {
         Column {
-            when (chatStyle) {
+            val speech = remember(message.sender, message.content, message.contentStream) {
+                if (message.sender == "ai" && message.contentStream == null)
+                    VoiceCallMessageText.assistantSpeech(message.content) else null
+            }
+            if (speech != null && onSpeakMessage != null && !isHiddenUserMessage) {
+                var expanded by remember(message.timestamp, speech) { mutableStateOf(false) }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = { onSpeakMessage(speech) }, enabled = !isMultiSelectMode,
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("播放语音")
+                    }
+                    TextButton(onClick = { expanded = !expanded }, enabled = !isMultiSelectMode) {
+                        Text(if (expanded) "收起文字" else "查看文字")
+                    }
+                }
+                if (expanded) Text(com.ai.assistance.operit.util.SpeechCueText.clean(speech),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            } else when (chatStyle) {
                 ChatStyle.CURSOR -> {
                     CursorStyleChatMessage(
                         message = message,
