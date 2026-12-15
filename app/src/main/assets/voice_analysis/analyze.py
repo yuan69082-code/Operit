@@ -35,10 +35,12 @@ def transcribe(source):
     # Offline only. A missing small cache is an error, never an implicit download.
     model = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=2,
                          local_files_only=True)
+    # A one-syllable note must reach the decoder even if VAD finds no full speech window.
+    short_note = len(samples) <= 2 * 16000
     segments, info = model.transcribe(
         samples, language="zh",
         initial_prompt="以下是普通话。阿屿，沈知屿，园园，哎呀。",
-        word_timestamps=True, beam_size=5, vad_filter=True,
+        word_timestamps=True, beam_size=5, vad_filter=not short_note,
         vad_parameters={"speech_pad_ms": 200, "threshold": 0.35, "min_speech_duration_ms": 100},
         condition_on_previous_text=False,
     )
@@ -51,7 +53,10 @@ def transcribe(source):
             words.append({"word": converter.convert(word.word), "start": float(word.start),
                           "end": float(word.end), "probability": float(word.probability)})
     if not is_valid_chinese_transcript(words):
-        raise ValueError("本地转写未识别到有效中文（可能是轻声、气声或仅有 emoji/标点）；保留原模型转写")
+        if not short_note:
+            raise ValueError("本地转写未识别到有效中文（可能是轻声、气声或仅有 emoji/标点）；保留原模型转写")
+        # Unintelligible words and non-verbal sounds still have measurable acoustic frames.
+        words = []
     save(str(source) + ".words.json", {"words": words, "duration": float(info.duration)})
 
 
@@ -122,6 +127,14 @@ def align(source):
     frames = json.loads(Path(str(source) + ".frames.json").read_text(encoding="utf-8"))
     aligned = align_words(transcript["words"], frames, transcript["duration"])
     lines = []
+    if not aligned:
+        if not frames:
+            raise ValueError("录音没有可测量的音频帧")
+        lines.append("本地未确认词语，以下为录音实际测量，不代表用户原话。")
+        for frame in frames:
+            volume = max(-120.0, 20 * math.log10(max(frame["rms"], 1e-6)))
+            pitch = "无可靠基频" if frame["pitch_hz"] is None else f'{frame["pitch_hz"]:.1f} Hz'
+            lines.append(f'{frame["start"]:.2f}–{frame["end"]:.2f}秒｜音量{volume:.1f} dBFS｜音高{pitch}')
     for word in aligned:
         volume = "未知" if word["volume_dbfs"] is None else str(word["volume_dbfs"]) + " dBFS"
         pitch = "无可靠基频" if word["pitch_hz"] is None else str(word["pitch_hz"]) + " Hz"

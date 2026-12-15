@@ -1023,6 +1023,12 @@ class MessageProcessingDelegate(
                 val enableDirectFileProcessing =
                     currentModelConfig.apiProviderType == ApiProviderType.OPENAI_CODEX &&
                         enableDirectImageProcessing
+                // The selected model may have changed while a durable voice receipt was waiting.
+                val directVoice = originalMessageText == com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT
+                if (directVoice) {
+                    com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput.requireDirectAudio(currentModelConfig)
+                    check(attachments.singleOrNull()?.mimeType == "audio/wav") { "原始语音附件未就绪" }
+                }
                 val enableDirectAudioProcessing = currentModelConfig.enableDirectAudioProcessing
                 val enableDirectVideoProcessing = currentModelConfig.enableDirectVideoProcessing
                 AppLogger.d(TAG, "直接图片处理状态: $enableDirectImageProcessing (配置ID: $configId)")
@@ -1091,6 +1097,12 @@ class MessageProcessingDelegate(
                             )
                         }
                     )
+                }
+                if (directVoice) {
+                    val tags = com.ai.assistance.operit.api.chat.llmprovider.MediaLinkParser.extractMediaLinkTags(finalMessageContent)
+                    check(tags.any { it.type == "audio" && com.ai.assistance.operit.util.MediaPoolManager.getMedia(it.id) != null }) {
+                        "语音附件读取失败，原声未发送"
+                    }
                 }
                 logMessageTiming(
                     stage = "delegate.buildUserMessageContent",

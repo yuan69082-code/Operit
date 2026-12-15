@@ -2,6 +2,7 @@ package com.ai.assistance.operit.ui.features.chat.viewmodel
 
 import android.Manifest
 import android.content.Context
+import com.ai.assistance.operit.ui.features.chat.voice.VoiceMessageOutbox.Route
 import android.content.Intent
 import android.provider.Settings
 import com.ai.assistance.operit.util.AppLogger
@@ -1459,14 +1460,26 @@ class ChatViewModel(private val context: Context) : ViewModel() {
     val voiceMessages get() = voiceOutbox.items
     data class VoiceRecordingState(
         val active: Boolean = false, val millis: Long = 0, val levels: List<Float> = emptyList(),
-        val cancelArmed: Boolean = false,
+        val cancelArmed: Boolean = false, val tap: Boolean = false,
     )
     private val _voiceRecording = kotlinx.coroutines.flow.MutableStateFlow(VoiceRecordingState())
     val voiceRecording: kotlinx.coroutines.flow.StateFlow<VoiceRecordingState> = _voiceRecording
+    private var finishVoiceRecording: ((Boolean) -> Unit)? = null
+
+    fun beginVoiceRecording(tap: Boolean, finish: (Boolean) -> Unit) {
+        finishVoiceRecording = finish
+        _voiceRecording.value = VoiceRecordingState(active = true, tap = tap)
+    }
+
+    fun finishTapRecording(cancel: Boolean) {
+        if (_voiceRecording.value.tap) finishVoiceRecording?.invoke(cancel)
+    }
+
     fun updateVoiceRecording(active: Boolean, rms: Float = 0f, millis: Long = 0) {
+        if (!active) finishVoiceRecording = null
         val previous = _voiceRecording.value
         _voiceRecording.value = if (active) VoiceRecordingState(true, millis,
-            (previous.levels + rms).takeLast(48), cancelArmed = previous.cancelArmed) else VoiceRecordingState()
+            (previous.levels + rms).takeLast(48), cancelArmed = previous.cancelArmed, tap = previous.tap) else VoiceRecordingState()
     }
     fun updateVoiceCancelArmed(armed: Boolean) {
         _voiceRecording.value = _voiceRecording.value.copy(cancelArmed = armed)
@@ -1477,8 +1490,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
     fun sendVoiceMessage(file: java.io.File, quiet: List<Pair<Long, Long>>, chatId: String) {
         try {
             // Persist before launching any network work, including while another response streams.
-            val item = voiceOutbox.add(file, quiet, chatId)
-            retryVoiceMessage(item.id)
+            voiceOutbox.add(file, quiet, chatId)
         } catch (error: Exception) {
             com.ai.assistance.operit.util.AppLogger.e("VoiceMessage", "Cannot queue recording", error)
             showToast("录音已保留在 "+file.absolutePath+"；无法建立发送任务："+error.message)
@@ -1497,7 +1509,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
 
     fun discardInterruptedVoiceMessage(id: Long) {
         voiceOutbox.discardInterrupted(id)
-        showToast("已放弃中断录音，请按住麦克风重新录制")
+        showToast("已取消这条录音")
     }
 
     fun dismissFailedVoiceMessage(id: Long) {
@@ -1556,9 +1568,19 @@ class ChatViewModel(private val context: Context) : ViewModel() {
         retryVoiceMessage(id)
     }
 
+    fun chooseVoiceRoute(id: Long, route: Route) {
+        if (route == Route.CHOOSE || voiceJobs[id]?.isActive == true) return
+        val item = voiceOutbox.items.value.firstOrNull { it.id == id } ?: return
+        if (!item.failed && !item.interrupted && item.route != Route.CHOOSE) return
+        voiceOutbox.update(item.copy(route = route, failed = false, interrupted = false,
+            text = "", acoustic = "", analysisFailed = false, sendWithoutAnalysis = false))
+        retryVoiceMessage(id)
+    }
+
     fun retryVoiceMessage(id: Long, reanalyze: Boolean = false) {
         if (voiceJobs[id]?.isActive == true) return
         val initial = voiceOutbox.items.value.firstOrNull { it.id == id } ?: return
+        if (initial.route == Route.CHOOSE || initial.interrupted) return
         voiceOutbox.update(initial.copy(status = "发送中 · 等待处理", failed = false,
             interrupted = false,
             analysisFailed = if (reanalyze) false else initial.analysisFailed,
@@ -1587,16 +1609,18 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     item = item.copy(archive = com.ai.assistance.operit.ui.features.chat.voice.VoiceMessageArchive.save(app, file))
                     voiceOutbox.update(item)
                 }
-                if (item.text.isBlank()) {
-                    val analysis = com.ai.assistance.operit.ui.features.chat.voice.VoiceCallAudioAnalysis(app).analyze(file, null, item.quiet,
+                check(file.length() > 44) { "没有录到音频，请重新录音" }
+                val direct = item.route == Route.ORIGINAL
+                if (!direct && item.text.isBlank()) {
+                    val analysis = com.ai.assistance.operit.ui.features.chat.voice.VoiceCallAudioAnalysis(app).analyze(file, null, item.quiet, voiceNote = true,
                         onProgress = { done, total -> stage("发送中 · 转写 "+done+"/"+total+" 段", done, total) })
-                    check(analysis.userText.isNotBlank() || analysis.soundActivity) { "没有识别到说话或声音" }
-                    val text = analysis.toContext().replace("[语音通话转写]", "[语音条转写]").replace("本次通话", "本条录音").replace("暂定通话方", "暂定发言者") +
+                    check(analysis.hasVoiceNoteContent) { "没有识别到说话或声音，可重录或选择原声直传" }
+                    val text = analysis.voiceNoteContext() +
                         "\n[客户端：这是一条语音消息，未建立电话通话。以上声音分析来自独立音频模型。]"
                     item = item.copy(text = text)
                     voiceOutbox.update(item)
                 }
-                if (item.acoustic.isBlank() && !item.sendWithoutAnalysis) {
+                if (!direct && item.acoustic.isBlank() && !item.sendWithoutAnalysis) {
                     val acoustic = try {
                         com.ai.assistance.operit.ui.features.chat.voice.VoiceLocalAnalysis(app).analyze(file) { stage(it) }
                     } catch (error: Exception) {
@@ -1610,21 +1634,26 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     item = item.copy(acoustic = acoustic, analysisFailed = false)
                     voiceOutbox.update(item)
                 }
-                val original = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    com.ai.assistance.operit.data.sync.CloudSyncAssets(app).voiceTag(file, item.id)
-                }
                 stage("发送中 · 等待 AI 空闲")
                 activeStreamingChatIds.first { item.chatId !in it }
                 val chat = checkNotNull(history.getChatMetadata(item.chatId)) { "原会话不存在；录音仍已保存" }
-                stage("发送中 · 写入聊天")
+                val assets = com.ai.assistance.operit.data.sync.CloudSyncAssets(app)
+                val original = if (direct) withContext(Dispatchers.IO) {
+                    messageCoordinationDelegate.requireDirectVoice(chat)
+                    assets.voiceAttachment(file, item.id)
+                } else null
+                val body = if (direct) com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT
+                else item.text + (if (item.sendWithoutAnalysis)
+                    com.ai.assistance.operit.util.VoiceCallMessageText.LOCAL_ANALYSIS_FAILED_NOTICE else item.acoustic) +
+                    "\n【语音文件】" + withContext(Dispatchers.IO) { assets.voiceTag(file, item.id) }
+                stage(if (direct) "发送中 · 传递原始录音" else "发送中 · 写入聊天")
                 val accepted = kotlinx.coroutines.CompletableDeferred<Unit>()
                 messageCoordinationDelegate.sendUserMessage(
                     chatIdOverride = item.chatId, roleCardIdOverride = chat.characterCardId,
-                    messageTextOverride = item.text + (if (item.sendWithoutAnalysis)
-                        com.ai.assistance.operit.util.VoiceCallMessageText.LOCAL_ANALYSIS_FAILED_NOTICE else item.acoustic) +
-                        "\n【语音文件】$original",
+                    messageTextOverride = body,
                     turnOptions = com.ai.assistance.operit.data.model.ChatTurnOptions(
                         voiceMessageTimestamp = item.id,
+                        acceptedAttachments = original?.let { listOf(it) },
                         onUserMessagePersisted = { voiceOutbox.sent(id); accepted.complete(Unit) },
                         onUserMessageRejected = { accepted.completeExceptionally(IllegalStateException(it)) },
                     ),
@@ -3291,7 +3320,8 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 }
 
                 val cleanerRegexs = speechServiceProfiles.getCurrentTtsProfile().cleanerRegexs
-                val cleanedText = TtsCleaner.clean(message, cleanerRegexs)
+                val speech = com.ai.assistance.operit.util.VoiceCallMessageText.assistantSpeech(message)
+                val cleanedText = TtsCleaner.clean(speech ?: message, cleanerRegexs)
                 val cleanMessage = WaifuMessageProcessor.cleanContentForWaifu(cleanedText)
                 AppLogger.d(
                     TAG,

@@ -2,12 +2,29 @@ package com.ai.assistance.operit.util
 
 /** Display adapter only. Persisted acoustic context remains available to the AI and summaries. */
 object VoiceCallMessageText {
+    const val DIRECT = "[用户语音条 · 原声直传]"
+    const val ASSISTANT_NOTE = "【我发送的语音条】"
+
+    /** The assistant's own words stay in its turn, including across sync and summaries. */
+    fun assistantSpeech(content: String): String? {
+        if (!content.contains(ASSISTANT_NOTE)) return null
+        val body = ChatUtils.removeThinkingContent(content)
+            .replace(ChatMarkupRegex.statusTag, "").replace(ChatMarkupRegex.statusSelfClosingTag, "").trim()
+        if (!body.startsWith(ASSISTANT_NOTE)) return null
+        val words = body.removePrefix(ASSISTANT_NOTE).trim()
+        return words.takeIf { it.isNotBlank() && !it.contains('<') && !it.contains(ASSISTANT_NOTE) }
+    }
+
     const val LOCAL_ANALYSIS_FAILED_NOTICE = "\n[本地声学分析失败：用户选择直接发送，仅提供原模型转写及原有声音分析。]"
     private val analysisSection = Regex("""【(?:疑似听词|声音|停顿|语气|语调|情绪变化|情绪走向|环境音|环境|说话者|声源判断|旁人声音|说话片段|言外之意|语音文件)】""")
     private val media = Regex("""<link\s+type=["'](?:image|video|audio)["'][^>]*>[\s\S]*?</link>""")
 
     fun forDisplay(content: String): String {
         val text = content.trimStart()
+        if (text.startsWith(DIRECT)) {
+            return com.ai.assistance.operit.data.sync.SentMedia.withoutLocalLinks(text)
+                .replaceFirst(DIRECT, "[语音条 · 原声]")
+        }
         if (text.startsWith("[语音通话打字]")) {
             val body = text.removePrefix("[语音通话打字]").replace(media, "").trim()
             return "[语音通话 · 打字]\n$body"
@@ -20,7 +37,8 @@ object VoiceCallMessageText {
             val failed = text.contains(LOCAL_ANALYSIS_FAILED_NOTICE)
             val display = forDisplay(text.substringBeforeLast("\n【语音文件】").replace(LOCAL_ANALYSIS_FAILED_NOTICE, "").replaceFirst("[语音条转写]", "[语音通话转写]"))
                 .replaceFirst("[语音通话]", "[语音条]")
-            val label = if (failed) "$display\n[本地声学分析失败]" else display
+            val visible = if (display.trim() == "[语音条]") "[语音条] 录到声音，未确认原话" else display
+            val label = if (failed) "$visible\n[本地声学分析失败]" else visible
             return if (original == null) label else label + "\n" + original.value
         }
         if (text.startsWith("[语音通话转写]")) {

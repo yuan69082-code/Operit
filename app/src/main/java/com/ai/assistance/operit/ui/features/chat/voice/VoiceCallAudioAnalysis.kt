@@ -42,7 +42,7 @@ class VoiceCallAudioAnalysis(context: Context) {
         check(prefs.endpoint.isNotBlank()) { "请填写音频接口地址" }
     }
 
-    suspend fun analyze(file: File, reference: File?, quietIntervals: List<Pair<Long, Long>>, continuous: Boolean = false, playbackText: String = "", onProgress: suspend (Int, Int) -> Unit = { _, _ -> }): VoiceCallAnalysisResult = withContext(Dispatchers.IO) {
+    suspend fun analyze(file: File, reference: File?, quietIntervals: List<Pair<Long, Long>>, continuous: Boolean = false, playbackText: String = "", voiceNote: Boolean = false, onProgress: suspend (Int, Int) -> Unit = { _, _ -> }): VoiceCallAnalysisResult = withContext(Dispatchers.IO) {
         requireConfigured()
         require(file.length() >= 44) { "音频文件为空" }
         val chunkBytes = 120 * 32000
@@ -65,7 +65,7 @@ class VoiceCallAudioAnalysis(context: Context) {
                         val quiet = quietIntervals.mapNotNull { (a, b) ->
                             if (b <= start || a >= end) null else (maxOf(a, start) - start) to (minOf(b, end) - start)
                         }
-                        results += analyze(part, reference, quiet, continuous, playbackText)
+                        results += analyze(part, reference, quiet, continuous, playbackText, voiceNote)
                     } finally { part.delete() }
                     offset += size
                     onProgress(index + 1, total)
@@ -88,8 +88,11 @@ class VoiceCallAudioAnalysis(context: Context) {
         val boundary: String
         if (reference == null) {
             // Analyze the first phrase once, as speech, without a fake self-comparison.
-            merged = currentBytes
-            boundary = "本次尚无声音参考，整段都是当前发言，不要跳过开头。仅当录音中有清晰、可分离、近场的单一对话声源，且没有明显远处交谈或声源混杂时，可暂标为caller、speaker_match为matched，作为候选声音参考；这是用户选择以首句建立参考的方式，不是身份鉴定。近场、音量或先后次序不能单独证明是谁；多人混杂、来源不清或明显路人交谈时标uncertain/other，不将其写成用户原话。"
+            merged = if (voiceNote) VoiceNoteWave.analysisCopy(currentBytes) else currentBytes
+            val noteHint = if (voiceNote && currentBytes.size <= 64044) {
+                "这是用户主动录制的短语音，原始时长为${(currentBytes.size - 44) / 32}毫秒。只判断这段时间内的声音，不把末尾补齐的静音算作停顿。仔细听开头和单音节回应，能听清就保留原词，听不清不猜，非语言声按实际记录。"
+            } else ""
+            boundary = noteHint + "本次尚无声音参考，整段都是当前发言，不要跳过开头。仅当录音中有清晰、可分离、近场的单一对话声源，且没有明显远处交谈或声源混杂时，可暂标为caller、speaker_match为matched，作为候选声音参考；这是用户选择以首句建立参考的方式，不是身份鉴定。近场、音量或先后次序不能单独证明是谁；多人混杂、来源不清或明显路人交谈时标uncertain/other，不将其写成用户原话。"
         } else {
             // One WAV keeps compatibility with Omni models that accept one audio input.
             val referenceBytes = reference.readBytes()

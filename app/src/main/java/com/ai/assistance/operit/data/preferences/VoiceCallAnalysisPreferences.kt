@@ -8,6 +8,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /** Separate from the chat model: text-only models receive the analysis as text. */
 class VoiceCallAnalysisPreferences(context: Context) {
     private val prefs = context.applicationContext.observedSharedPreferences("voice_call_analysis", Context.MODE_PRIVATE)
+    var tapToRecord: Boolean
+        get() = prefs.getBoolean("voice_message_tap_to_record", false)
+        set(value) { prefs.edit().putBoolean("voice_message_tap_to_record", value).apply() }
+
     val savedEndpoint: String get() = prefs.getString("endpoint", DEFAULT_ENDPOINT)!!
     val endpoint: String get() = normalizeEndpoint(savedEndpoint)
     val model: String get() = prefs.getString("model", "qwen-omni-turbo")!!

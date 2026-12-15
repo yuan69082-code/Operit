@@ -13,6 +13,25 @@ import com.ai.assistance.operit.data.preferences.VoiceCallAnalysisPreferences
 
 @Composable
 fun VoiceCallAnalysisSettingsButton() {
+    val context = LocalContext.current
+    val prefs = remember { VoiceCallAnalysisPreferences(context) }
+    var tap by remember { mutableStateOf(prefs.tapToRecord) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("语音发送方式", style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !tap, onClick = { prefs.tapToRecord = false; tap = false },
+                label = { Text("长按录音，松开发送") })
+            FilterChip(selected = tap, onClick = { prefs.tapToRecord = true; tap = true },
+                label = { Text("点按录音，再点发送") })
+        }
+        Text("录完后，每条可选转写＋分析或原声直传。直传需要聊天模型支持并开启直接音频处理。",
+            style = MaterialTheme.typography.bodySmall)
+        AnalysisButton()
+    }
+}
+
+@Composable
+private fun AnalysisButton() {
     var show by remember { mutableStateOf(false) }
     OutlinedButton(onClick = { show = true }) { Text("电话与语音条音频分析设置") }
     if (show) VoiceCallAnalysisSettingsDialog { show = false }
@@ -32,7 +51,7 @@ fun VoiceCallAnalysisSettingsDialog(onDismiss: () -> Unit) {
         title = { Text("电话与语音条音频分析") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("电话录音和聊天语音条共用此配置。录音由独立音频模型转写并描述声音，当前聊天模型收到文字。设置在本机保存。")
+                Text("电话和选择「转写＋分析」的语音条共用此配置。原声直传会跳过这里的处理。录音由独立音频模型转写并描述声音，当前聊天模型收到文字。设置在本机保存。")
                 OutlinedTextField(endpoint, { endpoint = it }, label = { Text("HTTPS 接口地址") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Text("可填以 /v1 结尾的基础地址，保存时会补齐 /chat/completions。域名和 Key 必须对应你的服务商与地域。")
                 OutlinedTextField(model, { model = it }, label = { Text("音频模型") }, singleLine = true, modifier = Modifier.fillMaxWidth())

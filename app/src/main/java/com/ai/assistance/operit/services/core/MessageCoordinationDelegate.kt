@@ -374,10 +374,11 @@ class MessageCoordinationDelegate(
                 com.ai.assistance.operit.core.companion.InternalStateStore(context).enabled(targetRole)) {
                 val captured = messageTextOverride ?: messageProcessingDelegate.userMessage.value.text
                 val fromComposer = !turnOptions.notificationReply && turnOptions.voiceMessageTimestamp == null
-                val capturedAttachments = if (fromComposer) attachmentDelegate.attachments.value.toList() else emptyList()
+                val capturedAttachments = turnOptions.acceptedAttachments
+                    ?: if (fromComposer) attachmentDelegate.attachments.value.toList() else emptyList()
                 val capturedReply = if (fromComposer) uiBridge.getReplyToMessage()?.copy() else null
                 if (captured.isBlank() && capturedAttachments.isEmpty()) return
-                val inputId = java.util.UUID.randomUUID().toString()
+                val inputId = turnOptions.voiceMessageTimestamp?.let { "voice-$it" } ?: java.util.UUID.randomUUID().toString()
                 coroutineScope.launch {
                     try {
                         val inbox = com.ai.assistance.operit.core.companion.SubjectMessageInbox(context)
@@ -391,7 +392,8 @@ class MessageCoordinationDelegate(
                         }
                         val accepted = turnOptions.copy(subjectInboxId = inputId, subjectDispatch = true, subjectInputTimestamp = row.getLong("timestamp"),
                             acceptedAttachments = originals, acceptedReplyTo = capturedReply)
-                        if (turnOptions.notificationReply) turnOptions.onUserMessagePersisted?.invoke()
+                        if (turnOptions.notificationReply || turnOptions.voiceMessageTimestamp != null)
+                            turnOptions.onUserMessagePersisted?.invoke()
                         if (messageTextOverride == null && messageProcessingDelegate.userMessage.value.text == captured) {
                             messageProcessingDelegate.clearUserMessageDraft(targetChat)
                             attachmentDelegate.clearAttachments()
@@ -1491,6 +1493,19 @@ class MessageCoordinationDelegate(
                 isGroupChat = true
             )
         }
+    }
+
+    /** Validate the owner of this recording, even when another chat is now on screen. */
+    internal suspend fun requireDirectVoice(chat: com.ai.assistance.operit.data.model.ChatHistory) {
+        check(chat.characterGroupId.isNullOrBlank()) { "群聊成员可能使用不同的模型，请选择转写＋分析" }
+        val owner = resolveRoleCardId(chat.id, chat.characterCardId)
+        check(!com.ai.assistance.operit.core.engine.EngineWindow.associated(context, owner)) {
+            "引擎会话不支持原声直传"
+        }
+        val configId = resolveRoleCardChatModelOverrides(owner).first
+            ?: FunctionalConfigManager(context, assistantId = owner).getConfigIdForFunction(FunctionType.CHAT)
+        val config = ModelConfigManager(context).getModelConfigFlow(configId).first()
+        com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput.requireDirectAudio(config)
     }
 
     private fun resolveRoleCardChatModelOverrides(roleCardId: String): Pair<String?, Int?> {

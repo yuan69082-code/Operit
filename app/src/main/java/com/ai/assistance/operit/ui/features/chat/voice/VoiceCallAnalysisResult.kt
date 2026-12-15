@@ -27,6 +27,19 @@ data class VoiceCallAnalysisResult(
         utterances.filter { it.speaker == "caller" }.joinToString(" ") { it.text }.trim()
     } else ""
 
+    val hasVoiceNoteContent: Boolean get() =
+        soundActivity || utterances.any { it.text.isNotBlank() }
+
+    fun voiceNoteContext(): String {
+        // A short word may be intelligible even when the model cannot attribute its source.
+        // Keep that word under uncertain speech instead of dropping it or assigning it to the user.
+        val normalized = if (speakerMatch == "matched") this else copy(utterances = utterances.map {
+            if (it.speaker == "caller") it.copy(speaker = "uncertain") else it
+        })
+        return normalized.toContext().replaceFirst("[语音通话转写]", "[语音条转写]")
+            .replace("本次通话", "本条录音").replace("暂定通话方", "暂定发言者")
+    }
+
     fun toContext(): String = buildString {
         append("[语音通话转写] 【原话】").append(userText)
         append("\n【声源判断】本次通话以首句可分离的声音作为暂定参考，结果：").append(speakerMatch)

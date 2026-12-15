@@ -415,7 +415,7 @@ fun AgentChatInputSection(
 
     val voiceMessageGesture = com.ai.assistance.operit.ui.features.chat.components.rememberVoiceMessageGesture(
         actualViewModel, enabled = sendButtonEnabled && !showQueueAction && !canSendMessage,
-        onTap = { if (showCancelAction) onCancelMessage() }
+        onTap = if (showCancelAction) onCancelMessage else null
     )
 
     val voicePermissionLauncher =
