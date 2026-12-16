@@ -81,7 +81,7 @@ class FailureFeedbackTest {
         assertFalse(row.toString().contains("draft-secret"))
     }
 
-    @Test fun successfulStateRepairOnlySuppressesNoticesForThatFrame() {
+    @Test fun successfulStateRepairOnlyResolvesNoticesForThatFrame() {
         val book = BugNotebook(context)
         for (rule in listOf("array", "object")) book.report("internal_state_report", rule, rule, "role", "chat", event = "frame", feedback = true)
         book.report("internal_state_report", "older", "older", "role", "chat", event = "older", feedback = true)
@@ -89,7 +89,8 @@ class FailureFeedbackTest {
         book.dismissStateFeedback("role", "chat", "frame")
         val repaired = book.page(role = "role", chat = "chat").filter { it.optString("source") == "internal_state_report" }
         assertEquals(2, repaired.count { it.optString("disposition").contains("同轮修正并采用") })
-        assertTrue(repaired.all { it.getString("status") == "open" })
+        assertEquals(2, repaired.count { it.getString("event") == "frame" && it.getString("status") == "resolved" })
+        assertEquals("open", repaired.single { it.getString("event") == "older" }.getString("status"))
         assertFalse(repaired.single { it.getString("event") == "older" }.optString("disposition").contains("同轮修正"))
         assertEquals(setOf("older", "tool"), book.pendingFeedback("role", "chat", false).map {
             if (it.getString("source") == "tool") "tool" else it.getString("event") }.toSet())

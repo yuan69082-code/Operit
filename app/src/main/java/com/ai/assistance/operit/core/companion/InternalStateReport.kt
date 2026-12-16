@@ -31,7 +31,8 @@ data class InternalStateFrame(
     val dailyMemory: Boolean = false,
     val memoryWake: Boolean = false,
     val memoryReads: List<String> = emptyList(),
-    val predictionTicket: String? = null
+    val predictionTicket: String? = null,
+    val priorFailureId: String? = null
 )
 
 /** Applies one subjective report atomically. This does not replay the source event or choose actions. */
@@ -45,7 +46,6 @@ object InternalStateReports {
         InternalStateReportDiagnostics.validate(report)
         require(frame.id.isNotBlank() && frame.roleId.isNotBlank() && frame.chatId.isNotBlank())
         require(frame.revision >= 0 && frame.at >= 0 && now >= frame.at) { "状态报告时间早于本轮快照" }
-        requireStateReport(frame.eventSequence >= 0 && frame.eventSequence <= data.optLong("sequence"), InternalStateReportFailure.SOURCE)
         require(report.keys().asSequence().all { it in setOf("frame_id", "updates", "create", "revise", "inner", "episodes", "unions", "decisions", "action_feedback", "rest", "dream", "dream_understanding", "foundation", "life", "attention_config") }) { "状态报告包含未知字段" }
         requireStateReport(string(report, "frame_id", 160) == frame.id, InternalStateReportFailure.FRAME)
         val reportDigest = digest(report)
@@ -66,6 +66,7 @@ object InternalStateReports {
         // report with the same frame is a conflicting write, not another interpretation to append.
         val applied = InternalStateEngine.rows(data, "semantic_reports").firstOrNull { it.getString("frame_id") == frame.id }
         if (applied != null) {
+            requireStateReport(frame.eventSequence >= 0 && frame.eventSequence <= data.optLong("sequence"), InternalStateReportFailure.SOURCE)
             requireStateReport(applied.getString("role_id") == frame.roleId && applied.getString("chat_id") == frame.chatId &&
                 applied.getLong("frame_revision") == frame.revision && applied.getLong("frame_at") == frame.at, InternalStateReportFailure.FRAME)
             requireStateReport(applied.getString("digest") == reportDigest, InternalStateReportFailure.CONFLICT)
@@ -74,13 +75,21 @@ object InternalStateReports {
         }
 
         val revision = InternalStateEngine.semanticRevision(data)
-        requireStateReport(revision == frame.revision && revision < Long.MAX_VALUE, InternalStateReportFailure.REVISION)
-        requireStateReport(frame.eventIds.isNotEmpty(), InternalStateReportFailure.SOURCE)
+        requireStateReport(revision < Long.MAX_VALUE, InternalStateReportFailure.REVISION)
+        if (revision != frame.revision)
+            throw InternalStateReportRejected(InternalStateReportFailure.REVISION, "frame.revision")
+        if (frame.eventSequence < 0 || frame.eventSequence > data.optLong("sequence"))
+            throw InternalStateReportRejected(InternalStateReportFailure.SOURCE, "frame.sequence")
+        if (frame.eventIds.isEmpty())
+            throw InternalStateReportRejected(InternalStateReportFailure.SOURCE, "frame.events.empty")
         val events = InternalStateEngine.rows(data, "events").associateBy { it.getString("id") }
         frame.eventIds.forEach { id ->
-            val event = events[id] ?: throw InternalStateReportRejected(InternalStateReportFailure.SOURCE)
-            requireStateReport(event.getLong("at") <= frame.at, InternalStateReportFailure.SOURCE)
-            requireStateReport(event.getLong("sequence") <= frame.eventSequence, InternalStateReportFailure.SOURCE)
+            val event = events[id]
+                ?: throw InternalStateReportRejected(InternalStateReportFailure.SOURCE, "frame.events.missing")
+            if (event.getLong("at") > frame.at)
+                throw InternalStateReportRejected(InternalStateReportFailure.SOURCE, "frame.events.time")
+            if (event.getLong("sequence") > frame.eventSequence)
+                throw InternalStateReportRejected(InternalStateReportFailure.SOURCE, "frame.events.sequence")
         }
 
         // All validation and writes happen on a detached copy. Rejection cannot leave a definition

@@ -49,6 +49,45 @@ class StateReportRepairTest {
         assertTrue(stream.rejectedDraft().contains("state-frame:current"))
         assertNull(stream.report)
     }
+    @Test fun repairLookupsNeedRealEventIdsAndIgnoreOnlyProtocolMetadata() {
+        val meta = com.ai.assistance.operit.util.ChatMarkupRegex.openAiResponsesOutputItemMetaTag("e30=")
+        val raw = meta + """<operit_state_lookup>{"section":"source","id":"input:current"}</operit_state_lookup>"""
+        val text = com.ai.assistance.operit.util.ChatMarkupRegex.structuredReply(raw)
+        assertEquals("input:current", requireNotNull(StateReportRepairReader.lookup(text)).getString("id"))
+        val missing = assertThrows(InternalStateReportIssue::class.java) {
+            StateReportRepairReader.lookup("""<operit_state_lookup>{"section":"source"}</operit_state_lookup>""")
+        }
+        assertEquals("QUERY_ID_REQUIRED", missing.rule)
+        assertTrue(missing.hint.contains("id"))
+    }
+
+    @Test fun missingJudgmentOrVersionOnlyAllowsOneField() {
+        for ((field, key, value) in listOf(Triple("episodes", "attention", "aside"), Triple("life", "expected_version", 0))) {
+            val row = JSONObject().put("id", "original").put("evidence", JSONArray().put("input:current"))
+            val draft = report().put(field, JSONArray().put(row))
+            val error = issue(if (key == "attention") "EXPECTED_STRING" else "VERSION_NUMBER", "$field[0].$key")
+            val plan = requireNotNull(StateReportRepair.plan(error, draft, frame))
+            val patch = JSONObject().put(key, value)
+            val result = plan.apply(draft, output(patch)).getJSONArray(field).getJSONObject(0)
+            assertEquals(value, result.get(key))
+            assertEquals("input:current", result.getJSONArray("evidence").getString(0))
+            assertFalse(row.has(key))
+            assertThrows(IllegalArgumentException::class.java) { plan.apply(draft, output(patch.put("id", "replacement"))) }
+            assertNull(StateReportRepair.plan(issue("VERSION_CHANGED", "$field[0].expected_version"), draft, frame))
+        }
+    }
+
+    @Test fun missingEvidenceRequiresAnActualDeliveredReferenceOrStops() {
+        val row = JSONObject().put("id", "event").put("evidence", JSONArray())
+        val draft = report().put("episodes", JSONArray().put(row))
+        val plan = requireNotNull(StateReportRepair.plan(issue("EVIDENCE_REQUIRED", "episodes[0].evidence"), draft, frame))
+        assertThrows(StateReportRepair.NoMatchingSource::class.java) { plan.apply(draft, output(JSONObject())) }
+        assertThrows(IllegalArgumentException::class.java) { plan.apply(draft, output(JSONObject().put("source_ref", "guess"))) }
+        val fixed = plan.apply(draft, output(JSONObject().put("source_ref", "input:current")))
+        assertEquals("input:current", fixed.getJSONArray("episodes").getJSONObject(0).getJSONArray("evidence").getString(0))
+        assertEquals(0, row.getJSONArray("evidence").length())
+    }
+
     @Test fun frameCorrectionRequiresHostValueAndPreservesAllOtherFields() {
         for (wrong in listOf("", "1796440889028", "prediction-ticket")) {
             val original = report().put("frame_id", wrong)

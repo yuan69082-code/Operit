@@ -107,6 +107,7 @@ import com.ai.assistance.operit.core.config.SystemToolPrompts
 import com.ai.assistance.operit.data.model.ToolPrompt
 import com.ai.assistance.operit.data.model.ToolParameterSchema
 import com.ai.assistance.operit.util.ChatUtils
+import com.ai.assistance.operit.data.model.ApiProviderType
 import com.ai.assistance.operit.core.chat.SavedHistoryBudget
 import com.ai.assistance.operit.core.chat.ToolHistoryView
 import com.ai.assistance.operit.util.LocaleUtils
@@ -2276,7 +2277,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                     guidance = issue.nextTurnCorrection)
             }
         }
-        AppLogger.e(TAG, "STATE_REPORT_PARSE_REJECTED subject=${frame?.roleId} frame=${frame?.id} read=${frame?.stateVersion} code=${failure.code}; prior state and execution receipts retained")
+        AppLogger.w(TAG, "STATE_REPORT_PARSE_REJECTED subject=${frame?.roleId} frame=${frame?.id} read=${frame?.stateVersion} code=${failure.code}; prior state and execution receipts retained")
         execution.activity?.let { ref ->
             try {
                 ActivityNotes.part(context, ref, "report-failure:${frame?.id}:${execution.activityRound}", "report_failure",
@@ -2299,35 +2300,41 @@ class EnhancedAIService private constructor(private val context: Context) {
     ): JSONObject? {
         val model=execution.modelExecutionSnapshot ?: return null
         val transcript=mutableListOf<PromptTurn>()
+        val streamRequired = model.service.providerModel.substringBefore(':') == ApiProviderType.OPENAI_CODEX.name
+        var lastRejected: String? = null
         while(isExecutionContextActive(execution)) {
             // Bound retained context, never the number of valid corrections.
             while (transcript.size > 6) transcript.removeAt(0)
             kotlinx.coroutines.yield()
             val frame=execution.internalStateFrame ?: return null
             var checkingReply = false
+            var reply: String? = null
             try {
                 val output=withTimeoutOrNull(120_000L) {
                     val turns=withContext(Dispatchers.IO) { prompt(frame) }+transcript
                     val text=StringBuilder()
                     model.service.sendMessage(context=context,chatHistory=turns,modelParameters=model.modelParameters,
-                        enableThinking=false,stream=false,availableTools=emptyList(),enableRetry=false).collect { chunk ->
+                        enableThinking=false,stream=streamRequired,availableTools=emptyList(),enableRetry=false).collect { chunk ->
                         text.append(chunk)
-                        if (text.length > SubjectContracts.JSON_CHARS + 128) {
-                            checkingReply = true
-                            throw IllegalArgumentException("纠错响应过长，请按当前字段提交")
-                        }
+                        require(text.length <= SubjectContracts.JSON_CHARS + 512 * 1024) { "纠错接口数据超过限制" }
                     }
-                    text.toString()
+                    ChatMarkupRegex.structuredReply(text.toString())
                 } ?: return null
                 // A completed stream with no answer has no fields to correct. Treating it
                 // as a schema error would request the same empty response indefinitely.
-                if (ChatUtils.removeThinkingContent(output).isBlank()) {
+                if (output.isBlank()) {
                     AppLogger.w(TAG, "STATE_REPORT_REPAIR_STOPPED type=EmptyReply")
                     return null
                 }
+                reply = output
                 checkingReply = true
+                require(output.length <= SubjectContracts.JSON_CHARS + 128) { "纠错响应过长，请按当前字段提交" }
                 val lookup=com.ai.assistance.operit.core.companion.StateReportRepairReader.lookup(output)
                 if(lookup!=null) {
+                    if (transcript.lastOrNull { it.kind == PromptTurnKind.ASSISTANT }?.content == output) {
+                        AppLogger.w(TAG, "STATE_REPORT_REPAIR_STOPPED type=RepeatedLookup")
+                        return null
+                    }
                     val read=withContext(Dispatchers.IO) {
                         com.ai.assistance.operit.core.companion.StateReportRepairReader.read(context,frame,lookup)
                     }
@@ -2344,7 +2351,13 @@ class EnhancedAIService private constructor(private val context: Context) {
                     AppLogger.w(TAG,"STATE_REPORT_REPAIR_STOPPED type=${failure.javaClass.simpleName}")
                     return null
                 }
-                transcript.add(PromptTurn(PromptTurnKind.USER,"刚才的纠正仍未通过："+failure.message.orEmpty().take(1200)+"。保留原意，只修这里；不得重做动作。"))
+                if (reply == lastRejected || failure is StateReportRepair.NoMatchingSource) {
+                    AppLogger.w(TAG,"STATE_REPORT_REPAIR_STOPPED type=NoProgress")
+                    return null
+                }
+                lastRejected = reply
+                val feedback = if (failure is org.json.JSONException) "JSON格式错误，请核对字段类型和括号" else failure.message.orEmpty().take(1200)
+                transcript.add(PromptTurn(PromptTurnKind.USER,"刚才的纠正仍未通过："+feedback+"。保留原意，只修这里；不得重做动作。"))
             }
         }
         return null
@@ -2358,7 +2371,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                 PromptTurn(PromptTurnKind.USER,JSONObject().put("frame_id",frame.id)
                     .put("draft",execution.rejectedStateDraft ?: JSONObject.NULL)
                     .put("delivered_source_ids",org.json.JSONArray(frame.eventIds.toList()+frame.materialSources.keys.toList()))
-                    .put("this_response",ChatUtils.removeThinkingContent(publicText).take(6000))
+                    .put("this_response",ChatMarkupRegex.structuredReply(publicText).take(6000))
                     .put("shape",JSONObject().put("frame_id",frame.id).put("updates",org.json.JSONArray()).put("create",org.json.JSONArray()))
                     .put("instruction","已存在的原稿不能为通过校验而删空；原版本冲突需保留拒绝。需要原文或格式先只读查阅。补交不改变本轮已有候选采用资格。").toString()))
         }, { frame, output ->
@@ -2383,6 +2396,7 @@ class EnhancedAIService private constructor(private val context: Context) {
     ) {
         var report = initialReport
         var attempts = 0
+        val rejected = mutableSetOf<String>()
         while (isExecutionContextActive(execution)) {
             val activeFrame=execution.internalStateFrame ?: frame
             val failure = try {
@@ -2392,19 +2406,28 @@ class EnhancedAIService private constructor(private val context: Context) {
                 return
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (rejected: Exception) {
-                rejected
+            } catch (failure: Exception) {
+                failure
+            }
+            if (InternalStateReportDiagnostics.skippedEmptyReport(activeFrame, report, failure)) {
+                val issue = InternalStateReportDiagnostics.issue(failure, "report_commit")
+                AppLogger.w(TAG, "STATE_REPORT_EMPTY_SKIPPED frame=${activeFrame.id} path=${issue.path} state_written=false")
+                return
             }
             val issue = try {
-                withContext(Dispatchers.IO) { InternalStateStore(context).noteReportFailure(frame, failure, report) }
+                withContext(Dispatchers.IO) { InternalStateStore(context).noteReportFailure(activeFrame, failure, report) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (storage: Exception) {
                 AppLogger.e(TAG, "ISR_DIAGNOSTIC_SAVE_FAILED type=${storage.javaClass.simpleName}")
                 InternalStateReportDiagnostics.issue(failure, "report_commit")
             }
-            AppLogger.e(TAG, "STATE_REPORT_COMMIT_REJECTED subject=${frame.roleId} chat=${frame.chatId} frame=${frame.id} read=${frame.stateVersion} code=${issue.code} stage=${issue.stage} path=${issue.path} type=${failure.javaClass.simpleName}")
-            val repair=StateReportRepair.plan(issue,report,activeFrame)
+            AppLogger.w(TAG, "STATE_REPORT_COMMIT_REJECTED subject=${frame.roleId} chat=${frame.chatId} frame=${frame.id} read=${frame.stateVersion} code=${issue.code} stage=${issue.stage} path=${issue.path} type=${failure.javaClass.simpleName}")
+            // Never ask again for a draft that already failed the same check in this
+            // read context. A read-only lookup can add missing proof without changing the draft.
+            val key = issue.summary + com.ai.assistance.operit.core.companion.InnerStructure.hash(report) +
+                activeFrame.materialSources.keys.hashCode() + activeFrame.interactionMembers.hashCode()
+            val repair = if (rejected.add(key)) StateReportRepair.plan(issue, report, activeFrame) else null
             val corrected=if(repair!=null) {
                 attempts++
                 requestStateReportRepair(execution,
@@ -2462,7 +2485,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                 withContext(Dispatchers.IO) {
                     com.ai.assistance.operit.util.BugNotebook.capture(this@EnhancedAIService.context, "internal_state_report",
                         "本轮未收到内部状态报告", detail = issue.summary, role = frame.roleId, chat = frame.chatId,
-                        event = frame.id, disposition = "本轮报告补交未成功或已达到上限，保留原状态与草稿；下一轮只续接失败部分",
+                        event = frame.id, disposition = "本轮报告补交未成功，保留原状态与草稿；下一轮只续接失败部分",
                         guidance = issue.nextTurnCorrection)
                 }
             }

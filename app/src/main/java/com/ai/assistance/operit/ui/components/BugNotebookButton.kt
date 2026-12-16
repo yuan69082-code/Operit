@@ -84,7 +84,12 @@ private fun BugNotebookDialog(close: () -> Unit) {
                         OutlinedCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(row.getString("title"), style = MaterialTheme.typography.titleMedium)
-                                Text("${if (row.optString("status") == "resolved") "已处理" else "未处理"} · ${row.optLong("count")} 次 · ${row.optString("source")}", style = MaterialTheme.typography.bodySmall)
+                                val status = when {
+                                    row.optBoolean("auto_repaired") -> "已自动修正"
+                                    row.optString("status") == "resolved" -> "已处理"
+                                    else -> "未处理"
+                                }
+                                Text("$status · ${row.optLong("count")} 次 · ${row.optString("source")}", style = MaterialTheme.typography.bodySmall)
                                 Text(DateFormat.getDateTimeInstance().format(Date(row.optLong("last_at"))), style = MaterialTheme.typography.bodySmall)
                                 Text(row.optString("detail").take(240))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

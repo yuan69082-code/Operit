@@ -48,8 +48,12 @@ class BugNotebook(context: Context) {
         val safeStack = redact(stack, 24000)
         // Equal generic messages at different throw sites are separate bugs, not repeats.
         val throwSite = safeStack.lineSequence().take(3).joinToString("\n")
+        // Two frames can fail the same field concurrently. Keep one pending draft per
+        // frame so accepting either cannot close or overwrite the other's feedback.
+        val identity = listOf(role, chat, source, version, safeTitle, safeDetail, throwSite)
+        val scoped = if (source in reportSources && event.isNotBlank()) identity + event else identity
         val id = MessageDigest.getInstance("SHA-256").digest(
-            listOf(role, chat, source, version, safeTitle, safeDetail, throwSite).joinToString("\u0000").toByteArray()
+            scoped.joinToString("\u0000").toByteArray()
         ).joinToString("") { "%02x".format(it) }
         return database { db ->
             db.beginTransaction()
@@ -100,6 +104,7 @@ class BugNotebook(context: Context) {
     fun resolve(id: String, resolved: Boolean) = database { db ->
         val row = requireNotNull(read(db, id)) { "问题记录不存在" }
         row.put("status", if (resolved) "resolved" else "open")
+        row.remove("auto_repaired")
         if (resolved) row.put("resolved_at", System.currentTimeMillis()).put("feedback_pending", 0)
         save(db, row)
     }
@@ -136,11 +141,10 @@ class BugNotebook(context: Context) {
             arrayOf(role, chat), null, null, null).use { cursor ->
             while (cursor.moveToNext()) {
                 val row = JSONObject(cursor.getString(0))
-                if (row.optString("event") == event && row.optString("source") in setOf("internal_state_report", "state_report_stream")) {
-                    // The same diagnostic may have occurred in earlier frames. Record the
-                    // outcome of this occurrence only; user verification still owns status.
-                    row.put("feedback_pending", 0)
-                        .put("disposition", "本次报告已在同轮修正并采用，无需重交。此前同类记录仍保留。")
+                if (event.isNotBlank() && row.optString("event") == event && row.optString("source") in reportSources) {
+                    row.put("feedback_pending", 0).put("status", "resolved")
+                        .put("auto_repaired", true).put("resolved_at", System.currentTimeMillis())
+                        .put("disposition", "本次报告已在同轮修正并采用，无需重交。")
                     save(db, row)
                 }
             }
@@ -181,6 +185,7 @@ class BugNotebook(context: Context) {
 
     companion object {
         private val lock = Any()
+        private val reportSources = setOf("internal_state_report", "state_report_stream")
         private val credential = Regex("(?i)([\\\"']?(?:authorization|(?:x[-_]goog[-_]|x[-_])?api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|cookie|(?:client[_-])?secret)[\\\"']?\\s*[:=]\\s*)(?:[\\\"][^\\\"]*[\\\"]|'[^']*'|[^\\s,;}&]+)")
         private val header = Regex("(?im)^\\s*(?:cookie|set-cookie|authorization)\\s*:[^\\r\\n]*")
         private val bearer = Regex("(?i)Bearer\\s+[^\\s,;\\\"']+")
@@ -207,6 +212,6 @@ class BugNotebook(context: Context) {
             }
         }
 
-        const val instructions = "[Bug 本]遇到真实报错、功能失常或预期与实际不符，主动用 companion_bug report 记录标题、实际现象、预期、复现步骤和已有事件/回执ID。区分观察与猜测，不编造原因，不写密钥或完整私人对话。系统记录过的问题可补充语境。报告成功才说已登记；失败时简短告知，不递归报告报告工具自己的故障。出错事件保留已完成步骤和回执，跳过失败步骤，继续无依赖的下一件事；依赖失败结果的步骤不执行，不把失败当成功，不自动重放可能产生副作用的操作。普通取消、用户拒绝、睡眠或权限拦截不算Bug。Bug 本不代表已修复，只有用户核验后标记处理。"
+        const val instructions = "[Bug 本]遇到真实报错、功能失常或预期与实际不符，主动用 companion_bug report 记录标题、实际现象、预期、复现步骤和已有事件/回执ID。区分观察与猜测，不编造原因，不写密钥或完整私人对话。系统记录过的问题可补充语境。报告成功才说已登记；失败时简短告知，不递归报告报告工具自己的故障。出错事件保留已完成步骤和回执，跳过失败步骤，继续无依赖的下一件事；依赖失败结果的步骤不执行，不把失败当成功，不自动重放可能产生副作用的操作。普通取消、用户拒绝、睡眠或权限拦截不算Bug。同轮修正并采用的报告由宿主标记已自动修正。其他问题由用户核验后标记处理。"
     }
 }

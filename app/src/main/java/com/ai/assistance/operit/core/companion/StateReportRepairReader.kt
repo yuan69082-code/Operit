@@ -12,7 +12,7 @@ import org.json.JSONObject
 /** Read-only requests during repair share the original frame. No action executor,
  * interaction clock or pending-read adoption gate is advanced here. */
 internal object StateReportRepairReader {
-    const val instructions = "需要核对时只输出<operit_state_lookup>{\"section\":\"contract|source|foundation|inner_family|inner_pending|inner_chunk|inner_record_chunk|episode|episode_category|experience|direction|concerns|concern_config|decision|feedback|union|rest|dream|dream_understanding|action\",\"id\":\"目标ID或省略\",\"offset\":0}</operit_state_lookup>。这是同轮只读查阅，不是执行工具或新一轮经历。得到材料后再按原要求返回报告。不能借查阅取得本轮新候选的跨轮采用资格。"
+    const val instructions = "需要核对时只输出<operit_state_lookup>{\"section\":\"contract|source|foundation|inner_family|inner_pending|inner_chunk|inner_record_chunk|episode|episode_category|experience|direction|concerns|concern_config|decision|feedback|union|rest|dream|dream_understanding|action\",\"id\":\"目标ID\",\"offset\":0}</operit_state_lookup>。source必带事件id，材料ID不能当事件查。按ID核对原版本用目标记录的section和id，查契约用contract及主题id。这是同轮只读查阅，不是执行工具或新一轮经历。得到材料后再按原要求返回报告。不能借查阅取得本轮新候选的跨轮采用资格。"
     private val sections=setOf("contract","source","foundation","inner_family","inner_pending","inner_chunk","inner_record_chunk","episode","episode_category","experience","direction","concerns","concern_config","decision","feedback","union","rest","dream","dream_understanding","action")
     fun lookup(output: String): JSONObject? {
         val text=com.ai.assistance.operit.util.ChatUtils.removeThinkingContent(output).trim()
@@ -20,7 +20,8 @@ internal object StateReportRepairReader {
         require(text.endsWith("</operit_state_lookup>")) { "只读查阅标记未完整闭合" }
         val row=SubjectContracts.parseObject(text.removePrefix("<operit_state_lookup>").removeSuffix("</operit_state_lookup>"),"lookup")
         SubjectContracts.fields(row,setOf("section","id","offset"))
-        SubjectContracts.choice(row,"section",sections)
+        val section = SubjectContracts.choice(row,"section",sections)
+        SubjectContracts.queryId(section, row.opt("id") as? String)
         require(row.optInt("offset",0)>=0)
         return row
     }

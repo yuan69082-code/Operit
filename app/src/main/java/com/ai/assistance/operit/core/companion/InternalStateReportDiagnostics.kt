@@ -16,13 +16,14 @@ internal class InternalStateReportIssue(
     val nextTurnCorrection: String get() = buildString {
         append("上一份状态报告未采用；已成功的工具操作不重做。修正位置：$path。")
         append(when {
+            rule == "VERSION_CHANGED" -> "记录已改变。下轮按原id读取当前版本，逐项核对新内容后重新判断。已完成的操作不重复，不能直接把旧稿换成新版本号。"
             hint.isNotBlank() -> hint
             rule == "EXPECTED_ARRAY" -> "该字段须为JSON数组，单项也用[{}]；无变化用[]，不要删掉有意义的原稿。"
             rule == "EXPECTED_OBJECT" -> "该字段须为JSON对象{}，不是数组或字符串。"
             rule in setOf("EXPECTED_STRING", "REQUIRED_STRING") -> "按字段规则提供真实的字符串，必填值不能缺失或为空。"
             rule == "UNKNOWN_CATEGORY" -> "先用companion_internal_state action=get section=episode_repair读取待修稿和现有分类，按真实含义选择或依规则新增子类。"
             rule.contains("VERSION") || rule in setOf("CONFLICT", "REVISION", "FRAME") -> "先读取当前记录、版本和本轮frame_id，再重新评估；禁止覆盖并发更新或沿用旧帧。"
-            rule.contains("SOURCE") || rule.contains("EVIDENCE") -> "先通过companion_internal_state action=get section=source读取真实来源并取得本轮有效的依据ID，不能编造或拿本次失败当经历重复计分。"
+            rule.contains("SOURCE") || rule.contains("EVIDENCE") -> "查事件须用companion_internal_state action=get section=source id=实际事件ID。材料从本轮已交付的编号中选，不能编造或重复计分。"
             rule in setOf("JSON_SHAPE", "TRUNCATED_REPORT", "MISSING_REPORT") -> "最终响应附一份完整的operit_state_report JSON，使用本轮frame_id，保留updates和create数组；可用空数组明确无变化。"
             else -> "用companion_internal_state action=get section=contract查对应字段规则，并读取实际状态后修正；宿主或存储故障不能靠改写内容假装成功。"
         })
@@ -136,13 +137,24 @@ internal object InternalStateReportDiagnostics {
         return rows
     }
 
+    // A stale, strictly empty acknowledgement carries no write to rebase. The reducer
+    // still rejects that snapshot. Replay conflicts and authored evidence errors never qualify.
+    fun skippedEmptyReport(frame: InternalStateFrame, report: JSONObject, failure: Exception): Boolean =
+        failure is InternalStateReportRejected && failure.snapshotPath != null &&
+            report.length() == 3 && report.opt("frame_id") == frame.id &&
+            report.optJSONArray("updates")?.length() == 0 && report.optJSONArray("create")?.length() == 0
+
     /** Never surface JSONException.message or a user-provided unknown key as a path. */
     fun issue(failure: Exception, stage: String): InternalStateReportIssue = when (failure) {
         is InternalStateReportIssue -> if (failure.stage == "input")
             InternalStateReportIssue(stage, stage + if (failure.path == "$") "" else ".${failure.path}", failure.rule, failure.hint)
             else failure
-        is InternalStateReportRejected ->
-            InternalStateReportIssue("contract", failure.reason.name.lowercase(), failure.reason.name)
+        is InternalStateReportRejected -> failure.snapshotPath?.let { path ->
+            InternalStateReportIssue("snapshot", path, failure.reason.name,
+                "宿主保存的版本或事件与本轮快照不一致。已保留原稿，下轮读取最新记录再判断仍需补交的变化，不改编号硬交。")
+        } ?: InternalStateReportIssue("contract", failure.reason.name.lowercase(), failure.reason.name)
+        is java.io.IOException -> InternalStateReportIssue("storage", stage, "STORAGE",
+            "宿主存储失败，保留原稿，存储恢复后再核对。")
         is JSONException -> InternalStateReportIssue(stage, stage, "JSON_SHAPE")
         is IllegalArgumentException -> InternalStateReportIssue(stage, stage, "SEMANTIC_RULE")
         else -> InternalStateReportIssue(stage, stage, "INTERNAL")
