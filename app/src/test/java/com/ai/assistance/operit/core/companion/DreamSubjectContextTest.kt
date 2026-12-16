@@ -9,6 +9,57 @@ class DreamSubjectContextTest {
         JSONObject().put("id", id).put("version", 1).put("content", JSONObject().put("id", id)
             .put("family", family).put("status", status).put("kind", id).put("description", text))
 
+    private fun relation(person: String, label: String, status: String = "active") =
+        record("rel-$person", "relation", status).apply {
+            getJSONObject("content").put("object_ref", person).put("label", label)
+                .put("understanding", "共同约定".repeat(100)).put("feeling", "牵挂".repeat(200))
+        }
+
+    private fun dream(heads: Map<String, JSONObject>): DreamSubjectContext {
+        val history = object : InternalStateHistoryAccess {
+            override fun definition(id: String, version: Int): JSONObject? = null
+            override fun latestContact(chat: String?, at: Long): Long? = null
+            override fun contacts(chat: String?, after: Long, until: Long) = emptySequence<Long>()
+            override fun categoryRow(kind: String, id: String): JSONObject? = when (kind) {
+                "inner_index" -> heads.entries.firstOrNull { InnerStructure.hash("relation:" + it.key) == id }
+                    ?.let { JSONObject().put("value", JSONObject().put("target", it.value.getString("id"))) }
+                "inner_record" -> heads.values.firstOrNull { it.getString("id") == id }?.let { JSONObject().put("value", it) }
+                else -> null
+            }
+        }
+        return DreamSubjectContext(InternalStateDocument(JSONObject(), history), "",
+            heads.keys.associateWith { it } + ("user" to "小满"), "chat")
+    }
+
+    @Test fun currentUserRelationshipSurvivesUnrelatedScenesAndARebuiltContext() {
+        val heads = mutableMapOf("user" to relation("user", "伴侣"), "friend" to relation("friend", "朋友"))
+        val first = dream(heads)
+        for (context in listOf(first, first, dream(heads))) {
+            val data = context.material("海边只有陌生人。", 1024, 1L, null)
+            val user = data.getJSONArray("relationships").objects().single()
+            assertEquals("小满", user.getString("person_name"))
+            assertEquals("伴侣", user.getString("label"))
+            assertTrue(user.getString("understanding").startsWith("共同约定"))
+            assertTrue(user.getString("feeling").startsWith("牵挂"))
+            assertTrue(user.getBoolean("excerpt"))
+            assertTrue(SubjectMaterialBudget.estimate(data.toString()) <= 1024)
+        }
+        val present = first.material("小满和friend走来了。", 2048, 2L, null).getJSONArray("relationships").objects()
+        assertEquals(listOf("user", "friend"), present.map { it.getString("object_ref") })
+        heads["user"] = relation("user", "朋友")
+        assertEquals("朋友", first.material("换了房间。", 2048, 3L, null)
+            .getJSONArray("relationships").getJSONObject(0).getString("label"))
+    }
+
+    @Test fun inactiveMissingOrMismatchedRecordsCannotDeclareAPartner() {
+        val absent = listOf(emptyMap<String, JSONObject>(), mapOf("user" to relation("user", "伴侣", "retired")),
+            mapOf("user" to relation("someone-else", "伴侣")))
+        for (heads in absent) {
+            val data = dream(heads).material("小满站在门口。", 1536, 1L, null)
+            assertFalse(data.has("relationships"))
+        }
+    }
+
     @Test fun everyIdentityFamilySurvivesUnrelatedScenesAndRetiredPages() {
         val data = JSONObject()
         val saved = InnerStructure.root(data).getJSONObject("records")

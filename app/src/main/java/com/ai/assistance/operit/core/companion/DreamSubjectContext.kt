@@ -40,7 +40,10 @@ internal class DreamSubjectContext(
         val index = CategoryEvents.row(data, "inner_index", InnerStructure.hash("relation:$id"))
         if (index == null || index.optBoolean("closed")) return null
         return records.optJSONObject(index.getJSONObject("value").getString("target"))
-            ?.takeIf { it.getJSONObject("content").getString("status") == "active" }
+            ?.takeIf {
+                val c = it.getJSONObject("content")
+                c.optString("family") == "relation" && c.optString("object_ref") == id && c.optString("status") == "active"
+            }
     }
 
     fun material(actualScene: String, budget: Int, now: Long, stimulus: JSONObject?): JSONObject {
@@ -48,7 +51,11 @@ internal class DreamSubjectContext(
         // ledger must never be used as a subject retrieval query.
         observeScene(actualScene)
         val mentioned = encountered.toSet()
-        val relationships = mentioned.mapNotNull(::relation).distinctBy { it.getString("id") }.take(4)
+        // The user's adopted relationship remains true offstage. Do not register the user
+        // as encountered: doing so would also retrieve unrelated feelings for a stranger.
+        val user = if ("user" in people) relation("user") else null
+        val relationships = (mentioned - "user").asSequence().mapNotNull(::relation)
+            .distinctBy { it.getString("id") }.take(if (user == null) 4 else 3)
         val preferences = activeFamily("preference", 3)
         val query = actualScene + " " + mentioned.joinToString(" ")
         val feelings = (mentioned.flatMap { records.relevant(it, "other") } + records.relevant(query, "other") + activeFamily("emotion", 2)).filter {
@@ -59,6 +66,24 @@ internal class DreamSubjectContext(
             .put("identity_record_count", records.count("identity"))
             .put("partial_context", true)
             .put("notice", "这是自己的已保存状态节选，不是梦境脚本或出场名单。未选入不等于不存在；未保存的关系感受不可冒充已有记录。")
+        // Reserve the current label before optional excerpts compete for space. Keep the
+        // two free-text fields separately bounded so neither can crowd out the other.
+        if (user != null) {
+            val c = user.getJSONObject("content")
+            val background = reference(user).put("label", c.getString("label"))
+            result.put("relationships", JSONArray().put(background))
+            val name = people.getValue("user")
+            val understanding = c.getString("understanding")
+            val feeling = c.getString("feeling")
+            var limit = 96
+            do {
+                background.put("person_name", name.prefix(limit))
+                    .put("understanding", understanding.prefix(limit))
+                    .put("feeling", feeling.prefix(limit))
+                    .put("excerpt", name.length > limit || understanding.length > limit || feeling.length > limit)
+                limit /= 2
+            } while (limit > 0 && SubjectMaterialBudget.estimate(result.toString()) + 32 > budget)
+        }
         val rows = mutableListOf<Pair<String, JSONObject>>()
         identity.forEach { rows += "identity" to inner(it) }
         if (!established && initialConfiguration.isNotBlank()) rows += "initial_configuration" to JSONObject()
@@ -100,17 +125,23 @@ internal class DreamSubjectContext(
     private fun text(c: JSONObject, fields: List<String>) = fields.filter { c.has(it) }
         .joinToString("\n") { "$it: ${c.get(it)}" }
 
+    private fun String.prefix(limit: Int) = take(limit).dropLastWhile { Character.isHighSurrogate(it) }
+
+    private fun reference(row: JSONObject): JSONObject {
+        val c = row.getJSONObject("content")
+        return JSONObject().put("id", row.getString("id")).put("version", row.getInt("version"))
+            .put("family", c.getString("family")).put("kind", c.getString("kind"))
+            .put("object_ref", c.opt("object_ref"))
+    }
+
     private fun inner(row: JSONObject): JSONObject {
         val c = row.getJSONObject("content")
         val allowed = when (c.getString("family")) {
             "emotion", "sentiment", "feeling" -> listOf("current_state", "feeling")
-            "relation" -> listOf("label", "feeling")
+            "relation" -> listOf("label", "feeling", "understanding")
             "preference" -> listOf("orientation", "aspect", "description")
             else -> listOf("description", "understanding")
         }
-        return JSONObject().put("id", row.getString("id")).put("version", row.getInt("version"))
-            .put("family", c.getString("family")).put("kind", c.getString("kind"))
-            .put("object_ref", c.opt("object_ref"))
-            .put("text", text(c, allowed))
+        return reference(row).put("text", text(c, allowed))
     }
 }
