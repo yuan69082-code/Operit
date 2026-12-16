@@ -8,6 +8,8 @@ import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.api.chat.EnhancedAIService
 import com.ai.assistance.operit.api.chat.enhance.InputProcessor
 import com.ai.assistance.operit.api.chat.llmprovider.MediaLinkParser
+import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput
+import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteRoute
 import com.ai.assistance.operit.api.chat.llmprovider.MediaLinkBuilder
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
@@ -380,7 +382,8 @@ object AIMessageManager {
         chatModelIndexOverride: Int? = null,
         memorySpaceIdOverride: String? = null,
         activityId: String? = null,
-        disableWarning: Boolean = false
+        disableWarning: Boolean = false,
+        voiceNoteRoute: VoiceNoteRoute? = null
     ): SharedStream<String> {
         val totalStartTime = messageTimingNow()
         val chatKey = chatId ?: DEFAULT_CHAT_KEY
@@ -453,7 +456,8 @@ object AIMessageManager {
             )
 
             val matchPluginStartTime = messageTimingNow()
-            val pluginExecution = MessageProcessingPluginRegistry.createExecutionIfMatched(
+            // Generic text plugins have no audio transport contract or route selection.
+            val pluginExecution = if (voiceNoteRoute != null) null else MessageProcessingPluginRegistry.createExecutionIfMatched(
                 // An owned wake is the assistant's own turn, including phone perception and
                 // exploration. A generic planning plugin cannot become that turn's subject.
                 nativeWake = chatId != null && CompanionRuntime.isWake(chatId),
@@ -514,6 +518,7 @@ object AIMessageManager {
             val responseStream = enhancedAiService.sendMessage(
                 EnhancedAIService.SendMessageOptions(
                     message = messageContent,
+                    voiceNoteRoute = voiceNoteRoute,
                     chatId = chatId,
                     chatHistory = memoryForRequest,
                     workspacePath = workspacePath,
@@ -632,10 +637,13 @@ object AIMessageManager {
                 currentUserTurnIndex += 1
             }
 
+            val content = if (turn.kind == PromptTurnKind.USER) VoiceNoteInput.historyText(turn.content) else turn.content
             val shouldKeepMedia = limit > 0 && currentUserTurnIndex >= keepFromTurn
-            if (!shouldKeepMedia && MediaLinkParser.hasMediaLinks(turn.content)) {
-                val removed = MediaLinkParser.removeMediaLinks(turn.content).trim()
+            if (!shouldKeepMedia && MediaLinkParser.hasMediaLinks(content)) {
+                val removed = MediaLinkParser.removeMediaLinks(content).trim()
                 turn.copy(content = removed.ifBlank { context.getString(R.string.ai_message_media_omitted) })
+            } else if (content != turn.content) {
+                turn.copy(content = content)
             } else {
                 turn
             }

@@ -13,7 +13,7 @@ import org.json.JSONObject
 
 internal enum class RouteUse(val label: String) {
     COMMON("通用顺序"), CHAT("聊天"), SUBJECT("梦境主体"), SCENE("梦境辅助模型"),
-    MEMORY("记忆整理"), REPAIR("内部状态纠错")
+    MEMORY("记忆整理"), REPAIR("内部状态纠错"), VOICE("原声直传")
 }
 
 internal enum class RouteMode(val label: String) {
@@ -44,6 +44,8 @@ internal class ModelRoutes(context: Context, private val owner: String) {
 
     fun order(use: RouteUse): List<RouteTarget> {
         val local = read(use)
+        // Existing assistants keep their own chat order, including an explicit opt-out.
+        if (use == RouteUse.VOICE && local.mode == RouteMode.INHERIT) return order(RouteUse.CHAT)
         val setting = if (local.mode == RouteMode.INHERIT) read(RouteUse.COMMON) else local
         return if (setting.mode == RouteMode.CUSTOM) setting.targets else emptyList()
     }

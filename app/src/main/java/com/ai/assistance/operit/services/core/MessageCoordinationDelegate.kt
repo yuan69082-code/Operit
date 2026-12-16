@@ -1502,10 +1502,8 @@ class MessageCoordinationDelegate(
         check(!com.ai.assistance.operit.core.engine.EngineWindow.associated(context, owner)) {
             "引擎会话不支持原声直传"
         }
-        val configId = resolveRoleCardChatModelOverrides(owner).first
-            ?: FunctionalConfigManager(context, assistantId = owner).getConfigIdForFunction(FunctionType.CHAT)
-        val config = ModelConfigManager(context).getModelConfigFlow(configId).first()
-        com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput.requireDirectAudio(config)
+        val binding = resolveRoleCardChatModelOverrides(owner)
+        com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput.resolve(context, owner, binding.first, binding.second)
     }
 
     private fun resolveRoleCardChatModelOverrides(roleCardId: String): Pair<String?, Int?> {

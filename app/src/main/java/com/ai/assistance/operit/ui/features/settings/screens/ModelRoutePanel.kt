@@ -17,6 +17,8 @@ import com.ai.assistance.operit.api.chat.enhance.RouteMode
 import com.ai.assistance.operit.api.chat.enhance.RouteSetting
 import com.ai.assistance.operit.api.chat.enhance.RouteTarget
 import com.ai.assistance.operit.api.chat.enhance.RouteUse
+import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput
+import com.ai.assistance.operit.data.preferences.ModelConfigManager
 import com.ai.assistance.operit.data.model.ModelConfigSummary
 import com.ai.assistance.operit.data.model.getModelList
 import com.ai.assistance.operit.data.preferences.AssistantScope
@@ -29,7 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ModelRoutePanel(configs: List<ModelConfigSummary>) {
+internal fun ModelRoutePanel(configs: List<ModelConfigSummary>, onNavigateToModelConfig: () -> Unit) {
     val context = LocalContext.current
     val owner by remember(context) { AssistantScope.idFlow(context) }.collectAsState(initial = "")
     if (owner.isBlank()) return
@@ -41,6 +43,7 @@ internal fun ModelRoutePanel(configs: List<ModelConfigSummary>) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("API 优先顺序", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { use = RouteUse.VOICE; expanded = true }) { Text("原声直传") }
                 TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "设置") }
             }
             Text("按当前助手保存。网络故障每条最多请求 3 次，失败暂停 10 分钟，到期自动按原顺序使用。",
@@ -59,6 +62,11 @@ internal fun ModelRoutePanel(configs: List<ModelConfigSummary>) {
                         }
                     }
                 }
+                if (use == RouteUse.VOICE) {
+                    Text("原声语音条会把本轮录音和聊天上下文交给所选模型。普通文字仍用聊天配置。请先确认接口和模型支持音频输入，再打开「模型支持音频解析」。",
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = onNavigateToModelConfig) { Text("去模型与参数配置") }
+                }
                 key(owner, use) { RouteEditor(routes, use, configs) }
             }
         }
@@ -72,10 +80,40 @@ private fun RouteEditor(routes: ModelRoutes, use: RouteUse, configs: List<ModelC
     val options = remember(configs) {
         configs.flatMap { config -> getModelList(config.modelName).map { RouteTarget(config.id, it) } }.distinct()
     }
+    val voice = use == RouteUse.VOICE
+    var audioIssues by remember(configs) { mutableStateOf<Map<String, String>?>(null) }
+    LaunchedEffect(use, configs) {
+        if (!voice) return@LaunchedEffect
+        audioIssues = withContext(Dispatchers.IO) {
+            val manager = ModelConfigManager(context)
+            configs.associate { summary ->
+                val issue = try {
+                    val config = manager.getModelConfig(summary.id)
+                    when {
+                        config == null -> "配置已删除"
+                        !VoiceNoteInput.supportsChannel(config) -> "该渠道不支持原声"
+                        !config.enableDirectAudioProcessing -> "未开启音频解析"
+                        else -> ""
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    "配置读取失败"
+                }
+                summary.id to issue
+            }
+        }
+    }
+    fun issue(target: RouteTarget): String? = when {
+        target !in options -> "配置已失效"
+        !voice -> null
+        audioIssues == null -> "正在检查音频支持"
+        else -> audioIssues?.get(target.configId)?.takeIf { it.isNotEmpty() }
+    }
     var saved by remember { mutableStateOf(routes.read(use)) }
     var edit by remember { mutableStateOf(saved) }
     val inherited = edit.mode == RouteMode.INHERIT
-    val targets = if (inherited) routes.order(RouteUse.COMMON) else edit.targets
+    val targets = if (inherited) routes.order(if (voice) RouteUse.CHAT else RouteUse.COMMON) else edit.targets
     val custom = edit.mode == RouteMode.CUSTOM
     var adding by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -103,12 +141,14 @@ private fun RouteEditor(routes: ModelRoutes, use: RouteUse, configs: List<ModelC
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         RouteMode.values().filter { it != RouteMode.INHERIT || use != RouteUse.COMMON }.forEach { mode ->
             FilterChip(selected = edit.mode == mode, enabled = !saving,
-                onClick = { edit = edit.copy(mode = mode) }, label = { Text(mode.label) })
+                onClick = { edit = edit.copy(mode = mode) }, label = { Text(if (voice && mode == RouteMode.INHERIT) "跟随聊天" else mode.label) })
         }
     }
     if (custom) Text("长按序号拖动或点箭头调整。保存后生效，切换功能前请先保存。",
         style = MaterialTheme.typography.bodySmall)
     else Text(when {
+        voice && inherited && targets.isNotEmpty() -> "跟随聊天顺序，跳过无法接收原声的配置。也可点「指定顺序」单独选择。"
+        voice -> "当前使用原聊天模型。用 Codex 聊天时，请选「指定顺序」添加可接收原声的模型。"
         inherited && targets.isNotEmpty() -> "当前使用通用顺序，可单独指定。"
         use == RouteUse.COMMON -> "跟随通用的功能将使用各自的原配置。"
         use == RouteUse.REPAIR -> "跟随当前实际回复的模型，仅补交状态。"
@@ -136,8 +176,9 @@ private fun RouteEditor(routes: ModelRoutes, use: RouteUse, configs: List<ModelC
                 Column(Modifier.weight(1f)) {
                     Text(name(target), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                     val until = routes.until(target)
+                    val problem = issue(target)
                     val status = when {
-                        target !in options -> "配置已失效，将跳过"
+                        problem != null -> problem
                         until > now -> "暂停至 ${DateFormat.getTimeInstance().format(Date(until))}"
                         else -> null
                     }
@@ -159,7 +200,10 @@ private fun RouteEditor(routes: ModelRoutes, use: RouteUse, configs: List<ModelC
                 if (available.isEmpty()) DropdownMenuItem(text = { Text("没有可添加的模型，请先管理模型配置") },
                     enabled = false, onClick = {})
                 available.forEach { target ->
-                    DropdownMenuItem(text = { Text(name(target)) }, onClick = {
+                    val problem = issue(target)
+                    DropdownMenuItem(enabled = problem == null, text = {
+                        Text(if (problem == null) name(target) else "${name(target)} · $problem")
+                    }, onClick = {
                         edit = edit.copy(targets = targets + target)
                         adding = false
                     })
@@ -168,7 +212,7 @@ private fun RouteEditor(routes: ModelRoutes, use: RouteUse, configs: List<ModelC
         }
         Spacer(Modifier.weight(1f))
         if (edit != saved) TextButton(enabled = !saving, onClick = { edit = saved }) { Text("取消") }
-        Button(enabled = !saving && edit != saved && (!custom || targets.any { it in options }), onClick = {
+        Button(enabled = !saving && edit != saved && (!custom || targets.any { issue(it) == null }), onClick = {
             saving = true
             val requested = edit
             scope.launch {

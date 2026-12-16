@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import com.ai.assistance.operit.api.chat.llmprovider.AIService
 import com.ai.assistance.operit.data.model.ModelConfigData
+import com.ai.assistance.operit.data.model.ApiProviderType
+import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput
 import com.ai.assistance.operit.util.stream.stream
 import org.mockito.Mockito
 import com.ai.assistance.operit.api.chat.llmprovider.HttpStatusCodeException
@@ -24,6 +26,83 @@ class ModelRoutesTest {
     private val b = RouteTarget("b", "two")
     private val c = RouteTarget("a", "three")
     private class Http(override val statusCode: Int) : IOException(), HttpStatusCodeException
+
+    @Test fun voiceFollowsChatUntilOverriddenAndNeverRebindsChat() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val owner = java.util.UUID.randomUUID().toString()
+        val store = ModelRoutes(context, owner)
+        store.save(RouteUse.COMMON, RouteSetting(RouteMode.CUSTOM, listOf(c)))
+        store.save(RouteUse.CHAT, RouteSetting(RouteMode.OFF, emptyList()))
+        assertTrue(store.order(RouteUse.VOICE).isEmpty())
+        store.save(RouteUse.CHAT, RouteSetting(RouteMode.CUSTOM, listOf(a, b)))
+        assertEquals(listOf(a, b), store.order(RouteUse.VOICE))
+        store.save(RouteUse.VOICE, RouteSetting(RouteMode.CUSTOM, listOf(b, c)))
+        assertEquals(listOf(b, c), ModelRoutes(context, owner).order(RouteUse.VOICE))
+        assertEquals(listOf(a, b), store.order(RouteUse.CHAT))
+        assertTrue(ModelRoutes(context, owner + "-other").order(RouteUse.VOICE).isEmpty())
+        store.save(RouteUse.VOICE, RouteSetting(RouteMode.OFF, emptyList()))
+        assertTrue(store.order(RouteUse.VOICE).isEmpty())
+    }
+
+    @Test fun originalAudioIsNotReplayedToTheNextChatModel() {
+        val marker = com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT
+        val media = """<link type="audio" id="one">audio</link> <attachment id="local" filename="voice.wav" type="audio/wav" size="128"></attachment>"""
+        assertEquals(marker, VoiceNoteInput.historyText("$marker $media"))
+        assertEquals(media, VoiceNoteInput.historyText(media))
+    }
+
+    @Test fun codexNeverPointsToAMissingAudioSwitch() {
+        val codex = ModelConfigData("a", "聊天", apiProviderType = ApiProviderType.OPENAI_CODEX)
+        for (enabled in listOf(false, true)) {
+            try {
+                VoiceNoteInput.requireDirectAudio(codex.copy(enableDirectAudioProcessing = enabled))
+                fail()
+            } catch (error: IllegalStateException) {
+                assertTrue(error.message.orEmpty().contains("Codex"))
+                assertTrue(error.message.orEmpty().contains(VoiceNoteInput.ROUTE_PATH))
+                assertFalse(error.message.orEmpty().contains(VoiceNoteInput.ENABLE))
+            }
+        }
+        val audio = ModelConfigData("b", "听音", apiProviderType = ApiProviderType.GOOGLE)
+        try {
+            VoiceNoteInput.requireDirectAudio(audio)
+            fail()
+        } catch (error: IllegalStateException) {
+            assertTrue(error.message.orEmpty().contains("模型支持音频解析"))
+        }
+        val enabled = audio.copy(enableDirectAudioProcessing = true)
+        assertTrue(VoiceNoteInput.available(enabled.copy(subscriptionChannel = "gemini")))
+        assertFalse(VoiceNoteInput.available(enabled.copy(subscriptionChannel = "grok")))
+    }
+
+    @Test fun voiceFiltersBeforeOpeningServicesAndPinsExactModels(): Unit = runBlocking {
+        val configs = listOf(
+            ModelConfigData("codex", "聊天", modelName = "astra", apiProviderType = ApiProviderType.OPENAI_CODEX,
+                enableDirectAudioProcessing = true),
+            ModelConfigData("off", "关闭", modelName = "off", apiProviderType = ApiProviderType.GOOGLE),
+            ModelConfigData("a", "语音", modelName = "one,three", apiProviderType = ApiProviderType.GOOGLE,
+                enableDirectAudioProcessing = true),
+            ModelConfigData("b", "备用", modelName = "two", apiProviderType = ApiProviderType.GOOGLE,
+                enableDirectAudioProcessing = true)
+        ).associateBy { it.id }
+        val invalid = listOf(RouteTarget("codex", "astra"), RouteTarget("missing", "gone"),
+            RouteTarget("a", "removed"), RouteTarget("off", "off"))
+        val order = invalid + listOf(a, c, b)
+        val selection = VoiceNoteInput.select("r", order, { it == a }) { configs[it] }
+        assertEquals(listOf(c, b), selection.targets)
+        assertTrue(selection.ordered)
+        assertEquals("a", selection.firstId)
+        assertEquals(1, selection.firstIndex)
+        assertEquals(listOf(a, c, b), VoiceNoteInput.select("r", order, { false }) { configs[it] }.targets)
+        for (unavailable in listOf(invalid, order)) {
+            try {
+                VoiceNoteInput.select("r", unavailable, { true }) { configs[it] }
+                fail()
+            } catch (error: IllegalStateException) {
+                assertTrue(error.message.orEmpty().contains(if (unavailable == order) "暂停" else "音频解析"))
+            }
+        }
+    }
 
     @Test fun retriesThenSkipsRejectedKeyAndRestoresOriginalPriorityAfterCooldown(): Unit = runBlocking {
         val context: Context = RuntimeEnvironment.getApplication()
