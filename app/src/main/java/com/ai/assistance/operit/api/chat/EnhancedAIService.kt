@@ -11,6 +11,8 @@ import com.ai.assistance.operit.api.chat.enhance.ConversationService
 import com.ai.assistance.operit.api.chat.enhance.ExecutionInputState
 import com.ai.assistance.operit.api.chat.enhance.FileBindingService
 import com.ai.assistance.operit.api.chat.enhance.MultiServiceManager
+import com.ai.assistance.operit.api.chat.enhance.RouteUse
+import com.ai.assistance.operit.api.chat.enhance.OrderedModelService
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
 import com.ai.assistance.operit.api.chat.llmprovider.AIService
 import com.ai.assistance.operit.core.chat.logMessageTiming
@@ -440,10 +442,12 @@ class EnhancedAIService private constructor(private val context: Context) {
     ) {
         val service: AIService
             get() = lease.service
+        val active: MultiServiceManager.ServiceLease
+            get() = (service as? OrderedModelService)?.active ?: lease
         val config: ModelConfigData
-            get() = lease.modelConfig
+            get() = active.modelConfig
         val modelParameters: List<ModelParameter<*>>
-            get() = lease.modelParameters
+            get() = active.modelParameters
     }
 
     private data class MessageExecutionContext(
@@ -454,6 +458,7 @@ class EnhancedAIService private constructor(private val context: Context) {
         val isConversationActive: AtomicBoolean = AtomicBoolean(true),
         val conversationHistory: MutableList<PromptTurn>,
         val eventChannel: MutableSharedStream<TextStreamEvent>,
+        val memoryWork: Boolean,
         var modelExecutionSnapshot: ModelExecutionSnapshot? = null,
         var internalStateFrame: InternalStateFrame? = null,
         var failureFeedback: com.ai.assistance.operit.util.FailureFeedback.Batch? = null,
@@ -509,7 +514,12 @@ class EnhancedAIService private constructor(private val context: Context) {
         context.modelExecutionSnapshot?.let { return it }
         ensureInitialized()
         val overrideConfigId = chatModelConfigIdOverride?.takeIf { it.isNotBlank() }
-        val lease =
+        val routed = when (functionType) {
+            FunctionType.CHAT -> multiServiceManager.acquireRoute(if (context.memoryWork) RouteUse.MEMORY else RouteUse.CHAT)
+            FunctionType.MEMORY -> multiServiceManager.acquireRoute(RouteUse.MEMORY)
+            else -> null
+        }
+        val lease = routed ?:
             if (functionType == FunctionType.CHAT && overrideConfigId != null) {
                 multiServiceManager.acquireServiceForConfig(
                     configId = overrideConfigId,
@@ -760,6 +770,33 @@ class EnhancedAIService private constructor(private val context: Context) {
         ensureInitialized()
         val serviceForFunction = getAIServiceForFunction(functionType, chatModelConfigIdOverride, chatModelIndexOverride)
         val modelParameters = getModelParametersForFunction(functionType, chatModelConfigIdOverride, chatModelIndexOverride)
+        return collectFunctionOutput(serviceForFunction, modelParameters, turns, enableThinking,
+            recordTokenUsage, stream, maximumOutputCharacters, onOutput)
+    }
+
+    internal suspend fun callDreamModel(
+        use: RouteUse, turns: List<PromptTurn>, original: suspend () -> String,
+        onSelected: (String, Int) -> Unit, onOutput: suspend (String) -> Unit
+    ): String {
+        ensureInitialized()
+        val route = multiServiceManager.acquireRoute(use) ?: return original()
+        try {
+            return collectFunctionOutput(route.service, route.modelParameters, turns, false,
+                true, true, 512 * 1024, onOutput)
+        } finally {
+            val routed = route.service as OrderedModelService
+            val target = routed.activeTarget
+            val index = com.ai.assistance.operit.data.model.getModelList(routed.active.modelConfig.modelName).indexOf(target.model)
+            route.close()
+            if (index >= 0) onSelected(target.configId, index)
+        }
+    }
+
+    private suspend fun collectFunctionOutput(
+        serviceForFunction: AIService, modelParameters: List<ModelParameter<*>>, turns: List<PromptTurn>,
+        enableThinking: Boolean, recordTokenUsage: Boolean, stream: Boolean, maximumOutputCharacters: Int?,
+        onOutput: (suspend (String) -> Unit)?
+    ): String {
         val output = StringBuilder()
         val executionId = nextExecutionContextId.incrementAndGet()
         activeFunctionServices[executionId] = serviceForFunction
@@ -1114,6 +1151,7 @@ class EnhancedAIService private constructor(private val context: Context) {
             withContext(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId)) {
             val execContext =
                 MessageExecutionContext(
+                    memoryWork = com.ai.assistance.operit.core.companion.CompanionRuntime.isMemoryWork(chatId),
                     memoryFence = com.ai.assistance.operit.core.memory.DailyMemoryCloud.capture(roleCardId),
                     executionId = nextExecutionContextId.incrementAndGet(),
                     publishesInputState = !isSubTask,
@@ -2300,7 +2338,6 @@ class EnhancedAIService private constructor(private val context: Context) {
     ): JSONObject? {
         val model=execution.modelExecutionSnapshot ?: return null
         val transcript=mutableListOf<PromptTurn>()
-        val streamRequired = model.service.providerModel.substringBefore(':') == ApiProviderType.OPENAI_CODEX.name
         var lastRejected: String? = null
         while(isExecutionContextActive(execution)) {
             // Bound retained context, never the number of valid corrections.
@@ -2313,10 +2350,19 @@ class EnhancedAIService private constructor(private val context: Context) {
                 val output=withTimeoutOrNull(120_000L) {
                     val turns=withContext(Dispatchers.IO) { prompt(frame) }+transcript
                     val text=StringBuilder()
-                    model.service.sendMessage(context=context,chatHistory=turns,modelParameters=model.modelParameters,
-                        enableThinking=false,stream=streamRequired,availableTools=emptyList(),enableRetry=false).collect { chunk ->
-                        text.append(chunk)
-                        require(text.length <= SubjectContracts.JSON_CHARS + 512 * 1024) { "纠错接口数据超过限制" }
+                    // Acquire only for this private correction. With routing off stay on the
+                    // actual responder, without retrying the public conversation.
+                    val route = multiServiceManager.acquireRoute(RouteUse.REPAIR)
+                    try {
+                        val selected = route ?: model.active
+                        val streamRequired = selected.service.providerModel.substringBefore(':') == ApiProviderType.OPENAI_CODEX.name
+                        selected.service.sendMessage(context=context,chatHistory=turns,modelParameters=selected.modelParameters,
+                            enableThinking=false,stream=streamRequired,availableTools=emptyList(),enableRetry=false).collect { chunk ->
+                            text.append(chunk)
+                            require(text.length <= SubjectContracts.JSON_CHARS + 512 * 1024) { "纠错接口数据超过限制" }
+                        }
+                    } finally {
+                        route?.close()
                     }
                     ChatMarkupRegex.structuredReply(text.toString())
                 } ?: return null

@@ -2,6 +2,8 @@ package com.ai.assistance.operit.core.companion
 
 import android.content.Context
 import com.ai.assistance.operit.api.chat.EnhancedAIService
+import com.ai.assistance.operit.api.chat.enhance.RouteUse
+import com.ai.assistance.operit.data.preferences.AssistantScope
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.data.model.CharacterCardChatModelBindingMode
@@ -27,25 +29,30 @@ internal class ParticipatoryDreams(private val context: Context) {
             DreamSettings.Binding(requireNotNull(card.chatModelConfigId), card.chatModelIndex)
         else FunctionalConfigManager(context).getConfigMappingForFunction(FunctionType.CHAT).let { DreamSettings.Binding(it.configId, it.modelIndex) }
 
-    private suspend fun channel(work: SubjectLife.Work, keys: MutableSet<String>, binding: DreamSettings.Binding, actor: String): Model {
-        val selected = requireNotNull(ModelConfigManager(context).getModelConfig(binding.configId)) { "梦境所选模型配置不存在，请重新选择" }
-        require(binding.index in com.ai.assistance.operit.data.model.getModelList(selected.modelName).indices) { "梦境所选模型编号已失效，请重新选择" }
+    private suspend fun channel(work: SubjectLife.Work, keys: MutableSet<String>, binding: DreamSettings.Binding, actor: String,
+                                selectedModel: (DreamSettings.Binding) -> Unit = {}): Model {
         val key = "dream:${work.role}:${work.id}:$actor"
         keys += key
         val service = EnhancedAIService.getChatInstance(context, key)
+        val use = if (actor == "environment") RouteUse.SCENE else RouteUse.SUBJECT
         return Model { system, input, partial ->
-            check(SubjectMaterialBudget.estimate(system + input) + selected.maxTokens <= (selected.contextLength * 1024).toLong()) {
-                "梦境请求超出所选模型窗口，未发送；已有片段仍保留"
-            }
-            service.callFunctionModel(FunctionType.CHAT,
-                listOf(PromptTurn(PromptTurnKind.SYSTEM, system), PromptTurn(PromptTurnKind.USER, input)),
-                chatModelConfigIdOverride = binding.configId, chatModelIndexOverride = binding.index,
-                // Bound raw protocol data separately. A reasoning item can be longer
-                // than the whole dream and must never enter the partial checkpoint.
-                stream = true, maximumOutputCharacters = 512 * 1024) { raw ->
+            val turns = listOf(PromptTurn(PromptTurnKind.SYSTEM, system), PromptTurn(PromptTurnKind.USER, input))
+            val onOutput: suspend (String) -> Unit = { raw ->
                 val visible = ChatMarkupRegex.structuredReply(raw)
                 require(visible.length <= 12000) { "梦境正文超过限制，已保留此前片段" }
                 partial(visible)
+            }
+            withContext(AssistantScope.executionContext(work.role)) {
+                service.callDreamModel(use, turns, original = {
+                    val selected = requireNotNull(ModelConfigManager(context).getModelConfig(binding.configId)) { "梦境所选模型配置不存在，请重新选择" }
+                    require(binding.index in com.ai.assistance.operit.data.model.getModelList(selected.modelName).indices) { "梦境所选模型编号已失效，请重新选择" }
+                    check(SubjectMaterialBudget.estimate(system + input) + selected.maxTokens <= (selected.contextLength * 1024).toLong()) {
+                        "梦境请求超出所选模型窗口，未发送；已有片段仍保留"
+                    }
+                    service.callFunctionModel(FunctionType.CHAT, turns,
+                        chatModelConfigIdOverride = binding.configId, chatModelIndexOverride = binding.index,
+                        stream = true, maximumOutputCharacters = 512 * 1024, onOutput = onOutput)
+                }, onSelected = { id, index -> selectedModel(DreamSettings.Binding(id, index)) }, onOutput = onOutput)
             }
         }
     }
@@ -142,8 +149,9 @@ internal class ParticipatoryDreams(private val context: Context) {
             val subjectBinding = subjectBinding(card)
             val selectedEnvironment = DreamSettings(context).read(role)
             val environmentBinding = if (selectedEnvironment == null) subjectBinding else selectedEnvironment
-            val participant = model ?: channel(work, keys, subjectBinding, "subject")
-            val environment = environmentModel ?: model ?: channel(work, keys, environmentBinding, "environment")
+            var routedBinding: DreamSettings.Binding? = null
+            val participant = model ?: channel(work, keys, subjectBinding, "subject") { routedBinding = it }
+            val environment = environmentModel ?: model ?: channel(work, keys, environmentBinding, "environment") { routedBinding = it }
             var session = requireNotNull(store.activityRead(role, "dream_process", work.id))
             val prior = if (plan.has("continue_from")) {
                 val id = plan.getString("continue_from")
@@ -174,7 +182,15 @@ internal class ParticipatoryDreams(private val context: Context) {
                     "${completed.getString("actor")}_ended" else null
             }
             fun finishDream(reason: String) {
-                saveProcess("completed", cursor, reason)
+                val saved = saveProcess("completed", cursor, reason)
+                if (DreamContinuation.resumed(saved)) {
+                    try {
+                        com.ai.assistance.operit.util.BugNotebook(context).dismissDreamFeedback(role, work.chat, work.id)
+                    } catch (error: Exception) {
+                        // A diagnostic write cannot turn committed dream steps into a new failed step.
+                        android.util.Log.w("Dreams", "续梦已保存，失败通知待核对", error)
+                    }
+                }
                 if (reason in DreamResponse.awakenings) SleepWakeDecision(context).fromDream(role, work.chat, sleepSession, reason)
             }
             if (cursor > 0) store.activityRead(role, "dream_step", "${work.id}:${cursor - 1}")?.let { completed ->
@@ -196,7 +212,7 @@ internal class ParticipatoryDreams(private val context: Context) {
                 }
             }
             if (cursor == interactions * 2) {
-                saveProcess("completed", cursor, "planned_turns_reached")
+                finishDream("planned_turns_reached")
                 return
             }
             for (index in 0 until cursor) store.activityRead(role, "dream_step", "${work.id}:$index")?.let {
@@ -265,6 +281,7 @@ internal class ParticipatoryDreams(private val context: Context) {
                     val sourceRegions = if (isEnvironment) DreamProjection.regions(design, selected)
                         else org.json.JSONArray(listOf("自身状态", "梦中已发生场景"))
                     check(SubjectMaterialBudget.estimate(input.toString()) <= contextBudget) { "梦境超出上下文预算，原文保留，未发送" }
+                    routedBinding = null
                     val stepId = "${work.id}:$cursor"
                     val oldStep = store.activityRead(role, "dream_step", stepId)
                     check(oldStep == null || oldStep.optString("status") != "completed") { "已完成步骤不能重放" }
@@ -272,7 +289,7 @@ internal class ParticipatoryDreams(private val context: Context) {
                         (old ?: JSONObject().put("id", stepId).put("parent", work.id).put("owner", role)
                             .put("at", clock()).put("actor", actor).put("step", cursor)
                             .put("reality", "DREAM_NOT_REALITY")).put("input_hash", InnerStructure.hash(input)).put("input", input)
-                            .put("protocol_version", 1).put("model_binding", (if (isEnvironment) environmentBinding else subjectBinding).json())
+                            .put("protocol_version", 1).put("model_binding", (routedBinding ?: if (isEnvironment) environmentBinding else subjectBinding).json())
                             .put("text", text).put("status", status).put("source_regions", sourceRegions).apply {
                                 if (continuity != null) put("continuity", continuity)
                                 if (outcome != null) put("outcome", outcome)
@@ -343,8 +360,10 @@ internal class ParticipatoryDreams(private val context: Context) {
                     requireNotNull(it).put("stopped_at", now).apply {
                         if (technical && stop == null) {
                             put("last_error", "${failure.javaClass.simpleName}: ${failure.message.orEmpty()}".take(1000))
-                            if (optInt("retry_count") < DreamContinuation.MAX_RETRIES)
-                                put("next_retry_at", now + DreamContinuation.RETRY_DELAY)
+                            if (optInt("retry_count") < DreamContinuation.MAX_RETRIES) {
+                                val available = (failure as? com.ai.assistance.operit.api.chat.enhance.RoutesExhausted)?.retryAt ?: 0L
+                                put("next_retry_at", maxOf(now + DreamContinuation.RETRY_DELAY, available))
+                            }
                         }
                     }
                 }

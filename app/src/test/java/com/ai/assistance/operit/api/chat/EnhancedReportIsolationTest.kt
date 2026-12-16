@@ -657,7 +657,8 @@ class EnhancedReportIsolationTest {
             // The previous three-write limit must not stop real, nonempty corrections.
             f.repairOutput = { _, attempt ->
                 when (attempt) {
-                    in 3..6 -> "<operit_state_report>{"
+                    // Distinct malformed drafts make progress. An exact repeat must stop.
+                    in 3..6 -> "<operit_state_report>{\"attempt\":$attempt"
                     7 -> Fixture.report(f.frames.last())
                     else -> throw AssertionError("Request after successful repair")
                 }
@@ -668,6 +669,17 @@ class EnhancedReportIsolationTest {
             assertNotNull(f.savedReport(f.frames.last()))
             assertEquals(3, f.calls); assertEquals(7, f.repairCalls); assertEquals(1, f.executions)
             assertTrue(f.warnings.isEmpty()); assertTrue(f.uncaught.isEmpty())
+
+            f.output = { _, _ -> emit("保留正文。<operit_state_report>{") }
+            f.repairOutput = { _, attempt ->
+                check(attempt <= 9)
+                "<operit_state_report>{"
+            }
+            val repeated = f.send()
+            assertNull(repeated.second)
+            assertEquals("保留正文。", repeated.first.trim())
+            assertNull(f.savedReport(f.frames.last()))
+            assertEquals(9, f.repairCalls); assertEquals(1, f.executions)
         } finally { f.close() }
     }
 

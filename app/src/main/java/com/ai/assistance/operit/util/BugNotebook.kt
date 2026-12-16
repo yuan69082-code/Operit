@@ -51,7 +51,8 @@ class BugNotebook(context: Context) {
         // Two frames can fail the same field concurrently. Keep one pending draft per
         // frame so accepting either cannot close or overwrite the other's feedback.
         val identity = listOf(role, chat, source, version, safeTitle, safeDetail, throwSite)
-        val scoped = if (source in reportSources && event.isNotBlank()) identity + event else identity
+        val scoped = if ((source in reportSources && event.isNotBlank()) ||
+            (source in dreamSources && event.startsWith("dream:"))) identity + event else identity
         val id = MessageDigest.getInstance("SHA-256").digest(
             scoped.joinToString("\u0000").toByteArray()
         ).joinToString("") { "%02x".format(it) }
@@ -136,15 +137,23 @@ class BugNotebook(context: Context) {
         } finally { db.endTransaction() }
     }
 
-    internal fun dismissStateFeedback(role: String, chat: String, event: String) = database { db ->
+    internal fun dismissStateFeedback(role: String, chat: String, event: String) =
+        dismissFeedback(role, chat, event, reportSources, "本次报告已在同轮修正并采用，无需重交。")
+
+    internal fun dismissDreamFeedback(role: String, chat: String, event: String) {
+        if (!event.startsWith("dream:") || role.isBlank() || chat.isBlank()) return
+        dismissFeedback(role, chat, event, dreamSources, "同一场梦已续接并结束，保留原故障记录，无需重做。")
+    }
+
+    private fun dismissFeedback(role: String, chat: String, event: String, sources: Set<String>, result: String) = database { db ->
         db.query("bugs", arrayOf("data"), "role = ? AND chat = ? AND feedback > 0",
             arrayOf(role, chat), null, null, null).use { cursor ->
             while (cursor.moveToNext()) {
                 val row = JSONObject(cursor.getString(0))
-                if (event.isNotBlank() && row.optString("event") == event && row.optString("source") in reportSources) {
+                if (event.isNotBlank() && row.optString("event") == event && row.optString("source") in sources) {
                     row.put("feedback_pending", 0).put("status", "resolved")
                         .put("auto_repaired", true).put("resolved_at", System.currentTimeMillis())
-                        .put("disposition", "本次报告已在同轮修正并采用，无需重交。")
+                        .put("disposition", result)
                     save(db, row)
                 }
             }
@@ -184,6 +193,7 @@ class BugNotebook(context: Context) {
     }
 
     companion object {
+        private val dreamSources = setOf("梦境", "Calendar")
         private val lock = Any()
         private val reportSources = setOf("internal_state_report", "state_report_stream")
         private val credential = Regex("(?i)([\\\"']?(?:authorization|(?:x[-_]goog[-_]|x[-_])?api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|cookie|(?:client[_-])?secret)[\\\"']?\\s*[:=]\\s*)(?:[\\\"][^\\\"]*[\\\"]|'[^']*'|[^\\s,;}&]+)")

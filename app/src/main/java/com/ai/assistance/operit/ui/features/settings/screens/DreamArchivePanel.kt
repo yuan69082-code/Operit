@@ -88,8 +88,10 @@ internal fun DreamArchivePanel(role: String) {
                                 else -> "停止原因：${DreamContinuation.reasonLabel(detail.optString("end_reason"))}"
                             })
                             if (detail.optString("last_error").isNotBlank()) Text(detail.getString("last_error"), style = MaterialTheme.typography.bodySmall)
+                            if (detail.optInt("manual_resume_count") > 0 || detail.optInt("retry_count") > 0)
+                                Text("手动续梦 ${detail.optInt("manual_resume_count")} 次 · 自动重试 ${detail.optInt("retry_count")} / ${DreamContinuation.MAX_RETRIES} 次")
                             if (detail.optBoolean("can_resume") && detail.optLong("next_retry_at") > 0)
-                                Text("下次自动续梦：${DateFormat.getTimeInstance().format(Date(detail.getLong("next_retry_at")))} · 已重试 ${detail.optInt("retry_count")} 次")
+                                Text("下次自动续梦：${DateFormat.getTimeInstance().format(Date(detail.getLong("next_retry_at")))}")
                             if (!detail.optBoolean("same_sleep") && detail.optString("status") in DreamContinuation.paused)
                                 Text("这场梦所属的睡眠已结束，不再自动续接，也不会影响下次做梦。")
                             if (detail.optBoolean("can_resume")) Row {

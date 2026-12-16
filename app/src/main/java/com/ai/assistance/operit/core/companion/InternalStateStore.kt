@@ -48,7 +48,14 @@ class InternalStateStore(private val context: Context) {
 
     private fun failureNotice(role: String, chat: String): JSONObject? {
         val saved = store.read(failureKey(role))
-        if (saved.optString("status") != "unresolved" || saved.optString("chat_id", chat) != chat) return null
+        if (saved.optString("status") != "unresolved") return null
+        if (saved.optString("chat_id", chat) != chat) {
+            // Category identity is shared across this assistant's private windows. Send
+            // only the fixed rule, never the other window's draft, event or receipt.
+            if (saved.optString("rule") != "EPISODE_CATEGORY_CHANGED") return null
+            return JSONObject().put("code", "ISR_EPISODE_CATEGORY_CHANGED")
+                .put("hint", "不能把原ID直接换类。另建事件并用same_matter关联，原事件可另行更新。")
+        }
         return JSONObject().put("rejected_frame_id", saved.optString("frame_id")).put("code", saved.optString("code").take(36))
             .put("stage", saved.optString("stage").take(40))
             .put("path", saved.optString("path").take(75))

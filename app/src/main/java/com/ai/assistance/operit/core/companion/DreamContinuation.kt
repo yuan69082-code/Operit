@@ -20,6 +20,23 @@ internal object DreamContinuation {
     fun retryDue(process: JSONObject, rest: JSONObject?, now: Long): Boolean =
         canResume(process, rest, now) && hasRetry(process) && process.getLong("next_retry_at") <= now
 
+    fun markClaimed(process: JSONObject, now: Long) {
+        val counter = if (process.optString("status") == "resume_authorized") "manual_resume_count" else "retry_count"
+        process.put(counter, process.optInt(counter) + 1).put("retry_started_at", now)
+            .put("status", "resume_claimed").put("parent", "pending")
+        process.remove("next_retry_at")
+    }
+
+    fun resumed(process: JSONObject) = process.has("retry_started_at") ||
+        process.optInt("manual_resume_count") > 0 || process.optInt("retry_count") > 0
+
+    fun outcome(process: JSONObject): String {
+        val reason = reasonLabel(process.optString("end_reason"))
+        if (process.optString("status") != "completed") return "本场梦保存了进度，停止原因：$reason。"
+        val result = if (resumed(process)) "本场梦已续梦成功并结束" else "本场梦已结束"
+        return "$result（$reason）。回忆可能只浮现片段，不代表做梦失败。"
+    }
+
     fun reasonLabel(reason: String): String = when (reason) {
         "planned_turns_reached", "drawn_rhythm_reached", "planned_steps_reached" -> "已完成计划次数"
         "startled_awake" -> "惊醒"

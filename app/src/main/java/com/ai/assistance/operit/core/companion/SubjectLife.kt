@@ -167,8 +167,11 @@ internal class SubjectLife(private val context: Context) {
             val session = c.optString("session_id", "legacy-${r.getInt("version")}")
             if (SubjectRestPolicy.due(c, now)) {
                 val phase = SleepWakeDecision(context).question(role, chat, r, now) ?: return null
+                val dreamResult = process?.takeIf { it.optString("status") == "completed" &&
+                    it.optString("rest_session") == sleepingId && it.optInt("next_step") > 0 }
+                    ?.let { DreamContinuation.outcome(it) }.orEmpty()
                 return claim(role, chat, "wake:$session:${r.getInt("version")}:$phase",
-                    if (phase == "duration") "你要延长多久？请用companion_schedule action=extend_sleep、minutes填写延长分钟数；系统会保存新的结束时间。两分钟不回复则按用户设置醒来。"
+                    dreamResult + if (phase == "duration") "你要延长多久？请用companion_schedule action=extend_sleep、minutes填写延长分钟数；系统会保存新的结束时间。两分钟不回复则按用户设置醒来。"
                     else "你先前安排的休息时间到了，要不要醒来？同意请用companion_schedule action=wake，系统直接更新醒来状态，无需另交rest报告。想延长请用action=request_extension，工具会问你延长多久，再用action=extend_sleep和minutes回答。未选择延长或两分钟未回复则系统自动醒来。这里是到点询问，不是新现实经历。暂存事件可用companion_life events读取。")
                     ?: nextInterrupt(role, chat, r, now)
             }
@@ -272,9 +275,7 @@ internal class SubjectLife(private val context: Context) {
             requireNotNull(old).apply {
                 if (eligible(this)) {
                     claimed = true
-                    put("status", "resume_claimed").put("parent", "pending")
-                        .put("retry_count", optInt("retry_count") + 1).put("retry_started_at", now)
-                    remove("next_retry_at")
+                    DreamContinuation.markClaimed(this, now)
                 }
             }
         }

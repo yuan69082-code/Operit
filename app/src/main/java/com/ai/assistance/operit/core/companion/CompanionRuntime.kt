@@ -147,6 +147,12 @@ object CompanionRuntime {
     }
 
     fun isWake(chatId: String) = owned.get()?.chatId == chatId
+    internal fun isMemoryWork(chatId: String?): Boolean {
+        val id = owned.get()?.takeIf { it.chatId == chatId }?.triggerId ?: return false
+        return id.startsWith(com.ai.assistance.operit.core.memory.DailyMemoryReview.PREFIX) ||
+            id.startsWith(com.ai.assistance.operit.core.memory.DailyMemoryMaintenance.PREFIX) ||
+            id.startsWith(com.ai.assistance.operit.core.memory.DailyMemoryThreads.PREFIX)
+    }
     internal fun isDailyPlanning(chatId: String) = owned.get()?.let { it.chatId == chatId && it.triggerId.startsWith("daily-plan:") } == true
     internal fun wakeId(chatId: String, role: String?) =
         owned.get()?.takeIf { it.chatId == chatId && it.role == role }?.wakeId
@@ -337,7 +343,7 @@ object CompanionRuntime {
                                         else PrivateTime(app).slot(work.role, work.id)?.second?.getLong("end")?.let { it <= System.currentTimeMillis() } == true
                                     outcome = if (expired) "paused" else "failed"
                                     attemptError = if (expired) "本次执行到达时间边界，已保存进度并暂停" else "模型或工具执行超时，结果未确认；请核对已保存的步骤和回执"
-                                    if (!expired) com.ai.assistance.operit.util.BugNotebook.capture(app, "Calendar", "活动执行超时", timeout,
+                                    if (!expired && !work.dream) com.ai.assistance.operit.util.BugNotebook.capture(app, "Calendar", "活动执行超时", timeout,
                                         role = work.role, chat = work.chat, event = work.id)
                                     store.log(work.chat, "生活续接超时", if (work.question != null) "仍在本次睡眠且时间充足时十分钟后再问" else if (work.dream && !expired) "保留梦境断点，同次睡眠按剩余重试次数续接" else "保留已完成片段与回执")
                                 } catch (cancelled: CancellationException) {
@@ -346,7 +352,9 @@ object CompanionRuntime {
                                 } catch (failure: Exception) {
                                     control.fail("后台活动未完成", failure)
                                     attemptError = "${failure.javaClass.simpleName}: ${failure.message.orEmpty()}"
-                                    SubjectLife.recordFailure(app, work.role, "生活活动未完成", failure)
+                                    // AutonomousJournal already owns the dream-specific feedback. A
+                                    // second role-wide failure has no episode ID to retire on success.
+                                    if (!work.dream) SubjectLife.recordFailure(app, work.role, "生活活动未完成", failure)
                                     store.log(work.chat, "生活续接失败", failure.javaClass.simpleName)
                                 } finally {
                                     withContext(NonCancellable) {
