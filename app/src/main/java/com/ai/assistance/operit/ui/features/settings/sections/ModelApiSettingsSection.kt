@@ -30,6 +30,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -870,6 +871,8 @@ fun ModelApiSettingsSection(
             )
 
              if (isCodexProvider) {
+                 Text("Codex 登录不支持原声直传。可到「${VoiceNoteInput.ROUTE_PATH}」另选音频模型，文字聊天继续用 Codex。",
+                     style = MaterialTheme.typography.bodySmall)
                  SettingsSwitchRow(
                      title = stringResource(R.string.codex_direct_media_processing),
                      subtitle = stringResource(R.string.codex_direct_media_processing_desc),
@@ -890,12 +893,17 @@ fun ModelApiSettingsSection(
                      onCheckedChange = { enableDirectImageProcessingInput = it }
                  )
 
-                 SettingsSwitchRow(
-                     title = stringResource(R.string.enable_direct_audio_processing),
-                     subtitle = stringResource(R.string.enable_direct_audio_processing_desc),
-                     checked = enableDirectAudioProcessingInput,
-                     onCheckedChange = { enableDirectAudioProcessingInput = it }
-                 )
+                 if (VoiceNoteInput.supportsChannel(config.copy(apiProviderTypeId = selectedProviderTypeId))) {
+                     SettingsSwitchRow(
+                         title = stringResource(R.string.enable_direct_audio_processing),
+                         subtitle = stringResource(R.string.enable_direct_audio_processing_desc),
+                         checked = enableDirectAudioProcessingInput,
+                         onCheckedChange = { enableDirectAudioProcessingInput = it }
+                     )
+                 } else {
+                     Text("此渠道不支持原声直传。可到「${VoiceNoteInput.ROUTE_PATH}」另选音频模型。",
+                         style = MaterialTheme.typography.bodySmall)
+                 }
                  SettingsSwitchRow(
                      title = stringResource(R.string.enable_direct_video_processing),
                      subtitle = stringResource(R.string.enable_direct_video_processing_desc),

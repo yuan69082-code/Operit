@@ -1014,8 +1014,19 @@ class MessageProcessingDelegate(
 
                 AppLogger.d(TAG, "开始处理用户消息：附件数量=${attachments.size}")
 
-                // 获取当前模型配置以检查是否启用直接图片处理
-                val configId = chatModelConfigIdOverride?.takeIf { it.isNotBlank() }
+                // A deferred message may outlive a settings edit. Recheck the original
+                // assistant at dispatch, then bind this selection to this turn only.
+                val directVoice = originalMessageText == com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT
+                val voiceRoute = if (directVoice) {
+                    check(!isGroupOrchestrationTurn && attachments.singleOrNull()?.mimeType == "audio/wav") {
+                        "原声直传需要单助手聊天和完整的录音附件"
+                    }
+                    com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput.resolve(
+                        context, effectiveRoleCardId, chatModelConfigIdOverride, chatModelIndexOverride)
+                } else null
+                val turnConfigId = voiceRoute?.firstId ?: chatModelConfigIdOverride
+                val turnModelIndex = voiceRoute?.firstIndex ?: chatModelIndexOverride
+                val configId = turnConfigId?.takeIf { it.isNotBlank() }
                     ?: functionalConfigManager.getConfigIdForFunction(FunctionType.CHAT)
                 val loadModelConfigStartTime = messageTimingNow()
                 val currentModelConfig = modelConfigManager.getModelConfigFlow(configId).first()
@@ -1023,12 +1034,7 @@ class MessageProcessingDelegate(
                 val enableDirectFileProcessing =
                     currentModelConfig.apiProviderType == ApiProviderType.OPENAI_CODEX &&
                         enableDirectImageProcessing
-                // The selected model may have changed while a durable voice receipt was waiting.
-                val directVoice = originalMessageText == com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT
-                if (directVoice) {
-                    com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput.requireDirectAudio(currentModelConfig)
-                    check(attachments.singleOrNull()?.mimeType == "audio/wav") { "原始语音附件未就绪" }
-                }
+                if (directVoice) com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput.requireDirectAudio(currentModelConfig)
                 val enableDirectAudioProcessing = currentModelConfig.enableDirectAudioProcessing
                 val enableDirectVideoProcessing = currentModelConfig.enableDirectVideoProcessing
                 AppLogger.d(TAG, "直接图片处理状态: $enableDirectImageProcessing (配置ID: $configId)")
@@ -1342,8 +1348,8 @@ class MessageProcessingDelegate(
                 val (provider, modelName) = try {
                     service.getDisplayProviderAndModelForFunction(
                         functionType = com.ai.assistance.operit.data.model.FunctionType.CHAT,
-                        chatModelConfigIdOverride = chatModelConfigIdOverride,
-                        chatModelIndexOverride = chatModelIndexOverride
+                        chatModelConfigIdOverride = turnConfigId,
+                        chatModelIndexOverride = turnModelIndex
                     )
                 } catch (e: Exception) {
                     AppLogger.e(TAG, "获取provider和model信息失败: ${e.message}", e)
@@ -1453,8 +1459,9 @@ class MessageProcessingDelegate(
                         incrementCurrentTurnToolInvocationCount(chatId)
                     },
                     notifyReplyOverride = if (isGroupOrchestrationTurn) false else turnOptions.notifyReply,
-                    chatModelConfigIdOverride = chatModelConfigIdOverride,
-                    chatModelIndexOverride = chatModelIndexOverride,
+                    chatModelConfigIdOverride = turnConfigId,
+                    chatModelIndexOverride = turnModelIndex,
+                    voiceNoteRoute = voiceRoute,
                     memorySpaceIdOverride = memorySpaceIdOverride,
                     disableWarning = turnOptions.disableWarning
                 )

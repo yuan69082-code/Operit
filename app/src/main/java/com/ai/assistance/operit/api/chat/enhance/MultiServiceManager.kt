@@ -4,6 +4,8 @@ import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.api.chat.llmprovider.AIService
 import com.ai.assistance.operit.api.chat.llmprovider.AIServiceFactory
+import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput
+import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteRoute
 import com.ai.assistance.operit.api.chat.llmprovider.RateLimitedAIService
 import com.ai.assistance.operit.api.chat.llmprovider.RateLimiterRegistry
 import com.ai.assistance.operit.api.chat.llmprovider.RequestConcurrencyRegistry
@@ -139,27 +141,36 @@ class MultiServiceManager(private val context: Context) {
         )
     }
 
-    internal suspend fun acquireRoute(use: RouteUse, leased: Boolean = true): ServiceLease? {
+    internal suspend fun acquireRoute(
+        use: RouteUse, leased: Boolean = true, voice: VoiceNoteRoute? = null
+    ): ServiceLease? {
         val owner = AssistantScope.currentId(context)
+        check((use == RouteUse.VOICE) == (voice != null))
+        if (voice != null) check(voice.owner == owner && voice.targets.isNotEmpty()) { "原声所属助手已变化，未发送录音" }
         val routes = ModelRoutes(context, owner)
-        val order = routes.order(use)
+        val order = voice?.targets ?: routes.order(use)
         if (order.isEmpty()) return null
 
         suspend fun open(target: RouteTarget): ServiceLease? = withContext(AssistantScope.executionContext(owner)) {
             val config = modelConfigManager.getModelConfig(target.configId) ?: return@withContext null
             val index = getModelList(config.modelName).indexOf(target.model)
-            if (index < 0) return@withContext null
+            if (index < 0 || (voice != null && !VoiceNoteInput.available(config))) return@withContext null
             val handle = if (leased) acquireServiceForConfig(config.id, index) else ServiceLease(
                 {}, getServiceForConfig(config.id, index), config, modelConfigManager.getModelParametersForConfig(config.id)
             )
             // A configuration edit between the two reads must never select model zero.
-            if (getModelList(handle.modelConfig.modelName).getOrNull(index) == target.model) handle
+            if (getModelList(handle.modelConfig.modelName).getOrNull(index) == target.model &&
+                (voice == null || VoiceNoteInput.available(handle.modelConfig))) handle
             else {
                 handle.close()
                 null
             }
         }
 
+        // Unrouted recordings retain the original single service and its request policy.
+        if (voice != null && !voice.ordered) return checkNotNull(open(order.single())) {
+            "音频配置已变更，请在「${VoiceNoteInput.ROUTE_PATH}」重新选择模型"
+        }
         for (target in order) {
             if (routes.until(target) > System.currentTimeMillis()) continue
             val first = open(target) ?: continue

@@ -7,6 +7,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -167,6 +168,23 @@ internal fun SubscriptionSettings(config: ModelConfigData, manager: ModelConfigM
                     }
                     if (config.subscriptionChannel.isNotEmpty()) {
                         Text("此配置使用 ${SubscriptionChannels.get(config.subscriptionChannel).title} · ${config.modelName}")
+                        if (VoiceNoteInput.supportsChannel(config)) {
+                            var audio by remember(config.id, config.enableDirectAudioProcessing) {
+                                mutableStateOf(config.enableDirectAudioProcessing)
+                            }
+                            SettingsSwitchRow(
+                                title = "模型支持音频解析",
+                                subtitle = "仅在所用模型支持音频输入时开启，允许直接传递录音。",
+                                checked = audio,
+                                enabled = !busy,
+                                onCheckedChange = { value ->
+                                    run { audio = manager.updateDirectAudioProcessing(config.id, value).enableDirectAudioProcessing }
+                                }
+                            )
+                        } else {
+                            Text("此订阅渠道不支持原声直传。可到「${VoiceNoteInput.ROUTE_PATH}」另选音频模型。",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         TextButton(onClick = { run { manager.updateSubscription(config.id, "", config.modelName) } }, enabled = !busy) { Text("解除订阅绑定，返回普通配置") }
                     }
                     Text("额度未知时不会显示无限。额度查询失败不关闭聊天；请求失败不会切换其他付费通道。", style = MaterialTheme.typography.labelSmall)

@@ -15,6 +15,7 @@ import com.ai.assistance.operit.api.chat.enhance.RouteUse
 import com.ai.assistance.operit.api.chat.enhance.OrderedModelService
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
 import com.ai.assistance.operit.api.chat.llmprovider.AIService
+import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteRoute
 import com.ai.assistance.operit.core.chat.logMessageTiming
 import com.ai.assistance.operit.core.chat.messageTimingNow
 import com.ai.assistance.operit.core.chat.hooks.PromptHookContext
@@ -376,7 +377,8 @@ class EnhancedAIService private constructor(private val context: Context) {
         var memorySpaceIdOverride: String? = null,
         var activityId: String? = null,
         var stream: Boolean = true,
-        var disableWarning: Boolean = false
+        var disableWarning: Boolean = false,
+        val voiceNoteRoute: VoiceNoteRoute? = null
     )
 
     // MultiServiceManager 管理不同功能的 AIService 实例
@@ -459,6 +461,7 @@ class EnhancedAIService private constructor(private val context: Context) {
         val conversationHistory: MutableList<PromptTurn>,
         val eventChannel: MutableSharedStream<TextStreamEvent>,
         val memoryWork: Boolean,
+        val voiceNoteRoute: VoiceNoteRoute?,
         var modelExecutionSnapshot: ModelExecutionSnapshot? = null,
         var internalStateFrame: InternalStateFrame? = null,
         var failureFeedback: com.ai.assistance.operit.util.FailureFeedback.Batch? = null,
@@ -514,7 +517,10 @@ class EnhancedAIService private constructor(private val context: Context) {
         context.modelExecutionSnapshot?.let { return it }
         ensureInitialized()
         val overrideConfigId = chatModelConfigIdOverride?.takeIf { it.isNotBlank() }
-        val routed = when (functionType) {
+        val routed = if (context.voiceNoteRoute != null) {
+            check(functionType == FunctionType.CHAT) { "原声仅适用于聊天" }
+            checkNotNull(multiServiceManager.acquireRoute(RouteUse.VOICE, voice = context.voiceNoteRoute))
+        } else when (functionType) {
             FunctionType.CHAT -> multiServiceManager.acquireRoute(if (context.memoryWork) RouteUse.MEMORY else RouteUse.CHAT)
             FunctionType.MEMORY -> multiServiceManager.acquireRoute(RouteUse.MEMORY)
             else -> null
@@ -1152,6 +1158,7 @@ class EnhancedAIService private constructor(private val context: Context) {
             val execContext =
                 MessageExecutionContext(
                     memoryWork = com.ai.assistance.operit.core.companion.CompanionRuntime.isMemoryWork(chatId),
+                    voiceNoteRoute = options.voiceNoteRoute,
                     memoryFence = com.ai.assistance.operit.core.memory.DailyMemoryCloud.capture(roleCardId),
                     executionId = nextExecutionContextId.incrementAndGet(),
                     publishesInputState = !isSubTask,
