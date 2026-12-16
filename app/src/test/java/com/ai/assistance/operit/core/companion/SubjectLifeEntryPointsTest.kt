@@ -385,6 +385,9 @@ class SubjectLifeEntryPointsTest {
         life.dreamChoice(role, work.id, "retry_step", "核对实际中断，只重试未完成的一步")
         val resume = requireNotNull(life.next(role, chat, System.currentTimeMillis()))
         val nextScenes = mutableListOf<String>()
+        val bugs = com.ai.assistance.operit.util.BugNotebook(context)
+        val pending = bugs.report("梦境", "活动失败，已跳过", "临时错误", role, chat, work.id, feedback = true)
+        val other = bugs.report("梦境", "活动失败，已跳过", "临时错误", role, chat, work.id + ":part2", feedback = true)
         ParticipatoryDreams(context).run(resume,
             model = ParticipatoryDreams.Model { _, raw, _ -> dreamResponse(raw, "我沿着灯光往前走。") },
             environmentModel = ParticipatoryDreams.Model { _, raw, _ -> nextScenes += raw; dreamResponse(raw, "路口出现了一间小屋。") },
@@ -395,6 +398,12 @@ class SubjectLifeEntryPointsTest {
         assertEquals("completed", ended.getString("status"))
         assertEquals(6, ended.getInt("next_step"))
         assertEquals(2, nextScenes.size)
+        assertEquals(1, ended.getInt("manual_resume_count"))
+        assertEquals(0, ended.optInt("retry_count"))
+        assertFalse(ended.has("last_error"))
+        assertTrue(DreamContinuation.outcome(ended).contains("续梦成功"))
+        assertEquals(0L, bugs.get(pending.getString("id"))!!.getLong("feedback_pending"))
+        assertEquals(1L, bugs.get(other.getString("id"))!!.getLong("feedback_pending"))
         val index = InternalStateStore(context).inspectCategory(role, chat, "dream", null, 0)
         val brief = index.getJSONObject("participatory_processes").getJSONArray("items").getJSONObject(0)
         assertEquals(work.id, brief.getString("id"))
@@ -1161,6 +1170,23 @@ class SubjectLifeEntryPointsTest {
         assertTrue("一朵云" in requireNotNull(DreamRecall(context).pending(role, life.rest(role))).getString("text"))
     }
 
+    @Test fun allRoutesCoolingDefersDreamUntilFirstAvailableCall(): Unit = runBlocking {
+        adopt(rest(JSONObject().put("steps", 6)))
+        val life = SubjectLife(context)
+        val now = System.currentTimeMillis()
+        val work = requireNotNull(life.next(role, chat, now))
+        try {
+            ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { _, _, _ ->
+                throw com.ai.assistance.operit.api.chat.enhance.RoutesExhausted(now + 600_000L, null)
+            }, clock = { now })
+            fail()
+        } catch (_: com.ai.assistance.operit.api.chat.enhance.RoutesExhausted) { }
+        val paused = requireNotNull(CompanionStore(context).activityRead(role, "dream_process", work.id))
+        assertEquals(now + 600_000L, paused.getLong("next_retry_at"))
+        assertEquals(0, paused.optInt("retry_count"))
+        assertNull(life.next(role, chat, now + 180_000L))
+    }
+
     @Test fun errorRetriesOnlyTheIncompleteStepEveryThreeMinutesWithinTheSameSleep() = runBlocking {
         DreamNightPreset(context).save(role, null, "原来的场景", "日常", "normal", "custom", interactions = 6)
         adopt(rest(JSONObject().put("steps", 6)))
@@ -1182,6 +1208,15 @@ class SubjectLifeEntryPointsTest {
         val first = store.activityRead(role, "dream_step", work.id + ":0").toString()
         assertEquals(3, stopped.getInt("next_step"))
         assertEquals(now + 180_000, stopped.getLong("next_retry_at"))
+        life.dreamChoice(role, work.id, "resume", "先手动续接一次")
+        val manual = requireNotNull(life.next(role, chat, now))
+        try {
+            ParticipatoryDreams(context).run(manual, ParticipatoryDreams.Model { _, _, _ ->
+                error("手动续接也断网")
+            }, clock = { now })
+            fail()
+        } catch (_: IllegalStateException) { }
+        assertEquals(0, store.activityRead(role, "dream_process", work.id)!!.optInt("retry_count"))
         assertNull(life.next(role, chat, now + 179_999))
         now += 180_000
         val retry = life.next(role, chat, now)!!
@@ -1204,6 +1239,14 @@ class SubjectLifeEntryPointsTest {
         assertEquals(design, completed.getJSONObject("design").toString())
         assertEquals(first, store.activityRead(role, "dream_step", work.id + ":0").toString())
         assertFalse(completed.has("next_retry_at"))
+        assertEquals(1, completed.getInt("manual_resume_count"))
+        assertEquals(2, completed.getInt("retry_count"))
+        adopt(JSONObject().put("rest", JSONObject().put("expected_version", 1).put("state", "awake")
+            .put("meaning", "到点醒来").put("evidence", JSONArray())))
+        val recall = requireNotNull(DreamRecall(context).pending(role, life.rest(role)))
+        assertTrue(recall.getBoolean("was_resumed"))
+        assertEquals("completed", recall.getString("process_status"))
+        assertTrue(recall.getString("source_notice").contains("续梦成功"))
     }
 
     // JUnit requires void; do not infer the Throwable returned by the final assertThrows.
@@ -1227,6 +1270,8 @@ class SubjectLifeEntryPointsTest {
             store.activityWrite(role, "dream_process", work.id, "pending") { it!!.put("status", status) }
             val recall = DreamRecall(context).pending(role, life.rest(role))!!
             assertTrue(recall.getString("text").contains("海风"))
+            assertEquals(status, recall.getString("process_status"))
+            assertFalse(recall.getString("source_notice").contains("续梦成功"))
             assertEquals(work.id, recall.getJSONObject("locator").getString("id"))
         }
         val frame = InnerStructureContext.prepare(context, role, chat, true, input = "醒后的梦境随记").internalStateFrame!!

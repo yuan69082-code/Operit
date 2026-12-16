@@ -235,6 +235,18 @@ object ChatMarkupRegex {
 
     fun generateRandomToolResultTagName(): String = "tool_result_${generateRandomTagCode()}"
 
+    // Only the provider's opaque transport tags are outside the reply budget. The
+    // payload is base64. Avoid the general nested-tag regex on long reasoning items.
+    private val structuredMeta = Regex(
+        """<meta\s+provider="(?:$GEMINI_THOUGHT_SIGNATURE_PROVIDER|$OPENAI_RESPONSES_REASONING_PROVIDER|$OPENAI_RESPONSES_OUTPUT_ITEM_PROVIDER)"\s*>[A-Za-z0-9+/=_-]*+(?:</meta>|(?:<[^>]{0,5})?\z)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun structuredReply(raw: String): String {
+        val content = if (raw.contains("<meta", ignoreCase = true)) raw.replace(structuredMeta, "") else raw
+        return ChatUtils.removeThinkingContent(content)
+    }
+
     fun geminiThoughtSignatureMetaTag(signatureBase64: String): String {
         return """<meta provider="$GEMINI_THOUGHT_SIGNATURE_PROVIDER">$signatureBase64</meta>"""
     }

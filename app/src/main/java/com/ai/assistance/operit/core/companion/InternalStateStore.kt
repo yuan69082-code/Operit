@@ -23,7 +23,7 @@ class InternalStateStore(private val context: Context) {
         // The diagnostic notebook is independent of the state transaction that just failed.
         // Keep the rejected draft out of logs/prompts; only the owning window can fetch it.
         com.ai.assistance.operit.util.BugNotebook.capture(context, "internal_state_report",
-            "内部状态提交未成功", detail = issue.summary, role = frame.roleId, chat = frame.chatId,
+            if (issue.stage == "snapshot") "本轮状态快照已失效" else "内部状态提交未成功", detail = issue.summary, role = frame.roleId, chat = frame.chatId,
             event = frame.id, disposition = "该状态报告未采用；原状态和独立工具的成功回执保留",
             guidance = issue.nextTurnCorrection, repairContext = report?.toString().orEmpty())
         com.ai.assistance.operit.core.experience.RequestDiagnostics(context).let { trace ->
@@ -32,7 +32,7 @@ class InternalStateStore(private val context: Context) {
                 .put("path", issue.path).put("rule", issue.rule).toString())
         }
         store.update(failureKey(frame.roleId)) { state ->
-            state.put("status", "unresolved").put("code", issue.code).put("stage", issue.stage)
+            state.put("status", "unresolved").put("chat_id", frame.chatId).put("code", issue.code).put("stage", issue.stage)
                 .put("path", issue.path).put("rule", issue.rule)
                 .put("hint", issue.hint)
                 .put("frame_id", frame.id).put("frame_revision", frame.revision)
@@ -46,10 +46,17 @@ class InternalStateStore(private val context: Context) {
         return issue
     }
 
-    private fun failureNotice(role: String): JSONObject? {
+    private fun failureNotice(role: String, chat: String): JSONObject? {
         val saved = store.read(failureKey(role))
         if (saved.optString("status") != "unresolved") return null
-        return JSONObject().put("code", saved.optString("code").take(36))
+        if (saved.optString("chat_id", chat) != chat) {
+            // Category identity is shared across this assistant's private windows. Send
+            // only the fixed rule, never the other window's draft, event or receipt.
+            if (saved.optString("rule") != "EPISODE_CATEGORY_CHANGED") return null
+            return JSONObject().put("code", "ISR_EPISODE_CATEGORY_CHANGED")
+                .put("hint", "不能把原ID直接换类。另建事件并用same_matter关联，原事件可另行更新。")
+        }
+        return JSONObject().put("rejected_frame_id", saved.optString("frame_id")).put("code", saved.optString("code").take(36))
             .put("stage", saved.optString("stage").take(40))
             .put("path", saved.optString("path").take(75))
             .put("hint", saved.optString("hint"))
@@ -506,7 +513,14 @@ class InternalStateStore(private val context: Context) {
         try {
             EpisodeRepair(context).complete(frame.roleId, frame.chatId, episodeVersions)
             com.ai.assistance.operit.util.BugNotebook(context).dismissStateFeedback(frame.roleId, frame.chatId, frame.id)
-            store.update(failureKey(frame.roleId)) { it.put("status", "resolved").put("resolved_at", System.currentTimeMillis()) }
+            store.update(failureKey(frame.roleId)) { state ->
+                if (state.optString("status") == "unresolved" && state.optString("chat_id", frame.chatId) == frame.chatId) {
+                    when (state.optString("frame_id")) {
+                        frame.id -> state.put("status", "resolved").put("resolved_at", System.currentTimeMillis())
+                        frame.priorFailureId -> state.put("status", "notified")
+                    }
+                }
+            }
         }
         catch (failure: Exception) {
             AppLogger.e("InternalState", "报告已提交，但诊断状态未更新", failure)
@@ -791,8 +805,13 @@ class InternalStateStore(private val context: Context) {
             var payload = selected.payload
             // Only a short machine-readable failure notice from a prior turn can reappear.
             // It contains no rejected report text, no identity statements, and no retry command.
+            var priorFailureId: String? = null
             if (!groupInput) {
-                failureNotice(actor)?.let { payload.put("last_report_failure", it) }
+                failureNotice(actor, chat)?.let {
+                    // Keep the previous frame ID host-side so it cannot be copied into this report.
+                    priorFailureId = it.remove("rejected_frame_id") as? String
+                    payload.put("last_report_failure", it)
+                }
                 val repairs = EpisodeRepair(context).page(actor, chat, null, 0).getJSONArray("items")
                 if (repairs.length() > 0) payload.put("pending_episode_repair", repairs.getJSONObject(0).getString("id"))
             }
@@ -936,7 +955,8 @@ class InternalStateStore(private val context: Context) {
             }
             if (frame != null) {
                 val changes = payload.getJSONArray("important_changes")
-                frame = frame.copy(materialTokenLimit = payload.getJSONObject("material_budget").getInt("limit_tokens"),
+                frame = frame.copy(priorFailureId = priorFailureId.takeIf { payload.has("last_report_failure") },
+                    materialTokenLimit = payload.getJSONObject("material_budget").getInt("limit_tokens"),
                     eventIds = setOfNotNull(inputEventId) +
                     (0 until changes.length()).map { changes.getJSONObject(it).getString("id") })
                 data.put("selection_cursor", selected.nextCursor)

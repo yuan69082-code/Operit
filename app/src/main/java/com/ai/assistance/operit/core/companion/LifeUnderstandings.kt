@@ -29,7 +29,7 @@ internal object LifeUnderstandings {
             val refs = SubjectContracts.strings(SubjectContracts.array(a, "evidence"), path = "evidence")
             SubjectContracts.expect(refs.isNotEmpty(), "evidence", "EVIDENCE_REQUIRED", "需要至少一个实际提供的来源ID。")
             val bindings = JSONObject()
-            refs.forEach { bindings.put(it, InnerStructure.source(data, frame, it)) }
+            refs.forEachIndexed { index, ref -> bindings.put(ref, InnerStructure.source(data, frame, ref, "evidence[$index]")) }
             if (submitted.has("related")) SubjectActions.validateDeclaration(JSONObject()
                 .put("intention_refs", a.getJSONArray("related")).put("evidence", JSONArray()), frame, prefix = "related_declaration")
             for (key in listOf("text", "scope", "uncertainty")) SubjectContracts.text(a, key)

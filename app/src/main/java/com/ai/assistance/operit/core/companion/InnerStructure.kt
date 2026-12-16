@@ -343,7 +343,7 @@ internal object InnerStructure {
         require(!records.conflict(row)) { "同方向关系、特殊需要或同类同对象同情境的需要已有当前权威，请修订稳定ID" }
     }
 
-    internal fun source(data: JSONObject, frame: InternalStateFrame, ref: String): JSONObject {
+    internal fun source(data: JSONObject, frame: InternalStateFrame, ref: String, path: String = "evidence"): JSONObject {
         frame.materialSources[ref]?.let { raw ->
             val material = JSONObject(raw)
             return JSONObject().put("hash", hash(material)).put("source", "retrieved_material")
@@ -353,14 +353,14 @@ internal object InnerStructure {
                 .put("not_new_occurrence", true)
         }
         if (ref.startsWith("config:") || ref.startsWith("relation:")) {
-            val raw = frame.innerSources[ref] ?: throw InternalStateReportIssue("input", "evidence", "SOURCE_NOT_DELIVERED", "配置来源未在本轮提供；先读取实际来源。")
+            val raw = frame.innerSources[ref] ?: throw InternalStateReportIssue("input", path, "SOURCE_NOT_DELIVERED", "配置来源未在本轮提供；先读取实际来源。")
             return JSONObject().put("hash", hash(raw)).put("source", if (ref.startsWith("config:")) "initial_configuration" else "legacy_relation")
         }
         // History may have been read with the existing get tool rather than selected for this
         // request. Resolve only explicit IDs in this owner's store, bounded above by the frame;
         // personality adoption additionally verifies exact original quotations.
         val event = InternalStateEngine.rows(data, "events").firstOrNull { it.getString("id") == ref }
-            ?: throw InternalStateReportIssue("input", "evidence", "SOURCE_NOT_DELIVERED", "事件来源不可用；通过get section=source按实际ID读取，不能猜造ID。")
+            ?: throw InternalStateReportIssue("input", path, "SOURCE_NOT_DELIVERED", "事件来源不可用。查事件请用get section=source id=实际事件ID，材料仅用本轮提供的编号。")
         require(event.getLong("at") <= frame.at && event.getLong("sequence") <= frame.eventSequence)
         return JSONObject().put("hash", hash(event)).put("source", event.getString("source"))
     }

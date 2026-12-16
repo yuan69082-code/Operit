@@ -21,6 +21,24 @@ class BugNotebookTest {
         context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("bug-notebook.db")
     }
+    @Test fun acceptedCorrectionClosesOnlyItsOwnFrameAndPreservesManualReopen() {
+        val book = BugNotebook(context)
+        fun failFrame(event: String) = book.report("internal_state_report", "报告未采用", "same field",
+            "role", "chat", event = event, feedback = true).getString("id")
+        val first = failFrame("frame-a")
+        val second = failFrame("frame-b")
+        assertNotEquals(first, second)
+        book.dismissStateFeedback("role", "chat", "frame-a")
+        val fixed = book.page().single { it.getString("id") == first }
+        assertTrue(fixed.getBoolean("auto_repaired"))
+        assertEquals("resolved", fixed.getString("status"))
+        assertEquals(second, book.page(openOnly = true).single().getString("id"))
+        assertEquals(second, book.pendingFeedback("role", "chat", false).single().getString("id"))
+        book.resolve(first, false)
+        book.dismissStateFeedback("role", "chat", "frame-a")
+        assertEquals(2, book.page(openOnly = true).size)
+    }
+
     @Test fun repeatPersistsCountAndReopensResolvedIssueWithoutLosingFirstOccurrence() {
         val first = BugNotebook(context).report("test", "保存失败", "disk error", "r", "c", now = 10)
         val id = first.getString("id")

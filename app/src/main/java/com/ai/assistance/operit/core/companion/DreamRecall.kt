@@ -54,6 +54,12 @@ internal class DreamRecall(private val context: Context) {
             .put("locator", JSONObject().put("kind", kind).put("id", id).put("version", version))
             .put("retrieval", if (kind == "dream_process") "companion_internal_state get section=dream_step id=$id offset=0"
                 else "companion_internal_state get section=dream id=$id")
+        val outcome = if (dream === process) {
+            material.put("process_status", dream.optString("status"))
+                .put("was_resumed", DreamContinuation.resumed(dream))
+                .put("end_reason", dream.optString("end_reason"))
+            DreamContinuation.outcome(dream)
+        } else ""
         val digest = InnerStructure.hash(if (episode == 1) session else id)
         // A forced awakening delivers the whole committed transcript, including an
         // unfinished dream. Oversized transcripts advance only on actual delivery.
@@ -82,21 +88,21 @@ internal class DreamRecall(private val context: Context) {
                 .put("page_start", start).put("next_offset", start + page.length)
                 .put("next_step", next).put("within_step", remaining + if (next == step) within else 0)
                 .put("more", next < count).put("text", page)
-                .put("source_notice", "完整梦境按原顺序浮现，more=true时后续自动衔接；仅是梦，不是现实。")
+                .put("source_notice", outcome + "完整梦境按原顺序浮现，more=true时后续自动衔接；仅是梦，不是现实。")
         }
         if (digest.first().digitToInt(16) % 2 == 0 && count <= 32) {
             val segments = archive.segments(role, dream, 0, count)
             val full = JSONArray(segments.map { it.json() }).toString()
             if (SubjectMaterialBudget.estimate(full) <= 300) return material.put("recall_mode", "full").put("text", full)
                 .put("source_regions", JSONArray(segments.flatMap { it.regions }.distinct()))
-                .put("source_notice", "只提示取材区块，可自行搜索；梦中情节不是现实记录或待办完成凭据")
+                .put("source_notice", outcome + "只提示取材区块，可自行搜索；梦中情节不是现实记录或待办完成凭据")
         }
         val chosen = archive.segments(role, dream, digest.takeLast(4).toInt(16) % count, 1).singleOrNull() ?: return null
         val length = minOf(160, chosen.text.length)
         val end = if (length > 0 && Character.isHighSurrogate(chosen.text[length - 1])) length - 1 else length
         return material.put("recall_mode", "fragment").put("text", chosen.text.take(end))
             .put("source_regions", JSONArray(chosen.regions))
-            .put("source_notice", "本段使用过这些取材区块，可自行搜索；不表示每一句都有现实原型，梦境原创素材不是历史记录")
+            .put("source_notice", outcome + "本段使用过这些取材区块，可自行搜索；不表示每一句都有现实原型，梦境原创素材不是历史记录")
     }
 
     fun delivered(frame: InternalStateFrame) {

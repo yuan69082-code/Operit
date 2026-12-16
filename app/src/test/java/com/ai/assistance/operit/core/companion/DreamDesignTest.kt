@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.companion
 
+import com.ai.assistance.operit.util.ChatMarkupRegex
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -7,6 +8,21 @@ import org.junit.Test
 import kotlin.random.Random
 
 class DreamDesignTest {
+    @Test fun protocolItemsNeverCountAsDreamTextOrTurnIntoCheckpoints() {
+        val meta = ChatMarkupRegex.openAiResponsesReasoningMetaTag("A".repeat(20000))
+        val json = """{"actor":"subject","outcome":"continue","text":"看见一扇门"}"""
+        for (split in listOf(2000, meta.length - 5, meta.length - 1, meta.length)) {
+            assertEquals("", ChatMarkupRegex.structuredReply(meta.take(split)))
+        }
+        val reply = ChatMarkupRegex.structuredReply(meta + "\n<think>隐藏</think>" + json +
+            ChatMarkupRegex.geminiThoughtSignatureMetaTag("e30="))
+        assertEquals(json, reply)
+        assertEquals("看见一扇门", DreamResponse.parse(reply, "subject").text)
+        assertThrows(DreamResponse.Invalid::class.java) { DreamResponse.parse(reply, "environment") }
+        val unknown = """<meta provider="other">abc</meta>"""
+        assertEquals(unknown, ChatMarkupRegex.structuredReply(unknown))
+    }
+
     @Test fun drawsCoverThemesAndBothBasesWithoutFollowingTheOldChosenTheme() {
         val found = mutableSetOf<String>()
         val bases = mutableSetOf<String>()

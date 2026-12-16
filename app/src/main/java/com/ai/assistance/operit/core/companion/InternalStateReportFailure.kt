@@ -31,7 +31,15 @@ enum class InternalStateReportFailure(val messageRes: Int) {
     }
 }
 
-class InternalStateReportRejected(val reason: InternalStateReportFailure) : IllegalArgumentException(reason.code)
+class InternalStateReportRejected(val reason: InternalStateReportFailure) : IllegalArgumentException(reason.code) {
+    // Fixed host diagnostics only. Never put the event ID, submitted value or exception text in a path.
+    internal var snapshotPath: String? = null
+        private set
+
+    internal constructor(reason: InternalStateReportFailure, path: String) : this(reason) {
+        snapshotPath = path
+    }
+}
 
 internal fun requireStateReport(condition: Boolean, reason: InternalStateReportFailure) {
     if (!condition) throw InternalStateReportRejected(reason)

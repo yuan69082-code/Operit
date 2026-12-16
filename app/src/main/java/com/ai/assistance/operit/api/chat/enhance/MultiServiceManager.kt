@@ -15,6 +15,10 @@ import com.ai.assistance.operit.data.model.getValidModelIndex
 import com.ai.assistance.operit.data.preferences.FunctionalConfigManager
 import com.ai.assistance.operit.data.preferences.ModelConfigManager
 import kotlinx.coroutines.flow.first
+import com.ai.assistance.operit.data.preferences.AssistantScope
+import com.ai.assistance.operit.data.model.getModelList
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicBoolean
@@ -88,6 +92,8 @@ class MultiServiceManager(private val context: Context) {
     /** 获取指定功能类型的AIService */
     suspend fun getServiceForFunction(functionType: FunctionType): AIService {
         ensureInitialized()
+        // MemoryLibrary takes a non-owning service, just like other legacy callers.
+        if (functionType == FunctionType.MEMORY) acquireRoute(RouteUse.MEMORY, leased = false)?.let { return it.service }
         return serviceMutex.withLock {
             getOrCreateServiceForFunctionLocked(functionType).service
         }
@@ -131,6 +137,37 @@ class MultiServiceManager(private val context: Context) {
             modelConfig = managedService.modelConfig,
             modelParameters = modelParameters
         )
+    }
+
+    internal suspend fun acquireRoute(use: RouteUse, leased: Boolean = true): ServiceLease? {
+        val owner = AssistantScope.currentId(context)
+        val routes = ModelRoutes(context, owner)
+        val order = routes.order(use)
+        if (order.isEmpty()) return null
+
+        suspend fun open(target: RouteTarget): ServiceLease? = withContext(AssistantScope.executionContext(owner)) {
+            val config = modelConfigManager.getModelConfig(target.configId) ?: return@withContext null
+            val index = getModelList(config.modelName).indexOf(target.model)
+            if (index < 0) return@withContext null
+            val handle = if (leased) acquireServiceForConfig(config.id, index) else ServiceLease(
+                {}, getServiceForConfig(config.id, index), config, modelConfigManager.getModelParametersForConfig(config.id)
+            )
+            // A configuration edit between the two reads must never select model zero.
+            if (getModelList(handle.modelConfig.modelName).getOrNull(index) == target.model) handle
+            else {
+                handle.close()
+                null
+            }
+        }
+
+        for (target in order) {
+            if (routes.until(target) > System.currentTimeMillis()) continue
+            val first = open(target) ?: continue
+            val routed = OrderedModelService(use, routes, order, target, first, ::open)
+            return ServiceLease({ withContext(NonCancellable) { routed.closeAll() } },
+                routed, first.modelConfig, first.modelParameters)
+        }
+        throw RoutesExhausted(routes.earliest(order), null)
     }
 
     private suspend fun getOrCreateServiceForFunctionLocked(functionType: FunctionType): ManagedService {

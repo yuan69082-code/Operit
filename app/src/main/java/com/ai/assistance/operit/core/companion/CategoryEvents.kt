@@ -190,7 +190,7 @@ internal object CategoryEvents {
                     val original = repairSources[id]?.optString(ref)?.takeIf { it.isNotEmpty() }
                     val evidenceFrame = if (original == null) frame
                         else frame.copy(materialSources = mapOf(ref to original))
-                    val source = InnerStructure.source(data, evidenceFrame, ref)
+                    val source = InnerStructure.source(data, evidenceFrame, ref, "evidence[$index]")
                     SubjectContracts.expect(source.getString("source") !in setOf("state_report", "time"),
                         "evidence[$index]", "EPISODE_EXPERIENCE_SOURCE", "状态报告或时间投影不是新的现实经历；引用原事实，用basis说明回忆或重新理解。")
                     if (source.optString("source") == "user_message") {

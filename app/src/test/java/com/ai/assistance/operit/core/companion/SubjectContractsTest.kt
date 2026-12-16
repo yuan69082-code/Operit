@@ -40,6 +40,32 @@ class SubjectContractsTest {
         .put("attention", "foreground").put("status", "unresolved").put("basis", "reinterpretation")
         .put("evidence", JSONArray().put("input").put("material:tool:actual"))
 
+    @Test fun invalidSourceIdentifiesOneReferenceAndResubmitsWithoutReplacingMeaning() {
+        for (field in listOf("episodes", "life")) {
+            val d = data()
+            val f = frame(d, listOf(material("private body")))
+            val choices = SubjectSubmissionForms.sourceChoices(f)
+            assertEquals("input", choices.getJSONArray("events").getString(0))
+            assertEquals("tool_result", choices.getJSONObject("materials").getString("material:tool:actual"))
+            assertFalse(choices.toString().contains("private body"))
+            val row = if (field == "episodes") episode() else JSONObject()
+                .put("id", "lesson").put("kind", "experience").put("expected_version", 0)
+                .put("text", "记录").put("scope", "本轮").put("uncertainty", "尚未确定")
+                .put("status", "considering").put("retention", "short_term")
+            row.put("evidence", JSONArray().put("input").put("typo"))
+            val draft = report(f, field, JSONArray().put(row))
+            val failed = assertThrows(InternalStateReportIssue::class.java) { InternalStateReports.apply(d, f, draft, 21) }
+            assertEquals("$field[0].evidence[1]", failed.path)
+            assertEquals("SOURCE_NOT_DELIVERED", failed.rule)
+            val repair = requireNotNull(StateReportRepair.plan(failed, draft, f))
+            val fixed = repair.apply(draft, """<operit_state_report>{"source_ref":"material:tool:actual"}</operit_state_report>""")
+            assertEquals("typo", row.getJSONArray("evidence").getString(1))
+            assertEquals("input", fixed.getJSONArray(field).getJSONObject(0).getJSONArray("evidence").getString(0))
+            InternalStateReports.apply(d, f, fixed, 22)
+            assertEquals(1, d.getJSONArray("semantic_reports").length())
+        }
+    }
+
     @Test fun shortEpisodeWithLargeHostProvenanceIsAdoptedAndProjectionIsLossless() {
         val d = data()
         val m = material(private = true)

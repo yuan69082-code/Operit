@@ -15,8 +15,10 @@ internal class StateReportRepair private constructor(
     private val boundFrameId: String? = null,
     private val sourceCorrection: SourceCorrection? = null,
     private val correctNewId: Boolean = false,
+    private val member: String? = null,
 ) {
-    private data class SourceCorrection(val frameId: String, val index: Int, val sources: Map<String, String>)
+    class NoMatchingSource : IllegalArgumentException("没有能支持原意的来源，保留待核对稿")
+    private data class SourceCorrection(val frameId: String, val index: Int?, val sources: Map<String, String>)
     fun request(context: Context, frame: InternalStateFrame, report: JSONObject): List<PromptTurn> {
         val draft = if (eventIndex != null) report.getJSONArray(field).getJSONObject(eventIndex)
             else if (field == "dream_plan") JSONObject().put("rest", report.get("rest")).put(field, report.get(field))
@@ -28,8 +30,27 @@ internal class StateReportRepair private constructor(
             "dream_plan应在rest对象内。只返回{\"rest\":原rest对象加上原dream_plan字段}。完整保留原rest与dream_plan的每一个值，不改变版本、时间、含义或依据；不要返回最外层dream_plan。"
         } else if (sourceCorrection != null) {
             check(sourceCorrection.frameId == frame.id) { "来源纠错不属于当前帧" }
-            "只修正evidence[${sourceCorrection.index}]中未交付的来源编号。核对草稿本意，从下列本轮实际提供的来源中选择真正支持该陈述的一项，返回{\"source_ref\":\"逐字来源ID\"}。不能凭编号相似度猜测、改写原陈述或借用不相关依据；没有符合的来源时返回{}，保留本次拒绝。其余字段与所有回执校验不变。\n" +
+            if (sourceCorrection.index == null)
+                "缺少依据。只返回{\"source_ref\":\"支持原意的一条真实来源ID\"}。没有合适来源返回{}，不得编造。\n" + JSONObject(sourceCorrection.sources)
+            else "只修正evidence[${sourceCorrection.index}]中未交付的来源编号。核对草稿本意，从下列本轮实际提供的来源中选择真正支持该陈述的一项，返回{\"source_ref\":\"逐字来源ID\"}。不能凭编号相似度猜测、改写原陈述或借用不相关依据；没有符合的来源时返回{}，保留本次拒绝。其余字段与所有回执校验不变。\n" +
                 JSONObject(sourceCorrection.sources).toString()
+        } else if (member != null) {
+            val section = when {
+                field == "episodes" -> "episode"
+                draft.optString("kind") in LifeUnderstandings.kinds -> draft.getString("kind")
+                else -> "experience或direction"
+            }
+            val requirement = when (member) {
+                "expected_version" -> {
+                    val version = SubjectSubmissionForms.deliveredVersion(frame, section, draft.optString("id"))
+                    if (version != null) "已读版本为$version。核对原意后只填该数字，不套用其他版本。"
+                    else "新建填数字0。修订先读取section=$section 和草稿中的id，核对已读版本。不得把旧稿直接套用到变化后的记录。"
+                }
+                "attention" -> if (field == "episodes") "从foreground、background、aside中按实际感受选一项。"
+                    else SubjectContracts.query("concerns").getString("contract")
+                else -> SubjectContracts.query(topics.getValue(field)).getString("contract")
+            }
+            "只返回一个键为$member 的JSON对象，不重写其他字段或整张表。$requirement"
         } else if (correctNewId) {
             "新建条目的id过长。只返回{\"id\":\"新的简短唯一编号\"}，限1至64个UTF-16字符。不要改动内容、版本或依据。"
         } else if (eventIndex != null) categoryInstructions(context, frame) else """
@@ -53,6 +74,7 @@ internal class StateReportRepair private constructor(
     }
 
     fun apply(report: JSONObject, output: String): JSONObject {
+        if (sourceCorrection != null && output.trim() == "{}") throw NoMatchingSource()
         val parser = InternalStateReportStream()
         require(ChatUtils.removeThinkingContent(parser.append(output) + parser.finish()).isBlank()) { "状态纠错响应包含正文" }
         val patch = requireNotNull(parser.report) { "状态纠错响应缺少回报" }
@@ -72,13 +94,22 @@ internal class StateReportRepair private constructor(
             result.remove("dream_plan")
             return result.put("rest", patch.getJSONObject("rest"))
         }
+        if (member != null) {
+            require(patch.length() == 1 && patch.has(member)) { "只可修正字段$member" }
+            if (member == "expected_version") SubjectContracts.integer(patch, member)
+            result.getJSONArray(field).getJSONObject(requireNotNull(eventIndex)).put(member, patch.get(member))
+            return result
+        }
         if (sourceCorrection != null) {
+            if (patch.length() == 0) throw NoMatchingSource()
             require(patch.length() == 1 && patch.opt("source_ref") is String &&
                 patch.getString("source_ref") in sourceCorrection.sources) { "来源纠错只能引用本轮已交付的真实来源" }
             // Replace one typo only. Meaning, action identity, result_source, versions and
             // every other evidence item are immutable and still pass the normal reducer.
-            result.getJSONArray(field).getJSONObject(requireNotNull(eventIndex))
-                .getJSONArray("evidence").put(sourceCorrection.index, patch.getString("source_ref"))
+            val row = result.getJSONArray(field).getJSONObject(requireNotNull(eventIndex))
+            val index = sourceCorrection.index
+            if (index == null) row.put("evidence", JSONArray().put(patch.getString("source_ref")))
+            else row.getJSONArray("evidence").put(index, patch.getString("source_ref"))
             return result
         }
         if (correctNewId) {
@@ -120,7 +151,8 @@ internal class StateReportRepair private constructor(
                 // Missing versions used to ask the model to rewrite the entire array.
                 // Accept only that one version edit, never an altered decision or evidence.
                 val versionIndex = versionPath.matchEntire(issue.path)?.groupValues?.get(1)?.toIntOrNull()
-                if (issue.rule == "VERSION_NUMBER" && newRows != null && versionIndex != null) {
+                if (versionIndex != null) {
+                    requireNotNull(newRows) { "版本纠错须保留原数组" }
                     require(versionIndex in 0 until oldRows.length() && newRows.length() == oldRows.length()) {
                         "版本纠错须对应原条目"
                     }
@@ -182,7 +214,8 @@ internal class StateReportRepair private constructor(
         private val categoryPath = Regex("""episodes\[(\d+)]\.(?:category_ref|category_definition(?:\..*)?|record\..*)""")
         private val versionPath = Regex("""[a-z_]+\[(\d+)]\.expected_version""")
         private val newIdPath = Regex("""(episodes|decisions)\[(\d+)]\.id""")
-        private val sourcePath = Regex("""(decisions|action_feedback)\[(\d+)]\.evidence\[(\d+)]""")
+        private val sourcePath = Regex("""(decisions|action_feedback|episodes|life|foundation)\[(\d+)]\.evidence(?:\[(\d+)])?""")
+        private val memberPath = Regex("""(episodes|life)\[(\d+)]\.(attention|importance|long_term_impact|understanding|reason|basis|status|intensity|text|scope|uncertainty|retention|expected_version)""")
         private val repairable = setOf("EXPECTED_ARRAY", "EXPECTED_OBJECT", "EXPECTED_STRING", "REQUIRED_STRING",
             "EXPECTED_BOOLEAN", "FINITE_NUMBER", "VERSION_NUMBER", "ENUM_VALUE", "UNKNOWN_FIELD",
             "NONNEGATIVE_INTENSITY", "UNKNOWN_INTENSITY_REQUIRES_FEELING", "POSITIVE_SECONDS", "STABLE_CATEGORY",
@@ -197,21 +230,33 @@ internal class StateReportRepair private constructor(
                 report.optJSONObject("rest")?.has("dream_plan") == false) {
                 return StateReportRepair(issue, "dream_plan", null)
             }
-            if (issue.rule == "SOURCE_NOT_DELIVERED" && frame != null) {
-                val match = sourcePath.matchEntire(issue.path) ?: return null
+            val match = sourcePath.matchEntire(issue.path)
+            if (frame != null && match != null && issue.rule in setOf("SOURCE_NOT_DELIVERED",
+                    "EVIDENCE_REQUIRED", "EXPECTED_ARRAY", "EXPECTED_STRING", "EPISODE_EXPERIENCE_SOURCE")) {
                 val sourceField = match.groupValues[1]
                 val rowIndex = match.groupValues[2].toIntOrNull() ?: return null
-                val index = match.groupValues[3].toIntOrNull() ?: return null
-                val refs = report.optJSONArray(sourceField)?.optJSONObject(rowIndex)?.optJSONArray("evidence") ?: return null
-                if (index !in 0 until refs.length() || refs.opt(index) !is String) return null
+                val index = match.groupValues[3].toIntOrNull()
+                val row = report.optJSONArray(sourceField)?.optJSONObject(rowIndex) ?: return null
+                val refs = row.optJSONArray("evidence")
+                if (index == null) {
+                    if (issue.rule !in setOf("EVIDENCE_REQUIRED", "EXPECTED_ARRAY") ||
+                        (row.has("evidence") && !row.isNull("evidence") && refs?.length() != 0)) return null
+                } else if (refs == null || index !in 0 until refs.length()) return null
                 val sources = frame.eventIds.associateWith { "本轮已交付事件" } + frame.materialSources.mapValues { (_, raw) ->
                     val source = JSONObject(raw)
                     listOf(source.optString("type"), source.optJSONObject("locator")?.optString("action_id").orEmpty(),
                         source.optString("title"), source.optString("text").take(160)).filter { it.isNotBlank() }.joinToString(" · ")
                 }
-                if (sources.isEmpty() || refs.getString(index) in sources) return null
+                val bad = index?.let { requireNotNull(refs).opt(it) as? String }
+                val used = if (refs == null) emptySet() else (0 until refs.length()).mapNotNull { refs.opt(it) as? String }.toSet()
+                if (bad != null && bad in sources && issue.rule != "EPISODE_EXPERIENCE_SOURCE") return null
+                val choices = sources.filterKeys { ref ->
+                    ref !in used && (sourceField != "episodes" ||
+                        (!ref.startsWith("time:") && !ref.startsWith("state_report:")))
+                }
+                if (choices.isEmpty()) return null
                 return StateReportRepair(issue, sourceField, rowIndex,
-                    sourceCorrection = SourceCorrection(frame.id, index, sources))
+                    sourceCorrection = SourceCorrection(frame.id, index, choices))
             }
             val field = issue.path.substringBefore('[').substringBefore('.')
             if (field !in topics || !report.has(field)) return null
@@ -234,7 +279,14 @@ internal class StateReportRepair private constructor(
                 if (row.optString("op") != "appraise") return null
                 return StateReportRepair(issue, field, index)
             }
-            return if (issue.rule in repairable) StateReportRepair(issue, field, null) else null
+            if (issue.rule !in repairable) return null
+            val memberMatch = memberPath.matchEntire(issue.path)
+            if (memberMatch != null) {
+                val index = memberMatch.groupValues[2].toIntOrNull() ?: return null
+                if (report.optJSONArray(field)?.optJSONObject(index) == null) return null
+                return StateReportRepair(issue, field, index, member = memberMatch.groupValues[3])
+            }
+            return StateReportRepair(issue, field, null)
         }
     }
 }

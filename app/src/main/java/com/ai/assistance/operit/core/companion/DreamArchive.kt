@@ -72,6 +72,7 @@ internal class DreamArchive(private val context: Context) {
             .put("subject_turns", row.optInt("next_step") / 2)
             .put("planned_turns", row.optJSONObject("design")?.optInt("interactions") ?: row.optJSONObject("plan")?.optInt("steps") ?: 0)
             .put("end_reason", row.optString("end_reason")).put("last_error", row.optString("last_error"))
+            .put("manual_resume_count", row.optInt("manual_resume_count"))
             .put("next_retry_at", row.optLong("next_retry_at")).put("retry_count", row.optInt("retry_count"))
             .put("content", JSONObject().put("title", title))
     }

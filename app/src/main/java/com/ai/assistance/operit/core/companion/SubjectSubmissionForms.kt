@@ -46,6 +46,19 @@ internal object SubjectSubmissionForms {
         require(result.toString().length<=SubjectContracts.JSON_CHARS) { "本条表格与当前内容过长，先按原入口分页读取，不能截断原意" }
         return result.put("identity",JSONObject().put("assistant",actor).put("chat",chat).put("owned_by_host",true))
     }
+    // IDs come only from the host frame. Never attach material bodies or choose
+    // which evidence supports a subjective statement on the model's behalf.
+    internal fun sourceChoices(frame: InternalStateFrame): JSONObject = JSONObject()
+        .put("events", JSONArray(frame.eventIds.toList()))
+        .put("materials", JSONObject(frame.materialSources.mapValues { (_, raw) -> JSONObject(raw).optString("type") }))
+
+    internal fun deliveredVersion(frame: InternalStateFrame, kind: String, target: String): Int? =
+        frame.interactionMembers["$kind:$target"] ?: frame.materialSources.values.firstNotNullOfOrNull { raw ->
+            val loc = JSONObject(raw).optJSONObject("locator")
+            if (loc?.optString("kind") == kind && loc.optString("id") == target)
+                loc.optInt("version").takeIf { it > 0 } else null
+        }
+
     private fun state(context: Context, actor: String, chat: String, op: String?, target: String?, options: JSONObject): JSONObject {
         val operations=listOf("episodes.appraise","foundation","life.experience","life.direction","inner.propose","inner.adopt","inner.discard","decisions","action_feedback","unions","rest","dream","dream_understanding","attention_config")
         if(op==null) return JSONObject().put("operations",JSONArray(operations)).put("guide",instructions)
@@ -56,16 +69,13 @@ internal object SubjectSubmissionForms {
         val key=target ?: id()
         fun version(kind: String): Int {
             if(target==null) return 0
-            val readVersion = frame.interactionMembers["$kind:$target"] ?: frame.materialSources.values.firstNotNullOfOrNull { raw ->
-                val loc=JSONObject(raw).optJSONObject("locator")
-                if(loc?.optString("kind")==kind && loc.optString("id")==target) loc.optInt("version").takeIf { it>0 } else null
-            }
+            val readVersion = deliveredVersion(frame, kind, target)
             return requireNotNull(readVersion) { "先get section=$kind id=${target}完整读取原记录，再取得表格；不能猜版本" }
         }
         val row=when(op) {
             "episodes.appraise" -> obj("category_ref","intensity","importance","long_term_impact","understanding","reason").put("id",key)
                 .put("op","appraise").put("expected_version",version("episode")).put("objects",JSONArray()).put("goals",JSONArray())
-                .put("attention","background").put("status","unresolved").put("basis","input").put("evidence",JSONArray())
+                .put("attention",JSONObject.NULL).put("status",JSONObject.NULL).put("basis",JSONObject.NULL).put("evidence",JSONArray())
             "foundation" -> obj("value","reason").put("id",requireNotNull(target)).put("expected_version",
                 requireNotNull(frame.foundationVersions[target]) { "先读取foundation实际版本" }).put("evidence",JSONArray())
             "life.experience", "life.direction" -> obj("text","scope","uncertainty","status","retention").put("kind",op.substringAfter('.'))
@@ -114,7 +124,9 @@ internal object SubjectSubmissionForms {
             .put(section,if(section in setOf("rest","dream","attention_config")) row else JSONArray().put(row))
         val topic=when(section) { "episodes"->"episodes"; "inner"->"inner"; "life"->"life"; "decisions","action_feedback"->"action"; "rest","dream","dream_understanding"->"rest"; "attention_config"->"concerns"; else->section }
         return answer(report,"最终正常响应只附一份<operit_state_report>完整报告</operit_state_report>，多张表合入同一报告；不在工具中提前采用。",
-            SubjectContracts.query(topic).getString("contract"),JSONObject().put("frame_id",frame.id).put("generated_id",key))
+            SubjectContracts.query(topic).getString("contract"),JSONObject().put("frame_id",frame.id).put("generated_id",key)
+                .put("source_choices", sourceChoices(frame))
+                .put("evidence_guide", "按事实选events中的事件ID或materials的键。事件查原文用get section=source id=事件ID。材料不是事件，不猜编号。"))
     }
     private fun memory(context: Context, actor: String, op: String?, target: String?): JSONObject {
         if(op==null) return JSONObject().put("operations",JSONArray(listOf("save","quick_save","update","review_decision","discard_batch","thread_save")))

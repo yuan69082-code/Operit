@@ -79,6 +79,25 @@ class InternalStateReportsTest {
             InternalStateReportFailure.classify(IllegalStateException("private-state")))
     }
 
+    @Test fun missingHostEventOnlySkipsAnEmptyAcknowledgementAndNeverWrites() {
+        val data = data()
+        val frame = frame(data).copy(eventIds = setOf("missing-private-id"))
+        val empty = report(frame)
+        val before = data.toString()
+        val failure = assertThrows(InternalStateReportRejected::class.java) {
+            InternalStateReports.apply(data, frame, empty, 1)
+        }
+        val issue = InternalStateReportDiagnostics.issue(failure, "report_commit")
+        assertEquals("snapshot", issue.stage)
+        assertEquals("frame.events.missing", issue.path)
+        assertTrue(InternalStateReportDiagnostics.skippedEmptyReport(frame, empty, failure))
+        assertFalse(InternalStateReportDiagnostics.skippedEmptyReport(frame, empty, InternalStateReportRejected(InternalStateReportFailure.SOURCE)))
+        assertFalse(InternalStateReportDiagnostics.skippedEmptyReport(frame, report(frame, listOf(update())), failure))
+        assertFalse(InternalStateReportDiagnostics.skippedEmptyReport(frame, report(frame).put("life", JSONArray()), failure))
+        assertFalse(InternalStateReportDiagnostics.skippedEmptyReport(frame, report(frame).put("frame_id", "wrong"), failure))
+        assertEquals(before, data.toString())
+    }
+
     @Test fun legacyClassificationDoesNotMigrateNumbersTimesOrTimeRules() {
         val data = data(definition())
         InternalStateEngine.event(data, "read", "reading", "chat", "真实阅读", hour)

@@ -19,7 +19,21 @@ object FailureFeedback {
         } == true
 
     suspend fun prepare(context: Context, role: String, chat: String): Batch? = try {
-        val rows = BugNotebook(context).pendingFeedback(role, chat, roleWideAllowed(context, role, chat))
+        val book = BugNotebook(context)
+        val rows = book.pendingFeedback(role, chat, roleWideAllowed(context, role, chat)).filterNot { row ->
+            // Recovery after process death between the completed dream write and the
+            // Bug Notebook acknowledgement. Never match a generic role-wide failure by time.
+            val event = row.optString("event")
+            if (role.isBlank() || !event.startsWith("dream:") || row.optString("source") !in setOf("梦境", "Calendar"))
+                return@filterNot false
+            val process = com.ai.assistance.operit.core.companion.CompanionStore(context)
+                .activityRead(role, "dream_process", event) ?: return@filterNot false
+            val completed = process.optString("status") == "completed" &&
+                com.ai.assistance.operit.core.companion.DreamContinuation.resumed(process) &&
+                process.optLong("stopped_at") >= row.optLong("last_at")
+            if (completed) book.dismissDreamFeedback(role, chat, event)
+            completed
+        }
         if (rows.isEmpty()) null else {
             val candidates = rows.map { row -> JSONObject()
                 .put("id", row.getString("id"))

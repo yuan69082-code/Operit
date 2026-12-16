@@ -162,6 +162,8 @@ fun FunctionalConfigScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                 }
 
+                item(key = "ordered-model-routes") { ModelRoutePanel(configSummaries) }
+
                 // 功能类型列表
                 items(FunctionType.values()) { functionType ->
                     val currentConfigMapping =
