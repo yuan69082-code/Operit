@@ -342,7 +342,10 @@ class SubjectRestDreamsEntryPointsTest {
             .put("mode", "sleep").put("until", System.currentTimeMillis() + 3_600_000)))
         val before = InternalStateStore(context).read(role).toString()
         var subjectCalls = 0
-        ParticipatoryDreams(context).run(SubjectLife(context).next(role, chat, System.currentTimeMillis())!!,
+        val life = SubjectLife(context)
+        val work = requireNotNull(life.next(role, chat, System.currentTimeMillis()))
+        val dreams = ParticipatoryDreams(context)
+        dreams.run(work,
             ParticipatoryDreams.Model { _, raw, _ ->
                 val input = JSONObject(raw)
                 val subject = input.has("subject_material")
@@ -352,12 +355,20 @@ class SubjectRestDreamsEntryPointsTest {
                     assertTrue(material.getBoolean("identity_established"))
                     assertTrue(raw.contains("我习惯先观察再自主决定"))
                     assertTrue(raw.contains("持续保有自己的经历"))
-                    assertTrue(raw.contains("牵挂和亲近")); assertTrue(raw.contains("想靠近也有一点委屈"))
+                    val user = material.getJSONArray("relationships").objects().single()
+                    assertEquals("user", user.getString("object_ref"))
+                    assertEquals("亲近的人", user.getString("label"))
+                    assertEquals("熟悉且信任，但也会意见不同", user.getString("understanding"))
+                    assertEquals("牵挂和亲近", user.getString("feeling"))
+                    assertTrue(raw.contains("想靠近也有一点委屈"))
                     assertFalse(raw.contains("初始参考")); assertFalse(raw.contains("未来剧情不可提前告知主体"))
                     assertFalse(material.has("episodes"))
                     assertFalse(raw.contains("dream-worry"))
                     assertFalse(raw.contains("之前的分歧还在心里"))
                     assertTrue(SubjectMaterialBudget.estimate(material.toString()) <= SubjectMaterialBudget.DEFAULT_TOKENS)
+                } else {
+                    assertFalse(raw.contains("熟悉且信任，但也会意见不同"))
+                    assertFalse(raw.contains("牵挂和亲近"))
                 }
                 JSONObject().put("actor", if (subject) "subject" else "environment").put("outcome", "continue")
                     .put("text", if (subject) "我看着她，选择先坐下来。"
@@ -366,6 +377,32 @@ class SubjectRestDreamsEntryPointsTest {
             })
         assertEquals(3, subjectCalls)
         assertEquals(before, InternalStateStore(context).read(role).toString())
+        life.finish(work, "completed")
+
+        // The last exchange contains only pronouns. Neither it nor the new scene names the user.
+        val later = System.currentTimeMillis() + DreamSeries.INTERVAL + 1
+        val question = requireNotNull(life.next(role, chat, later))
+        assertNotNull(question.question)
+        dreams.run(question, ParticipatoryDreams.Model { _, raw, _ ->
+            assertTrue(raw.contains("熟悉且信任，但也会意见不同"))
+            "CONTINUE"
+        }, clock = { later })
+        val continuation = requireNotNull(life.next(role, chat, later))
+        var resumed = false
+        dreams.run(continuation, ParticipatoryDreams.Model { _, raw, _ ->
+            val input = JSONObject(raw)
+            assertFalse(input.getJSONArray("previous_dream_ending").toString().contains("user"))
+            if (input.has("subject_material")) {
+                val user = input.getJSONObject("subject_material").getJSONArray("relationships").objects().single()
+                assertEquals("熟悉且信任，但也会意见不同", user.getString("understanding"))
+                resumed = true
+                """{"actor":"subject","outcome":"end","text":"我决定醒来。"}"""
+            } else {
+                assertFalse(raw.contains("牵挂和亲近"))
+                """{"actor":"environment","outcome":"continue","text":"屋里只有一位陌生人。"}"""
+            }
+        }, clock = { later })
+        assertTrue(resumed)
     }
 
     @Test fun normalPrivateDreamThenWakingUnderstandingSurvivesWindowsAndReopen(): Unit = runBlocking {
