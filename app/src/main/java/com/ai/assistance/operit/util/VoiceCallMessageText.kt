@@ -1,9 +1,57 @@
 package com.ai.assistance.operit.util
 
-/** Display adapter only. Persisted acoustic context remains available to the AI and summaries. */
+/** Voice messages keep their audio and text together. Only their projections differ. */
 object VoiceCallMessageText {
     const val DIRECT = "[用户语音条 · 原声直传]"
+    const val DIRECT_CALL = "[语音通话 · 原声直传]"
     const val ASSISTANT_NOTE = "【我发送的语音条】"
+    private const val WORDS = "【原话】"
+    private const val NOTE = "[语音条转写]"
+    private val recordingName = Regex("""voice-\d+\.wav""")
+
+    fun isDirectNote(text: String) = text == DIRECT || text.startsWith("$DIRECT\n$WORDS")
+
+    fun withTranscript(original: String, words: String?, call: Boolean): String {
+        val marker = if (call) DIRECT_CALL else DIRECT
+        if (words.isNullOrBlank() || !original.contains(marker)) return original
+        return original.replaceFirst(marker, direct(words, call))
+    }
+
+    fun direct(words: String, call: Boolean): String {
+        val plain = words.trim().replace('<', '＜').replace('>', '＞')
+            .replace('【', '〔').replace('】', '〕').replace(Regex("""\s+"""), " ")
+        require(plain.isNotBlank()) { "原声转写为空" }
+        return (if (call) DIRECT_CALL else DIRECT) + "\n$WORDS" + plain
+    }
+
+    data class Recording(val path: String, val bytes: Long, val transcript: String)
+
+    fun recording(content: String): Recording? {
+        val text = content.trimStart()
+        if (!text.startsWith(DIRECT) && !text.startsWith(NOTE)) return null
+        val attachment = ChatMarkupRegex.attachmentDataTag.find(text) ?: return null
+        val fields = attachment.groupValues
+        if (fields[3] != "audio/wav" || !recordingName.matches(fields[2])) return null
+        return Recording(fields[1], fields[4].toLongOrNull() ?: 0, words(text))
+    }
+
+    private fun words(text: String): String {
+        val body = text.substringBefore("<attachment").substringBefore("<link")
+            .substringBefore(LOCAL_ANALYSIS_FAILED_NOTICE).substringAfter(WORDS, "")
+        return body.substring(0, analysisSection.find(body)?.range?.first ?: body.length).trim()
+    }
+
+    fun forSummary(sender: String, content: String): String {
+        if (sender == "ai") return assistantSpeech(content)?.let { ASSISTANT_NOTE + "\n" + SpeechCueText.clean(it) } ?: content
+        if (sender != "user") return content
+        val text = content.trimStart()
+        return when {
+            text.startsWith(DIRECT_CALL) -> "[语音通话]\n" + words(text).ifEmpty { "（无已确认的转写）" }
+            text.startsWith(DIRECT) || text.startsWith("$NOTE $WORDS") || text.startsWith("$NOTE\n$WORDS") ->
+                "[用户语音条]\n" + words(text).ifEmpty { "（无已确认的转写）" }
+            else -> content
+        }
+    }
 
     /** The assistant's own words stay in its turn, including across sync and summaries. */
     fun assistantSpeech(content: String): String? {
@@ -21,9 +69,10 @@ object VoiceCallMessageText {
 
     fun forDisplay(content: String): String {
         val text = content.trimStart()
+        if (text.startsWith(DIRECT_CALL)) return "[语音通话]\n" + words(text).ifEmpty { "已发送原声" }
         if (text.startsWith(DIRECT)) {
             return com.ai.assistance.operit.data.sync.SentMedia.withoutLocalLinks(text)
-                .replaceFirst(DIRECT, "[语音条 · 原声]")
+                .replaceFirst(DIRECT, "[语音条 · 原声]").replaceFirst(WORDS, "")
         }
         if (text.startsWith("[语音通话打字]")) {
             val body = text.removePrefix("[语音通话打字]").replace(media, "").trim()

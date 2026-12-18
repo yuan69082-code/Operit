@@ -6,6 +6,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.material3.*
@@ -87,6 +89,7 @@ fun ChatScreenHeader(
     val incomingCall = com.ai.assistance.operit.ui.features.chat.voice.VoiceCallIncoming.pending
     val streamingCallChats by actualViewModel.activeStreamingChatIds.collectAsState()
     var answerAnalysis by remember { mutableStateOf(true) }
+    var answerDirect by remember { mutableStateOf(false) }
     var answerRequestId by remember { mutableStateOf<String?>(null) }
     fun answerIncoming(analyze: Boolean) {
         val request = com.ai.assistance.operit.ui.features.chat.voice.VoiceCallIncoming.pending ?: return
@@ -94,7 +97,7 @@ fun ChatScreenHeader(
             check(request.id == answerRequestId) { "刚才的来电已结束，请重新选择接听" }
             check(request.expiresAt > System.currentTimeMillis()) { "来电已超时" }
             if (analyze) com.ai.assistance.operit.ui.features.chat.voice.VoiceCallAudioAnalysis(context).requireConfigured()
-            VoiceCallRuntime.open(context, actualViewModel, request.chatId, nativeAudio = false,
+            VoiceCallRuntime.open(context, actualViewModel, request.chatId, nativeAudio = answerDirect,
                 audioAnalysis = analyze, callerRoleCardId = request.roleCardId, incoming = true)
             com.ai.assistance.operit.ui.features.chat.voice.VoiceCallIncoming.clear(context)
             showVoiceCall = true
@@ -108,8 +111,9 @@ fun ChatScreenHeader(
         else actualViewModel.showToast(context.getString(R.string.microphone_permission_denied))
     }
     if (incomingCall != null) {
-        fun acceptIncoming(analyze: Boolean) {
+        fun acceptIncoming(analyze: Boolean, direct: Boolean = false) {
             answerAnalysis = analyze
+            answerDirect = direct
             answerRequestId = incomingCall.id
             if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 answerIncoming(analyze)
@@ -119,12 +123,13 @@ fun ChatScreenHeader(
             onDismissRequest = { com.ai.assistance.operit.ui.features.chat.voice.VoiceCallIncoming.reject(context, incomingCall.id) },
             title = { Text("${incomingCall.callerName} 来电") },
             text = {
-                androidx.compose.foundation.layout.Column {
+                androidx.compose.foundation.layout.Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(incomingCall.reason.ifBlank { "想和你说说话" })
                     val ringtoneError = com.ai.assistance.operit.ui.features.chat.voice.VoiceCallIncoming.ringtoneError
                     if (ringtoneError.isNotBlank()) Text(ringtoneError, color = MaterialTheme.colorScheme.error)
                     if (streamingCallChats.contains(incomingCall.chatId)) Text("可以先接听，当前回复结束后自动接通。")
                     com.ai.assistance.operit.ui.features.settings.screens.VoiceCallAnalysisSettingsButton()
+                    TextButton(onClick = { acceptIncoming(false, direct = true) }) { Text("原声直传接听") }
                     TextButton(onClick = { acceptIncoming(false) }) { Text("使用普通转写接听") }
                 }
             },
@@ -159,9 +164,6 @@ fun ChatScreenHeader(
         fun startCall(nativeAudio: Boolean, audioAnalysis: Boolean = false) {
             try {
                 if (audioAnalysis) com.ai.assistance.operit.ui.features.chat.voice.VoiceCallAudioAnalysis(context).requireConfigured()
-                if (nativeAudio) check(actualViewModel.activeChatModelConfig.value?.enableDirectAudioProcessing == true) {
-                    "原生音频通话需要当前聊天模型支持音频并启用直接音频处理。Claude 等文字模型请选择音频分析通话。"
-                }
                 VoiceCallRuntime.open(context, actualViewModel, boundCallChatId, nativeAudio, audioAnalysis)
                 showVoiceCall = true
                 voiceCallChatId = null
@@ -175,11 +177,11 @@ fun ChatScreenHeader(
             onDismissRequest = { voiceCallChatId = null; voiceCallStartError = "" },
             title = { Text(stringResource(R.string.voice_call_title)) },
             text = {
-                androidx.compose.foundation.layout.Column {
+                androidx.compose.foundation.layout.Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("音频分析通话会先转写说话、语气和环境声，再发给当前聊天模型；Claude 等文字模型也能使用。首次使用请填写分析接口的 API Key。")
                     com.ai.assistance.operit.ui.features.settings.screens.VoiceCallAnalysisSettingsButton()
-                    TextButton(onClick = { startCall(true) }) { Text(stringResource(R.string.voice_call_native_audio)) }
-                    Text("原生音频仅用于支持音频输入的当前聊天模型；录音期间不显示转写文字。")
+                    TextButton(onClick = { startCall(true) }) { Text("原声直传") }
+                    Text("可实时收音或手动分段。对方直接听录音，随回复返回的原话会同步到聊天。")
                     if (voiceCallStartError.isNotBlank()) Text(voiceCallStartError, color = MaterialTheme.colorScheme.error)
                 }
             },

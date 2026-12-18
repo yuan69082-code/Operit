@@ -153,7 +153,8 @@ class VoiceCallController(
     val isMuted: StateFlow<Boolean> = muted.asStateFlow()
     var continuousWarning by mutableStateOf("")
         private set
-    val continuousListening: Boolean get() = audioAnalysis && (!manualMode || manualRecording) && isConnected && isRunning && !muted.value &&
+    private val continuousCapture get() = audioAnalysis || nativeAudio
+    val continuousListening: Boolean get() = continuousCapture && (!manualMode || manualRecording) && isConnected && isRunning && !muted.value &&
         phase != Phase.ERROR && phase != Phase.ENDED
     private var continuousJob: Job? = null
     private val heardReady = Channel<Unit>(Channel.CONFLATED)
@@ -206,9 +207,7 @@ class VoiceCallController(
                 supportsCameraVideo = viewModel.activeChatModelConfig.value?.enableDirectVideoProcessing == true
                 if (audioAnalysis) analyzer.requireConfigured()
                 if (nativeAudio && !audioAnalysis) {
-                    check(viewModel.activeChatModelConfig.value?.enableDirectAudioProcessing == true) {
-                        context.getString(R.string.voice_call_audio_required)
-                    }
+                    roleCardId = viewModel.directVoiceRoute(chatId, roleCardId).owner
                 }
                 AIForegroundService.setWakeListeningSuspendedForVoiceCall(context, true)
                 if (!accepted) {
@@ -253,7 +252,6 @@ class VoiceCallController(
                     speech = it
                     check(it.initialize()) { context.getString(R.string.voice_call_stt_failed) }
                 }
-                val recorder = VoiceCallAudioRecorder(context)
                 val speaker = VoiceServiceFactory.createVoiceService(context).also { voice = it }
                 check(speaker.initialize()) { context.getString(R.string.voice_call_tts_failed) }
                 val profiles = SpeechServiceProfilesPreferences(context)
@@ -275,11 +273,12 @@ class VoiceCallController(
                         }
                     }
                 }
-                if (audioAnalysis) {
+                if (continuousCapture) {
                     continuousJob = launch {
                         try {
                         VoiceCallContinuousAudio(
                             context, analyzer,
+                            onDirect = if (nativeAudio) ::queueDirect else null,
                             isMuted = { muted.value },
                             inputEpoch = { microphoneEpoch.get() },
                             playbackText = { if (speaker.isSpeaking) reply else "" },
@@ -393,6 +392,7 @@ class VoiceCallController(
                     coroutineScope {
                         turnJob = launch {
                             var audioFile: java.io.File? = null
+                            var directFiles = emptyList<java.io.File>()
                             var visual: Visual? = null
                             var visualOnly = false
                             var sentTurn = false
@@ -406,7 +406,7 @@ class VoiceCallController(
                                 soundDetected = false
                                 submitRecording.set(false)
                                 val input = if (greetIncoming) null else {
-                                    takeTypedInput() ?: takeHeardInput() ?: if (muted.value) CallInput(visualOnly = true) else awaitCallInput(recorder, recognizer)
+                                    takeTypedInput() ?: takeHeardInput() ?: if (muted.value) CallInput(visualOnly = true) else awaitCallInput(recognizer)
                                 }
                                 visualOnly = input?.visualOnly == true
                                 silenceTurnActive = input?.silence == true
@@ -422,11 +422,10 @@ class VoiceCallController(
                                     "[语音通话打字]\n${input.text}"
                                 } else if (input?.silence == true) {
                                     input.text
-                                } else if (input?.heard == true) {
-                                    input.text
                                 } else if (nativeAudio) {
-                                    audioFile = checkNotNull(input?.audio)
-                                    context.getString(R.string.voice_call_audio_sent)
+                                    directFiles = checkNotNull(input).recordings
+                                    withContext(Dispatchers.IO) { audioFile = VoiceNoteWave.join(directFiles) }
+                                    com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT_CALL
                                 } else input?.text.orEmpty()
                                 if (text.isBlank()) return@launch
                                 sentTurn = true
@@ -447,7 +446,8 @@ class VoiceCallController(
                                         try {
                                             viewModel.sendVoiceCallTurn(text, chatId, if (audioAnalysis) null else audioFile?.absolutePath, roleCardId, audioAnalysis && input?.typed != true,
                                                 visual?.file?.absolutePath, visual?.video == true, visualOnly, typed = input?.typed == true,
-                                                continuous = audioAnalysis && !manualMode, observation = input?.observation == true, silence = input?.silence == true) { sentence ->
+                                                continuous = continuousCapture && !manualMode, observation = input?.observation == true, silence = input?.silence == true,
+                                                onTranscript = { words -> if (phase != Phase.ENDED) transcript = words }) { sentence ->
                                                 // Display and speech share the same public text; protocol
                                                 // metadata and thinking never enter the call captions.
                                                 val cleaned = WaifuMessageProcessor.cleanContentForWaifu(
@@ -526,6 +526,7 @@ class VoiceCallController(
                                     }
                                     // Keep analysis recordings: their paths are part of the persisted turn.
                                     if (!audioAnalysis) audioFile?.delete()
+                                    directFiles.forEach { if (it != audioFile) it.delete() }
                                     if (visual !== latestVisual) visual?.file?.delete()
                                     activeVisual = null
                                     silenceTurnActive = false
@@ -597,7 +598,7 @@ class VoiceCallController(
         }
     }
 
-    private data class CallInput(val audio: java.io.File? = null, val text: String = "", val visualOnly: Boolean = false,
+    private data class CallInput(val text: String = "", val visualOnly: Boolean = false,
         val typed: Boolean = false, val heard: Boolean = false, val observation: Boolean = false, val caption: String = "", val silence: Boolean = false,
         val recordings: List<java.io.File> = emptyList())
 
@@ -611,6 +612,19 @@ class VoiceCallController(
             silence = true, observation = true)
     }
 
+    // Runs on the call owner thread. A true result transfers ownership until delivery or mute.
+    private fun queueDirect(clip: VoiceCallAudioRecorder.Clip): Boolean {
+        if (muted.value || phase == Phase.ENDED || clip.inputEpoch != microphoneEpoch.get()) return false
+        if (pendingHeard.size >= 8) {
+            pendingHeard.removeFirst().recordings.forEach { it.delete() }
+            continuousWarning = "待处理录音过多，已略过最早的片段。"
+        }
+        pendingHeard.addLast(CallInput(recordings = listOf(clip.file)))
+        heardTurnReady = !clip.windowEnded
+        if (heardTurnReady) heardReady.trySend(Unit)
+        return true
+    }
+
     private fun takeHeardInput(): CallInput? {
         if (pendingHeard.isEmpty() || muted.value || !heardTurnReady || speechTurnActive.get()) return null
         val clips = pendingHeard.toList()
@@ -618,6 +632,7 @@ class VoiceCallController(
         pendingHeard.clear()
         heardTurnReady = false
         heardReady.tryReceive()
+        if (nativeAudio) return CallInput(recordings = clips.flatMap { it.recordings })
         val original = clips.map { it.caption }.filter { it.isNotBlank() }.joinToString(" ")
         val header = if (original.isBlank()) "[通话声音观察]" else "[语音通话转写] 【原话】$original"
         return CallInput(text = header + "\n【声音】连续片段，按采集时间排序；不要补齐被截断的词句。\n" +
@@ -625,8 +640,8 @@ class VoiceCallController(
             recordings = clips.flatMap { it.recordings })
     }
 
-    private suspend fun awaitCallInput(recorder: VoiceCallAudioRecorder, recognizer: SpeechService?): CallInput = coroutineScope {
-        if (audioAnalysis) {
+    private suspend fun awaitCallInput(recognizer: SpeechService?): CallInput = coroutineScope {
+        if (continuousCapture) {
             while (true) {
                 val input = select<CallInput?> {
                     heardReady.onReceive { takeHeardInput() }
@@ -643,8 +658,7 @@ class VoiceCallController(
                 while (!manualRecording) manualReady.receive()
             }
             try {
-                if (nativeAudio) CallInput(audio = recordAudioTurn(recorder))
-                else CallInput(text = recognizeTurn(checkNotNull(recognizer)))
+                CallInput(text = recognizeTurn(checkNotNull(recognizer)))
             } finally { manualRecording = false }
         }
         var input: CallInput? = null
@@ -730,26 +744,6 @@ class VoiceCallController(
         voiceReference?.delete()
         voiceReference = null
         recordingNotice = ""
-    }
-
-    private suspend fun recordAudioTurn(recorder: VoiceCallAudioRecorder): java.io.File {
-        microphoneLevel = 0f
-        recordingMillis = 0L
-        soundDetected = false
-        submitRecording.set(false)
-        return recorder.recordTurn(
-        onProgress = { rms, elapsedMillis, detected ->
-            withContext(Dispatchers.Main) {
-                // A waveform meter distinguishes capture from recognition, which starts later.
-                microphoneLevel = (rms * 20f).coerceIn(0f, 1f)
-                recordingMillis = elapsedMillis
-                soundDetected = detected
-                if (rms >= .012f) lastSoundAt = android.os.SystemClock.elapsedRealtime()
-            }
-        },
-        shouldSubmit = { submitRecording.get() },
-        manual = manualMode,
-        )
     }
 
     fun sendRecordingNow() {

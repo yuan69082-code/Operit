@@ -280,6 +280,7 @@ fun ChatScreenContent(
                             actualViewModel.switchMessageVariant(index, targetVariantIndex)
                         },
                         onSpeakMessage = { content -> actualViewModel.speakMessage(content) },
+                        onTranscribeVoice = actualViewModel::transcribeSavedVoice,
                         onAutoReadMessage = { content -> actualViewModel.enableAutoReadAndSpeak(content) },
                         onReplyToMessage = { message -> actualViewModel.setReplyToMessage(message) },
                         onToggleFavoriteMessage = { timestamp, isFavorite ->
@@ -401,6 +402,7 @@ fun ChatScreenContent(
                             actualViewModel.switchMessageVariant(index, targetVariantIndex)
                         },
                         onSpeakMessage = { content -> actualViewModel.speakMessage(content) },
+                        onTranscribeVoice = actualViewModel::transcribeSavedVoice,
                         onReplyToMessage = { message -> actualViewModel.setReplyToMessage(message) },
                         onToggleFavoriteMessage = { timestamp, isFavorite ->
                             actualViewModel.setMessageFavorite(timestamp, isFavorite)

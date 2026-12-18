@@ -42,6 +42,7 @@ fun VoiceMessageOutboxRows(viewModel: ChatViewModel, chatId: String?) {
                     }
                     if (choosing) {
                         if (item.interrupted) Text("录音中断，已保留录到的部分")
+                        Text("原声直传由同一次回复带回原话，供聊天显示和压缩使用。", style = MaterialTheme.typography.bodySmall)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             TextButton(onClick = { viewModel.discardInterruptedVoiceMessage(item.id) }) { Text("取消") }
                             TextButton(onClick = { viewModel.chooseVoiceRoute(item.id, Route.ANALYZE) }) { Text("转写＋分析") }

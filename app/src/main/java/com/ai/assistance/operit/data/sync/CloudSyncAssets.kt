@@ -23,6 +23,20 @@ internal class CloudSyncAssets(private val context: Context) {
         return attachment.copy(filePath = stage(source).absolutePath, fileSize = source.length())
     }
 
+    /** Never open an arbitrary path from imported or edited message text. */
+    fun voiceFile(path: String): File {
+        val source = File(path).canonicalFile
+        val local = context.getExternalFilesDir(null)?.let { File(it, "voice_recordings").canonicalFile }
+        check((source.parentFile == root.canonicalFile && source.name.matches(Regex("[a-f0-9]{64}"))) ||
+            (local != null && source.parentFile == local && source.extension == "wav")) { "无法访问这条原始录音" }
+        check(source.isFile && source.length() > 44) { "原始录音不在本机，请检查同步状态" }
+        java.io.DataInputStream(source.inputStream().buffered()).use { input ->
+            check(input.readInt() == 0x52494646 && input.skipBytes(4) == 4 &&
+                input.readInt() == 0x57415645) { "语音文件格式不正确" }
+        }
+        return source
+    }
+
     /** Keep the WAV with its exact message even after the outbox receipt is removed. */
     fun voiceAttachment(file: File, at: Long): AttachmentInfo {
         val source = file.canonicalFile

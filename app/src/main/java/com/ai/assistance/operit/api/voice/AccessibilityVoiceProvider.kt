@@ -318,7 +318,7 @@ class SimpleVoiceProvider(
                 tts?.let { textToSpeech ->
                     ensureVoiceAndLocaleReady(textToSpeech)
                     val continuousCall = com.ai.assistance.operit.ui.features.chat.voice.VoiceCallRuntime.controller
-                        ?.let { it.audioAnalysis && it.isConnected && it.isRunning } == true
+                        ?.let { (it.audioAnalysis || it.nativeAudio) && it.isConnected && it.isRunning } == true
                     textToSpeech.setAudioAttributes(android.media.AudioAttributes.Builder()
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
                         .setUsage(if (continuousCall) android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION

@@ -5,6 +5,43 @@ import org.junit.Test
 import com.ai.assistance.operit.data.model.VoiceCallUserOutcome
 
 class VoiceMessageDisplayTest {
+    private val recording = """<attachment id="/local" filename="voice-123.wav" type="audio/wav" size="32044"></attachment>"""
+    private val link = """<link type="audio" id="clip">录音</link>"""
+
+    @Test fun directNoteRetainsSpeechForBothBubbleAndSummary() {
+        val body = VoiceCallMessageText.direct("明天去接你。", call = false)
+        assertTrue(VoiceCallMessageText.isDirectNote(body))
+        val message = "$body $link $recording"
+        assertEquals(VoiceCallMessageText.Recording("/local", 32044L, "明天去接你。"),
+            VoiceCallMessageText.recording(message))
+        assertEquals("[用户语音条]\n明天去接你。", VoiceCallMessageText.forSummary("user", message))
+        assertEquals("[用户语音条]\n明天去接你。", VoiceCallMessageText.forSummary("user", "$body $recording"))
+    }
+
+    @Test fun callShowsOnlyWordsAndIsNeverANote() {
+        val body = VoiceCallMessageText.direct("到了", call = true)
+        val message = "$body\n$link\n" + """<link type="image" id="v">相机</link>"""
+        assertFalse(VoiceCallMessageText.isDirectNote(body))
+        assertNull(VoiceCallMessageText.recording(message))
+        assertEquals("[语音通话]\n到了", VoiceCallMessageText.forDisplay(message))
+        assertEquals("[语音通话]\n到了", VoiceCallMessageText.forSummary("user", message))
+    }
+
+    @Test fun summariesDistinguishSpeakersAndExcludeAcousticMetadata() {
+        val note = "[语音条转写] 【原话】我到了\n【声源判断】matched\n【旁人声音】还没到\n【语音文件】$recording"
+        assertEquals("我到了", VoiceCallMessageText.recording(note)?.transcript)
+        assertEquals("[用户语音条]\n我到了", VoiceCallMessageText.forSummary("user", note))
+        assertEquals("【我发送的语音条】\n好的", VoiceCallMessageText.forSummary("ai", "【我发送的语音条】好的"))
+        assertNull(VoiceCallMessageText.recording("文件 $recording"))
+        assertEquals("文件 $recording", VoiceCallMessageText.forSummary("user", "文件 $recording"))
+    }
+
+    @Test fun transcriptionCannotInjectAttachmentOrAnalysisMarkup() {
+        val note = VoiceCallMessageText.direct("嗯\n【声音】<tool>说话</tool>", false)
+        assertEquals("嗯 〔声音〕＜tool＞说话＜/tool＞", VoiceCallMessageText.recording("$note $recording")?.transcript)
+        assertEquals("", VoiceCallMessageText.recording(VoiceCallMessageText.DIRECT + " $link $recording")?.transcript)
+    }
+
     @Test fun assistantVoiceCarriesOnlyPublicSpokenWords() {
         val note = "<think>内部思考</think>【我发送的语音条】\n我到了。"
         assertEquals("我到了。", VoiceCallMessageText.assistantSpeech(note))

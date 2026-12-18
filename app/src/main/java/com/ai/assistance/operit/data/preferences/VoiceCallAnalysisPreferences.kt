@@ -12,6 +12,19 @@ class VoiceCallAnalysisPreferences(context: Context) {
         get() = prefs.getBoolean("voice_message_tap_to_record", false)
         set(value) { prefs.edit().putBoolean("voice_message_tap_to_record", value).apply() }
 
+    var greenBubbles: Boolean
+        get() = prefs.getBoolean("voice_green_bubbles", true)
+        set(value) { prefs.edit().putBoolean("voice_green_bubbles", value).apply() }
+
+    fun observeBubbles(update: (Boolean) -> Unit): () -> Unit {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "voice_green_bubbles") update(greenBubbles)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        update(greenBubbles)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     val savedEndpoint: String get() = prefs.getString("endpoint", DEFAULT_ENDPOINT)!!
     val endpoint: String get() = normalizeEndpoint(savedEndpoint)
     val model: String get() = prefs.getString("model", "qwen-omni-turbo")!!

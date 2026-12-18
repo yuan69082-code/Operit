@@ -1577,6 +1577,56 @@ class ChatViewModel(private val context: Context) : ViewModel() {
         retryVoiceMessage(id)
     }
 
+    internal suspend fun directVoiceRoute(chatId: String, owner: String?) = withContext(Dispatchers.IO) {
+        val history = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context)
+        val route = messageCoordinationDelegate.requireDirectVoice(checkNotNull(history.getChatMetadata(chatId)) { "原会话不存在" })
+        check(owner.isNullOrBlank() || route.owner == owner) { "通话所属助手已变化，未发送录音" }
+        route
+    }
+
+    /** Only a tap on a particular legacy note authorizes uploading its audio again. */
+    fun transcribeSavedVoice(chatId: String, message: ChatMessage) {
+        if (chatId in activeStreamingChatIds.value) {
+            showToast("请等本轮回复结束后再补转")
+            return
+        }
+        val at = message.timestamp
+        if (voiceJobs[at]?.isActive == true) return
+        val marker = com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT
+        val before = message.content
+        if (message.sender != "user" || !before.startsWith(marker)) return
+        val recording = com.ai.assistance.operit.util.VoiceCallMessageText.recording(before) ?: return
+        if (recording.transcript.isNotBlank()) return
+        voiceJobs[at] = viewModelScope.launch {
+            try {
+                val history = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context)
+                suspend fun original() = checkNotNull(history.loadChatMessagesWindow(chatId, at, at)
+                    .singleOrNull { it.sender == "user" && it.content == before && it.timestamp == at }) {
+                    "这条语音已变化，未修改记录"
+                }
+                original()
+                val route = directVoiceRoute(chatId, null)
+                val file = withContext(Dispatchers.IO) {
+                    com.ai.assistance.operit.data.sync.CloudSyncAssets(context).voiceFile(recording.path)
+                }
+                showToast("正在补转这条语音")
+                val words = com.ai.assistance.operit.ui.features.chat.voice.DirectVoiceTranscript.read(context, route, file)
+                val body = com.ai.assistance.operit.util.VoiceCallMessageText.direct(words, call = false)
+                val saved = original()
+                chatHistoryDelegate.addMessageToChat(saved.copy(content = saved.content.replaceFirst(marker, body)), chatId)
+                messageCoordinationDelegate.requestStableContextWindowRefresh(chatId = chatId)
+                showToast("转写已保存")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                com.ai.assistance.operit.util.AppLogger.e("VoiceMessage", "Legacy transcription failed", failure)
+                showToast("补转失败，原录音保留。" + failure.message.orEmpty())
+            } finally {
+                voiceJobs.remove(at)
+            }
+        }
+    }
+
     fun retryVoiceMessage(id: Long, reanalyze: Boolean = false) {
         if (voiceJobs[id]?.isActive == true) return
         val initial = voiceOutbox.items.value.firstOrNull { it.id == id } ?: return
@@ -1680,7 +1730,8 @@ class ChatViewModel(private val context: Context) : ViewModel() {
     }
 
     /** Uses the normal chat pipeline, including the current role, tools and persisted history. */
-    suspend fun sendVoiceCallTurn(text: String, chatId: String, audioPath: String?, roleCardId: String?, audioAnalyzed: Boolean = false, visualPath: String? = null, visualIsVideo: Boolean = false, visualOnly: Boolean = false, decision: Boolean = false, typed: Boolean = false, continuous: Boolean = false, observation: Boolean = false, silence: Boolean = false, onText: suspend (String) -> Unit): String =
+    suspend fun sendVoiceCallTurn(text: String, chatId: String, audioPath: String?, roleCardId: String?, audioAnalyzed: Boolean = false, visualPath: String? = null, visualIsVideo: Boolean = false, visualOnly: Boolean = false, decision: Boolean = false, typed: Boolean = false, continuous: Boolean = false, observation: Boolean = false, silence: Boolean = false,
+        onTranscript: (String) -> Unit = {}, onText: suspend (String) -> Unit): String =
         kotlinx.coroutines.coroutineScope {
             // Finish UI persistence before sending again, while the call may already capture speech.
             kotlinx.coroutines.withTimeout(180_000) {
@@ -1703,7 +1754,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 messageCoordinationDelegate.sendUserMessage(
                     roleCardIdOverride = roleCardId,
                     chatIdOverride = chatId,
-                    messageTextOverride = if (observation || typed || decision || visualOnly || audioAnalyzed || text.startsWith("[通话事件]")) text else if (audioPath != null) "[语音通话音频：本轮麦克风录音]" else "[语音通话转写]\n$text",
+                    messageTextOverride = if (observation || typed || decision || visualOnly || audioAnalyzed || audioPath != null || text.startsWith("[通话事件]")) text else "[语音通话转写]\n$text",
                     turnOptions = com.ai.assistance.operit.data.model.ChatTurnOptions(
                         voiceCall = true,
                         voiceCallAudioPath = audioPath,
@@ -1719,6 +1770,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                         voiceCallObservation = observation,
                         voiceCallSilence = silence,
                         voiceCallEvent = text.startsWith("[通话事件]"),
+                        onVoiceCallTranscript = { words -> if (callTextJob.isActive) onTranscript(words) },
                         onVoiceCallText = { sentence ->
                             if (callTextJob.isActive) {
                                 val delivery = callTextScope.async { onText(sentence) }

@@ -16,6 +16,7 @@ fun VoiceCallAnalysisSettingsButton() {
     val context = LocalContext.current
     val prefs = remember { VoiceCallAnalysisPreferences(context) }
     var tap by remember { mutableStateOf(prefs.tapToRecord) }
+    var green by remember { mutableStateOf(prefs.greenBubbles) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("语音发送方式", style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -24,7 +25,14 @@ fun VoiceCallAnalysisSettingsButton() {
             FilterChip(selected = tap, onClick = { prefs.tapToRecord = true; tap = true },
                 label = { Text("点按录音，再点发送") })
         }
-        Text("录完后，每条可选转写＋分析或原声直传。直传需要聊天模型支持并开启直接音频处理。",
+        Text("语音条气泡", style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = green, onClick = { prefs.greenBubbles = true; green = true },
+                label = { Text("绿白气泡") })
+            FilterChip(selected = !green, onClick = { prefs.greenBubbles = false; green = false },
+                label = { Text("跟随聊天配色") })
+        }
+        Text("语音条和电话都能选原声直传。使用「API 优先顺序 → 原声直传」里的音频模型，在同一次回复中带回原话。仅手动补转已有录音时单独请求。",
             style = MaterialTheme.typography.bodySmall)
         AnalysisButton()
     }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.util.ChatMarkupRegex
+import com.ai.assistance.operit.util.VoiceTranscriptStream
 import com.ai.assistance.operit.api.chat.enhance.ConversationMarkupManager
 import com.ai.assistance.operit.api.chat.enhance.ConversationRoundManager
 import com.ai.assistance.operit.api.chat.enhance.ConversationService
@@ -378,7 +379,8 @@ class EnhancedAIService private constructor(private val context: Context) {
         var activityId: String? = null,
         var stream: Boolean = true,
         var disableWarning: Boolean = false,
-        val voiceNoteRoute: VoiceNoteRoute? = null
+        val voiceNoteRoute: VoiceNoteRoute? = null,
+        val onVoiceTranscript: (suspend (String?) -> Unit)? = null
     )
 
     // MultiServiceManager 管理不同功能的 AIService 实例
@@ -778,6 +780,17 @@ class EnhancedAIService private constructor(private val context: Context) {
         val modelParameters = getModelParametersForFunction(functionType, chatModelConfigIdOverride, chatModelIndexOverride)
         return collectFunctionOutput(serviceForFunction, modelParameters, turns, enableThinking,
             recordTokenUsage, stream, maximumOutputCharacters, onOutput)
+    }
+
+    internal suspend fun transcribeVoice(route: VoiceNoteRoute, turns: List<PromptTurn>): String {
+        ensureInitialized()
+        val lease = checkNotNull(multiServiceManager.acquireRoute(RouteUse.VOICE, voice = route))
+        try {
+            return collectFunctionOutput(lease.service, lease.modelParameters, turns,
+                false, true, true, 64 * 1024, null)
+        } finally {
+            lease.close()
+        }
     }
 
     internal suspend fun callDreamModel(
@@ -1338,10 +1351,20 @@ class EnhancedAIService private constructor(private val context: Context) {
                         trace.append(trace.active(chatId, roleCardId), "发送给模型的工具列表", availableTools?.joinToString("\n") { it.name } ?: "未提供结构化工具列表；文本工具说明以系统提示词为准")
                     }
                     val requestStartTime = messageTimingNow()
+                    // Scope the caption instruction to the initial audio request. Tool continuations
+                    // reuse the original conversation and must never transcribe the recording again.
+                    val voice = options.onVoiceTranscript?.let { VoiceTranscriptStream(it) }
+                    val firstRequest = if (voice == null) requestHistory else {
+                        val system = requestHistory.indexOfFirst { it.kind == PromptTurnKind.SYSTEM }
+                        if (system < 0) listOf(PromptTurn(PromptTurnKind.SYSTEM, VoiceTranscriptStream.INSTRUCTION)) + requestHistory
+                        else requestHistory.mapIndexed { index, turn ->
+                            if (index == system) turn.copy(content = turn.content + "\n" + VoiceTranscriptStream.INSTRUCTION) else turn
+                        }
+                    }
                     val responseStream =
                             serviceForFunction.sendMessage(
                                     context = this@EnhancedAIService.context,
-                                    chatHistory = requestHistory,
+                                    chatHistory = firstRequest,
                                     modelParameters = modelParameters,
                                     enableThinking = enableThinking,
                                     stream = stream,
@@ -1383,11 +1406,13 @@ class EnhancedAIService private constructor(private val context: Context) {
                                                 when (event.eventType) {
                                                     TextStreamEventType.SAVEPOINT -> {
                                                         revisionTracker.savepoint(event.id)
+                                                        voice?.savepoint(event.id)
                                                         stateReportStream?.savepoint(event.id)
                                                         notes?.savepoint(event.id)
                                                     }
 
                                                     TextStreamEventType.ROLLBACK -> {
+                                                        voice?.rollback(event.id)
                                                         stateReportStream?.rollback(event.id)
                                                         notes?.rollback(event.id)
                                                         revisionTracker.rollback(event.id)?.let { snapshot ->
@@ -1445,7 +1470,8 @@ class EnhancedAIService private constructor(private val context: Context) {
                                 revisionMutex.withLock {
                                     // Reject private report framing before collecting display notes:
                                     // malformed report payloads must never become activity cards.
-                                    val withoutReport = stateReportStream?.appendDeferringFailure(content) ?: content
+                                    val reply = voice?.append(content) ?: content
+                                    val withoutReport = stateReportStream?.appendDeferringFailure(reply) ?: reply
                                     val publicContent = notes?.append(withoutReport) ?: withoutReport
                                     revisionTracker.append(publicContent)
                                     // A rollback must observe the same private parser and public
@@ -1468,7 +1494,9 @@ class EnhancedAIService private constructor(private val context: Context) {
                         }
                         // Only a normally completed provider response can publish its final
                         // report draft. The revision collector must stop before finish().
-                        val reportTail = finishStateReport(stateReportStream, execContext, onNonFatalError)
+                        val remaining = voice?.finish().orEmpty()
+                        val reportTail = (stateReportStream?.appendDeferringFailure(remaining) ?: remaining) +
+                            finishStateReport(stateReportStream, execContext, onNonFatalError)
                         val tail = (notes?.append(reportTail) ?: reportTail) + notes?.finish().orEmpty()
                         revisionTracker.append(tail)
                         execContext.streamBuffer.append(tail)

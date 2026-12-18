@@ -247,7 +247,7 @@ internal class QueuedTtsPlayback(
                         setAudioAttributes(
                             AudioAttributes.Builder()
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .setUsage(if (com.ai.assistance.operit.ui.features.chat.voice.VoiceCallRuntime.controller?.let { it.audioAnalysis && it.isConnected && it.isRunning } == true)
+                                .setUsage(if (com.ai.assistance.operit.ui.features.chat.voice.VoiceCallRuntime.controller?.let { (it.audioAnalysis || it.nativeAudio) && it.isConnected && it.isRunning } == true)
                                     AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
                                 .build()
                         )

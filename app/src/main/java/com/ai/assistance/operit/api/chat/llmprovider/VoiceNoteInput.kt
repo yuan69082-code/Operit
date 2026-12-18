@@ -42,7 +42,7 @@ internal object VoiceNoteInput {
     // Strip both the playable link and the sync locator from the request's history
     // projection. The current input and the saved message retain the original WAV.
     fun historyText(text: String): String {
-        if (!text.contains(VoiceCallMessageText.DIRECT)) return text
+        if (!text.contains(VoiceCallMessageText.DIRECT) && !text.contains(VoiceCallMessageText.DIRECT_CALL)) return text
         val withoutAudio = MediaLinkParser.transformLinkTags(text) { type, _, original ->
             if (type == "audio") "" else original
         }

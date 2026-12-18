@@ -272,7 +272,7 @@ object AIMessageManager {
                         }
                         com.ai.assistance.operit.data.sync.SentMedia.attach(MediaLinkBuilder.audio(context, audioId), attachment)
                     } catch (e: Exception) {
-                        if (messageText == com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT) throw e
+                        if (com.ai.assistance.operit.util.VoiceCallMessageText.isDirectNote(messageText)) throw e
                         AppLogger.e(TAG, "添加音频到池失败: ${attachment.filePath}", e)
                         val attributes = buildString {
                             append("id=\"${attachment.filePath}\" ")
@@ -383,7 +383,8 @@ object AIMessageManager {
         memorySpaceIdOverride: String? = null,
         activityId: String? = null,
         disableWarning: Boolean = false,
-        voiceNoteRoute: VoiceNoteRoute? = null
+        voiceNoteRoute: VoiceNoteRoute? = null,
+        onVoiceTranscript: (suspend (String?) -> Unit)? = null
     ): SharedStream<String> {
         val totalStartTime = messageTimingNow()
         val chatKey = chatId ?: DEFAULT_CHAT_KEY
@@ -519,6 +520,7 @@ object AIMessageManager {
                 EnhancedAIService.SendMessageOptions(
                     message = messageContent,
                     voiceNoteRoute = voiceNoteRoute,
+                    onVoiceTranscript = onVoiceTranscript,
                     chatId = chatId,
                     chatHistory = memoryForRequest,
                     workspacePath = workspacePath,
