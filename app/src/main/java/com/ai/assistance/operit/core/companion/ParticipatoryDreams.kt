@@ -107,11 +107,11 @@ internal class ParticipatoryDreams(private val context: Context) {
         check(previous == null || DreamContinuation.sameSleep(previous, rest.getJSONObject("content"))) { "旧梦不能在另一场睡眠中继续" }
         val plan = previous?.getJSONObject("plan") ?: JSONObject(work.text)
         val steps = plan.optInt("steps", 6)
-        val ingredients = JSONObject().put("materials", org.json.JSONArray()).put("inner_state", org.json.JSONArray())
+        val emptyIngredients = JSONObject().put("materials", org.json.JSONArray()).put("inner_state", org.json.JSONArray())
         fun saveProcess(status: String, next: Int, reason: String? = null) = store.activityWrite(role, "dream_process", work.id, "pending") { old ->
             (old ?: JSONObject().put("id", work.id).put("owner", role).put("source_chat", work.chat)
                 .put("at", clock()).put("plan", plan).put("rest_version", rest.getInt("version"))
-                .put("design_version", 4).put("ingredients", ingredients)
+                .put("design_version", 5)
                 .put("rest_session", rest.getJSONObject("content").optString("session_id"))
                 .put("reality", "DREAM_NOT_REALITY")).put("status", status).put("next_step", next)
                 .put("parent", "pending").apply {
@@ -218,8 +218,16 @@ internal class ParticipatoryDreams(private val context: Context) {
             for (index in 0 until cursor) store.activityRead(role, "dream_step", "${work.id}:$index")?.let {
                 if (it.optString("status") == "completed") subjectContext.observeScene(it.getString("text"))
             }
-            // Never hydrate recent conversations, action receipts, or the previous
-            // version's stored ingredient mix, even when resuming a dream.
+            // Freeze even an empty draw before the first call. A retry must not sample again or
+            // rehydrate older versions' mixed chat/action ingredients. Continuations keep their ending.
+            val opening = if (cursor == 0 && prior == null && session.optInt("design_version") == 5) {
+                if (!session.has("ingredients")) {
+                    val drawn = DreamMaterials.opening(context, role, work.chat, design, random)
+                    val snapshot = JSONObject().put("materials", org.json.JSONArray(drawn)).put("inner_state", org.json.JSONArray())
+                    session = store.activityWrite(role, "dream_process", work.id, "pending") { requireNotNull(it).put("ingredients", snapshot) }
+                }
+                session.getJSONObject("ingredients")
+            } else emptyIngredients
             var last = if (cursor > 0) requireNotNull(store.activityRead(role, "dream_step", "${work.id}:${cursor - 1}")).getString("text") else ""
             val previousEnding = prior?.let { DreamSeries(context).ending(role, it) }
             if (previousEnding != null) {
@@ -273,7 +281,7 @@ internal class ParticipatoryDreams(private val context: Context) {
                         SubjectMaterialBudget.estimate(progress.toString()).toInt()
                     val available = minOf(budget, contextBudget - SubjectMaterialBudget.estimate(input.toString()).toInt() - 96)
                     require(available > 0) { "梦境片段已占满上下文预算，保留原文等待明确续接" }
-                    val selected = if (isEnvironment) DreamDesign.fit(ingredients, available) else JSONObject()
+                    val selected = if (isEnvironment && cursor == 0) DreamDesign.fit(opening, available) else emptyIngredients
                     if (isEnvironment) input.put("dream_ingredients", DreamProjection.ingredients(selected))
                     else input.put("subject_name", card.name).put("subject_material", subjectContext.material(
                         last + "\n" + progress.toString(), available, clock(),

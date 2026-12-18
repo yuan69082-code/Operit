@@ -17,6 +17,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import com.ai.assistance.operit.R
+import com.ai.assistance.operit.ui.main.followSystemRotation
 
 class SharedChatActivity : ComponentActivity() {
     private lateinit var web: WebView
@@ -29,6 +30,7 @@ class SharedChatActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        followSystemRotation()
         val address = intent.getStringExtra("url")
         val origin = address?.let(Uri::parse)
         if (origin == null || origin.scheme !in listOf("http", "https") || origin.host.isNullOrBlank() || origin.userInfo != null) {

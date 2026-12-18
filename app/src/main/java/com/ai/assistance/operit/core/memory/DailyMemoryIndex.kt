@@ -130,6 +130,28 @@ internal class DailyMemoryIndex(private val db: SupportSQLiteDatabase) {
     fun resumeVectors(actor: String) = db.execSQL("DELETE FROM dm_vector_job WHERE actor=?",arrayOf<Any>(actor))
 
     private val visible = "s JOIN dm_record r ON r.actor=s.actor AND r.uuid=s.uuid AND r.version=s.version"
+
+    /** Use the same publication boundary as row(). Dream browsing never needs vectors or evidence. */
+    internal fun dreamPage(actor: String, query: String, from: Long, until: Long, offset: Int, limit: Int): Pair<Long, List<JSONObject>> {
+        require(offset >= 0 && limit in 1..12 && from < until)
+        val args = mutableListOf<Any>(actor, from, until)
+        val filter = buildString {
+            append("FROM dm_search $visible WHERE s.actor=? AND s.at>=? AND s.at<?")
+            if (query.isNotBlank()) {
+                append(" AND (instr(lower(s.title),lower(?))>0 OR instr(lower(s.body),lower(?))>0)")
+                args.add(query)
+                args.add(query)
+            }
+        }
+        val total = db.query("SELECT count(*) $filter", args.toTypedArray()).use { it.moveToFirst(); it.getLong(0) }
+        val rows = db.query("SELECT s.uuid,s.title,s.at,substr(s.body,1,180) $filter ORDER BY s.at DESC,s.uuid LIMIT ? OFFSET ?",
+            (args + listOf(limit, offset)).toTypedArray()).use { c -> buildList {
+            while (c.moveToNext()) add(JSONObject().put("id", c.getString(0)).put("title", c.getString(1))
+                .put("at", c.getLong(2)).put("preview", c.getString(3)))
+        } }
+        return total to rows
+    }
+
     internal fun row(actor: String, uuid: String): JSONObject? = db.query(
         "SELECT s.uuid,s.version,s.title,s.body,s.kind,s.at,s.recorded,r.layer,r.importance,r.protected,r.state,s.tags,r.retention FROM dm_search $visible WHERE s.actor=? AND s.uuid=?", arrayOf<Any>(actor, uuid)).use { c ->
         if (!c.moveToFirst()) null else JSONObject().put("uuid", c.getString(0)).put("version", c.getInt(1)).put("title", c.getString(2))

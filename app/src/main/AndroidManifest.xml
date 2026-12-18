@@ -101,6 +101,7 @@
         tools:replace="android:theme,android:icon,android:roundIcon">
 
         <activity android:name=".ui.features.settings.screens.SharedChatActivity"
+            android:screenOrientation="user"
             android:exported="false" android:windowSoftInputMode="adjustResize" />
 
         <activity android:name=".api.chat.ChatNotificationWindowActivity" android:exported="false"
@@ -229,6 +230,7 @@
         <activity
             android:name=".ui.main.MainActivity"
             android:exported="true"
+            android:screenOrientation="user"
             android:label="@string/app_name"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout"
             android:windowSoftInputMode="adjustPan"
