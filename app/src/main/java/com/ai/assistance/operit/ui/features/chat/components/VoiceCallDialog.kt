@@ -162,7 +162,8 @@ fun VoiceCallDialog(controller: VoiceCallController, onDismiss: () -> Unit) {
                             FilterChip(selected = controller.manualMode, onClick = { controller.setManualInput(true) }, label = { Text("分段发送") },
                                 enabled = !controller.manualRecording && phase in setOf(VoiceCallController.Phase.LISTENING, VoiceCallController.Phase.MUTED))
                         }
-                        if (controller.manualMode) Text("点开始录音，说完点发送。每段最长60秒，等待回复时暂停收音。", style = MaterialTheme.typography.bodySmall)
+                        if (controller.nativeAudio) Text("原声直传 · 每段转写后同步到聊天", style = MaterialTheme.typography.labelMedium)
+                        if (controller.manualMode) Text("点开始录音，说完点发送。等待回复时暂停收音。", style = MaterialTheme.typography.bodySmall)
                         if (controller.manualMode && !controller.manualRecording && phase == VoiceCallController.Phase.LISTENING && !muted) {
                             Button(onClick = controller::startManualRecording) { Text("开始录音") }
                         }

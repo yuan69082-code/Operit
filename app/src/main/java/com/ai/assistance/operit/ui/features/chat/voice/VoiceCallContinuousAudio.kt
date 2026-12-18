@@ -26,6 +26,7 @@ class VoiceCallContinuousAudio(
     private val onSpeechState: suspend (Boolean) -> Unit,
     private val onSkipped: suspend (Int) -> Unit,
     private val onInvalidAnalysis: suspend (String) -> Unit,
+    private val onDirect: ((VoiceCallAudioRecorder.Clip) -> Boolean)? = null,
     private val onAnalysis: suspend (VoiceCallAnalysisResult, VoiceCallAudioRecorder.Clip) -> Unit,
 ) {
     suspend fun run(): Unit = coroutineScope {
@@ -66,11 +67,18 @@ class VoiceCallContinuousAudio(
         try {
             for (clip in clips) {
                 var reference: File? = null
+                var transferred = false
                 try {
-                    reference = referenceSnapshot()
                     if (isMuted() || clip.inputEpoch != inputEpoch()) continue
                     val count = skipped.getAndSet(0)
                     if (count > 0) onSkipped(count)
+                    if (onDirect != null) {
+                        // Manual submissions count as speech. Ignore ambient-only windows.
+                        if (clip.speechTurn) transferred = onDirect(clip)
+                        continue
+                    }
+                    reference = referenceSnapshot()
+                    if (isMuted() || clip.inputEpoch != inputEpoch()) continue
                     val analysis = try {
                         analyzer.analyze(clip.file, reference, clip.quietIntervals,
                             continuous = true, playbackText = clip.playbackText)
@@ -89,8 +97,7 @@ class VoiceCallContinuousAudio(
                     if (!isMuted() && clip.inputEpoch == inputEpoch()) onAnalysis(analysis, clip)
                 } finally {
                     reference?.delete()
-                    // The controller copies only recordings that enter persisted speech turns.
-                    clip.file.delete()
+                    if (!transferred) clip.file.delete()
                     if (clip.speechTurn) speechPending.decrementAndGet()
                     publishSpeechState()
                 }

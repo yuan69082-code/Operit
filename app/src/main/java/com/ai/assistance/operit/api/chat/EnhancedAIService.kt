@@ -780,6 +780,17 @@ class EnhancedAIService private constructor(private val context: Context) {
             recordTokenUsage, stream, maximumOutputCharacters, onOutput)
     }
 
+    internal suspend fun transcribeVoice(route: VoiceNoteRoute, turns: List<PromptTurn>): String {
+        ensureInitialized()
+        val lease = checkNotNull(multiServiceManager.acquireRoute(RouteUse.VOICE, voice = route))
+        try {
+            return collectFunctionOutput(lease.service, lease.modelParameters, turns,
+                false, true, true, 64 * 1024, null)
+        } finally {
+            lease.close()
+        }
+    }
+
     internal suspend fun callDreamModel(
         use: RouteUse, turns: List<PromptTurn>, original: suspend () -> String,
         onSelected: (String, Int) -> Unit, onOutput: suspend (String) -> Unit

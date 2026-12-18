@@ -7,6 +7,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PcmWaveBufferTest {
+    @Test fun continuousDirectCaptureHasOneHeaderAndOrderedSamples() {
+        val directory = Files.createTempDirectory("voice-windows").toFile()
+        try {
+            val pcm = PcmWaveBuffer(directory)
+            val first = ByteArray(35000) { 12 }
+            val second = ByteArray(7800) { 34 }
+            val files = listOf(first, second).map { pcm.write(it); pcm.finish() }
+            assertEquals(files.first(), VoiceNoteWave.join(files.take(1)))
+            val joined = VoiceNoteWave.join(files).readBytes()
+            val header = ByteBuffer.wrap(joined).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(joined.size - 8, header.getInt(4))
+            assertEquals(first.size + second.size, header.getInt(40))
+            assertArrayEquals(first + second, joined.copyOfRange(44, joined.size))
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun longRecordingIsFinalizedWithoutSixtySecondCutoff() {
         val directory = Files.createTempDirectory("voice-test").toFile()
         try {

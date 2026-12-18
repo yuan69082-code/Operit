@@ -48,7 +48,15 @@ class ModelRoutesTest {
         val marker = com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT
         val media = """<link type="audio" id="one">audio</link> <attachment id="local" filename="voice.wav" type="audio/wav" size="128"></attachment>"""
         assertEquals(marker, VoiceNoteInput.historyText("$marker $media"))
+        val transcript = com.ai.assistance.operit.util.VoiceCallMessageText.direct("说好了", false)
+        val call = com.ai.assistance.operit.util.VoiceCallMessageText.direct("我在听", true)
+        assertEquals(transcript, VoiceNoteInput.historyText("$transcript $media"))
+        assertEquals(call, VoiceNoteInput.historyText("$call\n" + media.substringBefore(" <attachment")))
         assertEquals(media, VoiceNoteInput.historyText(media))
+        val stored = com.ai.assistance.operit.data.model.ChatMessage(sender = "user", content = "$transcript $media")
+        val summary = com.ai.assistance.operit.core.chat.SummaryWindows.source(stored, null, false)
+        assertEquals("[用户语音条]\n说好了", summary.content)
+        assertEquals("$transcript $media", stored.content)
     }
 
     @Test fun codexNeverPointsToAMissingAudioSwitch() {

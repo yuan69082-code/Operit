@@ -17,7 +17,8 @@ internal object SummaryWindows {
         val body = if (message.sender == "user") {
             UserInnerThought.forModel(message.content, allowThoughts).replace(ChatMarkupRegex.memoryTag, "")
         } else ChatUtils.removeThinkingContent(message.content)
-        val clean = ChatUtils.stripOpenAiResponsesProtocolMarkup(ChatUtils.stripGeminiThoughtSignatureMeta(body))
+        val clean = com.ai.assistance.operit.util.VoiceCallMessageText.forSummary(message.sender,
+            ChatUtils.stripOpenAiResponsesProtocolMarkup(ChatUtils.stripGeminiThoughtSignatureMeta(body)))
         if (privateChat && !chatId.isNullOrBlank() && SummaryTriggerPolicy.hasSavedTools(message)) {
             return message.copy(content = ToolHistoryView.dialogue(clean, message.timestamp))
         }

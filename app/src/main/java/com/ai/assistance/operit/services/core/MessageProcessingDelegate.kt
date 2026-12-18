@@ -1016,9 +1016,11 @@ class MessageProcessingDelegate(
 
                 // A deferred message may outlive a settings edit. Recheck the original
                 // assistant at dispatch, then bind this selection to this turn only.
-                val directVoice = originalMessageText == com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT
+                val directCall = turnOptions.voiceCall && turnOptions.voiceCallAudioPath != null
+                val directVoice = directCall ||
+                    com.ai.assistance.operit.util.VoiceCallMessageText.isDirectNote(originalMessageText)
                 val voiceRoute = if (directVoice) {
-                    check(!isGroupOrchestrationTurn && attachments.singleOrNull()?.mimeType == "audio/wav") {
+                    check(!isGroupOrchestrationTurn && (directCall || attachments.singleOrNull()?.mimeType == "audio/wav")) {
                         "原声直传需要单助手聊天和完整的录音附件"
                     }
                     com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput.resolve(
@@ -1340,6 +1342,9 @@ class MessageProcessingDelegate(
                         !finalMessageContent.trimStart().startsWith("[From user]")
                     ) {
                         "[From user]\n$finalMessageContent"
+                    } else if (directVoice) {
+                        // The transcript is for display and history. The live model hears the recording itself.
+                        finalMessageContent.replaceFirst(originalMessageText, originalMessageText.substringBefore('\n'))
                     } else {
                         finalMessageContent
                     }

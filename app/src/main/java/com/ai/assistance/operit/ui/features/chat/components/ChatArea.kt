@@ -266,8 +266,10 @@ fun ChatArea(
     bubbleAiContentPaddingLeft: Float = 12f,
     bubbleAiContentPaddingRight: Float = 12f,
     showChatFloatingDotsAnimation: Boolean = true,
+    onTranscribeVoice: ((String, ChatMessage) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val voicePlayer = rememberVoiceNotePlayer(currentChatId)
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
     val themeSnapshot = LocalThemePreferenceSnapshot.current
@@ -439,6 +441,8 @@ fun ChatArea(
                 Column {
                         MessageItem(
                             index = actualIndex,
+                            voicePlayer = voicePlayer,
+                            onTranscribeVoice = onTranscribeVoice,
                             currentChatId = currentChatId,
                             message = message,
                             enableDialogs = enableDialogs,
@@ -608,6 +612,8 @@ fun ChatArea(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageItem(
+    voicePlayer: VoiceNotePlayer,
+    onTranscribeVoice: ((String, ChatMessage) -> Unit)?,
     index: Int,
     currentChatId: String,
     message: ChatMessage,
@@ -733,22 +739,22 @@ private fun MessageItem(
                 if (message.sender == "ai" && message.contentStream == null)
                     VoiceCallMessageText.assistantSpeech(message.content) else null
             }
-            if (speech != null && onSpeakMessage != null && !isHiddenUserMessage) {
-                var expanded by remember(message.timestamp, speech) { mutableStateOf(false) }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp)) {
-                    androidx.compose.material3.FilledTonalButton(
-                        onClick = { onSpeakMessage(speech) }, enabled = !isMultiSelectMode,
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("播放语音")
-                    }
-                    TextButton(onClick = { expanded = !expanded }, enabled = !isMultiSelectMode) {
-                        Text(if (expanded) "收起文字" else "查看文字")
+            val recording = remember(message.sender, message.content) {
+                if (message.sender == "user") VoiceCallMessageText.recording(message.content) else null
+            }
+            if ((speech != null || recording != null) && !isHiddenUserMessage) {
+                VoiceNoteBubble(voicePlayer, message.timestamp, recording, speech,
+                    if (recording != null) userMessageColor else aiMessageColor,
+                    if (recording != null) userTextColor else aiTextColor,
+                    enabled = !isMultiSelectMode,
+                    analysisFailed = message.content.contains(VoiceCallMessageText.LOCAL_ANALYSIS_FAILED_NOTICE))
+                if (onTranscribeVoice != null && recording?.transcript == "" &&
+                    message.content.startsWith(VoiceCallMessageText.DIRECT)) {
+                    TextButton(onClick = { onTranscribeVoice(currentChatId, message) },
+                        modifier = Modifier.align(Alignment.End), enabled = !isMultiSelectMode) {
+                        Text("补转文字（调用一次原声模型）")
                     }
                 }
-                if (expanded) Text(com.ai.assistance.operit.util.SpeechCueText.clean(speech),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             } else when (chatStyle) {
                 ChatStyle.CURSOR -> {
                     CursorStyleChatMessage(

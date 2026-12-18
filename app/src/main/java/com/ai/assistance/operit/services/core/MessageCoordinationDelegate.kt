@@ -1496,14 +1496,15 @@ class MessageCoordinationDelegate(
     }
 
     /** Validate the owner of this recording, even when another chat is now on screen. */
-    internal suspend fun requireDirectVoice(chat: com.ai.assistance.operit.data.model.ChatHistory) {
+    internal suspend fun requireDirectVoice(chat: com.ai.assistance.operit.data.model.ChatHistory):
+        com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteRoute {
         check(chat.characterGroupId.isNullOrBlank()) { "群聊成员可能使用不同的模型，请选择转写＋分析" }
         val owner = resolveRoleCardId(chat.id, chat.characterCardId)
         check(!com.ai.assistance.operit.core.engine.EngineWindow.associated(context, owner)) {
             "引擎会话不支持原声直传"
         }
         val binding = resolveRoleCardChatModelOverrides(owner)
-        com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput.resolve(context, owner, binding.first, binding.second)
+        return com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput.resolve(context, owner, binding.first, binding.second)
     }
 
     private fun resolveRoleCardChatModelOverrides(roleCardId: String): Pair<String?, Int?> {
