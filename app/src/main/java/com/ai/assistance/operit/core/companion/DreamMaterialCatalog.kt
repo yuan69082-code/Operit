@@ -1,11 +1,9 @@
 package com.ai.assistance.operit.core.companion
 
 import android.content.Context
-import com.ai.assistance.operit.data.model.CharacterCardMemoryProfileBindingMode
+import com.ai.assistance.operit.core.memory.DailyMemoryIndex
 import com.ai.assistance.operit.data.preferences.AssistantScope
-import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
-import com.ai.assistance.operit.data.repository.MemoryRepository
 import com.ai.assistance.operit.util.ChatUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -25,18 +23,13 @@ internal class DreamMaterialCatalog(private val context: Context, private val ro
         SubjectStateBoundary.authorize(role, AssistantScope.callerId())
     }
     companion object {
-        val kinds = linkedMapOf("chat" to "聊天", "summary" to "摘要", "memory" to "记忆",
+        val kinds = linkedMapOf("chat" to "聊天", "summary" to "摘要", "memory" to "记忆库",
             "library" to "资料库", "reading" to "阅读资料与随记", "diary" to "书房日记", "todo" to "待办")
         fun slice(text: String, start: Int, count: Int = 600): String {
             val length = text.codePointCount(0, text.length)
             require(start in 0..length && count in 1..600) { "片段位置已变化，请刷新原文" }
             return text.substring(text.offsetByCodePoints(0, start), text.offsetByCodePoints(0, minOf(length, start + count)))
         }
-    }
-    private suspend fun memory(): MemoryRepository? {
-        val card = CharacterCardManager.getInstance(context).getCharacterCard(role)
-        return if (CharacterCardMemoryProfileBindingMode.normalize(card.memoryProfileBindingMode) == CharacterCardMemoryProfileBindingMode.FIXED_PROFILE &&
-            !card.memoryProfileId.isNullOrBlank()) MemoryRepository(context, requireNotNull(card.memoryProfileId)) else null
     }
     private fun brief(id: String, title: String, at: Long, text: String) = JSONObject()
         .put("id", id).put("title", title).put("at", at).put("preview", text.take(180))
@@ -52,10 +45,10 @@ internal class DreamMaterialCatalog(private val context: Context, private val ro
             return@withContext pageOf(JSONArray(rows.map { brief(it.id.toString(), it.title, it.at, it.text) }), total, offset)
         }
         if (kind == "memory") {
-            val repository = memory() ?: return@withContext pageOf(JSONArray(), 0, offset)
-                .put("notice", "当前助手未绑定独立记忆空间，不读取其他助手的记忆")
-            val (total, rows) = repository.dreamMaterialPage(query, from, until, offset, limit)
-            return@withContext pageOf(JSONArray(rows.map { brief(it.uuid, it.title, it.updatedAt.time, it.content) }), total, offset)
+            val (total, rows) = DailyMemoryIndex(context).dreamPage(role, query, from, until, offset, limit)
+            return@withContext pageOf(JSONArray(rows), total, offset).apply {
+                if (total == 0L) put("notice", "当前助手的记忆库中没有符合条件的已入库记忆。今日池草稿不参与取材。")
+            }
         }
         if (kind in setOf("todo", "reading") && store.researchActive(role)) return@withContext store.withResearch(role) {
             it.dreamResearchPage(if (kind == "todo") "task" else "entry", query, from, until, offset, limit)
@@ -121,8 +114,10 @@ internal class DreamMaterialCatalog(private val context: Context, private val ro
         } else {
             val text: String
             if (kind == "memory") {
-                val row = requireNotNull(requireNotNull(memory()) { "请先绑定当前助手的独立记忆空间" }.getMemoryByUuid(id)) { "记忆已不存在" }
-                title = row.title; text = row.content
+                val row = requireNotNull(DailyMemoryIndex(context).row(role, id)) { "当前助手的记忆库中找不到这条已入库记忆，请刷新" }
+                title = row.getString("title")
+                text = row.getString("text")
+                locator.put("at", row.getLong("source_at")).put("version", row.getInt("version"))
             } else {
                 val row = if (kind in setOf("todo", "reading") && store.researchActive(role)) store.withResearch(role) {
                     requireNotNull(it.researchRow(if (kind == "todo") "task" else "entry", id)) { "原文已不存在" }

@@ -2,6 +2,8 @@ package com.ai.assistance.operit.core.companion
 
 import android.app.Application
 import android.content.Context
+import com.ai.assistance.operit.core.memory.DailyMemoryIndex
+import com.ai.assistance.operit.core.memory.DailyMemoryStore
 import com.ai.assistance.operit.data.db.ObjectBoxManager
 import com.ai.assistance.operit.data.model.*
 import com.ai.assistance.operit.data.preferences.AssistantScope
@@ -52,11 +54,41 @@ class DreamMaterialCatalogTest {
             assertThrows(IllegalArgumentException::class.java) { DreamMaterialCatalog(context, role) }
         }
     }
-    @Test fun everySourceFamilyIncludingOldLowWeightAndArchivedTodosCanBeDrawn(): Unit = runBlocking {
-        val store = CompanionStore(context)
+    @Test fun onlyAcknowledgedMemoryOfTheDreamingAssistantIsBrowsable(): Unit = runBlocking {
         val card = CharacterCardManager.getInstance(context).getCharacterCard(role)
         ObjectBoxManager.get(context, requireNotNull(card.memoryProfileId)).boxFor(Memory::class.java).put(
-            Memory(title = "旧而轻的记忆", content = "很久以前的一次散步", importance = 0f, updatedAt = Date(1), createdAt = Date(1)))
+            Memory(title = "旧库独有", content = "旧库正文", importance = 0f, updatedAt = Date(1), createdAt = Date(1)))
+        val catalog = DreamMaterialCatalog(context, role)
+        assertEquals(0L, catalog.page("memory").getLong("total"))
+        putMemory("other", "他人正文", actor = "another-assistant")
+        putMemory("pending", "未确认正文", acknowledged = false)
+        assertTrue(catalog.sample(setOf("memory")).isEmpty())
+        for (id in listOf("other", "pending")) {
+            try { catalog.fragment("memory", id); fail("outside visible memory") }
+            catch (_: IllegalArgumentException) { }
+        }
+        putMemory("old", "🌙".repeat(601) + "Milk%_")
+        putMemory("new", "新线索", at = 2)
+        val page = catalog.page("memory", limit = 1)
+        assertEquals(2L, page.getLong("total"))
+        assertEquals("new", page.getJSONArray("items").getJSONObject(0).getString("id"))
+        val next = catalog.page("memory", offset = page.getInt("next_offset"), limit = 1)
+        assertEquals("old", next.getJSONArray("items").getJSONObject(0).getString("id"))
+        assertEquals(1L, catalog.page("memory", "milk%_", from = 1, until = 2).getLong("total"))
+        assertEquals(0L, catalog.page("memory", "milk%_", from = 2).getLong("total"))
+        assertEquals("🌙Milk%_", catalog.fragment("memory", "old", 600).getString("text"))
+    }
+
+    private fun putMemory(id: String, text: String, at: Long = 1, actor: String = role, acknowledged: Boolean = true) {
+        DailyMemoryIndex(context).put(actor, id, 1, id, text, emptyList(), "event", at, 100, "", null, JSONArray())
+        if (acknowledged) DailyMemoryStore(context).registerRecord(actor, id, 1, JSONObject()
+            .put("title", id).put("kind", "event").put("layer", 3).put("importance", 0.0)
+            .put("state", "active").put("protected", false).put("retention", "cold"), at, "receipt-$id", 100)
+    }
+
+    @Test fun everySourceFamilyIncludingOldLowWeightAndArchivedTodosCanBeDrawn(): Unit = runBlocking {
+        val store = CompanionStore(context)
+        putMemory("old", "很久以前的一次散步")
         store.update("role:$role") { it.put("library", JSONArray().put(JSONObject().put("id", "old-library")
             .put("title", "旧资料").put("content", "古老地图上有一座桥").put("updated", 2L))) }
         AssistantRoom(context, role).saveDiary(null, "2001-01-01", "旧日记", "记得那一次海边散步", "", false, null)

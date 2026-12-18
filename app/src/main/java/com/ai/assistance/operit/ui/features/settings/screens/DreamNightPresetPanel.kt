@@ -141,15 +141,10 @@ internal fun DreamNightPresetPanel(role: String) {
             }
             Text(if (forceDream) "下次入睡安排一次梦；不强制现在入睡。醒来、中断和主体主动结束仍然生效。" else
                 "是否做梦仍由原来的随机、主体选择或状态触发决定；未触发时继续等待。", style = MaterialTheme.typography.bodySmall)
-            Text("系统抽取哪些区块")
-            DreamMaterialCatalog.kinds.entries.chunked(2).forEach { entries ->
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    entries.forEach { (kind, label) -> FilterChip(selected = kind in sourceKinds,
-                        onClick = { sourceKinds = if (kind in sourceKinds) sourceKinds - kind else sourceKinds + kind },
-                        enabled = ready && !busy, label = { Text(label) }) }
-                }
-            }
-            Text("从勾选区块的全部保留历史中抽取，包含久远、低权重及已完成的待办。只读取当前助手的资料；未读入的文件正文不参与。", style = MaterialTheme.typography.bodySmall)
+            FilterChip(selected = "memory" in sourceKinds, enabled = ready && !busy,
+                onClick = { sourceKinds = if ("memory" in sourceKinds) sourceKinds - "memory" else sourceKinds + "memory" },
+                label = { Text("从记忆库随机取材") })
+            Text("开场时，场景模型最多参考本助手的一段已入库记忆。手动选了记忆就不再随机抽取。聊天、日记等其他资料只用你手动选的片段。", style = MaterialTheme.typography.bodySmall)
             OutlinedButton(enabled = ready && !busy, onClick = { picker = true }) { Text("挑选固定原文片段") }
             selected.forEach { row ->
                 Column {

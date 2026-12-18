@@ -8,6 +8,8 @@ import com.ai.assistance.operit.api.chat.enhance.ConversationMarkupManager
 import com.ai.assistance.operit.core.chat.CurrentRequestContext
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
+import com.ai.assistance.operit.core.memory.DailyMemoryIndex
+import com.ai.assistance.operit.core.memory.DailyMemoryStore
 import com.ai.assistance.operit.core.tools.*
 import com.ai.assistance.operit.data.model.*
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
@@ -211,6 +213,53 @@ class SubjectRestDreamsEntryPointsTest {
         val next = request().internalStateFrame!!
         assertFalse(next.materialSources.values.any { JSONObject(it).optBoolean("waking_recall") })
         assertEquals(1, item("dream_understanding", "first-understanding").getInt("version"))
+    }
+
+    @Test fun onlyTheOpeningSceneGetsPublishedMemoryAndRetryKeepsTheOriginalDraw(): Unit = runBlocking {
+        DreamSettings(context).saveTrigger(role, DreamTrigger.SUBJECT)
+        submit(request().internalStateFrame!!, JSONObject().put("rest", rest("resting", 0)
+            .put("mode", "sleep").put("until", System.currentTimeMillis() + 3_600_000)
+            .put("dream_plan", JSONObject().put("theme_mode", "single"))))
+        val work = requireNotNull(SubjectLife(context).next(role, chat, System.currentTimeMillis()))
+        assertTrue(work.dream)
+        val index = DailyMemoryIndex(context)
+        val text = "院子里种过一棵枇杷树"
+        index.put(role, "secret-id", 1, "secret-title", text, emptyList(), "event", 1, 5, "", null, JSONArray())
+        DailyMemoryStore(context).registerRecord(role, "secret-id", 1, JSONObject().put("title", "secret-title")
+            .put("kind", "event").put("importance", 0.5).put("layer", 1).put("protected", false)
+            .put("state", "active"), 1, "op", 5)
+        val disabled = JSONObject().put("anchor", JSONObject().put("source_kinds", JSONArray().put("chat")))
+        assertTrue(DreamMaterials.opening(context, role, chat, disabled, kotlin.random.Random(1)).isEmpty())
+        val fixed = JSONObject().put("anchor", JSONObject().put("selected", JSONArray().put(JSONObject().put("kind", "memory"))))
+        assertTrue(DreamMaterials.opening(context, role, chat, fixed, kotlin.random.Random(1)).isEmpty())
+        val dreams = ParticipatoryDreams(context)
+        try {
+            dreams.run(work, ParticipatoryDreams.Model { _, raw, _ ->
+                assertTrue(raw.contains(text))
+                throw java.io.IOException("offline")
+            })
+            fail("first scene should have stopped")
+        } catch (_: java.io.IOException) { }
+        // The index has moved on. Retrying the exact opening must keep the saved excerpt.
+        index.put(role, "secret-id", 2, "secret-title", "改写后的内容", emptyList(), "event", 1, 6, "", null, JSONArray())
+        val life = SubjectLife(context)
+        life.dreamChoice(role, work.id, "resume", "继续刚才的梦")
+        val resumed = requireNotNull(life.next(role, chat, System.currentTimeMillis()))
+        assertEquals(work.id, resumed.id)
+        var calls = 0
+        dreams.run(resumed, ParticipatoryDreams.Model { _, raw, _ ->
+            val input = JSONObject(raw)
+            val subject = input.has("subject_material")
+            assertFalse(raw.contains("secret-id")); assertFalse(raw.contains("secret-title"))
+            assertFalse(raw.contains("改写后的内容"))
+            assertEquals(calls == 0, raw.contains(text))
+            if (subject) assertFalse(input.has("dream_ingredients"))
+            else assertEquals(if (calls == 0) 1 else 0, input.getJSONObject("dream_ingredients").getJSONArray("materials").length())
+            calls++
+            JSONObject().put("actor", if (subject) "subject" else "environment")
+                .put("outcome", if (calls == 4) "end" else "continue").put("text", "树叶摇动。").toString()
+        })
+        assertEquals(4, calls)
     }
 
     @Test fun forcedPresetGuidesOnlyEnvironmentAndSubjectReceivesActualScenes(): Unit = runBlocking {

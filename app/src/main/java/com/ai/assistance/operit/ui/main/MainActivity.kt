@@ -3,6 +3,7 @@ package com.ai.assistance.operit.ui.main
 import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -176,6 +177,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        followSystemRotation()
         lastOrientation = resources.configuration.orientation
         AppLogger.d(TAG, "onCreate: Android SDK version: ${Build.VERSION.SDK_INT}")
 
@@ -501,20 +503,9 @@ class MainActivity : ComponentActivity() {
 
         // 仅当方向确实发生变化时才处理
         if (newConfig.orientation != lastOrientation) {
-            // 记录变化前的方向
-            val orientationBeforeChange = lastOrientation
-            // 更新最后的方向记录
             lastOrientation = newConfig.orientation
-
-            // 检查是否是“转回去”的操作
-            if (showOrientationChangeDialog && newConfig.orientation == orientationBeforeChange) {
-                // 如果是，隐藏弹窗并结束
-                showOrientationChangeDialog = false
-                return
-            }
-            
-            // 如果不是“转回去”，或者弹窗还未显示，则显示弹窗
-            showOrientationChangeDialog = true
+            // A locked display can still receive a configuration change from a window resize.
+            showOrientationChangeDialog = requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_LOCKED
         }
     }
 
