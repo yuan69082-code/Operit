@@ -1467,6 +1467,24 @@ class MessageProcessingDelegate(
                     chatModelConfigIdOverride = turnConfigId,
                     chatModelIndexOverride = turnModelIndex,
                     voiceNoteRoute = voiceRoute,
+                    onVoiceTranscript = if (!directVoice || !userMessageAdded || chatId == null) null else { words ->
+                        // Always rebuild from this turn's original recording. A provider rollback
+                        // can retract the field, and the final metrics write must keep the correction.
+                        val updated = com.ai.assistance.operit.util.VoiceCallMessageText
+                            .withTranscript(finalMessageContent, words, directCall)
+                        userMessage = userMessage.copy(content = updated)
+                        try {
+                            addMessageToChat(chatId, userMessage)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            AppLogger.e(TAG, "Could not update voice transcript", failure)
+                            reportNonFatalError("本条语音文字暂未保存，录音仍保留")
+                        }
+                        turnOptions.onVoiceCallTranscript?.let { show ->
+                            withContext(Dispatchers.Main.immediate) { show(words.orEmpty()) }
+                        }
+                    },
                     memorySpaceIdOverride = memorySpaceIdOverride,
                     disableWarning = turnOptions.disableWarning
                 )

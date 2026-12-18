@@ -442,7 +442,7 @@ fun ChatArea(
                         MessageItem(
                             index = actualIndex,
                             voicePlayer = voicePlayer,
-                            onTranscribeVoice = onTranscribeVoice,
+                            onTranscribeVoice = if (isLoading) null else onTranscribeVoice,
                             currentChatId = currentChatId,
                             message = message,
                             enableDialogs = enableDialogs,

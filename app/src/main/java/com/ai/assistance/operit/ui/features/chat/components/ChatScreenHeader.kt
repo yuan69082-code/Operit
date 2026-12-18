@@ -181,7 +181,7 @@ fun ChatScreenHeader(
                     Text("音频分析通话会先转写说话、语气和环境声，再发给当前聊天模型；Claude 等文字模型也能使用。首次使用请填写分析接口的 API Key。")
                     com.ai.assistance.operit.ui.features.settings.screens.VoiceCallAnalysisSettingsButton()
                     TextButton(onClick = { startCall(true) }) { Text("原声直传") }
-                    Text("可实时收音或手动分段。每段转写后会显示在聊天里，接听模型同时收到原声。")
+                    Text("可实时收音或手动分段。对方直接听录音，随回复返回的原话会同步到聊天。")
                     if (voiceCallStartError.isNotBlank()) Text(voiceCallStartError, color = MaterialTheme.colorScheme.error)
                 }
             },

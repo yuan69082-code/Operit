@@ -11,6 +11,12 @@ object VoiceCallMessageText {
 
     fun isDirectNote(text: String) = text == DIRECT || text.startsWith("$DIRECT\n$WORDS")
 
+    fun withTranscript(original: String, words: String?, call: Boolean): String {
+        val marker = if (call) DIRECT_CALL else DIRECT
+        if (words.isNullOrBlank() || !original.contains(marker)) return original
+        return original.replaceFirst(marker, direct(words, call))
+    }
+
     fun direct(words: String, call: Boolean): String {
         val plain = words.trim().replace('<', '＜').replace('>', '＞')
             .replace('【', '〔').replace('】', '〕').replace(Regex("""\s+"""), " ")
@@ -40,7 +46,7 @@ object VoiceCallMessageText {
         if (sender != "user") return content
         val text = content.trimStart()
         return when {
-            text.startsWith(DIRECT_CALL) -> "[语音通话]\n" + words(text)
+            text.startsWith(DIRECT_CALL) -> "[语音通话]\n" + words(text).ifEmpty { "（无已确认的转写）" }
             text.startsWith(DIRECT) || text.startsWith("$NOTE $WORDS") || text.startsWith("$NOTE\n$WORDS") ->
                 "[用户语音条]\n" + words(text).ifEmpty { "（无已确认的转写）" }
             else -> content
@@ -63,7 +69,7 @@ object VoiceCallMessageText {
 
     fun forDisplay(content: String): String {
         val text = content.trimStart()
-        if (text.startsWith(DIRECT_CALL)) return "[语音通话]\n" + words(text)
+        if (text.startsWith(DIRECT_CALL)) return "[语音通话]\n" + words(text).ifEmpty { "已发送原声" }
         if (text.startsWith(DIRECT)) {
             return com.ai.assistance.operit.data.sync.SentMedia.withoutLocalLinks(text)
                 .replaceFirst(DIRECT, "[语音条 · 原声]").replaceFirst(WORDS, "")

@@ -424,22 +424,8 @@ class VoiceCallController(
                                     input.text
                                 } else if (nativeAudio) {
                                     directFiles = checkNotNull(input).recordings
-                                    phase = Phase.RECOGNIZING
-                                    val route = viewModel.directVoiceRoute(chatId, roleCardId)
-                                    val words = try {
-                                        withContext(Dispatchers.IO) {
-                                            val wav = VoiceNoteWave.join(directFiles)
-                                            audioFile = wav
-                                            DirectVoiceTranscript.read(context, route, wav)
-                                        }
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (error: Exception) {
-                                        AppLogger.e("VoiceCall", "Direct transcription failed", error)
-                                        analysisWarning = "本段原声转写失败，未送出，请再说一遍。"
-                                        return@launch
-                                    }
-                                    com.ai.assistance.operit.util.VoiceCallMessageText.direct(words, call = true)
+                                    withContext(Dispatchers.IO) { audioFile = VoiceNoteWave.join(directFiles) }
+                                    com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT_CALL
                                 } else input?.text.orEmpty()
                                 if (text.isBlank()) return@launch
                                 sentTurn = true
@@ -460,7 +446,8 @@ class VoiceCallController(
                                         try {
                                             viewModel.sendVoiceCallTurn(text, chatId, if (audioAnalysis) null else audioFile?.absolutePath, roleCardId, audioAnalysis && input?.typed != true,
                                                 visual?.file?.absolutePath, visual?.video == true, visualOnly, typed = input?.typed == true,
-                                                continuous = continuousCapture && !manualMode, observation = input?.observation == true, silence = input?.silence == true) { sentence ->
+                                                continuous = continuousCapture && !manualMode, observation = input?.observation == true, silence = input?.silence == true,
+                                                onTranscript = { words -> if (phase != Phase.ENDED) transcript = words }) { sentence ->
                                                 // Display and speech share the same public text; protocol
                                                 // metadata and thinking never enter the call captions.
                                                 val cleaned = WaifuMessageProcessor.cleanContentForWaifu(

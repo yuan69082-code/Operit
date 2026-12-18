@@ -32,7 +32,7 @@ fun VoiceCallAnalysisSettingsButton() {
             FilterChip(selected = !green, onClick = { prefs.greenBubbles = false; green = false },
                 label = { Text("跟随聊天配色") })
         }
-        Text("语音条和电话都能选原声直传。使用「API 优先顺序 → 原声直传」里的音频模型，每段额外请求一次转写，可能增加费用和等待时间。",
+        Text("语音条和电话都能选原声直传。使用「API 优先顺序 → 原声直传」里的音频模型，在同一次回复中带回原话。仅手动补转已有录音时单独请求。",
             style = MaterialTheme.typography.bodySmall)
         AnalysisButton()
     }

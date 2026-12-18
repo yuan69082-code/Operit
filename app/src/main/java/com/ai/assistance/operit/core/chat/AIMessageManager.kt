@@ -383,7 +383,8 @@ object AIMessageManager {
         memorySpaceIdOverride: String? = null,
         activityId: String? = null,
         disableWarning: Boolean = false,
-        voiceNoteRoute: VoiceNoteRoute? = null
+        voiceNoteRoute: VoiceNoteRoute? = null,
+        onVoiceTranscript: (suspend (String?) -> Unit)? = null
     ): SharedStream<String> {
         val totalStartTime = messageTimingNow()
         val chatKey = chatId ?: DEFAULT_CHAT_KEY
@@ -519,6 +520,7 @@ object AIMessageManager {
                 EnhancedAIService.SendMessageOptions(
                     message = messageContent,
                     voiceNoteRoute = voiceNoteRoute,
+                    onVoiceTranscript = onVoiceTranscript,
                     chatId = chatId,
                     chatHistory = memoryForRequest,
                     workspacePath = workspacePath,

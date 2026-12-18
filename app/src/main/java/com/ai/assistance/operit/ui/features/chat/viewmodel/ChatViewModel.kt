@@ -1586,6 +1586,10 @@ class ChatViewModel(private val context: Context) : ViewModel() {
 
     /** Only a tap on a particular legacy note authorizes uploading its audio again. */
     fun transcribeSavedVoice(chatId: String, message: ChatMessage) {
+        if (chatId in activeStreamingChatIds.value) {
+            showToast("请等本轮回复结束后再补转")
+            return
+        }
         val at = message.timestamp
         if (voiceJobs[at]?.isActive == true) return
         val marker = com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT
@@ -1657,13 +1661,6 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 }
                 check(file.length() > 44) { "没有录到音频，请重新录音" }
                 val direct = item.route == Route.ORIGINAL
-                if (direct && item.text.isBlank()) {
-                    stage("发送中 · 正在转写原声")
-                    val route = directVoiceRoute(item.chatId, null)
-                    val words = com.ai.assistance.operit.ui.features.chat.voice.DirectVoiceTranscript.read(app, route, file)
-                    item = item.copy(text = com.ai.assistance.operit.util.VoiceCallMessageText.direct(words, call = false))
-                    voiceOutbox.update(item)
-                }
                 if (!direct && item.text.isBlank()) {
                     val analysis = com.ai.assistance.operit.ui.features.chat.voice.VoiceCallAudioAnalysis(app).analyze(file, null, item.quiet, voiceNote = true,
                         onProgress = { done, total -> stage("发送中 · 转写 "+done+"/"+total+" 段", done, total) })
@@ -1695,7 +1692,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     messageCoordinationDelegate.requireDirectVoice(chat)
                     assets.voiceAttachment(file, item.id)
                 } else null
-                val body = if (direct) item.text
+                val body = if (direct) com.ai.assistance.operit.util.VoiceCallMessageText.DIRECT
                 else item.text + (if (item.sendWithoutAnalysis)
                     com.ai.assistance.operit.util.VoiceCallMessageText.LOCAL_ANALYSIS_FAILED_NOTICE else item.acoustic) +
                     "\n【语音文件】" + withContext(Dispatchers.IO) { assets.voiceTag(file, item.id) }
@@ -1733,7 +1730,8 @@ class ChatViewModel(private val context: Context) : ViewModel() {
     }
 
     /** Uses the normal chat pipeline, including the current role, tools and persisted history. */
-    suspend fun sendVoiceCallTurn(text: String, chatId: String, audioPath: String?, roleCardId: String?, audioAnalyzed: Boolean = false, visualPath: String? = null, visualIsVideo: Boolean = false, visualOnly: Boolean = false, decision: Boolean = false, typed: Boolean = false, continuous: Boolean = false, observation: Boolean = false, silence: Boolean = false, onText: suspend (String) -> Unit): String =
+    suspend fun sendVoiceCallTurn(text: String, chatId: String, audioPath: String?, roleCardId: String?, audioAnalyzed: Boolean = false, visualPath: String? = null, visualIsVideo: Boolean = false, visualOnly: Boolean = false, decision: Boolean = false, typed: Boolean = false, continuous: Boolean = false, observation: Boolean = false, silence: Boolean = false,
+        onTranscript: (String) -> Unit = {}, onText: suspend (String) -> Unit): String =
         kotlinx.coroutines.coroutineScope {
             // Finish UI persistence before sending again, while the call may already capture speech.
             kotlinx.coroutines.withTimeout(180_000) {
@@ -1772,6 +1770,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                         voiceCallObservation = observation,
                         voiceCallSilence = silence,
                         voiceCallEvent = text.startsWith("[通话事件]"),
+                        onVoiceCallTranscript = { words -> if (callTextJob.isActive) onTranscript(words) },
                         onVoiceCallText = { sentence ->
                             if (callTextJob.isActive) {
                                 val delivery = callTextScope.async { onText(sentence) }
