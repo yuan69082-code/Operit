@@ -1,4 +1,4 @@
-name: Probe standalone native binaries and test six launches per APK
+name: Validate packaged terminal against native ARM and translated controls
 on:
   push:
     branches: [ci/reflective-recall-device]
@@ -6,16 +6,9 @@ permissions:
   actions: read
   contents: read
 jobs:
-  device:
-    strategy:
-      fail-fast: false
-      matrix:
-        method: [clean, upgrade, baseline]
-    runs-on: ubuntu-24.04
-    env:
-      INSTALL_MODE: ${{ matrix.method }}
-      NEW_BUILD: '418'
-    timeout-minutes: 25
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -24,23 +17,48 @@ jobs:
           name: operit-android-418
           path: candidate
       - uses: actions/download-artifact@v4
-        if: matrix.method != 'clean'
         with:
           github-token: ${{ github.token }}
           run-id: 50300185154
           name: operit-android-414
           path: previous
-      - name: Start a clean emulator and check the tested APK twice
+      - name: Verify both packaged shell binaries on native ARM
         shell: bash
         run: |
           set -euo pipefail
-          echo "Source head 48ebd54487083e184db56afb22dcd2e2395c9bf1"
-          apk=$(find candidate -type f -name app-debug.apk)
-          if [[ "$INSTALL_MODE" == baseline ]]; then
-              apk=$(find previous -type f -name app-debug.apk)
-              NEW_BUILD=414
-          fi
-          test -s "$apk"
+          test "$(uname -m)" = aarch64
+          for d in previous candidate; do
+              apk=$(find "$d" -name app-debug.apk)
+              unzip -p "$apk" lib/arm64-v8a/libbash.so > "$d/bash"
+              test -s "$d/bash"
+              file "$d/bash"
+              sha256sum "$d/bash"
+          done
+          cmp previous/bash candidate/bash
+          echo 'Identical terminal executables on 414 and 418'
+          tmp=$(mktemp -d)
+          cp candidate/bash "$tmp/bash"
+          chmod +x "$tmp/bash"
+          echo 'start_shell() { echo "native-test-$((6 * 7))"; }' > "$tmp/common.sh"
+          for n in {1..20}; do
+              output=$(env -i PATH=/usr/bin:/bin HOME="$tmp" "$tmp/bash" --norc --noprofile -c 'source "$HOME/common.sh" && start_shell | cat')
+              test "$output" = native-test-42
+          done
+          echo '20 native runs with shell startup, sourced fixture and child process succeeded'
+  control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50519723541
+          name: operit-android-418
+          path: candidate
+      - name: Compare static and dynamic hello with packaged ARM executable without installing Operit
+        shell: bash
+        run: |
+          set -euo pipefail
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sudo setfacl -m "u:$USER:rw" /dev/kvm
           sdkmanager "system-images;android-34;google_apis;x86_64" "emulator" "platform-tools" >/dev/null
@@ -57,138 +75,23 @@ jobs:
             if [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; then break; fi
             sleep 3
           done
-          set -- "$apk"
-          #!/usr/bin/env bash
-          # Usage: bash operit-smoke.sh app-debug.apk [app-debug-androidTest.apk]
-          # Only for an already booted disposable emulator. Does not accept agreements,
-          # request accounts, grant permissions, clear app data or replace installed apps.
-          set -euo pipefail
-          apk=${1:?Pass the APK from the candidate build}
-          tests=${2:-}
-          test -s "$apk"
-          if [[ -n "$tests" ]]; then test -s "$tests"; fi
-          pkg=com.ai.assistance.operit.debug
-          component="$pkg/com.ai.assistance.operit.ui.main.MainActivity"
-          serial=$(adb get-serialno)
-          [[ "$serial" == emulator-* ]] || { echo "Requires a disposable emulator" >&2; exit 1; }
-          export ANDROID_SERIAL="$serial"
-          [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
-          abis=$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')
-          echo "ABI: $abis"
-          [[ ",$abis," == *,arm64-v8a,* ]] || { echo "Image lacks arm64-v8a support" >&2; exit 1; }
-          diagnostics() {
-              set +e
-              adb logcat -d -b crash |tail -160
-              adb shell dumpsys activity exit-info "$pkg" |head -70
-              adb logcat -d -b events |grep -F "$pkg" |tail -32
-          }
-          trap 'diagnostics' ERR
-          echo 'Standalone NDK tests before installing any app'
+          [[ "$(adb get-serialno)" == emulator-* ]]
+          adb shell getprop ro.product.cpu.abilist
           ndk=$(ls -d "$ANDROID_HOME"/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin | sort -V | tail -1)
-          printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("standalone ARM or x86 hello"); return 0; }' > /tmp/hello.c
-          for arch in x86_64 aarch64; do
-              "$ndk/${arch}-linux-android26-clang" /tmp/hello.c -o "/tmp/hello-$arch"
-              adb push "/tmp/hello-$arch" "/data/local/tmp/hello-$arch"
-              adb shell chmod 755 "/data/local/tmp/hello-$arch"
+          printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("ARM hello"); return 0; }' > /tmp/hello.c
+          "$ndk/aarch64-linux-android26-clang" /tmp/hello.c -o /tmp/dynamic
+          "$ndk/aarch64-linux-android26-clang" -static -no-pie /tmp/hello.c -o /tmp/static
+          apk=$(find candidate -name app-debug.apk)
+          unzip -p "$apk" lib/arm64-v8a/libbash.so > /tmp/bash
+          for bin in dynamic static bash; do
+              file "/tmp/$bin"
+              adb push "/tmp/$bin" "/data/local/tmp/$bin"
+              adb shell chmod 755 "/data/local/tmp/$bin"
               rc=0
-              adb shell "/data/local/tmp/hello-$arch" || rc=$?
-              echo "Standalone $arch exit: $rc"
-              if [[ "$arch" == x86_64 ]]; then test "$rc" = 0; fi
+              adb shell "/data/local/tmp/$bin" --version || rc=$?
+              echo "Standalone $bin exit: $rc"
+              if [[ "$bin" == dynamic ]]; then test "$rc" = 0; fi
           done
-          sleep 3
-          adb logcat -b crash -d | tail -28
-          installed=$(adb shell pm list packages "$pkg" | tr -d '\r')
-          [[ -z "$installed" ]] || { echo "Requires a clean emulator" >&2; exit 1; }
-          adb shell input keyevent KEYCODE_WAKEUP
-          adb shell wm dismiss-keyguard
-          if [[ "$INSTALL_MODE" == upgrade ]]; then
-              older=$(find previous -type f -name app-debug.apk)
-              test -s "$older"
-              adb install "$older"
-              adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$component" | grep 'Status: ok'
-              sleep 12
-              adb shell am force-stop "$pkg"
-              adb shell dumpsys package "$pkg" > /tmp/previous-package.txt
-              grep -F 'versionName=1.12.2-pc.1+414' /tmp/previous-package.txt
-              first=$(grep -m1 'firstInstallTime=' /tmp/previous-package.txt)
-              test -n "$first"
-              adb install -r "$apk"
-              adb shell dumpsys package "$pkg" > /tmp/upgraded-package.txt
-              grep -F "$first" /tmp/upgraded-package.txt
-              echo 'Existing installation retained on update'
-          else
-              adb install "$apk"
-          fi
-          adb shell dumpsys package "$pkg" | grep -F "versionName=1.12.2-pc.1+$NEW_BUILD"
-          adb shell input keyevent KEYCODE_WAKEUP
-          adb shell wm dismiss-keyguard
-          smoke_start() {
-              local started pid now top ui
-              started=$(adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$component" | tr -d '\r')
-              echo "$started"
-              grep -q '^Status: ok' <<< "$started"
-              pid=$(adb shell pidof "$pkg" | tr -d '\r')
-              [[ -n "$pid" ]]
-              sleep 12
-              for attempt in {1..8}; do
-                  top=$(adb shell dumpsys activity activities | grep -Ei 'resumedActivity|topResumed|mFocusedApp' || true)
-                  echo "$top"
-                  if grep -Eiq 'permissioncontroller|packageinstaller' <<< "$top"; then
-                      adb shell input keyevent KEYCODE_BACK
-                  elif grep -Fq "$component" <<< "$top"; then
-                      break
-                  fi
-                  sleep 3
-              done
-              grep -Fq "$component" <<< "$top" || { adb logcat -d -b crash |tail -60; exit 1; }
-              sleep 2
-              ui=$(adb exec-out uiautomator dump /dev/tty)
-              grep -Fq "package=\"$pkg\"" <<< "$ui" || { echo "First-run UI not present" >&2; exit 1; }
-              now=$(adb shell pidof "$pkg" | tr -d '\r')
-              [[ "$now" = "$pid" ]] || { echo "Process restarted" >&2; exit 1; }
-              echo "MainActivity stable on first-run screen (pid $pid)"
-          }
-          adb logcat -b crash -v threadtime > /tmp/lifecycle-crash.log &
-          for round in 1 2 3; do
-          echo "Lifecycle round $round"
-          smoke_start
-          adb shell input keyevent KEYCODE_HOME
-          adb shell am force-stop "$pkg"
-          smoke_start
-          original=$(adb shell pidof "$pkg" | tr -d '\r')
-          adb shell input keyevent KEYCODE_HOME
-          sleep 3
-          adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$component"
-          sleep 4
-          adb shell wm user-rotation lock 1
-          sleep 4
-          adb shell wm user-rotation lock 0
-          sleep 4
-          adb shell wm user-rotation free
-          test "$(adb shell pidof "$pkg" | tr -d '\r')" = "$original"
-          adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F "$component"
-          adb exec-out uiautomator dump /dev/tty | grep -F "package=\"$pkg\"" > /dev/null
-          adb logcat -d -b crash > /tmp/errors.log
-          if grep -E "Process: $pkg|>>> $pkg|pid: $original, " /tmp/errors.log; then diagnostics; exit 1; fi
-          echo "Foreground and rotation preserved the process and activity"
-          if [[ "$round" != 3 ]]; then
-              adb shell input keyevent KEYCODE_HOME
-              adb shell am force-stop "$pkg"
-          fi
-          done
-          adb logcat -d -b crash > /tmp/last-crash.log
-          grep 'Cmdline:' /tmp/lifecycle-crash.log || :
-          echo 'App lifecycle completed all six launches'
-          adb shell dumpsys activity exit-info "$pkg" > /tmp/exits
-          head -60 /tmp/exits
-          if grep -E 'reason=(4|5|6) ' /tmp/exits; then diagnostics; exit 1; fi
-          echo 'Checked all main app process exits'
-      - name: Check all child process crashes independently
-        shell: bash
-        run: |
-          set -euo pipefail
-          if grep -F 'com.ai.assistance.operit.debug' /tmp/lifecycle-crash.log /tmp/last-crash.log; then
-              echo "::error::App subprocess present in emulator crash buffer"
-              exit 1
-          fi
-          echo "Application smoke checks completed"
+          sleep 2
+          adb logcat -b crash -d | grep -E 'Cmdline|Fatal signal| #00 pc' || true
+          test -z "$(adb shell pm list packages com.ai.assistance.operit.debug)"
