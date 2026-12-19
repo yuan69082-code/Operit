@@ -48,3 +48,43 @@ jobs:
           apk=${1:?Pass the APK from the candidate build}
           tests=${2:-}
           test -s "$apk"
+          if [[ -n "$tests" ]]; then test -s "$tests"; fi
+          pkg=com.ai.assistance.operit.debug
+          component="$pkg/com.ai.assistance.operit.ui.main.MainActivity"
+          serial=$(adb get-serialno)
+          [[ "$serial" == emulator-* ]] || { echo "Requires a disposable emulator" >&2; exit 1; }
+          export ANDROID_SERIAL="$serial"
+          [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+          abis=$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')
+          echo "ABI: $abis"
+          [[ ",$abis," == *,arm64-v8a,* ]] || { echo "Image lacks arm64-v8a support" >&2; exit 1; }
+          installed=$(adb shell pm list packages "$pkg" | tr -d '\r')
+          [[ -z "$installed" ]] || { echo "Requires a clean emulator" >&2; exit 1; }
+          adb install "$apk"
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          smoke_start() {
+              local started pid now top ui
+              started=$(adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$component" | tr -d '\r')
+              echo "$started"
+              grep -q '^Status: ok' <<< "$started"
+              pid=$(adb shell pidof "$pkg" | tr -d '\r')
+              [[ -n "$pid" ]]
+              sleep 12
+              if adb shell dumpsys window windows | grep -E "mCurrentFocus=.*(permissioncontroller|packageinstaller)" >/dev/null; then
+                  adb shell input keyevent KEYCODE_BACK
+                  sleep 2
+              fi
+              top=$(adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity:' | grep -F "$component" || true)
+              [[ -n "$top" ]] || { echo "MainActivity not resumed" >&2; exit 1; }
+              ui=$(adb exec-out uiautomator dump /dev/tty)
+              grep -Fq "package=\"$pkg\"" <<< "$ui" || { echo "First-run UI not present" >&2; exit 1; }
+              now=$(adb shell pidof "$pkg" | tr -d '\r')
+              [[ "$now" = "$pid" ]] || { echo "Process restarted" >&2; exit 1; }
+              echo "MainActivity stable on first-run screen (pid $pid)"
+          }
+          smoke_start
+          adb shell input keyevent KEYCODE_HOME
+          adb shell am force-stop "$pkg"
+          smoke_start
+          echo "Application smoke checks completed"
