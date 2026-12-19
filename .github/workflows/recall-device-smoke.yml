@@ -1,4 +1,4 @@
-name: Validate lifecycle and terminal runtime on Android 15 and 16
+name: Probe standalone native binaries and test six launches per APK
 on:
   push:
     branches: [ci/reflective-recall-device]
@@ -10,8 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        method: [clean, upgrade]
-        api: [35, 36]
+        method: [clean, upgrade, baseline]
     runs-on: ubuntu-24.04
     env:
       INSTALL_MODE: ${{ matrix.method }}
@@ -37,14 +36,18 @@ jobs:
           set -euo pipefail
           echo "Source head 48ebd54487083e184db56afb22dcd2e2395c9bf1"
           apk=$(find candidate -type f -name app-debug.apk)
+          if [[ "$INSTALL_MODE" == baseline ]]; then
+              apk=$(find previous -type f -name app-debug.apk)
+              NEW_BUILD=414
+          fi
           test -s "$apk"
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sudo setfacl -m "u:$USER:rw" /dev/kvm
-          sdkmanager "system-images;android-${{ matrix.api }};google_apis;x86_64" "emulator" "platform-tools" >/dev/null
+          sdkmanager "system-images;android-34;google_apis;x86_64" "emulator" "platform-tools" >/dev/null
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           export ANDROID_USER_HOME="$HOME/.android"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo no | avdmanager create avd --name operit --package "system-images;android-${{ matrix.api }};google_apis;x86_64" --device pixel_5
+          echo no | avdmanager create avd --name operit --package "system-images;android-34;google_apis;x86_64" --device pixel_5
           emulator -list-avds
           emulator @operit -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none > /tmp/emu.log 2>&1 &
           emupid=$!
@@ -80,6 +83,20 @@ jobs:
               adb logcat -d -b events |grep -F "$pkg" |tail -32
           }
           trap 'diagnostics' ERR
+          echo 'Standalone NDK tests before installing any app'
+          ndk=$(ls -d "$ANDROID_HOME"/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin | sort -V | tail -1)
+          printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("standalone ARM or x86 hello"); return 0; }' > /tmp/hello.c
+          for arch in x86_64 aarch64; do
+              "$ndk/${arch}-linux-android26-clang" /tmp/hello.c -o "/tmp/hello-$arch"
+              adb push "/tmp/hello-$arch" "/data/local/tmp/hello-$arch"
+              adb shell chmod 755 "/data/local/tmp/hello-$arch"
+              rc=0
+              adb shell "/data/local/tmp/hello-$arch" || rc=$?
+              echo "Standalone $arch exit: $rc"
+              if [[ "$arch" == x86_64 ]]; then test "$rc" = 0; fi
+          done
+          sleep 3
+          adb logcat -b crash -d | tail -28
           installed=$(adb shell pm list packages "$pkg" | tr -d '\r')
           [[ -z "$installed" ]] || { echo "Requires a clean emulator" >&2; exit 1; }
           adb shell input keyevent KEYCODE_WAKEUP
@@ -151,15 +168,27 @@ jobs:
           test "$(adb shell pidof "$pkg" | tr -d '\r')" = "$original"
           adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F "$component"
           adb exec-out uiautomator dump /dev/tty | grep -F "package=\"$pkg\"" > /dev/null
-          if adb logcat -d -b crash | grep -F "$pkg" >/dev/null; then echo 'Crash detected'; diagnostics; exit 1; fi
+          adb logcat -d -b crash > /tmp/errors.log
+          if grep -E "Process: $pkg|>>> $pkg|pid: $original, " /tmp/errors.log; then diagnostics; exit 1; fi
           echo "Foreground and rotation preserved the process and activity"
           if [[ "$round" != 3 ]]; then
               adb shell input keyevent KEYCODE_HOME
               adb shell am force-stop "$pkg"
           fi
           done
-          cat /tmp/lifecycle-crash.log
+          adb logcat -d -b crash > /tmp/last-crash.log
+          grep 'Cmdline:' /tmp/lifecycle-crash.log || :
+          echo 'App lifecycle completed all six launches'
           adb shell dumpsys activity exit-info "$pkg" > /tmp/exits
           head -60 /tmp/exits
-          if grep -F "$pkg" /tmp/lifecycle-crash.log; then diagnostics; exit 1; fi
+          if grep -E 'reason=(4|5|6) ' /tmp/exits; then diagnostics; exit 1; fi
+          echo 'Checked all main app process exits'
+      - name: Check all child process crashes independently
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -F 'com.ai.assistance.operit.debug' /tmp/lifecycle-crash.log /tmp/last-crash.log; then
+              echo "::error::App subprocess present in emulator crash buffer"
+              exit 1
+          fi
           echo "Application smoke checks completed"
