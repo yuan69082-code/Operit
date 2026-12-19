@@ -11,7 +11,7 @@ import org.json.JSONObject
 internal class SubjectMessageInbox(private val context: Context) {
     private val store = CompanionStore(context)
     fun accept(role: String, chat: String, id: String, text: String, attachments: List<AttachmentInfo>, reply: com.ai.assistance.operit.data.model.ChatMessage? = null,
-               voiceTimestamp: Long? = null): JSONObject = synchronized(lock) {
+               voiceTimestamp: Long? = null, interject: Boolean = false): JSONObject = synchronized(lock) {
         store.activityRead(role, "message_inbox", id)?.let {
             check(it.getString("source_chat") == chat && it.getString("text") == text)
             return it
@@ -22,7 +22,7 @@ internal class SubjectMessageInbox(private val context: Context) {
                 old
             } else JSONObject().put("id", id).put("parent", "queued").put("owner", role)
                 .put("source_chat", chat).put("text", text).put("timestamp", voiceTimestamp ?: ChatMessageTimestampAllocator.next())
-                .put("at", System.currentTimeMillis()).put("status", "queued")
+                .put("at", System.currentTimeMillis()).put("status", "queued").put("interject", interject)
                 .put("reply", reply?.let { kotlinx.serialization.json.Json.encodeToString(com.ai.assistance.operit.data.model.ChatMessage.serializer(), it) } ?: JSONObject.NULL)
                 .put("attachments", JSONArray(attachments.map { a -> JSONObject().put("filePath", a.filePath)
                     .put("fileName", a.fileName).put("mimeType", a.mimeType).put("fileSize", a.fileSize)
@@ -60,9 +60,12 @@ internal class SubjectMessageInbox(private val context: Context) {
     }
     fun finish(role: String, id: String, status: String) = synchronized(lock) {
         require(status in setOf("saved", "completed", "failed", "unknown", "queued"))
+        if (!InboxHandoff.mayFinish(read(role, id).getString("status"), status)) return@synchronized
         val parent = if (status == "completed") "completed" else if (status == "queued") "queued" else "pending"
         store.activityWrite(role, "message_inbox", id, parent) { requireNotNull(it).put("parent", parent)
-            .put("status", status).put("updated_at", System.currentTimeMillis()) }
+            .put("status", status).put("updated_at", System.currentTimeMillis()).apply {
+                if (status == "queued") remove("dispatch_error")
+            } }
         if (status == "completed") {
             SubjectInteractionClock(context).record(role, "exchange", System.currentTimeMillis())
             SubjectLife(context).inputCompleted(role, id)

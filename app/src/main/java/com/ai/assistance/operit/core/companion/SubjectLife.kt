@@ -94,20 +94,15 @@ internal class SubjectLife(private val context: Context) {
         if (store.activityRead(role, "life_event", "input:$id") != null) acknowledge(role, listOf("input:$id"))
     }
 
-    fun checkpoint(ref: ActivityNotes.Ref, event: String, phase: String, exploration: Boolean = false, toolsUsed: Int? = null) {
-        // Closing the owned turn must not erase a continuation/end explicitly chosen in it.
-        val chosen = store.activityRead(ref.role, "life_activity", ref.id)
-        if (phase in setOf("completed", "paused") && chosen?.optString("phase") in setOf("ready", "ended")) {
-            if (toolsUsed != null) store.activityWrite(ref.role, "life_activity", ref.id, requireNotNull(chosen).getString("parent")) {
-                requireNotNull(it).put("tools_used", toolsUsed)
-            }
-            return
-        }
-        store.activityWrite(ref.role, "life_activity", ref.id, if (phase == "paused") "pending" else phase) { old ->
-            (old ?: JSONObject().put("id", ref.id).put("owner", ref.role).put("source_chat", ref.chat)
-                .put("event", event).put("exploration", exploration).put("at", System.currentTimeMillis()).put("version", 1))
-                .put("phase", phase).put("parent", if (phase == "paused") "pending" else phase)
-                .apply { if (toolsUsed != null) put("tools_used", toolsUsed) }
+    fun checkpoint(ref: ActivityNotes.Ref, event: String, phase: String, exploration: Boolean = false,
+                   toolsUsed: Int? = null, interruption: String? = null) {
+        store.activityTransaction(ref.role) { archive ->
+            val row = archive.categoryRow("life_activity", ref.id) ?: JSONObject().put("id", ref.id)
+                .put("owner", ref.role).put("source_chat", ref.chat).put("event", event)
+                .put("exploration", exploration).put("at", System.currentTimeMillis())
+            ActivityCheckpoint.requireWindow(row, ref.role, ref.chat)
+            ActivityCheckpoint.transition(row, phase, toolsUsed, interruption, System.currentTimeMillis())
+            archive.activityWrite("life_activity", ref.id, row.getString("parent")) { row }
         }
     }
     fun isExploration(role: String, activity: String?) = activity != null &&
@@ -122,22 +117,29 @@ internal class SubjectLife(private val context: Context) {
             .put("state_version", frame.stateVersion).put("semantic_revision", frame.revision)
             .put("round", round).put("material", frame.materialText)
             .put("source_ids", JSONArray(frame.materialSources.keys.toList())).put("status", "response_started"))
-        store.activityWrite(ref.role, "life_activity", ref.id, "executing") { old ->
-            requireNotNull(old).put("parent", "executing").put("last_request_part", key)
-                .put("last_frame_id", frame.id).put("last_round", round).put("state_version", frame.stateVersion)
+        store.activityTransaction(ref.role) { archive ->
+            val row = requireNotNull(archive.categoryRow("life_activity", ref.id))
+            ActivityCheckpoint.requireWindow(row, frame.roleId, frame.chatId)
+            archive.activityWrite("life_activity", ref.id, row.getString("parent")) { old ->
+                requireNotNull(old).put("last_request_part", key)
+                    .put("last_frame_id", frame.id).put("last_round", round).put("state_version", frame.stateVersion)
+            }
         }
     }
 
-    fun chooseActivity(role: String, id: String, choice: String, note: String): JSONObject {
-        require(choice in setOf("continue", "pause", "end"))
-        require(note.isNotBlank())
+    fun chooseActivity(role: String, id: String, choice: String, note: String,
+                       details: JSONObject = JSONObject(), chat: String? = null): JSONObject {
+        val row = requireNotNull(store.activityRead(role, "life_activity", id)) { "活动不存在" }
+        if (chat != null) ActivityCheckpoint.requireWindow(row, role, chat)
+        val version = row.getInt("version")
+        if (details.has("expected_version")) require(
+            SubjectContracts.integer(details, "expected_version", "details.expected_version") == version
+        ) { "活动进度已变化，请读取后再决定" }
+        ActivityCheckpoint.decide(row, choice, note, details, System.currentTimeMillis())
         if (choice == "continue") PrivateTime(context).continueActivity(role, id, note)
-        return store.activityWrite(role, "life_activity", id, if (choice == "continue") "ready" else if (choice == "pause") "pending" else "ended") { old ->
-            requireNotNull(old)
-            require(old.getString("phase") !in setOf("completed", "ended"))
-            old.put("choice", choice).put("choice_note", note).put("choice_at", System.currentTimeMillis())
-                .put("parent", if (choice == "continue") "ready" else if (choice == "pause") "pending" else "ended")
-                .put("phase", if (choice == "continue") "ready" else if (choice == "pause") "paused" else "ended")
+        return store.activityWrite(role, "life_activity", id, row.getString("parent")) { old ->
+            check(requireNotNull(old).getInt("version") == version) { "活动进度已变化，请读取后再决定" }
+            row
         }
     }
 
@@ -203,13 +205,20 @@ internal class SubjectLife(private val context: Context) {
             claim(role, chat, "wake-dream:${recall.getString("rest_session")}$suffix" + (if (recall.has("page_start")) ":${recall.getInt("page_start")}" else ""),
                 "你已醒来。本轮可能浮现一场或多场梦的片段，按各自来源分辨，可自然感受它们，并自行决定是否影响眼下的选择或更新内在理解。醒来的梦不是新的现实经历。")?.let { return it }
         }
-        val ready = store.activityPage(role, "life_activity", "ready", 0)
+        val ready = mutableListOf<JSONObject>()
+        var readyOffset = 0
+        while (ready.size < 9) {
+            val page = store.activityPage(role, "life_activity", "ready", readyOffset)
+            ready += page.take(8).filter { it.optString("source_chat") == chat }
+            if (page.size <= 8) break
+            readyOffset += 8
+        }
         val calendarResume = ready.firstOrNull { activity ->
             val slot = PrivateTime(context).slot(role, "resume:${activity.getString("id")}:${activity.getInt("version")}")?.second
             slot != null && now in slot.getLong("start") until slot.getLong("end") && slot.optString("status") == "working"
         }
         if (calendarResume != null) return claim(role, chat, "resume:${calendarResume.getString("id")}:${calendarResume.getInt("version")}",
-            "按刚才明确选择继续原时间表活动，先核对activity_part/action回执，不能重放已完成步骤；原时段结束即暂停。", calendarResume.getString("id"))
+            "按刚才明确选择继续原时间表活动，先按本次活动ID核对life_activity与activity_part/action回执，不能重放已完成步骤；原时段结束即暂停。", calendarResume.getString("id"))
         PrivateTime(context).next(role, chat, now) { id, text -> claim(role, chat, id, text) }?.let { return it }
         ReplyPrediction(context).next(role, chat, now)?.let { return it }
         if (PrivateTime(context).occupied(role, now)) return null
@@ -302,18 +311,33 @@ internal class SubjectLife(private val context: Context) {
     }
 
     private fun claim(role: String, chat: String, id: String, text: String, activity: String? = null, dream: Boolean = false): Work? {
-        var claimed = false
-        store.activityWrite(role, "life_run", id, "technical") { old ->
-            if (old != null) old else {
-                claimed = true
+        return store.activityTransaction(role) { archive ->
+            if (archive.categoryRow("life_run", id) != null) return@activityTransaction null
+            if (activity != null) {
+                // A crash between taking the continuation ticket and starting the
+                // provider must leave a recoverable running checkpoint, not a stuck ready ticket.
+                val row = requireNotNull(archive.categoryRow("life_activity", activity))
+                ActivityCheckpoint.requireWindow(row, role, chat)
+                if (row.getString("phase") != "ready" || id != "resume:$activity:${row.getInt("version")}")
+                    return@activityTransaction null
+                archive.activityWrite("life_activity", activity, "executing") {
+                    ActivityCheckpoint.transition(row, "executing", null, null, System.currentTimeMillis())
+                }
+            }
+            archive.activityWrite("life_run", id, "technical") {
                 JSONObject().put("id", id).put("parent", "technical").put("owner", role).put("source_chat", chat).put("at", System.currentTimeMillis())
                     .put("status", "claimed").put("text", text).put("activity", activity ?: JSONObject.NULL).put("dream", dream)
             }
+            Work(role, chat, id, text, activity, dream)
         }
-        return if (claimed) Work(role, chat, id, text, activity, dream) else null
     }
     fun finish(work: Work, outcome: String) {
         if (work.input != null || work.question != null) return
+        if (work.activity != null && outcome != "completed" &&
+            store.activityRead(work.role, "life_activity", work.activity)?.optString("phase") == "executing") {
+            checkpoint(ActivityNotes.Ref(work.role, work.chat, work.activity), work.text, "paused",
+                interruption = "dispatch_$outcome")
+        }
         if (work.id.startsWith(com.ai.assistance.operit.core.memory.DailyMemoryThreads.PREFIX)) {
             com.ai.assistance.operit.core.memory.DailyMemoryThreads(context).finish(work.role,work.id)
             return
@@ -375,7 +399,8 @@ internal class SubjectLife(private val context: Context) {
         while (true) {
             val batch = store.activityPage(role, "life_activity", "executing", 0)
             if (batch.isEmpty()) break
-            for (row in batch) checkpoint(ActivityNotes.Ref(role, row.getString("source_chat"), row.getString("id")), row.getString("event"), "paused")
+            for (row in batch) checkpoint(ActivityNotes.Ref(role, row.getString("source_chat"), row.getString("id")),
+                row.getString("event"), "paused", interruption = "process_recreated")
         }
         var offset = 0
         while (true) {
@@ -387,7 +412,7 @@ internal class SubjectLife(private val context: Context) {
             offset += 8
         }
     }
-    fun materials(role: String): List<JSONObject> {
+    fun materials(role: String, chat: String? = null): List<JSONObject> {
         // Both queues use the same cursor; reading it must not parse the entire
         // event/experience history once per kind before request preparation starts.
         val cursor = InternalStateStore(context).readRestMaterials(role).optLong("material_query_cursor")
@@ -395,7 +420,18 @@ internal class SubjectLife(private val context: Context) {
             val parents = if (kind == "life_event") listOf("pending", "interrupt", "offered", "user_request") else listOf("pending", "ready")
             val count = parents.sumOf { store.activityCount(role, kind, it) }
             val offset = (cursor % ((count + 2) / 3).coerceAtLeast(1) * 3).toInt()
-            store.activityQueuePage(role, kind, parents, offset).take(3).map { material(kind, it) }
+            val rows = store.activityQueuePage(role, kind, parents, offset)
+            if (kind == "life_event" || chat == null) rows.take(3).map { material(kind, it) }
+            else {
+                val current = ActivityNotes.current(chat)?.takeIf { it.role == role }?.let {
+                    store.activityRead(role, kind, it.id)?.takeIf { row -> row.has("resumed_at") }
+                }
+                (listOfNotNull(current) + rows).filter { it.optString("source_chat") == chat }
+                    .distinctBy { it.getString("id") }.take(3).map { row ->
+                        val summary = ActivityCheckpoint.summary(row) { store.activityRead(role, "action", it) }
+                        material(kind, row, summary.toString())
+                    }
+            }
         }
     }
 
@@ -428,12 +464,12 @@ internal class SubjectLife(private val context: Context) {
                     it.put("acknowledged", true)
                 }
         }
-        fun material(kind: String, row: JSONObject): JSONObject {
+        fun material(kind: String, row: JSONObject, projection: String? = null): JSONObject {
             // Keep the same excerpt and completeness flag without serializing a large receipt twice.
-            val text = row.toString()
+            val text = projection ?: row.toString()
             return JSONObject().put("id", "material:$kind:${row.getString("id")}:${row.optInt("version", 1)}")
                 .put("type", kind).put("owner", row.getString("owner")).put("author", row.optString("source", row.getString("owner"))).put("at", row.getLong("at"))
-                .put("text", text.take(1200)).put("excerpt", text.length > 1200)
+                .put("text", text.take(1200)).put("excerpt", projection != null || text.length > 1200)
                 .put("status", "retrieved").put("not_new_occurrence", true).put("subject_private_material", true)
                 .put("locator", JSONObject().put("kind", kind).put("id", row.getString("id")).put("version", row.getInt("version")))
         }
@@ -444,7 +480,8 @@ internal class SubjectLife(private val context: Context) {
         val instructions = """
             [活动交接]
             收到用户消息时，可以暂停并正常回复，或自己写短回复后继续原活动，或改变/结束方向。程序不替你说忙。
-            已暂停活动在life_activity材料中，原工具回执仍在action与activity_part。用companion_life activity，id为活动ID，details:{choice:"continue|pause|end",note:本次决定}。continue在本轮结束腾出执行位置后续接同一活动，不从头重放。
+            用companion_life activity，id为活动ID，details:{choice:"checkpoint|continue|pause|end",note:本次决定}。可附motivation原动机、progress已做步骤、obstacle障碍、next_step接下来想做什么（各≤600字）和expected_version。执行中用checkpoint存进度，不新增安排。continue在本轮结束腾出执行位置后续接同一活动，也可以暂停、改变或结束。
+            life_activity给出上次中断原因last_interruption和进度自述。自述不能证明成功。先用companion_life activities和id核对原意与operation_refs，用companion_internal_state get section=action按操作ID查真实回执，或按活动ID查activity_part。成功只代表该步已执行；不重做，不凭中断推断失败。未知或部分结果先核实，失败再试须沿用权限并声明retry_of。
             companion_life events/activities分页查看暂存事件/暂停活动；ack用details.ids标记实际处理的事件，不禁止以后重新认识。未读取不算已处理。安排学习仍沿用companion_explore；经验整理可安排一次明确的organize活动，不需闲置轮询。
         """.trimIndent()
     }

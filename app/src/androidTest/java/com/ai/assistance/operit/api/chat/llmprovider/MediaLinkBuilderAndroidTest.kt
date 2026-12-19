@@ -2,6 +2,8 @@ package com.ai.assistance.operit.api.chat.llmprovider
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.ai.assistance.operit.util.LocaleUtils
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,6 +13,7 @@ import org.junit.runner.RunWith
 class MediaLinkBuilderAndroidTest {
 
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+        .createConfigurationContext(LocaleUtils.createLocaleOverrideConfiguration(Locale.CHINESE))
 
     @Test fun imageLink_usesImageTypeMarkup() {
         assertEquals("<link type=\"image\" id=\"img1\">图片</link>", MediaLinkBuilder.image(context, "img1"))

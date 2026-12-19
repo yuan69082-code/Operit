@@ -18,6 +18,13 @@ class StreamXmlPluginTest {
         plugin.initPlugin()
     }
 
+    // Match splitBy's line boundary instead of treating the opening '<' as inline text.
+    private fun feedLine(text: String) {
+        text.forEachIndexed { index, c ->
+            assertTrue(plugin.processChar(c, atStartOfLine = index == 0))
+        }
+    }
+
     @Test
     fun testInitialState() {
         // 初始状态应该是空闲的
@@ -27,7 +34,7 @@ class StreamXmlPluginTest {
     @Test
     fun testStartTagDetection() {
         // 检测"<"字符是否正确触发尝试开始状态
-        plugin.processChar('<', false)
+        plugin.processChar('<', atStartOfLine = true)
         assertEquals(PluginState.TRYING, plugin.state)
 
         plugin.processChar('t', false)
@@ -37,7 +44,7 @@ class StreamXmlPluginTest {
     @Test
     fun testCompleteTagRecognitionAndProcessingEnter() {
         val xmlTag = "<test>"
-        xmlTag.forEach { plugin.processChar(it, false) }
+        feedLine(xmlTag)
 
         assertEquals("Should be in processing state after a full start tag", PluginState.PROCESSING, plugin.state)
     }
@@ -45,14 +52,15 @@ class StreamXmlPluginTest {
     @Test
     fun testTagWithAttributes() {
         val xmlTag = "<test attr=\"value\">"
-        xmlTag.forEach { plugin.processChar(it, false) }
+        feedLine(xmlTag)
         assertEquals("Should be in processing state after a tag with attributes", PluginState.PROCESSING, plugin.state)
     }
 
     @Test
     fun testEndTagRecognition() {
-        val fullXml = "<test>content</test>"
-        fullXml.forEach { plugin.processChar(it, false) }
+        feedLine("<test>content")
+        assertEquals(PluginState.PROCESSING, plugin.state)
+        "</test>".forEach { plugin.processChar(it, atStartOfLine = false) }
 
         assertEquals("Should be in IDLE state after the end tag is found", PluginState.IDLE, plugin.state)
     }
@@ -61,23 +69,24 @@ class StreamXmlPluginTest {
     fun testFailedMatch() {
         // Test non-XML content
         val nonXml = "This is not XML"
-        nonXml.forEach { plugin.processChar(it, false) }
+        feedLine(nonXml)
 
         assertEquals(
                 "Should be in IDLE state after non-matching input",
-                PluginState.IDLE, 
+                PluginState.IDLE,
                 plugin.state
         )
 
         // Test an incomplete tag
         plugin.reset()
         val incompleteXml = "<tag"
-        incompleteXml.forEach { plugin.processChar(it, false) }
+        feedLine(incompleteXml)
         assertEquals("Should be in TRYING state with an incomplete tag", PluginState.TRYING, plugin.state)
 
         // Reset and then feed invalid characters
         plugin.reset()
-        plugin.processChar('<', false)
+        plugin.processChar('<', atStartOfLine = true)
+        assertEquals(PluginState.TRYING, plugin.state)
         plugin.processChar(' ', false) // Invalid start for a tag name
         assertEquals(
                 "Should be in IDLE state after an invalid tag char",
@@ -90,7 +99,7 @@ class StreamXmlPluginTest {
     fun testResetFunction() {
         // 先进入处理状态
         val xmlTag = "<test>"
-        xmlTag.forEach { plugin.processChar(it, false) }
+        feedLine(xmlTag)
 
         assertEquals(PluginState.PROCESSING, plugin.state)
 
@@ -107,7 +116,7 @@ class StreamXmlPluginTest {
 
         // Test full processing by feeding the entire XML string
         plugin.reset()
-        fullXml.forEach { c -> plugin.processChar(c, false) }
+        feedLine(fullXml)
 
         assertEquals("Should be in IDLE state after completion", PluginState.IDLE, plugin.state)
     }

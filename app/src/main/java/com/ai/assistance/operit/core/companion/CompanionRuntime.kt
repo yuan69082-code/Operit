@@ -28,6 +28,7 @@ object CompanionRuntime {
     @Volatile private var cancellationBarrier: Job? = null
     private class OwnedTurn(val core: ChatServiceCore, val chatId: String, val epoch: Long, val role: String, val wakeId: String, val triggerId: String) {
         val result = CompletableDeferred<String>()
+        @Volatile var messageInterrupt = false
         val options = ChatTurnOptions(proactiveWake = true, persistTurn = false, hideUserMessage = true,
             notifyReply = false, onCompanionComplete = { result.complete(it) },
             onCompanionFailure = { result.completeExceptionally(it) })
@@ -71,11 +72,22 @@ object CompanionRuntime {
             store.update("conversation:$chatId") { it.put("role_id", roleId.orEmpty()) }
     }
 
-    fun noteUserInteraction(): Job? = synchronized(ownershipLock) {
+    /** The caller has finished the whole tool batch. The normal completion callback
+     * releases the stream before the activity yields its seat to the accepted input. */
+    fun yieldToInput(chatId: String, roleId: String): Boolean = synchronized(ownershipLock) {
+        val turn = owned.get() ?: return@synchronized false
+        if (turn.chatId != chatId || turn.role != roleId || turn.result.isCompleted) return@synchronized false
+        turn.messageInterrupt = true
+        true
+    }
+
+    fun noteUserInteraction(messageInterrupt: Boolean = false): Job? = synchronized(ownershipLock) {
         lastInteraction = SystemClock.elapsedRealtime()
         generation.incrementAndGet()
         // Cancel our own request before the user's next request starts, never in a late finally.
-        val sendCancellation = owned.getAndSet(null)?.cancelSend()
+        val turn = owned.getAndSet(null)
+        if (messageInterrupt) turn?.messageInterrupt = true
+        val sendCancellation = turn?.cancelSend()
         val previousDecision = decision
         previousDecision?.cancel()
         // Joining just the provider/send job leaves evaluate's activity lease occupied.
@@ -971,6 +983,7 @@ object CompanionRuntime {
         val instruction = """
             [软件主动唤醒，不是用户新消息]
             此次计划与事件：$event$contactContext$selfContinuity
+            ${if (internalEnabled) "本次活动ID为${resumeActivity ?: ActivityNotes.scheduledId(roleId, wakeEventId)}，需要接续时可用 companion_life activity 留下进度。" else ""}
             ${PrivateTime(context).failureReminder(roleId)}
             [后台唤醒时钟]是本轮已提供的时间事实，完整时钟仍可用companion_life runtime_status查询。间隔不代表心情或关系变化。
             可用聊天历史已随本轮提供。$sprout
@@ -1025,6 +1038,7 @@ object CompanionRuntime {
         val started = async(start = CoroutineStart.UNDISPATCHED) { core.activeStreamingChatIds.first { chatId in it } }
         var activity: ActivityNotes.Ref? = null
         var activityOutcome = "not_started"
+        var interruption = "admission_changed"
         try {
             activity = ActivityNotes.begin(context, roleId, chatId, wakeEventId, event, resumeActivity)
                 .also { it.opportunity = opportunity }
@@ -1047,6 +1061,7 @@ object CompanionRuntime {
                         check(owned.compareAndSet(null, turn)) { "已有后台判断持有聊天流" }
                         toolBudget.reset(SubjectLife(context).toolsUsed(roleId, resumeActivity))
                         activityOutcome = "interrupted"
+                        interruption = "source_or_settings_changed"
                         core.sendUserMessage(roleCardIdOverride = roleId, chatIdOverride = chatId, messageTextOverride = instruction,
                             turnOptions = turn.options)
                     }
@@ -1076,6 +1091,7 @@ object CompanionRuntime {
             core.activeStreamingChatIds.first { chatId !in it }
             owned.compareAndSet(turn, null)
             currentCoroutineContext().ensureActive()
+            if (turn.messageInterrupt) throw CancellationException("已交接用户消息，保留活动进度")
             if (epoch != generation.get()) {
                 if (studyEvent) throw CancellationException("书房事件等待下一次空闲处理")
                 return@coroutineScope
@@ -1093,6 +1109,7 @@ object CompanionRuntime {
             } else if (!taskEvent && (!store.proactiveEnabled || store.proactiveRole != roleId || AssistantWindowRouter.chat(context, roleId) != chatId)) return@coroutineScope
             val current = core.getChatHistoryDelegate().getRuntimeChatHistory(chatId)
             if (current.lastOrNull()?.timestamp != latest?.timestamp || current.lastOrNull()?.content != latest?.content) {
+                interruption = "history_changed"
                 store.log(chatId, "跳过", "聊天已更新，本次不插入旧回复")
                 rememberWake(raw, "想好的话没发出去，因为她这时候已经在跟我说话了")
                 return@coroutineScope
@@ -1115,8 +1132,9 @@ object CompanionRuntime {
             if (text.isBlank() || text.length > 4000) throw AutonomousResponseException("主动消息为空或过长")
             val saved = core.getChatHistoryDelegate().addWakeMessageToChat(ChatMessage(sender = "ai", roleName = card.name, content = text),
                 chatId, roleId, "$wakeEventId:public")
-            ActivityNotes.message(context, requireNotNull(activity), saved.message.timestamp, saved.message.content)
+            // The chat write is authoritative even if indexing the contact is interrupted.
             activityOutcome = "message_saved"
+            ActivityNotes.message(context, requireNotNull(activity), saved.message.timestamp, saved.message.content)
             SubjectInteractionClock(context).record(roleId, "contact", saved.message.timestamp)
             SubjectInteractionClock(context).record(roleId, "assistant", saved.message.timestamp)
             if (!saved.newlySaved) return@coroutineScope // A replay is not another contact or notification.
@@ -1130,22 +1148,35 @@ object CompanionRuntime {
             AIForegroundService.notifyReplyCompleted(context, chatId, card.name, text, null,
                 notifyReplyOverride = true, notifyWhileForeground = true)
             store.log(chatId, "主动消息", text.take(240))
+        } catch (cancelled: CancellationException) {
+            interruption = when {
+                turn.messageInterrupt -> "user_message"
+                cancelled is TimeoutCancellationException ->
+                    if (slot != null && System.currentTimeMillis() >= slot.getLong("end")) "slot_ended" else "timeout"
+                epoch != generation.get() -> "interaction_or_settings_changed"
+                else -> "cancelled"
+            }
+            throw cancelled
+        } catch (failure: Exception) {
+            interruption = "failure:${failure.javaClass.simpleName}"
+            throw failure
         } finally {
             started.cancel()
             releaseTurn(epoch)
             activity?.let { ref ->
-                ActivityNotes.release(ref)
-                withContext(kotlinx.coroutines.NonCancellable) {
+                try { withContext(kotlinx.coroutines.NonCancellable) {
                     try { ActivityNotes.finish(context, ref, activityOutcome) }
                     catch (failure: Exception) { com.ai.assistance.operit.util.AppLogger.e("CompanionRuntime", "活动结束状态未保存；保留已落盘片段", failure) }
                     if (internalEnabled) {
                         SubjectLife.stopped(roleId)
                         try {
-                            SubjectLife(context).checkpoint(ref, event,
-                                if (activityOutcome in setOf("quiet", "message_saved", "wake_deadline")) "completed" else "paused", toolsUsed = toolBudget.used)
+                            val completed = activityOutcome in setOf("quiet", "message_saved", "wake_deadline")
+                            SubjectLife(context).checkpoint(ref, event, if (completed) "completed" else "paused",
+                                toolsUsed = if (activityOutcome == "not_started") null else toolBudget.used,
+                                interruption = if (completed) null else interruption)
                         } catch (failure: Exception) { SubjectLife.recordFailure(context, roleId, "活动检查点未保存", failure) }
                     }
-                }
+                } } finally { ActivityNotes.release(ref) }
             }
             // Compression has its own service-owned job. It starts after the experience is
             // recorded, rather than waiting for another user message or extending this wake.

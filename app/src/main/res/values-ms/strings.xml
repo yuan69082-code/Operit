@@ -6511,7 +6511,7 @@ Kini anda boleh menggunakan mod AutoGLM di antara muka perbualan.</string>
     <string name="terminal_error_ctrl_input_single_char">Apabila control=ctrl, input mestilah aksara tunggal</string>
     <string name="terminal_error_ctrl_input_unsupported">input tidak disokong untuk control=ctrl: %1$s</string>
 
-    <string name="conversation_media_video_link">&lt;link type="video" id="%1$s"&gt;Video&lt;/link&gt;</string>
+    <string name="conversation_media_video_link">&lt;link type=\"video\" id=\"%1$s\"&gt;Video&lt;/link&gt;</string>
     <string name="conversation_analyze_image_prompt">Sila analisis imej ini.</string>
     <string name="conversation_analyze_audio_prompt">Sila analisis audio ini.</string>
     <string name="conversation_analyze_video_prompt">Sila analisis video ini.</string>
@@ -6590,8 +6590,8 @@ Kini anda boleh menggunakan mod AutoGLM di antara muka perbualan.</string>
     <string name="openai_realtime_tts_error_send_failed">Gagal menghantar mesej ke WebSocket OpenAI Realtime</string>
     <string name="openai_realtime_tts_error_empty_audio">OpenAI Realtime tidak mengembalikan audio yang boleh dimainkan</string>
     <string name="conversation_language_chinese">Cina</string>
-    <string name="conversation_media_image_link">&lt;link type="image" id="%1$s"&gt;Gambar&lt;/link&gt;</string>
-    <string name="conversation_media_audio_link">&lt;link type="audio" id="%1$s"&gt;Audio&lt;/link&gt;</string>
+    <string name="conversation_media_image_link">&lt;link type=\"image\" id=\"%1$s\"&gt;Gambar&lt;/link&gt;</string>
+    <string name="conversation_media_audio_link">&lt;link type=\"audio\" id=\"%1$s\"&gt;Audio&lt;/link&gt;</string>
 
     <string name="repo_bookmark_name">Nama Repositori</string>
     <string name="repo_bookmark_name_label">Nama</string>
@@ -7593,7 +7593,7 @@ Kini anda boleh menggunakan mod AutoGLM di antara muka perbualan.</string>
     <string name="workflow_storage_single_file_invalid">Format fail alur kerja tidak sah, tidak dapat dibuka: %1$s</string>
     <string name="mnn_error_request_cancelled">Permintaan telah dibatalkan oleh pengguna</string>
     <string name="openai_file_omitted">Kandungan fail telah ditinggalkan, model semasa tidak menyokong pemprosesan fail</string>
-    <string name="conversation_media_file_link">&lt;link type="file" id="%1$s" filename="%2$s"&gt;PDF&lt;/link&gt;</string>
+    <string name="conversation_media_file_link">&lt;link type=\"file\" id=\"%1$s\" filename=\"%2$s\"&gt;PDF&lt;/link&gt;</string>
     <string name="llama_error_request_cancelled">Permintaan telah dibatalkan oleh pengguna</string>
     <string name="chat_category_all">Semua</string>
     <string name="chat_category_recent">Terkini</string>

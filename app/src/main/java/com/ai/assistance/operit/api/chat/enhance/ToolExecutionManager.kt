@@ -562,8 +562,8 @@ object ToolExecutionManager {
             } else {
                 // Stable position in this persisted request frame; contents are separately bound.
                 val id = com.ai.assistance.operit.core.companion.InnerStructure.hash("${actions.frame.id}:$subjectRound:$index")
-                val claim = actions.claim(id, resolveToolTarget(clean.tool).tool, declaration)
-                actionIds[index] = id
+                val claim = actions.claim(id, resolveToolTarget(clean.tool).tool, declaration, activity?.id)
+                actionIds[index] = claim.id
                 if (claim.execute) eligible.add(IndexedValue(index, clean.copy(hostInvocationId = id)))
                 else orderedResults.complete(index, requireNotNull(claim.replay))
             }

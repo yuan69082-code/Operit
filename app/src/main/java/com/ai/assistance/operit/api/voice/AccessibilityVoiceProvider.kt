@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.withContext
 
 /**
@@ -40,7 +42,8 @@ class SimpleVoiceProvider(
 
     private data class PendingUtterance(
         val utteranceId: String,
-        val text: String
+        val text: String,
+        val playback: CompletableDeferred<Boolean>? = null
     )
 
     // TextToSpeech引擎实例
@@ -96,6 +99,11 @@ class SimpleVoiceProvider(
             }
         }
         return null
+    }
+
+    private fun clearUtterancesLocked() {
+        queuedUtterances.forEach { it.playback?.complete(false) }
+        queuedUtterances.clear()
     }
 
     private fun buildPausedSegmentsLocked(): List<String> {
@@ -200,6 +208,7 @@ class SimpleVoiceProvider(
                                                 currentUtteranceRangeStart = 0
                                             }
                                             updateSpeakingStateLocked("listener.onDone")
+                                            removed?.playback?.complete(true)
                                             AppLogger.d(
                                                 TAG,
                                                 "listener onDone utteranceId=$utteranceId removed=${removed != null}"
@@ -207,10 +216,17 @@ class SimpleVoiceProvider(
                                         }
                                     }
 
+                                    override fun onStop(utteranceId: String, interrupted: Boolean) {
+                                        synchronized(queueLock) {
+                                            removeQueuedUtteranceLocked(utteranceId)?.playback?.complete(false)
+                                            updateSpeakingStateLocked("listener.onStop")
+                                        }
+                                    }
+
                                     @Deprecated("Deprecated in Java")
                                     override fun onError(utteranceId: String) {
                                         synchronized(queueLock) {
-                                            removeQueuedUtteranceLocked(utteranceId)
+                                            removeQueuedUtteranceLocked(utteranceId)?.playback?.complete(false)
                                             if (currentUtteranceId == utteranceId) {
                                                 currentUtteranceId = null
                                                 currentUtteranceText = ""
@@ -230,7 +246,7 @@ class SimpleVoiceProvider(
                                     ) {
                                         super.onError(utteranceId, errorCode)
                                         synchronized(queueLock) {
-                                            removeQueuedUtteranceLocked(utteranceId)
+                                            removeQueuedUtteranceLocked(utteranceId)?.playback?.complete(false)
                                             if (currentUtteranceId == utteranceId) {
                                                 currentUtteranceId = null
                                                 currentUtteranceText = ""
@@ -296,6 +312,22 @@ class SimpleVoiceProvider(
         rate: Float?,
         pitch: Float?,
         extraParams: Map<String, String>
+    ): Boolean = submit(text, interrupt, rate, pitch, null)
+
+    // Android speak() acknowledges queue admission only. A call needs this
+    // particular utterance's completion, not the queue becoming idle.
+    internal suspend fun speakForCall(text: String): Deferred<Boolean> {
+        val playback = CompletableDeferred<Boolean>()
+        if (!submit(text, false, null, null, playback)) playback.complete(false)
+        return playback
+    }
+
+    private suspend fun submit(
+        text: String,
+        interrupt: Boolean,
+        rate: Float?,
+        pitch: Float?,
+        playback: CompletableDeferred<Boolean>?
     ): Boolean =
         withContext(Dispatchers.IO) {
             if (!isInitialized) {
@@ -341,7 +373,7 @@ class SimpleVoiceProvider(
                                     TAG,
                                     "speak request flushing existing queue size=${queuedUtterances.size}"
                                 )
-                                queuedUtterances.clear()
+                                clearUtterancesLocked()
                                 pausedSegments = emptyList()
                                 isPausedInternally = false
                                 currentUtteranceId = null
@@ -350,6 +382,7 @@ class SimpleVoiceProvider(
                             }
 
                             if (isPausedInternally && !interrupt) {
+                                if (playback != null) return@synchronized false
                                 pausedSegments = pausedSegments + text
                                 logQueueState(
                                     event = "speak.bufferedWhilePaused",
@@ -361,7 +394,8 @@ class SimpleVoiceProvider(
                             val entry =
                                 PendingUtterance(
                                     utteranceId = UUID.randomUUID().toString(),
-                                    text = text
+                                    text = text,
+                                    playback = playback
                                 )
                             queuedUtterances.addLast(entry)
 
@@ -406,7 +440,7 @@ class SimpleVoiceProvider(
             AppLogger.d(TAG, "stop request speaking=$isSpeaking")
             tts?.let { textToSpeech ->
                 synchronized(queueLock) {
-                    queuedUtterances.clear()
+                    clearUtterancesLocked()
                     pausedSegments = emptyList()
                     isPausedInternally = false
                     currentUtteranceId = null
@@ -446,7 +480,7 @@ class SimpleVoiceProvider(
                         }
                         pausedSegments = captured
                         isPausedInternally = true
-                        queuedUtterances.clear()
+                        clearUtterancesLocked()
                         currentUtteranceId = null
                         currentUtteranceText = ""
                         currentUtteranceRangeStart = 0
@@ -537,7 +571,7 @@ class SimpleVoiceProvider(
                     }
 
                     if (failed) {
-                        queuedUtterances.clear()
+                        clearUtterancesLocked()
                         currentUtteranceId = null
                         currentUtteranceText = ""
                         currentUtteranceRangeStart = 0
@@ -568,7 +602,7 @@ class SimpleVoiceProvider(
                 AppLogger.e(TAG, "关闭TTS引擎失败", e)
             } finally {
                 synchronized(queueLock) {
-                    queuedUtterances.clear()
+                    clearUtterancesLocked()
                     pausedSegments = emptyList()
                     isPausedInternally = false
                     currentUtteranceId = null

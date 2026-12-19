@@ -7357,9 +7357,9 @@
 
     <!-- ConversationService -->
     <string name="conversation_language_chinese">Chinese</string>
-    <string name="conversation_media_image_link">&lt;link type=&quot;image&quot; id=&quot;%1$s&quot;&gt;Image&lt;/link&gt;</string>
-    <string name="conversation_media_audio_link">&lt;link type=&quot;audio&quot; id=&quot;%1$s&quot;&gt;Audio&lt;/link&gt;</string>
-    <string name="conversation_media_video_link">&lt;link type=&quot;video&quot; id=&quot;%1$s&quot;&gt;Video&lt;/link&gt;</string>
+    <string name="conversation_media_image_link">&lt;link type=\"image\" id=\"%1$s\"&gt;Image&lt;/link&gt;</string>
+    <string name="conversation_media_audio_link">&lt;link type=\"audio\" id=\"%1$s\"&gt;Audio&lt;/link&gt;</string>
+    <string name="conversation_media_video_link">&lt;link type=\"video\" id=\"%1$s\"&gt;Video&lt;/link&gt;</string>
     <string name="conversation_analyze_image_prompt">Please analyze this image.</string>
     <string name="conversation_analyze_audio_prompt">Please analyze this audio.</string>
     <string name="conversation_analyze_video_prompt">Please analyze this video.</string>
@@ -8512,7 +8512,7 @@
     <string name="codex_usage_unavailable">Usage is temporarily unavailable</string>
     <string name="codex_reset_after_days">Resets in %1$d days</string>
     <string name="codex_reset_after_clock">Resets in %1$02d:%2$02d</string>
-    <string name="conversation_media_file_link">&lt;link type=&quot;file&quot; id=&quot;%1$s&quot; filename=&quot;%2$s&quot;&gt;PDF&lt;/link&gt;</string>
+    <string name="conversation_media_file_link">&lt;link type=\"file\" id=\"%1$s\" filename=\"%2$s\"&gt;PDF&lt;/link&gt;</string>
 
     <string name="package_market_origin_title">External Package Source Notice</string>
     <string name="package_market_origin_message">This package is from the Operit market.\nPackage name: %1$s\nVersion: %2$s\nAuthor: %3$s\nPlease support the original author and be cautious of unauthorized resale.</string>

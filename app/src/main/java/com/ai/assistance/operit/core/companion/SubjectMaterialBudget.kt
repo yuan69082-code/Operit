@@ -32,8 +32,10 @@ internal object SubjectMaterialBudget {
 
     private data class Lane(val path: String, val target: JSONArray, val rows: List<Any>)
     /** Complete objects only. Selection changes no persisted state, focus or priority. */
-    fun select(source: JSONObject, requested: Int = DEFAULT_TOKENS, decisions: JSONArray? = null): JSONObject {
+    fun select(source: JSONObject, requested: Int = DEFAULT_TOKENS, decisions: JSONArray? = null,
+               singleWakeId: String? = null): JSONObject {
         require(requested in 1..MAX_TOKENS)
+        var limit = requested
         val result = JSONObject(source.toString())
         val concerns = result.optJSONObject("_concern_config")
         result.remove("_concern_config")
@@ -110,7 +112,19 @@ internal object SubjectMaterialBudget {
             }
             lane.target.put(row)
             count(lane)
-            if (estimate(result.toString()) + ENVELOPE_RESERVE > requested) {
+            var needed = estimate(result.toString()) + ENVELOPE_RESERVE
+            // The same sleep always draws the same passage. Dropping a full draw on every
+            // attempt would permanently hide it. Charge only the shortfall of the verified
+            // private wake row, before rotating any history. Recheck the limit's digit width.
+            if (needed > limit && needed <= MAX_TOKENS && singleWakeId != null &&
+                lane.path == "retrieved_materials" && row is JSONObject && row.optBoolean("waking_recall") &&
+                row.optString("id") == singleWakeId && row.optString("type") == "dream_not_reality") {
+                val extraDigits = needed.toString().length - limit.toString().length
+                limit = (needed.toInt() + 2 * extraDigits).coerceAtMost(MAX_TOKENS)
+                budget.put("limit_tokens", limit).put("estimated_tokens", limit)
+                needed = estimate(result.toString()) + ENVELOPE_RESERVE
+            }
+            if (needed > limit) {
                 // A fragment is an explicit range of immutable text, not a shortened record.
                 // Adapt its range to the shared remaining budget, including provenance metadata.
                 if (lane.path in setOf("inner_structure.pending_fragments", "inner_structure.record_fragments") && row is JSONObject) {
@@ -124,7 +138,7 @@ internal object SubjectMaterialBudget {
                             .put("end", row.getInt("offset") + length).put("next_offset", row.getInt("offset") + length)
                             .put("complete_record", false)
                         lane.target.put(lane.target.length() - 1, part)
-                        if (length > 0 && estimate(result.toString()) + ENVELOPE_RESERVE <= requested) {
+                        if (length > 0 && estimate(result.toString()) + ENVELOPE_RESERVE <= limit) {
                             best = part; low = middle + 1
                         } else high = middle - 1
                     }
@@ -294,7 +308,7 @@ internal object SubjectMaterialBudget {
         for (index in 0 until (foundationLanes.maxOfOrNull { it.rows.size } ?: 0))
             foundationLanes.forEach { if (index < it.rows.size && (it.path to index) !in prioritized) include(it, it.rows[index]) }
         budget.put("estimated_tokens", estimate(result.toString()) + ENVELOPE_RESERVE)
-        check(estimate(result.toString()) + ENVELOPE_RESERVE <= requested)
+        check(estimate(result.toString()) + ENVELOPE_RESERVE <= limit)
         if (decisions != null) for (lane in lanes) for (row in lane.rows.filterIsInstance<JSONObject>()) {
             val id = row.optString("id", row.optString("record_id"))
             val sent = (0 until lane.target.length()).mapNotNull { lane.target.optJSONObject(it) }.firstOrNull {

@@ -7590,9 +7590,9 @@ Acum poate fi utilizat în interfața de dialog AutoGLM A devenit un model.</str
 
     <!-- ConversationService -->
     <string name="conversation_language_chinese">Chineză</string>
-    <string name="conversation_media_image_link">&lt;link type="image" id="%1$s"&gt;Imagine&lt;/link&gt;</string>
-    <string name="conversation_media_audio_link">&lt;link type="audio" id="%1$s"&gt;Audio&lt;/link&gt;</string>
-    <string name="conversation_media_video_link">&lt;link type="video" id="%1$s"&gt;Video&lt;/link&gt;</string>
+    <string name="conversation_media_image_link">&lt;link type=\"image\" id=\"%1$s\"&gt;Imagine&lt;/link&gt;</string>
+    <string name="conversation_media_audio_link">&lt;link type=\"audio\" id=\"%1$s\"&gt;Audio&lt;/link&gt;</string>
+    <string name="conversation_media_video_link">&lt;link type=\"video\" id=\"%1$s\"&gt;Video&lt;/link&gt;</string>
     <string name="conversation_analyze_image_prompt">Please analyze this image.</string>
     <string name="conversation_analyze_audio_prompt">Please analyze this audio.</string>
     <string name="conversation_analyze_video_prompt">Please analyze this video.</string>
@@ -8191,7 +8191,7 @@ Acum poate fi utilizat în interfața de dialog AutoGLM A devenit un model.</str
     <string name="workflow_storage_single_file_invalid">Formatul fișierului de flux de lucru este invalid, nu poate fi deschis: %1$s</string>
     <string name="mnn_error_request_cancelled">Cererea a fost anulată de utilizator</string>
     <string name="openai_file_omitted">Conținutul fișierului a fost omis, modelul curent nu suportă procesarea fișierelor</string>
-    <string name="conversation_media_file_link">&lt;link type="file" id="%1$s" filename="%2$s"&gt;PDF&lt;/link&gt;</string>
+    <string name="conversation_media_file_link">&lt;link type=\"file\" id=\"%1$s\" filename=\"%2$s\"&gt;PDF&lt;/link&gt;</string>
     <string name="llama_error_request_cancelled">Cererea a fost anulată de utilizator</string>
     <string name="chat_category_all">Toate</string>
     <string name="chat_category_recent">Recent</string>

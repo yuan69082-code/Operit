@@ -4,6 +4,8 @@ import android.content.Context
 import com.ai.assistance.operit.api.chat.ChatRuntimeHolder
 import com.ai.assistance.operit.api.chat.ChatRuntimeSlot
 import com.ai.assistance.operit.data.model.ChatMessage
+import com.ai.assistance.operit.data.model.ChatOwnership
+import com.ai.assistance.operit.data.preferences.CharacterGroupCardManager
 import com.ai.assistance.operit.data.model.ChatTurnOptions
 import com.ai.assistance.operit.data.model.VoiceCallUserOutcome
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
@@ -56,6 +58,30 @@ object VoiceCallEvents {
                 AppLogger.e("VoiceCall", "Could not send user call outcome: $outcome", error)
                 core.getUiStateDelegate().showToast("通话结果通知未发送：${error.message.orEmpty()}")
             }
+        }
+    }
+
+    /** A late audio receipt belongs only to the call's original conversation.
+     * Finish this write before the next microphone turn or the hangup event. */
+    internal suspend fun recordPlayback(context: Context, chatId: String, roleCardId: String?, name: String, text: String) {
+        val core = ChatRuntimeHolder.getInstance(context).getCore(ChatRuntimeSlot.MAIN)
+        try {
+            val chat = checkNotNull(ChatHistoryManager.getInstance(context).getChatMetadata(chatId)) { "原通话会话已不存在" }
+            val members = chat.characterGroupId?.let {
+                CharacterGroupCardManager.getInstance(context).getCharacterGroupCard(it)?.members
+            }.orEmpty().sortedBy { it.orderIndex }.map { it.characterCardId }
+            val actor = ChatOwnership.speaker(chat, roleCardId, members)
+            val message = ChatMessage(sender = "ai", roleName = name, content = "[语音通话]\n$text",
+                completedAt = System.currentTimeMillis())
+            if (!chat.characterGroupId.isNullOrBlank()) {
+                com.ai.assistance.operit.core.group.GroupProvenance.record(context, chatId, message, actor)
+            }
+            core.getChatHistoryDelegate().addMessageToChat(message, chatId)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            AppLogger.e("VoiceCall", "Could not save call playback", error)
+            core.getUiStateDelegate().showToast("本轮通话的播放记录未能保存。")
         }
     }
 

@@ -545,6 +545,36 @@ class SubjectLifeEntryPointsTest {
         assertEquals("valid", SubjectLife(context).next(role, chat, System.currentTimeMillis())!!.input!!.getString("id"))
     }
 
+    @Test fun queueReceiptSurvivesReopenAndLateFailureWithoutLosingTheNextIdenticalMessage() {
+        val a = InboxHandoff.id(chat, 41L)
+        val b = InboxHandoff.id(chat, 42L)
+        val original = "等一下，我还有一句"
+        val receiver = SubjectMessageInbox(context)
+        val accepted = receiver.accept(role, chat, a, original, emptyList(), interject = true)
+        receiver.accept(role, chat, b, original, emptyList())
+        val reopened = SubjectMessageInbox(context)
+        assertTrue(reopened.read(role, a).getBoolean("interject"))
+        val retry = reopened.accept(role, chat, a, original, emptyList(), interject = true)
+        assertEquals(accepted.getLong("timestamp"), retry.getLong("timestamp"))
+        assertTrue(reopened.claim(role, a))
+        assertFalse(receiver.claim(role, a))
+        reopened.finish(role, a, "saved")
+        reopened.finish(role, a, "completed")
+        for (stale in listOf("failed", "unknown", "queued", "saved")) receiver.finish(role, a, stale)
+        assertEquals("completed", reopened.read(role, a).getString("status"))
+        assertFalse(receiver.claim(role, a))
+        assertEquals(b, reopened.next(role)!!.getString("id"))
+        assertTrue(reopened.claim(role, b))
+        reopened.finish(role, b, "failed")
+        assertNull(receiver.next(role))
+        receiver.finish(role, b, "queued")
+        assertTrue(receiver.claim(role, b))
+        receiver.finish(role, b, "unknown")
+        reopened.finish(role, b, "queued")
+        assertEquals("unknown", receiver.read(role, b).getString("status"))
+        assertNull(receiver.next(role))
+    }
+
     @Test fun latePreflightRejectionCannotResetAClaimedInput() {
         val inbox = SubjectMessageInbox(context)
         inbox.accept(role, chat, "claimed", "原文", emptyList())

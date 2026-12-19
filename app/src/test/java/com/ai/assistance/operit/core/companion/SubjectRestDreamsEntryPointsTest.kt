@@ -367,6 +367,9 @@ class SubjectRestDreamsEntryPointsTest {
     }
 
     @Test fun crossNightContinuationFreezesOnlyLivedScenesAndWakesWithItsOwnSource(): Unit = runBlocking {
+        fun wakingSource(frame: InternalStateFrame, step: String) = frame.materialSources.entries
+            .filter { JSONObject(it.value).optBoolean("waking_recall") }
+            .also { assertEquals("$step waking source count", 1, it.size) }.single()
         val life = SubjectLife(context)
         val store = CompanionStore(context)
         val runner = ParticipatoryDreams(context)
@@ -392,7 +395,7 @@ class SubjectRestDreamsEntryPointsTest {
         life.finish(first, "completed")
         submit(request().internalStateFrame!!, JSONObject().put("rest", rest("awake", 1)))
         val waking = request(wake = true).internalStateFrame!!
-        val original = waking.materialSources.entries.single { JSONObject(it.value).optBoolean("waking_recall") }
+        val original = wakingSource(waking, "first sleep")
         assertEquals(first.id, JSONObject(original.value).getJSONObject("locator").getString("id"))
         DreamRecall(context).delivered(waking)
         submit(waking, JSONObject().put("dream_understanding", JSONArray().put(interpretation(original.key)
@@ -453,7 +456,7 @@ class SubjectRestDreamsEntryPointsTest {
         assertEquals("continue", link.getString("mode"))
         submit(request().internalStateFrame!!, JSONObject().put("rest", rest("awake", 3)))
         val after = request(wake = true).internalStateFrame!!
-        val delivered = after.materialSources.entries.single { JSONObject(it.value).optBoolean("waking_recall") }
+        val delivered = wakingSource(after, "second sleep")
         val recall = JSONObject(delivered.value)
         assertEquals(retry.id, recall.getJSONObject("locator").getString("id"))
         assertEquals(first.id, recall.getJSONObject("cross_night").getString("id"))

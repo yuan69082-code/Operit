@@ -888,7 +888,8 @@ class InternalStateStore(private val context: Context) {
             val recallTokens = if (groupInput || waking.isEmpty() || waking.size == 1 && !waking.first().has("page_start")) 0
                 else waking.sumOf { SubjectMaterialBudget.estimate(it.toString()).toInt() } + 256
             payload = SubjectMaterialBudget.select(payload,
-                (baseLimit + recallTokens).coerceIn(SubjectMaterialBudget.DEFAULT_TOKENS, SubjectMaterialBudget.MAX_TOKENS), materialDecisions)
+                (baseLimit + recallTokens).coerceIn(SubjectMaterialBudget.DEFAULT_TOKENS, SubjectMaterialBudget.MAX_TOKENS), materialDecisions,
+                singleWakeId = if (!groupInput && recallTokens == 0) waking.singleOrNull()?.getString("id") else null)
             frame = frame?.copy(dailyMemory = dailyMemory, memoryWake = wake, materialDecisions = (0 until materialDecisions.length()).map { materialDecisions.getJSONObject(it).toString() })
             if (!groupInput && frame != null) {
                 val members = mutableMapOf<String, Int>()

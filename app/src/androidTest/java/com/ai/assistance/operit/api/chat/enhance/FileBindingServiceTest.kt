@@ -8,32 +8,39 @@ import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.lang.reflect.Method
 
 @RunWith(AndroidJUnit4::class)
 class FileBindingServiceTest {
 
     private lateinit var fileBindingService: FileBindingService
-    private lateinit var applyLineBasedPatchMethod: Method
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         fileBindingService = FileBindingService(context)
-
-        // Use reflection to make the private method accessible for testing
-        applyLineBasedPatchMethod = FileBindingService::class.java.getDeclaredMethod(
-            "applyLineBasedPatch",
-            String::class.java,
-            String::class.java
-        ).apply {
-            isAccessible = true
-        }
     }
 
-    private fun invokeApplyLineBasedPatch(originalContent: String, patch: String): Pair<Boolean, String> {
-        @Suppress("UNCHECKED_CAST")
-        return applyLineBasedPatchMethod.invoke(fileBindingService, originalContent, patch) as Pair<Boolean, String>
+    // The public API locates edits by content. Use the original fixture's line
+    // ranges only to extract the OLD text, never to apply the edits in the test.
+    private fun String.block(first: Int, last: Int): String =
+        lines().subList(first - 1, last).joinToString("\n")
+
+    private fun replace(old: String, new: String) =
+        FileBindingService.StructuredEditOperation(FileBindingService.StructuredEditAction.REPLACE, old, new)
+
+    private fun delete(old: String) =
+        FileBindingService.StructuredEditOperation(FileBindingService.StructuredEditAction.DELETE, old)
+
+    // Insertion keeps a unique anchor and appends the extra lines to it.
+    private fun insertAfter(anchor: String, extra: String) = replace(anchor, "$anchor\n$extra")
+
+    private fun applyEdits(
+        originalContent: String,
+        operations: List<FileBindingService.StructuredEditOperation>
+    ): Pair<Boolean, String> = runBlocking {
+        val (content, diff) = fileBindingService.processFileBindingOperations(originalContent, operations)
+        val success = content != originalContent && !diff.startsWith("Error:")
+        success to content
     }
 
     @Test
@@ -53,23 +60,22 @@ class FileBindingServiceTest {
     println("End of program")
 }"""
 
-        // Patch with 4 operations: DELETE (lines 9-11), REPLACE (lines 4-6), INSERT (after line 1), INSERT (after line 13)
-        val patch = """
-// [START-DELETE:9-11]
-// [END-DELETE]
-// [START-REPLACE:4-6]
-    val x = 100
+        val operations = listOf(
+            delete(originalContent.block(9, 11)),
+            replace(
+                originalContent.block(4, 6),
+                """    val x = 100
     val y = 200
-    val sum = x + y
-// [END-REPLACE]
-// [START-INSERT:after_line=1]
-    // This is an inserted line
+    val sum = x + y"""
+            ),
+            insertAfter(
+                "fun main() {",
+                """    // This is an inserted line
     val insertedVar = "I'm new here!"
-// [END-INSERT]
-// [START-INSERT:after_line=13]
-// This is the final line.
-// [END-INSERT]
-""".trim()
+""".removeSuffix("\n")
+            ),
+            insertAfter(originalContent.block(12, 13), "// This is the final line.")
+        )
 
         // Expected result after applying all operations
         val expectedContent = """fun main() {
@@ -86,7 +92,7 @@ class FileBindingServiceTest {
 }
 // This is the final line."""
 
-        val (success, resultContent) = invokeApplyLineBasedPatch(originalContent, patch)
+        val (success, resultContent) = applyEdits(originalContent, operations)
 
         assertEquals(true, success)
         assertEquals(expectedContent, resultContent)
@@ -102,26 +108,13 @@ line 4
 line 5
         """.trimIndent()
 
-        // Test operations at the boundaries:
-        // 1. Replace the very first line.
-        // 2. Insert after the very last line.
-        // 3. Delete the last two lines of the *original* content.
-        val patch = """
-// [START-REPLACE:1-1]
-First line replaced
-// [END-REPLACE]
-// [START-INSERT:after_line=5]
-Appended after last line
-// [END-INSERT]
-// [START-DELETE:4-5]
-// [END-DELETE]
-        """.trimIndent()
+        // The append must survive deletion of the last two original lines.
+        val operations = listOf(
+            replace("line 1", "First line replaced"),
+            insertAfter("line 5", "Appended after last line"),
+            delete("line 4\nline 5")
+        )
 
-        // Execution is bottom-to-top:
-        // 1. DELETE 4-5 -> content is now lines 1, 2, 3. (3 lines total)
-        // 2. INSERT after_line=5 -> this line no longer exists. The logic should handle this by clamping to the new end of file.
-        //    So it will insert after line 3.
-        // 3. REPLACE 1-1 -> Replaces the first line.
         val expectedContent = """
 First line replaced
 line 2
@@ -129,7 +122,7 @@ line 3
 Appended after last line
         """.trimIndent()
 
-        val (success, resultContent) = invokeApplyLineBasedPatch(originalContent, patch)
+        val (success, resultContent) = applyEdits(originalContent, operations)
         assertEquals(true, success)
         assertEquals(expectedContent, resultContent.trim())
     }
@@ -143,12 +136,7 @@ Line 5
 Line 6
         """.trimIndent()
 
-        val patch = """
-// [START-INSERT:after_line=2]
-Line 3
-Line 4
-// [END-INSERT]
-        """.trimIndent()
+        val operations = listOf(insertAfter("Line 2", "Line 3\nLine 4"))
 
         val expectedContent = """
 Line 1
@@ -159,7 +147,7 @@ Line 5
 Line 6
         """.trimIndent()
 
-        val (success, resultContent) = invokeApplyLineBasedPatch(originalContent, patch)
+        val (success, resultContent) = applyEdits(originalContent, operations)
         assertEquals(true, success)
         assertEquals(expectedContent, resultContent.trim())
     }
@@ -242,31 +230,30 @@ fun main() {
 }
         """.trimIndent()
 
-        val patch = """
-// [START-REPLACE:2-2]
-    println("Hello, Complex World!")
-// [END-REPLACE]
-// [START-INSERT:after_line=6]
-    // A new check
+        val operations = listOf(
+            replace("""    println("Hello, World!")""", """    println("Hello, Complex World!")"""),
+            insertAfter(
+                originalContent.block(5, 6),
+                """    // A new check
     if (y == 20) {
         println("y is 20!")
-    }
-// [END-INSERT]
-// [START-DELETE:7-11]
-// [END-DELETE]
-// [START-REPLACE:13-15]
-    // New loop
+    }"""
+            ),
+            delete(originalContent.block(7, 11)),
+            replace(
+                originalContent.block(13, 15),
+                """    // New loop
     (1..3).forEach {
         println("New iteration ${"$"}it")
-    }
-// [END-REPLACE]
-// [START-INSERT:after_line=18]
-    val a = z * 2
-    println("New value: ${"$"}a")
-// [END-INSERT]
-        """.trimIndent()
+    }"""
+            ),
+            insertAfter(
+                "    val z = x + y",
+                """    val a = z * 2
+    println("New value: ${"$"}a")"""
+            )
+        )
 
-        // Manually derived expected content by applying patches from bottom to top.
         val expectedContent = """
 fun main() {
     println("Hello, Complex World!")
@@ -292,7 +279,7 @@ fun main() {
 }
         """.trimIndent()
 
-        val (success, resultContent) = invokeApplyLineBasedPatch(originalContent, patch)
+        val (success, resultContent) = applyEdits(originalContent, operations)
         assertEquals(true, success)
         assertEquals(expectedContent, resultContent.trim())
     }
@@ -337,36 +324,33 @@ class Calculator {
 }
         """.trimIndent()
 
-        // This is a torture test. It combines multiple complex operations
-        // to test the robustness of the patching logic in a clean, logical way.
-        val patch = """
-// [START-REPLACE:1-4]
-// File: AdvancedCalculator.kt
+        val operations = listOf(
+            replace(
+                originalContent.block(1, 4),
+                """// File: AdvancedCalculator.kt
 package com.example.adv_math
 
-class AdvancedCalculator {
-// [END-REPLACE]
-// [START-INSERT:after_line=13]
-        // A new comment line
-// [END-INSERT]
-// [START-REPLACE:21-26]
-    fun subtract(a: Int, b: Int): Int {
+class AdvancedCalculator {"""
+            ),
+            insertAfter(originalContent.block(12, 13), "        // A new comment line"),
+            replace(
+                originalContent.block(21, 26),
+                """    fun subtract(a: Int, b: Int): Int {
         // A more complex subtraction
         val result = a - b - 1
         lastResult = result.toDouble()
         return result
-    }
-// [END-REPLACE]
-// [START-DELETE:28-31]
-// [END-DELETE]
-// [START-INSERT:after_line=34]
-    fun power(base: Double, exp: Double): Double {
+    }"""
+            ),
+            delete(originalContent.block(28, 31)),
+            insertAfter(
+                originalContent.block(32, 34),
+                """    fun power(base: Double, exp: Double): Double {
         return Math.pow(base, exp)
-    }
-// [END-INSERT]
-        """.trimIndent()
+    }"""
+            )
+        )
 
-        // Manually derived expected content by applying the clean patch from bottom to top.
         val expectedContent = """
 // File: AdvancedCalculator.kt
 package com.example.adv_math
@@ -405,7 +389,7 @@ class AdvancedCalculator {
 }
         """.trimIndent()
 
-        val (success, resultContent) = invokeApplyLineBasedPatch(originalContent, patch)
+        val (success, resultContent) = applyEdits(originalContent, operations)
         assertEquals(true, success)
         assertEquals(expectedContent, resultContent.trim())
     }

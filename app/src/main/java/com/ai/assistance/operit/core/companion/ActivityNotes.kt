@@ -62,7 +62,8 @@ internal object ActivityNotes {
             withContext(Dispatchers.IO) {
                 check(!InternalStateStore(context).recipientScope(role, chat)) { "活动随记仅在本助手私域保存" }
                 CompanionStore(context).activityWrite(role, "activity", ref.id, "private") { old ->
-                    if (resumeId != null) check(old != null && old.getString("owner") == role) { "恢复活动归属不匹配" }
+                    if (resumeId != null) check(old != null) { "原活动不存在" }
+                    if (old != null) ActivityCheckpoint.requireWindow(old, role, chat)
                     old ?: base(ref, "activity", ref.id, "private").put("trigger", trigger).put("source", source)
                         .put("status", "received").put("message_count", 0)
                 }

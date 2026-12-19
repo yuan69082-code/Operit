@@ -12,7 +12,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +71,7 @@ class SiliconFlowVoiceProvider(
 
     // MediaPlayer用于播放音频
     private var mediaPlayer: MediaPlayer? = null
+    @Volatile private var playbackEnded: CompletableDeferred<Boolean>? = null
     private var currentPlaybackFile: File? = null
 
     private val speakScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -320,7 +320,7 @@ class SiliconFlowVoiceProvider(
             return false
         }
 
-        return playAudioFileAndAwait(prepared.audioFile)
+        return playAudioFileAndAwait(prepared.audioFile, prepared.request.generation)
     }
 
     private fun clearPendingRequests() {
@@ -339,6 +339,7 @@ class SiliconFlowVoiceProvider(
     }
 
     private fun stopPlaybackOnly(): Boolean {
+        playbackEnded?.complete(false)
         return try {
             isPaused.set(false)
             mediaPlayer?.apply {
@@ -360,7 +361,7 @@ class SiliconFlowVoiceProvider(
         }
     }
 
-    private suspend fun playAudioFileAndAwait(file: File): Boolean {
+    private suspend fun playAudioFileAndAwait(file: File, generation: Long): Boolean {
         if (!file.exists() || file.length() == 0L) {
             AppLogger.e(TAG, "Audio file is invalid: ${file.absolutePath}")
             return false
@@ -368,11 +369,14 @@ class SiliconFlowVoiceProvider(
 
         currentPlaybackFile?.delete()
         currentPlaybackFile = file
+        val ended = CompletableDeferred<Boolean>()
+        playbackEnded = ended
 
         return try {
             AppLogger.d(TAG, "playAudioFileAndAwait start path=${file.absolutePath} size=${file.length()} paused=${isPaused.get()}")
             isPaused.set(false)
             withContext(Dispatchers.Main) {
+                if (generation != stopGeneration.get() || ended.isCompleted) return@withContext
                 mediaPlayer?.release()
                 mediaPlayer = MediaPlayer().apply {
                     setAudioAttributes(
@@ -382,29 +386,25 @@ class SiliconFlowVoiceProvider(
                             .build()
                     )
                     setDataSource(file.absolutePath)
+                    setOnCompletionListener { ended.complete(generation == stopGeneration.get()) }
                     setOnErrorListener { _, what, extra ->
                         AppLogger.e(TAG, "MediaPlayer错误: what=$what, extra=$extra")
+                        ended.complete(false)
                         true
                     }
                     prepare()
-                    start()
+                    if (generation == stopGeneration.get() && !ended.isCompleted) start()
                 }
             }
 
-            _isSpeaking.value = true
-            while (true) {
-                val player = mediaPlayer ?: break
-                if (!player.isPlaying && !isPaused.get()) {
-                    break
-                }
-                delay(100)
-            }
-            AppLogger.d(TAG, "playAudioFileAndAwait waitLoopExit paused=${isPaused.get()} speaking=${_isSpeaking.value}")
-            true
+            if (generation != stopGeneration.get()) return false
+            _isSpeaking.value = !ended.isCompleted
+            ended.await()
         } catch (e: Exception) {
             AppLogger.e(TAG, "播放音频失败", e)
             false
         } finally {
+            playbackEnded = null
             _isSpeaking.value = false
             isPaused.set(false)
             AppLogger.d(TAG, "playAudioFileAndAwait finally paused=${isPaused.get()} speaking=${_isSpeaking.value}")

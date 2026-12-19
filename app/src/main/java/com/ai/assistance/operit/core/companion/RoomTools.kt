@@ -112,7 +112,12 @@ object RoomTools {
                                 "events" -> life.page(actor, "life_event", offset, arg("id"))
                                 "activities" -> life.page(actor, "life_activity", offset, arg("id"))
                                 "ack" -> { life.acknowledge(actor, CategoryEvents.strings(ToolInputs.json(required("details")).getJSONArray("ids"), 64)); JSONObject().put("saved", true) }
-                                "activity" -> SubjectContracts.parseObject(required("details"), "details").let { life.chooseActivity(actor, required("id"), SubjectContracts.choice(it, "choice", setOf("continue", "pause", "end"), "details.choice"), SubjectContracts.text(it, "note", path = "details.note")) }
+                                "activity" -> SubjectContracts.parseObject(required("details"), "details").let { d ->
+                                    SubjectContracts.fields(d, ActivityCheckpoint.fields + setOf("choice", "note", "expected_version"), "details")
+                                    life.chooseActivity(actor, required("id"),
+                                        SubjectContracts.choice(d, "choice", ActivityCheckpoint.choices, "details.choice"),
+                                        SubjectContracts.text(d, "note", path = "details.note"), d, chat)
+                                }
                                 "dream" -> SubjectContracts.parseObject(required("details"), "details").let { life.dreamChoice(actor, required("id"), SubjectContracts.choice(it, "choice", setOf("resume", "retry_step", "end"), "details.choice"), SubjectContracts.text(it, "note", path = "details.note")) }
                                 "free_status" -> {
                                     val date = arg("details")?.let { ToolInputs.json(it) }?.optString("date")?.takeIf(String::isNotBlank)

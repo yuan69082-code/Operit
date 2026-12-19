@@ -7,7 +7,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CoroutineScope
@@ -15,7 +15,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,7 +46,10 @@ internal class QueuedTtsPlayback(
     private val stopGeneration = AtomicLong(0)
     private val isPaused = AtomicBoolean(false)
     private val _isSpeaking = MutableStateFlow(false)
-    private var mediaPlayer: MediaPlayer? = null
+    private val pending = ConcurrentHashMap<CompletableDeferred<Boolean>, Long>()
+    private val playerLock = Any()
+    private var playbackEnded: CompletableDeferred<Boolean>? = null
+    @Volatile private var mediaPlayer: MediaPlayer? = null
 
     val speakingStateFlow: Flow<Boolean> = _isSpeaking.asStateFlow()
     val isSpeaking: Boolean
@@ -57,6 +59,7 @@ internal class QueuedTtsPlayback(
         scope.launch {
             for (request in speakQueue) {
                 try {
+                    if (!isCurrent(request)) continue
                     val audioFile = prepareAudioFile(request)
                     if (audioFile == null) {
                         request.completion.complete(false)
@@ -72,8 +75,7 @@ internal class QueuedTtsPlayback(
         scope.launch {
             for (prepared in playbackQueue) {
                 try {
-                    val result = playPreparedRequest(prepared)
-                    prepared.request.completion.complete(result)
+                    prepared.request.completion.complete(playPreparedRequest(prepared))
                 } catch (e: Exception) {
                     prepared.request.completion.completeExceptionally(e)
                 }
@@ -112,12 +114,14 @@ internal class QueuedTtsPlayback(
             completion = completion,
             onPlaybackStart = onPlaybackStart,
         )
-        speakQueue.send(request)
+        pending[completion] = request.generation
+        completion.invokeOnCompletion { pending.remove(completion) }
+        if (isCurrent(request)) speakQueue.send(request) else completion.complete(false)
         return completion
     }
 
     suspend fun stop(): Boolean = withContext(Dispatchers.IO) {
-        stopGeneration.incrementAndGet()
+        invalidateRequests()
         isPaused.set(false)
         clearPendingRequests()
         clearPendingPlayback()
@@ -144,7 +148,7 @@ internal class QueuedTtsPlayback(
     suspend fun resume(): Boolean = withContext(Dispatchers.IO) {
         try {
             mediaPlayer?.let {
-                if (!it.isPlaying) {
+                if (isPaused.get() && !it.isPlaying) {
                     it.start()
                     isPaused.set(false)
                     _isSpeaking.value = true
@@ -159,17 +163,11 @@ internal class QueuedTtsPlayback(
     }
 
     fun shutdown() {
-        stopGeneration.incrementAndGet()
+        invalidateRequests()
         isPaused.set(false)
         clearPendingRequests()
         clearPendingPlayback()
         stopPlaybackOnly()
-        try {
-            mediaPlayer?.release()
-        } catch (e: Exception) {
-            AppLogger.w(tag, "释放TTS播放器失败", e)
-        }
-        mediaPlayer = null
         scope.cancel()
         speakQueue.close()
         playbackQueue.close()
@@ -177,6 +175,14 @@ internal class QueuedTtsPlayback(
 
     fun isCurrent(request: Request): Boolean {
         return request.generation == stopGeneration.get()
+    }
+
+    // Include requests that have already left a channel but are still being synthesized.
+    private fun invalidateRequests() {
+        val generation = synchronized(playerLock) {
+            stopGeneration.incrementAndGet().also { playbackEnded?.complete(false) }
+        }
+        pending.forEach { (receipt, original) -> if (original < generation) receipt.complete(false) }
     }
 
     private fun clearPendingRequests() {
@@ -194,15 +200,15 @@ internal class QueuedTtsPlayback(
     }
 
     private fun clearForInterrupt() {
-        stopGeneration.incrementAndGet()
+        invalidateRequests()
         isPaused.set(false)
         clearPendingRequests()
         clearPendingPlayback()
         stopPlaybackOnly()
     }
 
-    private fun stopPlaybackOnly(): Boolean {
-        return try {
+    private fun stopPlaybackOnly(): Boolean = synchronized(playerLock) {
+        try {
             isPaused.set(false)
             mediaPlayer?.let {
                 if (it.isPlaying) {
@@ -219,74 +225,52 @@ internal class QueuedTtsPlayback(
     }
 
     private suspend fun playPreparedRequest(prepared: PreparedRequest): Boolean {
-        if (!isCurrent(prepared.request)) {
-            return false
-        }
-        playAudioFile(prepared.audioFile, prepared.request.onPlaybackStart)
-        return true
-    }
-
-    private suspend fun playAudioFile(audioFile: File, onPlaybackStart: (suspend () -> Unit)?) {
+        val (request, audioFile) = prepared
+        if (!isCurrent(request)) return false
         // A silent return used to complete the call sentence as successfully spoken.
         check(audioFile.isFile && audioFile.length() > 0L) { "语音服务返回的音频为空或已失效" }
 
-        val playbackError = AtomicReference<IllegalStateException?>(null)
+        val mp = MediaPlayer()
+        val ended = CompletableDeferred<Boolean>()
         try {
-            withContext(Dispatchers.IO) {
+            // isPlaying becomes false on pause, stop *and* failure. Only the
+            // platform completion callback can attest to a whole sentence.
+            mp.setOnCompletionListener { ended.complete(isCurrent(request)) }
+            mp.setOnErrorListener { _, what, extra ->
+                ended.completeExceptionally(IllegalStateException("语音播放失败 ($what/$extra)"))
+                true
+            }
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setUsage(if (com.ai.assistance.operit.ui.features.chat.voice.VoiceCallRuntime.controller?.let { (it.audioAnalysis || it.nativeAudio) && it.isConnected && it.isRunning } == true)
+                        AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
+                    .build()
+            )
+            FileInputStream(audioFile).use { mp.setDataSource(it.fd) }
+            mp.prepare()
+            synchronized(playerLock) {
+                if (!isCurrent(request) || request.completion.isCompleted) return false
+                pending.remove(request.completion)
+                playbackEnded = ended
+                mediaPlayer = mp
                 isPaused.set(false)
-                FileInputStream(audioFile).use { fis ->
-                    val mp = MediaPlayer()
-                    // Retain ownership before prepare/start so failed decodes are released too.
-                    mediaPlayer?.release()
-                    mediaPlayer = mp
-                    mp.apply {
-                        setOnErrorListener { _, what, extra ->
-                            playbackError.set(IllegalStateException("语音播放失败 ($what/$extra)"))
-                            true
-                        }
-                        setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .setUsage(if (com.ai.assistance.operit.ui.features.chat.voice.VoiceCallRuntime.controller?.let { (it.audioAnalysis || it.nativeAudio) && it.isConnected && it.isRunning } == true)
-                                    AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
-                                .build()
-                        )
-                        setDataSource(fis.fd)
-                        prepare()
-                        start()
-                    }
-
-                    _isSpeaking.value = true
-                }
+                mp.start()
+                _isSpeaking.value = true
             }
-
-            onPlaybackStart?.invoke()
-            mediaPlayer?.let {
-                while (it.isPlaying || isPaused.get()) {
-                    playbackError.get()?.let { error -> throw error }
-                    delay(100)
-                }
-            }
-            playbackError.get()?.let { throw it }
+            if (isCurrent(request)) request.onPlaybackStart?.invoke()
+            return ended.await()
         } catch (e: Exception) {
             AppLogger.e(tag, "播放TTS音频失败", e)
             throw e
         } finally {
-            _isSpeaking.value = false
-            isPaused.set(false)
-            mediaPlayer?.apply {
-                try {
-                    if (isPlaying) {
-                        stop()
-                    }
-                } catch (_: Exception) {
-                }
-                try {
-                    release()
-                } catch (_: Exception) {
-                }
+            synchronized(playerLock) {
+                _isSpeaking.value = false
+                isPaused.set(false)
+                mediaPlayer = null
+                playbackEnded = null
+                mp.release()
             }
-            mediaPlayer = null
         }
     }
 }

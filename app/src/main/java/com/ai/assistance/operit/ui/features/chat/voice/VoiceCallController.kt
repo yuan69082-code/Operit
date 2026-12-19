@@ -12,6 +12,7 @@ import com.ai.assistance.operit.api.speech.SpeechService
 import com.ai.assistance.operit.api.speech.SpeechServiceFactory
 import com.ai.assistance.operit.api.voice.VoiceService
 import com.ai.assistance.operit.api.voice.QueuedVoiceService
+import com.ai.assistance.operit.api.voice.SimpleVoiceProvider
 import com.ai.assistance.operit.api.voice.VoiceServiceFactory
 import com.ai.assistance.operit.data.model.VoiceCallUserOutcome
 import com.ai.assistance.operit.data.preferences.SpeechServiceProfilesPreferences
@@ -319,7 +320,6 @@ class VoiceCallController(
                                 if (previous != active) AppLogger.d("VoiceCall", "Speech gate active=$active queued=${pendingHeard.size} ready=$heardTurnReady")
                                 // A real utterance supersedes an in-flight silence response.
                                 if (active && silenceTurnActive && phase == Phase.THINKING) {
-                                    viewModel.cancelMessage(chatId)
                                     turnJob?.cancel()
                                 }
                                 // A queued observation must wait while a new sentence is being spoken.
@@ -368,7 +368,6 @@ class VoiceCallController(
                             AppLogger.e("VoiceCall", "Continuous capture or analysis failed", error)
                             errorMessage = "持续收音或音频分析失败：" + error.message.orEmpty()
                             phase = Phase.ERROR
-                            viewModel.cancelMessage(chatId)
                             turnJob?.cancel()
                             // Wake a session waiting on mute/input so its finally releases the microphone.
                             sessionJob?.cancel()
@@ -397,7 +396,8 @@ class VoiceCallController(
                             var visualOnly = false
                             var sentTurn = false
                             var observationOnly = false
-                            var hasSpokenReply = false
+                            val playback = VoiceCallPlayback()
+                            val owner = currentCoroutineContext().job
                             try {
                                 phase = if (muted.value) Phase.MUTED else Phase.LISTENING
                                 transcript = ""
@@ -440,7 +440,7 @@ class VoiceCallController(
                                 reply = ""
                                 phase = Phase.THINKING
                                 coroutineScope {
-                                    val sentences = Channel<Pair<String, Deferred<Boolean>?>>(2)
+                                    val sentences = Channel<Triple<Int, String, Deferred<Boolean>?>>(2)
                                     val generation = async {
                                         val publicText = VoiceCallPublicText.StreamCleaner()
                                         try {
@@ -457,43 +457,45 @@ class VoiceCallController(
                                                     )
                                                 )
                                                 if (cleaned.isNotBlank()) {
-                                                    hasSpokenReply = true
+                                                    val index = playback.generated(cleaned)
                                                     val queued = (speaker as? QueuedVoiceService)?.enqueueSpeech(cleaned) {
                                                         withContext(Dispatchers.Main) {
-                                                            if (phase != Phase.ENDED && phase != Phase.ERROR) {
+                                                            if (owner.isActive && phase != Phase.ENDED && phase != Phase.ERROR) {
+                                                                playback.started(index)
                                                                 phase = Phase.SPEAKING
                                                                 reply = cleaned
                                                             }
                                                         }
                                                     }
-                                                    sentences.send(cleaned to queued)
+                                                    if (queued != null) playback.queued(index, queued)
+                                                    sentences.send(Triple(index, cleaned, queued))
                                                 }
                                             }
                                         } finally {
                                             sentences.close()
                                         }
                                     }
-                                    for ((sentence, queued) in sentences) {
+                                    for ((index, sentence, queued) in sentences) {
                                         // Show the received reply while synthesis prepares audio. Previously
                                         // a failed player hid both the answer and the source of the silence.
                                         reply = sentence
                                         val played = if (queued != null) queued.await() else {
                                             phase = Phase.SPEAKING
                                             reply = sentence
-                                            speaker.speak(sentence, interrupt = false)
+                                            if (speaker is SimpleVoiceProvider) {
+                                                val receipt = speaker.speakForCall(sentence)
+                                                playback.queued(index, receipt)
+                                                receipt.await()
+                                            } else speaker.speak(sentence, interrupt = false)
                                         }
                                         check(played) { context.getString(R.string.voice_call_tts_failed) }
-                                        if (queued == null) speaker.speakingStateFlow.first { !it }
+                                        playback.completed(index)
                                     }
                                     val completed = ChatUtils.stripOpenAiResponsesProtocolMarkup(
                                         ChatUtils.removeThinkingContent(generation.await())
                                     ).trim()
                                     if (visual != null) cameraDelivery = "模型请求已完成（${if (visual?.video == true) "视频" else "图片"}）"
                                     openingDelivered = true
-                                    if (input?.observation == true) {
-                                        val spoken = VoiceCallPublicText.clean(WaifuMessageProcessor.cleanContentForWaifu(completed))
-                                        if (spoken.isNotBlank()) VoiceCallEvents.record(context, chatId, "ai", participantName, spoken).join()
-                                    }
                                     if (completed.endsWith("<voice_call_end/>")) finish(EndBy.AI)
                                 }
                             } catch (timeout: TimeoutCancellationException) {
@@ -510,7 +512,6 @@ class VoiceCallController(
                                 throw e
                             } catch (e: Exception) {
                                 AppLogger.e("VoiceCall", "Call turn failed", e)
-                                viewModel.cancelMessage(chatId)
                                 errorMessage = e.message.orEmpty()
                                 if (visual != null) cameraDelivery = "画面请求失败：${e.message.orEmpty()}"
                                 phase = Phase.ERROR
@@ -530,8 +531,14 @@ class VoiceCallController(
                                     if (visual !== latestVisual) visual?.file?.delete()
                                     activeVisual = null
                                     silenceTurnActive = false
+                                    // Keep the last confirmed sentence on cancellation. The next turn
+                                    // and the hangup event must both see the same settled history.
+                                    playback.finish()?.let { text ->
+                                        VoiceCallEvents.recordPlayback(context, chatId, roleCardId, participantName, text)
+                                    }
+                                    if (playback.playedAny) openingDelivered = true
                                     // Blank STT results must not restart the silence timer forever.
-                                    if (sentTurn && (!observationOnly || hasSpokenReply)) lastSoundAt = android.os.SystemClock.elapsedRealtime()
+                                    if (sentTurn && (!observationOnly || playback.playedAny)) lastSoundAt = android.os.SystemClock.elapsedRealtime()
                                 }
                             }
                         }
@@ -829,7 +836,8 @@ class VoiceCallController(
     fun interrupt() {
         if (phase != Phase.THINKING && phase != Phase.SPEAKING) return
         muted.value = false
-        viewModel.cancelMessage(chatId)
+        // sendVoiceCallTurn owns cancellation of its exact request. Playback
+        // can outlive generation while another request already owns this chat.
         turnJob?.cancel()
     }
 
@@ -837,7 +845,6 @@ class VoiceCallController(
         if (phase == Phase.ENDED) return
         endedBy = by
         manualRecording = false
-        if (viewModel.activeStreamingChatIds.value.contains(chatId)) viewModel.cancelMessage(chatId)
         phase = Phase.ENDED
         sessionJob?.cancel()
         // A paused call has already left the session's finally block.
