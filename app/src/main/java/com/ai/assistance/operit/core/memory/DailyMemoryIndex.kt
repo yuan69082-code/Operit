@@ -131,6 +131,47 @@ internal class DailyMemoryIndex(private val db: SupportSQLiteDatabase) {
 
     private val visible = "s JOIN dm_record r ON r.actor=s.actor AND r.uuid=s.uuid AND r.version=s.version"
 
+    /** A small local index lookup for a pending draft or a revised version.
+     * It grants no evidence rights and never invokes an embedding service. */
+    internal fun comparison(actor: String, chat: String?, item: JSONObject): JSONArray {
+        val result = JSONArray()
+        val uuid = item.optString("uuid")
+        val sources = item.optJSONArray("evidence")
+        val window = if (uuid.isNotBlank()) {
+            if (chat == null || store.reflectionVersion(actor, chat, uuid) != item.optInt("version")) return result
+            chat
+        } else {
+            if (sources == null || sources.length() == 0) return result
+            val ids = (0 until sources.length()).map { sources.getJSONObject(it).getString("source") }.distinct()
+            val slots = ids.joinToString(",") { "?" }
+            db.query("""SELECT chat FROM dm_source WHERE actor=? AND id IN ($slots)
+                AND author IN ('user','ai','assistant','tool_result') GROUP BY chat HAVING count(*)=?""",
+                arrayOf<Any>(actor, *ids.toTypedArray(), ids.size)).use { c ->
+                if (!c.moveToFirst()) return result
+                c.getString(0)
+            }
+        }
+        if (window.isBlank() || chat != null && chat != window) return result
+        val terms = tokens(item.optString("tags") + " " + item.optString("title") + " " + item.optString("text")).take(16)
+        if (terms.isEmpty()) return result
+        val match = terms.joinToString(" OR ") { "\"$it\"" }
+        val cards = db.query("""SELECT s.uuid,s.version,s.title,r.kind,r.state,r.source_at FROM dm_search $visible
+            JOIN dm_fts ON s.id=dm_fts.rowid WHERE dm_fts MATCH ? AND s.actor=? AND s.uuid<>?
+            ORDER BY s.at DESC,s.uuid LIMIT 12""", arrayOf<Any>(match, actor, uuid)).use { c ->
+            buildList {
+                while (c.moveToNext()) add(JSONObject().put("uuid", c.getString(0)).put("version", c.getInt(1))
+                    .put("title", c.getString(2)).put("kind", c.getString(3)).put("state", c.getString(4))
+                    .put("source_at", c.getLong(5)))
+            }
+        }
+        for (card in cards) {
+            if (store.reflectionVersion(actor, window, card.getString("uuid")) != card.getInt("version")) continue
+            result.put(card)
+            if (result.length() == 3) break
+        }
+        return result
+    }
+
     /** Use the same publication boundary as row(). Dream browsing never needs vectors or evidence. */
     internal fun dreamPage(actor: String, query: String, from: Long, until: Long, offset: Int, limit: Int): Pair<Long, List<JSONObject>> {
         require(offset >= 0 && limit in 1..12 && from < until)

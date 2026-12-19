@@ -5,6 +5,12 @@ import com.ai.assistance.operit.R
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.api.chat.EnhancedAIService
 import com.ai.assistance.operit.core.chat.AIMessageManager
+import com.ai.assistance.operit.core.chat.ContextUsageBreakdown
+import com.ai.assistance.operit.core.chat.ContextUsageDiagnostics
+import com.ai.assistance.operit.core.chat.ReviewedSummaryBatches
+import com.ai.assistance.operit.core.chat.SummaryContextSlice
+import com.ai.assistance.operit.core.chat.SummaryGain
+import com.ai.assistance.operit.core.chat.hooks.SummaryHookRegistry
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.core.config.FunctionalPrompts
@@ -171,6 +177,7 @@ class MessageCoordinationDelegate(
         chatModelConfigIdOverride: String? = null,
         chatModelIndexOverride: Int? = null,
         memorySpaceIdOverride: String? = null,
+        historyOverride: List<ChatMessage>? = null,
         onBreakdown: ((com.ai.assistance.operit.core.chat.ContextUsageBreakdown) -> Unit)? = null
     ): Long {
         val currentChat = chatHistoryDelegate.chatHistories.value.firstOrNull { it.id == chatId }
@@ -182,7 +189,7 @@ class MessageCoordinationDelegate(
         return AIMessageManager.calculateStableContextWindow(
             enhancedAiService = service,
             chatId = chatId,
-            chatHistory = chatId?.let { chatHistoryDelegate.getRuntimeChatHistory(it) }.orEmpty(),
+            chatHistory = historyOverride ?: chatId?.let { chatHistoryDelegate.getRuntimeChatHistory(it) }.orEmpty(),
             workspacePath = currentChat?.workspace,
             workspaceEnv = currentChat?.workspaceEnv,
             promptFunctionType = promptFunctionType,
@@ -841,8 +848,14 @@ class MessageCoordinationDelegate(
                             com.ai.assistance.operit.core.chat.SummaryContextSlice.activeHistory(currentMessages)
                                 .any(com.ai.assistance.operit.core.chat.SummaryTriggerPolicy::hasSavedTools)
                         }) return@launch
-                    val prefix = com.ai.assistance.operit.core.chat.ReviewedSummaryBatches.preparationPrefix(currentMessages)
+                    val prefix = ReviewedSummaryBatches.preparationPrefix(currentMessages)
                     if (prefix.isNotEmpty()) {
+                        val config = readSummaryConfig(roleCardId)
+                        val key = withContext(Dispatchers.Default) {
+                            ReviewedSummaryBatches.snapshot(prefix, listOf(roleCardId, resolvedChatModelConfigIdOverride,
+                                resolvedChatModelIndexOverride, config, SummaryHookRegistry.cacheRevision()).toString())
+                        }
+                        if (SummaryGain.blocked("prepare:$chatId", key)) return@launch
                         summaryPreparationChatId = chatId
                         summaryPreparationJob = coroutineScope.launch(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId)) {
                             val serviceKey = "summary-preparation:${java.util.UUID.randomUUID()}"
@@ -850,12 +863,13 @@ class MessageCoordinationDelegate(
                                 // Separate service and no processing-state changes: preparing must not lock input.
                                 AIMessageManager.summarizeMemory(
                                     enhancedAiService = EnhancedAIService.getChatInstance(context, serviceKey),
-                                    messages = prefix.map { it.copy() }, summaryConfig = readSummaryConfig(),
+                                    messages = prefix.map { it.copy() }, summaryConfig = config,
                                     chatId = chatId, roleCardId = roleCardId,
                                     chatModelConfigIdOverride = resolvedChatModelConfigIdOverride,
                                     chatModelIndexOverride = resolvedChatModelIndexOverride,
                                     isGroupChat = isGroupChatSession(chatId), summaryProgress = false
                                 )
+                                SummaryGain.remember("prepare:$chatId", key)
                             } catch (cancelled: CancellationException) { throw cancelled
                             } catch (error: Exception) {
                                 preparationRetryAfter[chatId] = android.os.SystemClock.elapsedRealtime() + 300_000
@@ -1490,7 +1504,7 @@ class MessageCoordinationDelegate(
                 chatIdOverride = chatId,
                 chatModelConfigIdOverride = currentChatModelConfigIdOverride,
                 chatModelIndexOverride = currentChatModelIndexOverride,
-                isGroupChat = true
+                isGroupChat = true, automatic = true
             )
         }
     }
@@ -1928,6 +1942,87 @@ class MessageCoordinationDelegate(
         }
     }
 
+    /** Use one model, prompt mode, workspace and saved-history projection on
+     * both sides. No unapproved marker enters the database for a trial run. */
+    private inner class SummaryWindow(
+        val chat: String, val owner: String, val model: String?, val modelIndex: Int?, val memory: String?,
+        val groupTurn: Boolean = false, val participants: String? = null
+    ) {
+        private val prompt = currentPromptFunctionType
+        private val service = requireNotNull(resolveWindowEstimateService(chat))
+
+        suspend fun measure(history: List<ChatMessage>): ContextUsageBreakdown {
+            var measured: ContextUsageBreakdown? = null
+            recalculateStableWindowSize(service, chat, owner, prompt, groupTurn, participants,
+                model, modelIndex, memory, historyOverride = history, onBreakdown = { measured = it })
+            return requireNotNull(measured) { "没有可比较的窗口估算，原对话已保留。" }
+        }
+
+        suspend fun key(slice: SummaryContextSlice, config: ConversationSummaryConfig) = withContext(Dispatchers.Default) {
+            ReviewedSummaryBatches.snapshot(slice.source, listOf(owner, model, modelIndex, memory, prompt,
+                groupTurn, participants, config, SummaryHookRegistry.cacheRevision()).toString())
+        }
+
+        suspend fun commit(history: List<ChatMessage>, slice: SummaryContextSlice, summary: ChatMessage?,
+                           before: ContextUsageBreakdown, key: String, automatic: Boolean): Boolean {
+            val marker = summary?.takeIf { it.content.isNotBlank() }?.let {
+                slice.completedSummary(it, System.currentTimeMillis())
+            }
+            val after = marker?.let {
+                val preview = requireNotNull(slice.preview(history, it)) {
+                    context.getString(R.string.conversation_summary_source_changed)
+                }
+                measure(preview)
+            }
+            val gain = SummaryGain.evaluate(marker?.content, before.windowTokens, after?.windowTokens ?: 0L,
+                before.beforeTextRemoval, after?.beforeTextRemoval)
+            if (!gain.accepted) {
+                SummaryGain.remember(chat, key)
+                if (marker != null) ReviewedSummaryBatches.discardRejected(chat, marker.content)
+                ContextUsageDiagnostics.recordGain(chat, before, gain)
+                AppLogger.i(TAG, gain.notice())
+                if (!automatic) uiStateDelegate.showToast(gain.notice())
+                // An automatic check completed normally. No failed-task retry is due.
+                return automatic
+            }
+            coroutineContext.ensureActive()
+            chatHistoryDelegate.addSummaryMessage(summaryMessage = requireNotNull(marker),
+                beforeTimestamp = slice.beforeTimestamp, afterTimestamp = slice.afterTimestamp,
+                chatIdOverride = chat, expectedSource = slice.source)
+            SummaryGain.clear(chat)
+            SummaryGain.clear("prepare:$chat")
+            ContextUsageDiagnostics.recordGain(chat, before, gain)
+            refreshStableContextWindow(chatId = chat, roleCardId = owner, promptFunctionType = prompt,
+                groupOrchestrationMode = groupTurn, groupParticipantNamesText = participants,
+                chatModelConfigIdOverride = model, chatModelIndexOverride = modelIndex,
+                memorySpaceIdOverride = memory, beforeSummary = before)
+            return true
+        }
+    }
+
+    // At most a quarter of the configured context for extra verbatim history.
+    // This is a text budget, not an exact provider token count.
+    private fun ChatContextSettings.retainedCharBudget() =
+        (effectiveContextLength.toDouble() * 1024 / 4).toLong().coerceIn(0L, 16_384L)
+
+    internal suspend fun planManualSummary(chat: String, role: String?, history: List<ChatMessage>): SummaryContextSlice? {
+        val owner = resolveRoleCardId(chat, role)
+        check(!com.ai.assistance.operit.core.engine.EngineWindow.associated(context, owner)) { "主体上下文由引擎管理" }
+        val model = resolveRoleCardChatModelOverrides(owner)
+        val settings = resolveChatContextSettingsForRequest(model.first)
+        return SummaryContextSlice.plan(history, settings.retainedCharBudget(), privateChat = !isGroupChatSession(chat))
+    }
+
+    internal suspend fun insertReviewedSummary(chat: String, role: String?, slice: SummaryContextSlice,
+                                               summary: ChatMessage?, config: ConversationSummaryConfig): Boolean {
+        val owner = resolveRoleCardId(chat, role)
+        check(!com.ai.assistance.operit.core.engine.EngineWindow.associated(context, owner)) { "主体上下文由引擎管理" }
+        val model = resolveRoleCardChatModelOverrides(owner)
+        val window = SummaryWindow(chat, owner, model.first, model.second, resolveRoleCardMemoryProfileOverride(owner))
+        val history = chatHistoryDelegate.getRuntimeChatHistory(chat).map { it.copy() }
+        return window.commit(history, slice, summary, window.measure(history), window.key(slice, config), false)
+    }
+
     private suspend fun summarizeIdleHistory(
         chatIdOverride: String? = null,
         chatModelConfigIdOverride: String? = null,
@@ -1968,33 +2063,17 @@ class MessageCoordinationDelegate(
             }
 
             val contextSettings = resolveChatContextSettingsForRequest(effectiveChatModelConfigIdOverride)
-            // Reserve at most a quarter of the configured context for extra verbatim history.
-            // Character count is a conservative text budget, not an exact provider token count.
-            val retainedCharBudget = (contextSettings.effectiveContextLength.toDouble() * 1024 / 4)
-                .toLong().coerceIn(0L, 16_384L)
-            val slice = com.ai.assistance.operit.core.chat.SummaryContextSlice.plan(
-                currentMessages, retainedCharBudget = retainedCharBudget,
-            )
-                ?: return false
-            val beforeTimestamp = slice.beforeTimestamp
-            val afterTimestamp = slice.afterTimestamp
-            var beforeSummary: com.ai.assistance.operit.core.chat.ContextUsageBreakdown? = null
-            try {
-                resolveWindowEstimateService(currentChatId)?.let { estimateService ->
-                    recalculateStableWindowSize(estimateService, currentChatId, owner,
-                        promptFunctionType = currentPromptFunctionType,
-                        groupOrchestrationMode = isGroupOrchestrationTurn,
-                        groupParticipantNamesText = groupParticipantNamesText,
-                        chatModelConfigIdOverride = effectiveChatModelConfigIdOverride,
-                        chatModelIndexOverride = effectiveChatModelIndexOverride,
-                        memorySpaceIdOverride = effectiveMemorySpaceIdOverride,
-                        onBreakdown = { beforeSummary = it })
-                }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { AppLogger.w(TAG, "压缩前占用统计失败", failure) }
+            val slice = SummaryContextSlice.plan(currentMessages, contextSettings.retainedCharBudget(),
+                privateChat = !effectiveIsGroupChat) ?: return false
+            val summaryConfig = readSummaryConfig(owner)
+            val window = SummaryWindow(currentChatId, owner, effectiveChatModelConfigIdOverride,
+                effectiveChatModelIndexOverride, effectiveMemorySpaceIdOverride, isGroupOrchestrationTurn, groupParticipantNamesText)
+            val key = window.key(slice, summaryConfig)
+            if (automatic && SummaryGain.blocked(currentChatId, key)) return true
+            val beforeSummary = window.measure(currentMessages)
             // A live result can fill the window. Only after the turn is persisted can the
             // normal private-chat projection fold it and safely decide whether text must go.
-            val pressure = beforeSummary?.beforeTextRemoval
+            val pressure = beforeSummary.beforeTextRemoval
             if (automatic && !effectiveIsGroupChat && pressure != null) {
                 val limit = (contextSettings.effectiveContextLength * 1024).toLong()
                     .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
@@ -2013,7 +2092,6 @@ class MessageCoordinationDelegate(
                     return true
                 }
             }
-            val summaryConfig = readSummaryConfig(resolveRoleCardId(currentChatId, roleCardIdOverride))
             val summaryMessage =
                 AIMessageManager.summarizeMemory(
                     service,
@@ -2022,35 +2100,12 @@ class MessageCoordinationDelegate(
                     effectiveIsGroupChat,
                     summaryConfig,
                     chatId = currentChatId,
-                    roleCardId = resolveRoleCardId(currentChatId, roleCardIdOverride),
+                    roleCardId = owner,
                     chatModelConfigIdOverride = effectiveChatModelConfigIdOverride,
                     chatModelIndexOverride = effectiveChatModelIndexOverride
                 )
 
-            if (summaryMessage != null) {
-                chatHistoryDelegate.addSummaryMessage(
-                    summaryMessage = slice.completedSummary(summaryMessage, System.currentTimeMillis()),
-                    beforeTimestamp = beforeTimestamp,
-                    afterTimestamp = afterTimestamp,
-                    chatIdOverride = currentChatId,
-                    expectedSource = slice.source,
-                )
-
-                refreshStableContextWindow(
-                    chatId = currentChatId,
-                    roleCardId = roleCardIdOverride,
-                    groupOrchestrationMode = isGroupOrchestrationTurn,
-                    groupParticipantNamesText = groupParticipantNamesText,
-                    chatModelConfigIdOverride = effectiveChatModelConfigIdOverride,
-                    chatModelIndexOverride = effectiveChatModelIndexOverride,
-                    memorySpaceIdOverride = effectiveMemorySpaceIdOverride,
-                    beforeSummary = beforeSummary
-                )
-                summarySuccess = true
-            } else {
-                AppLogger.w(TAG, "总结失败或无需总结")
-                uiStateDelegate.showErrorMessage(context.getString(R.string.chat_summarize_failed_no_valid_summary))
-            }
+            summarySuccess = window.commit(currentMessages, slice, summaryMessage, beforeSummary, key, automatic)
         } catch (e: CancellationException) {
             // 总结被取消，这是正常流程
             AppLogger.d(TAG, "总结操作被取消")

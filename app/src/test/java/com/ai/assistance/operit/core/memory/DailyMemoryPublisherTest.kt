@@ -45,6 +45,95 @@ class DailyMemoryPublisherTest {
         .put("reason", "保存当日事件").put("change", "development")
     private fun repo() = MemoryRepository(context, store.profile(actor))
 
+    private fun quote(message: Long, text: String, start: Int = 0, author: String = "assistant"): JSONObject {
+        val id = "source-$actor-$message-$start"
+        store.putSource(actor, JSONObject().put("id", id).put("chat", "chat-$actor").put("message", message)
+            .put("generation", 1).put("variant", 0).put("author", author).put("at", 1_800_000_000_000L + message)
+            .put("start", start).put("text", text))
+        return JSONObject().put("source", id).put("start", 0).put("quote", text)
+    }
+
+    private fun pattern(op: String, vararg quotes: JSONObject) = request(op).apply {
+        getJSONObject("memory").put("title", "我何时想散步").put("text", "我可能喜欢雨后散步")
+            .put("kind", "interpretation").put("state", "uncertain").put("tags", JSONArray().put("散步"))
+        put("reflection", JSONObject().put("type", "pattern").put("check", "晴天我也会想去吗？"))
+        put("evidence", JSONArray(quotes.toList()))
+        put("reason", "根据两次原话提出待核实的猜想")
+    }
+
+    @Test fun reflectionKeepsItsOriginalInterpretationAndEvidenceAfterRevision(): Unit = runBlocking {
+        val first = quote(2, "雨停了，我想去散步。")
+        val second = quote(3, "又下过雨了，我想去外面走走。")
+        val saved = publisher.save(actor, pattern("initial", first, second))
+        val id = saved.getString("uuid")
+        val record = requireNotNull(store.record(actor, id))
+        assertEquals("interpretation", record.getString("kind"))
+        assertEquals("uncertain", record.getString("state"))
+        assertEquals(1, record.getInt("version"))
+        val original = requireNotNull(repo().findMemoryByUuid(id)).content
+        assertTrue(original.contains("我可能喜欢雨后散步"))
+        assertTrue(original.contains("晴天我也会想去吗？"))
+
+        val third = quote(4, "今天大晴天，我也想去散步。")
+        val revision = pattern("revised", first, second, third).put("target_uuid", id).put("expected_version", 1)
+        revision.getJSONObject("memory").put("text", "我在晴天也想散步，天气可能不重要")
+        revision.getJSONObject("reflection").put("check", "下次留意我想散步的时间")
+        val updated = DailyMemoryPublisher(context).save(actor, revision)
+        assertEquals(id, updated.getString("uuid"))
+        assertEquals(2, updated.getInt("version"))
+        assertTrue(requireNotNull(repo().findMemoryByUuid(id)).content.contains("天气可能不重要"))
+        val past = repo().dailyHistory(id, 0, 1).getJSONArray("items").getJSONObject(0)
+        assertEquals(1, past.getInt("version"))
+        assertEquals(original, past.getString("content"))
+        val evidence = past.getJSONArray("evidence")
+        assertEquals(2, evidence.length())
+        assertEquals(setOf(first.getString("source"), second.getString("source")),
+            (0 until evidence.length()).map { evidence.getJSONObject(it).getString("source") }.toSet())
+        assertEquals(1, store.receipt(actor, "initial").getJSONObject("result").getInt("version"))
+        for (point in listOf(first, second, third)) {
+            assertEquals(point.getString("quote"), store.source(actor, point.getString("source")).getString("text"))
+        }
+    }
+
+    @Test fun twoChunksOfOneMessageOrADreamCannotEstablishARealPattern(): Unit = runBlocking {
+        val first = quote(2, "雨停了。")
+        val secondChunk = quote(2, "我想去散步。", start = 4)
+        val dream = quote(3, "梦里又在雨后散步。", author = "dream")
+        for ((op, other) in listOf("split" to secondChunk, "dream" to dream)) {
+            try {
+                publisher.save(actor, pattern(op, first, other))
+                fail("accepted $op as two actual messages")
+            } catch (_: IllegalArgumentException) { }
+            assertNotEquals("saved", store.receipt(actor, op).optString("state"))
+        }
+        assertTrue(repo().findMemoriesByTitle("我何时想散步").isEmpty())
+        for (point in listOf(first, secondChunk, dream)) {
+            assertEquals(0, store.source(actor, point.getString("source")).getJSONArray("already_saved").length())
+        }
+    }
+
+    @Test fun reorderedEvidenceAndANewReasonDoNotRepublishTheSameReflection(): Unit = runBlocking {
+        val first = quote(2, "雨停了，我想去散步。")
+        val second = quote(3, "又下过雨了，我想去外面走走。")
+        val saved = publisher.save(actor, pattern("initial", first, second))
+        val id = saved.getString("uuid")
+        val replay = pattern("recheck", second, first).put("reason", "复查同一组原话")
+        val result = DailyMemoryPublisher(context).save(actor, replay)
+        assertTrue(result.getBoolean("saved"))
+        assertTrue(result.getBoolean("unchanged"))
+        assertEquals("initial", result.getString("receipt"))
+        assertEquals(id, result.getString("uuid"))
+        assertEquals(1, result.getInt("version"))
+        assertEquals(1, repo().findMemoriesByTitle("我何时想散步").size)
+        assertEquals(1, MemoryHistory.version(requireNotNull(repo().findMemoryByUuid(id))))
+        assertEquals(0, repo().dailyHistory(id, 0).getInt("total"))
+        for (point in listOf(first, second)) {
+            val markers = store.source(actor, point.getString("source")).getJSONArray("already_saved")
+            assertEquals(1, markers.length())
+            assertEquals("initial", markers.getJSONObject(0).getString("receipt"))
+        }
+    }
+
     @Test fun publicationThenInterruptedPoolAcknowledgementContinuesWithoutAnotherWrite(): Unit = runBlocking {
         val batch = requireNotNull(store.nextBatch(actor, 1_800_000_000_000)).getString("id")
         val payload = request().getJSONObject("memory")

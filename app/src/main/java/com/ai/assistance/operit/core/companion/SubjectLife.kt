@@ -65,6 +65,9 @@ internal class SubjectLife(private val context: Context) {
     fun page(role: String, kind: String, offset: Int, id: String? = null): JSONObject {
         SubjectContracts.queryId(kind, id)
         require(kind in setOf("life_event", "life_activity", "dream_process", "dream_step") && offset >= 0)
+        // Waking reviews commit to the state journal. A direct archive lookup may
+        // precede the next ordinary chat, which normally materializes that journal.
+        if (kind == "dream_process") store.readPrivateCategories(role)
         if (id != null && kind != "dream_step") return JSONObject().put("item", store.activityRead(role, kind, id)?.let {
             if (kind == "dream_process") DreamProjection.subjectRecord(it) else it
         } ?: JSONObject.NULL)

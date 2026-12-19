@@ -255,7 +255,7 @@ internal object SubjectMaterialBudget {
                     val row = value as? JSONObject ?: return@mapIndexedNotNull null
                     val historical = when (lane.path) {
                         "retrieved_materials" -> row.optString("type") in setOf("subject_experience", "subject_direction", "adopted_decision", "adopted_feedback", "memory_record") &&
-                            row.optString("selection_reason") != "STANDING_CONCERN" && !row.has("memory_lane")
+                            !row.optBoolean("control_state") && row.optString("selection_reason") != "STANDING_CONCERN" && !row.has("memory_lane")
                         "candidates" -> row.optBoolean("subject_private_material")
                         else -> true
                     }

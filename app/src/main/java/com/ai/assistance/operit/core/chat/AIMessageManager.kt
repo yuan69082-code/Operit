@@ -756,10 +756,11 @@ object AIMessageManager {
                     index.toFloat() / windows.size, "正在压缩第 ${index + 1}/${windows.size} 段")
             }
             // Only the caller can commit a result. Never persist an intermediate window on failure.
-            approved = summarizeWindow(enhancedAiService, listOfNotNull(approved) + window,
-                autoContinue && index == windows.lastIndex, isGroupChat, summaryConfig, chatId, roleCardId,
-                chatModelConfigIdOverride, chatModelIndexOverride, summaryProgress, batchLabel, cachedOnly)
-                ?: return@withContext null
+            approved = try {
+                summarizeWindow(enhancedAiService, listOfNotNull(approved) + window,
+                    autoContinue && index == windows.lastIndex, isGroupChat, summaryConfig, chatId, roleCardId,
+                    chatModelConfigIdOverride, chatModelIndexOverride, summaryProgress, batchLabel, cachedOnly)
+            } catch (_: SummaryGain.Empty) { null } ?: return@withContext null
         }
         approved
     }
@@ -1253,7 +1254,7 @@ object AIMessageManager {
 
             if (draft.isBlank()) {
                 AppLogger.e(TAG, "AI生成的总结内容为空，放弃本次总结")
-                error("压缩草稿为空，原上下文已保留。")
+                throw SummaryGain.Empty("压缩草稿为空，原上下文已保留。")
             } else {
                 val trimmedSummary = draft.trim()
                 val useEnglish = !LocaleUtils.usesChineseContent(context)
@@ -1304,7 +1305,7 @@ object AIMessageManager {
                     messages.getOrNull(lastSummaryIndex)?.content?.let { SummaryPromptBudget.project(it, 48_000) }, protectedMemory)
             }, stage = { stage, hit, millis ->
                 AppLogger.d("SummaryTiming", "batch=$batchLabel stage=$stage cache=$hit elapsed_ms=$millis source_chars=${conversationToSummarize.sumOf { it.second.length }}")
-            }, reviewEnabled = summaryConfig.aiReviewEnabled)
+            }, reviewEnabled = summaryConfig.aiReviewEnabled, chat = chatId)
                 if (summaryProgress) com.ai.assistance.operit.core.tools.ToolProgressBus.update(
                     com.ai.assistance.operit.core.tools.ToolProgressBus.SUMMARY_PROGRESS_TOOL_NAME,
                     0.98f,

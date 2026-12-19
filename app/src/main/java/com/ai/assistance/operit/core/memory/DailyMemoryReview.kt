@@ -36,6 +36,7 @@ internal class DailyMemoryReview(private val db: SupportSQLiteDatabase) {
             先revision_reviews查看最多3个待核对的记忆修订，按revision_review和原模块复核关联理解、便签与精华；不能直接重写人格。
             这是整理旧经历的活动，不是今天新发生的事。先companion_memory contract，再review_batch读取本次少量池条目；核对来源和already_saved/markers。
             辅助模型只归拢，不替你定论。可用edit_draft修正归因、分类、合并拆分后的说明；原话永不改写。相同主题的不同经历分别保留，历史判断与最新进展区分。
+            comparison只列本次待审条目的相关索引，不表示经历相同或推测成立。可对照不同经历和反例，核实失败尝试与下次调整。确有新认识、问题或修正时才用save附reflection，规则见contract id=write。无新内容不重写；相同提交沿用原receipt，不因检索次数改变感情。
             有持续意义的事物先 search 和 story 核对已有主题。按原话给 topic/person/object/place 留别名 tags，细分用 part_of，独立经历用 about，后续发展用 updates，分歧用 contradicts。自己的理解和感受分别保存，核对已有便签的 state_refs。处理完的牵挂按原模块关结，保留历史。不得为凑齐档案编造或合并经历。
             continuation只是辅助模型的未结线索。先核对thread_list及同窗口后续原话；跨日继续的用同一thread_id追加来源/池ID。尚未结束则defer并登记未结卡，结束后联读两日片段再筛选；事情未解决但话已说完，应按affair关联原便签或目标，不阻止已经讲清的经历入库。
             保存用save的固定格式和稳定operation_id。已经成功的只查receipt；失败当场修字段，不限制修正次数，断网或结果不明则保留待处理。若中断在保存后，直接用原receipt补review_decision，不再次写正文。
@@ -87,7 +88,7 @@ internal class DailyMemoryReview(private val db: SupportSQLiteDatabase) {
         SubjectLife.Work(actor, chat, ticket, instructions + "\n本次日期：$day；review_batch用details.day=$day，按条目返回的version和ID处理。")
     }
 
-    fun batch(actor: String, day: String, compact: Boolean = false): JSONObject {
+    fun batch(actor: String, day: String, compact: Boolean = false, chat: String? = null): JSONObject {
         LocalDate.parse(day)
         if (compact) {
             val items = JSONArray()
@@ -136,8 +137,27 @@ internal class DailyMemoryReview(private val db: SupportSQLiteDatabase) {
         var budget = DailyMemoryContract.RESPONSE_CHARS - instructions.length - unfinishedPublications.toString().length - threads.toString().length - DailyMemoryThreads.rules.length - 1000
         val items = prepared.takeWhile { budget -= it.toString().length; budget >= 0 }
         require(ids.isEmpty() || items.isNotEmpty()) { "单条池内容超出整理预算，先按ID查阅" }
-        return JSONObject().put("day", day).put("items", JSONArray(items)).put("remaining", unfinished(actor, day))
+        val result = JSONObject().put("day", day).put("items", JSONArray(items)).put("remaining", unfinished(actor, day))
             .put("unfinished_threads", threads).put("thread_rules", DailyMemoryThreads.rules).put("source_collection_pending", uncovered(actor, day)).put("unfinished_publications", unfinishedPublications).put("rules", instructions)
+        // Optional pointers use only the remaining space, after all existing
+        // handoffs, interrupted publications, exact evidence and review receipts.
+        val comparison = JSONArray()
+        result.put("comparison", comparison)
+        var space = DailyMemoryContract.RESPONSE_CHARS - result.toString().length
+        val index = DailyMemoryIndex(db)
+        for (item in items) {
+            if (space <= 0) break
+            val matches = index.comparison(actor, chat, item.getJSONObject("payload"))
+            if (matches.length() == 0) continue
+            val row = JSONObject().put("draft_id", item.getString("id")).put("version", item.getInt("version"))
+                .put("candidates", matches)
+            val cost = row.toString().length + 1
+            if (cost <= space) {
+                comparison.put(row)
+                space -= cost
+            }
+        }
+        return result
     }
 
     private class Conflict(val code: String) : IllegalArgumentException("草稿冲突 $code，请先同步并用 pool_item 核对原决定和版本")

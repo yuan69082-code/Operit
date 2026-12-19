@@ -877,7 +877,9 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     val isGroupChat = currentChat?.characterGroupId != null
                     val summaryConfig = messageCoordinationDelegate.readSummaryConfig(reviewRoleCardId)
 
-                    val slice = com.ai.assistance.operit.core.chat.SummaryContextSlice.plan(messagesToSummarize)
+                    val slice = messageCoordinationDelegate.planManualSummary(
+                        currentChatId, reviewRoleCardId, messagesToSummarize
+                    )
                     if (slice == null) {
                         uiStateDelegate.showToast(context.getString(R.string.chat_no_messages_to_summarize))
                         return@withSummaryAfterTurn
@@ -893,21 +895,9 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                         roleCardId = reviewRoleCardId
                     ) } finally { EnhancedAIService.releaseChatInstance(serviceKey) }
 
-                    if (summaryMessage != null) {
-                        // 插入总结消息
-                        chatHistoryDelegate.addSummaryMessage(
-                            summaryMessage = slice.completedSummary(summaryMessage, System.currentTimeMillis()),
-                            beforeTimestamp = slice.beforeTimestamp,
-                            afterTimestamp = slice.afterTimestamp,
-                            chatIdOverride = currentChatId,
-                            expectedSource = slice.source,
-                        )
-
-                        messageCoordinationDelegate.refreshStableContextWindow(chatId = currentChatId)
-
+                    if (messageCoordinationDelegate.insertReviewedSummary(currentChatId, reviewRoleCardId,
+                            slice, summaryMessage, summaryConfig)) {
                         uiStateDelegate.showToast(context.getString(R.string.chat_summary_inserted))
-                    } else {
-                        uiStateDelegate.showToast(context.getString(R.string.chat_summary_generation_failed))
                     }
 
                     // 清除输入处理状态

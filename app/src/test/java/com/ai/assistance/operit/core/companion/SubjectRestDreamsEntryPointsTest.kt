@@ -398,7 +398,11 @@ class SubjectRestDreamsEntryPointsTest {
         submit(waking, JSONObject().put("dream_understanding", JSONArray().put(interpretation(original.key)
             .put("objects", JSONArray()).put("feeling", "好奇")
             .put("meaning", "还想听听铜铃的声音").put("recurrence", "continue"))))
+        // Query immediately through the same archive entry point the subject sees.
+        val presented = item("dream_process", first.id)
+        assertEquals("continue", presented.getJSONObject("dream_review").getString("recurrence"))
         val reviewed = requireNotNull(store.activityRead(role, "dream_process", first.id))
+        assertEquals(presented.getInt("version"), reviewed.getInt("version"))
         assertEquals("continue", reviewed.getJSONObject("dream_review").getString("recurrence"))
 
         // A second sleep gets a new process. Force only the random draw, never the archive or result.

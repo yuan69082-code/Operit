@@ -20,7 +20,8 @@ data class ContextUsageBreakdown(
 
 internal object ContextUsageDiagnostics {
     data class SummaryComparison(val before: ContextUsageBreakdown, val after: ContextUsageBreakdown)
-    data class Snapshot(val current: ContextUsageBreakdown, val summary: SummaryComparison? = null)
+    data class Snapshot(val current: ContextUsageBreakdown, val summary: SummaryComparison? = null,
+                        val gain: SummaryGain.Verdict? = null)
     private val snapshots = MutableStateFlow<Map<String, Snapshot>>(emptyMap())
     val byChat = snapshots.asStateFlow()
 
@@ -28,7 +29,15 @@ internal object ContextUsageDiagnostics {
         snapshots.update { old ->
             val comparison = beforeSummary?.let { SummaryComparison(it, usage) } ?: old[chat]?.summary
             val recent = (old - chat).entries.toList().takeLast(31).associate { it.toPair() }
-            recent + (chat to Snapshot(usage, comparison))
+            recent + (chat to Snapshot(usage, comparison, old[chat]?.gain))
+        }
+    }
+
+    fun recordGain(chat: String, before: ContextUsageBreakdown, gain: SummaryGain.Verdict) {
+        record(chat, before)
+        snapshots.update { old ->
+            val current = old[chat] ?: return@update old
+            old + (chat to current.copy(gain = gain))
         }
     }
 

@@ -588,6 +588,8 @@ class InternalStateStore(private val context: Context) {
         if (kind == "contract") return SubjectContracts.query(id)
         if (kind == "recall_history") {
             require(!recipientScope(role, chat)) { "回想历程仅供本助手原私聊读取" }
+            // Include the latest adopted links even before another turn prepares.
+            store.readPrivateCategories(role)
             val rows = store.recallPage(role, chat, requireNotNull(id) { "请提供 kind:ID" }, offset)
             return JSONObject().put("items", JSONArray(rows.take(8)))
                 .put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)

@@ -348,7 +348,7 @@ class ConversationService(
 
             // A placeholder must never be mistaken for a usable draft and replace real history.
             if (summaryContent.isBlank()) {
-                error(context.getString(R.string.chat_summarize_failed_no_valid_summary))
+                throw com.ai.assistance.operit.core.chat.SummaryGain.Empty(context.getString(R.string.chat_summarize_failed_no_valid_summary))
             }
 
             AppLogger.d(TAG, "总结生成使用了输入token: $inputTokens, 缓存token: $cachedInputTokens, 输出token: $outputTokens")

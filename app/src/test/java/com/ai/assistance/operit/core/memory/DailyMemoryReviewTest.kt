@@ -194,6 +194,44 @@ class DailyMemoryReviewTest {
         assertFalse(review.seal("a", "2026-12-06"))
         assertEquals(0L, DailyMemoryContext(db).boundary("chat", due))
     }
+    @Test fun comparisonRequiresAMatchingPublishedVersionAndAllItsPrivateSources() {
+        val draft = collected()
+        val day = "2026-12-06"
+        fun suggestions(chat: String = "chat") = review.batch("a", day, chat = chat).getJSONArray("comparison")
+        val record = JSONObject().put("kind", "event").put("title", "买牛奶")
+            .put("layer", 1).put("importance", .3).put("protected", false).put("state", "active")
+        DailyMemoryIndex(db).put("a", "old", 1, "买牛奶", "牛奶与一段具体往事", listOf("牛奶"), "event",
+            at - 100, at, "local", null, JSONArray())
+        store.registerRecord("a", "old", 1, record, at - 100, "saved", at)
+        assertEquals(0, suggestions().length())
+        store.putSource("a", JSONObject().put("id", "earlier").put("chat", "chat").put("message", 2)
+            .put("generation", 1).put("variant", 0).put("author", "user").put("at", at - 100).put("start", 0).put("text", "买牛奶"))
+        db.execSQL("INSERT INTO dm_point(actor,source,point,start,end,quote,uuid,version,receipt) VALUES('a','earlier','p',1,3,'牛奶','old',1,'saved')")
+        val row = suggestions().getJSONObject(0)
+        assertEquals(draft, row.getString("draft_id"))
+        assertEquals("old", row.getJSONArray("candidates").getJSONObject(0).getString("uuid"))
+        assertFalse(row.toString().contains("具体往事"))
+        assertEquals(0, suggestions("other").length())
+        store.registerRecord("a", "old", 2, record, at - 100, "updated", at)
+        assertEquals(0, suggestions().length())
+        assertEquals(1, store.draft("a", draft).getInt("version"))
+    }
+
+    @Test fun unchangedDraftCheckKeepsItsVersionAndDoesNotCloseTheDay() {
+        val id = collected()
+        val row = store.amendDraft("a", id, 1, payload(), "核对原文，没有新事实", validateOnly = true)
+        assertTrue(row.getBoolean("unchanged"))
+        assertEquals(1, store.draft("a", id).getInt("version"))
+        db.query("SELECT count(*) FROM dm_draft_history WHERE actor=? AND id=?", arrayOf("a", id)).use {
+            assertTrue(it.moveToFirst())
+            assertEquals(0, it.getInt(0))
+        }
+        assertEquals("pending", store.draft("a", id).getString("state"))
+        assertFalse(review.seal("a", "2026-12-06"))
+        val changed = store.amendDraft("a", id, 1, payload().put("text", "牛奶很好喝"), "补充原话", validateOnly = true)
+        assertFalse(changed.optBoolean("unchanged"))
+    }
+
     @Test fun draftCorrectionsPreserveTheEarlierInterpretationAndRejectStaleVersions() {
         val id = collected()
         val next = store.amendDraft("a", id, 1, payload().put("kind", "interpretation"), "不能把口味推断成身体耐受")

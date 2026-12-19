@@ -75,8 +75,18 @@ internal object LifeUnderstandings {
 
     fun materials(data: JSONObject, input: String = "", chat: String = ""): List<JSONObject> = kinds.flatMap { kind ->
         SubjectRecall.selected(data, kind, input, chat, data.optLong("material_query_cursor") * 8)
-            .filterNot { it.getJSONObject("content").let { c -> c.has("attention") ||
-                c.optString("status") in setOf("paused", "ended", "abandoned") } }.map { material(it) }
+            .mapNotNull { row ->
+                val content = row.getJSONObject("content")
+                if (content.has("attention")) return@mapNotNull null
+                when (content.optString("status")) {
+                    // Keep a paused direction visible as state, without offering it for recall.
+                    // An explicit get still uses material() directly and counts as a read.
+                    "paused" -> if (kind == "direction") material(row).put("control_state", true)
+                        .put("selection_reason", "PAUSED_DIRECTION") else null
+                    "ended", "abandoned" -> null
+                    else -> material(row)
+                }
+            }
     }
     fun material(row: JSONObject, detail: Boolean = false): JSONObject {
         val c = row.getJSONObject("content")
