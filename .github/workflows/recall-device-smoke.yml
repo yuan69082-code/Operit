@@ -25,7 +25,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
-          ref: 813233e48a6c3420e2e0ee91f18df9a32a597afd
+          ref: 48ebd54487083e184db56afb22dcd2e2395c9bf1
           fetch-depth: 1
           persist-credentials: false
           submodules: false
@@ -159,7 +159,7 @@ jobs:
       - name: Build instrumented pair using ephemeral test key
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "813233e48a6c3420e2e0ee91f18df9a32a597afd"
+          test "$(git rev-parse HEAD)" = "48ebd54487083e184db56afb22dcd2e2395c9bf1"
           ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace --no-daemon
           mkdir -p /tmp/connected
           cp app/build/outputs/apk/debug/app-debug.apk /tmp/connected/
