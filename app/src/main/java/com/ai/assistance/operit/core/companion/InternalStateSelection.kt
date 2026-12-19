@@ -2,7 +2,6 @@ package com.ai.assistance.operit.core.companion
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Locale
 import kotlin.math.abs
 
 /** Select complete records for one input. Selection never changes a stored value or definition. */
@@ -46,8 +45,6 @@ object InternalStateSelection {
     }
 
     private val sections = listOf("states", "important_changes", "experiences", "candidates", "thoughts")
-    private val wordPattern = Regex("[a-z0-9_]+|[\\p{L}&&[^\\p{IsHan}]]+")
-    private val hanPattern = Regex("[\\p{IsHan}]+")
 
     private fun shallowObject(value: JSONObject): JSONObject = JSONObject().also { copy ->
         value.keys().forEach { key -> copy.put(key, value.get(key)) }
@@ -120,8 +117,8 @@ object InternalStateSelection {
                     }
                 }
         })
-        val query = terms(currentInput)
-        fun relevance(value: JSONObject): Int = if (query.isEmpty()) 0 else terms(searchable(value), query).size
+        val query = RecentRecall.terms(currentInput)
+        fun relevance(value: JSONObject): Int = if (query.isEmpty()) 0 else RecentRecall.terms(searchable(value), query).size
         val items = mutableListOf<Item>()
         states.forEach { state ->
             val semanticAt = state.optLong("experience_at")
@@ -183,9 +180,10 @@ object InternalStateSelection {
             // A directly relevant sunken thought may be reconsidered early. Dropped/already
             // spoken thoughts are history, not silently reactivated by the selector.
             if (thought.optString("state") == "sink" && (thought.optLong("surface_at") <= now || related > 0)) {
-                val view = shallowObject(thought).put("surface_reason", if (thought.optLong("surface_at") <= now) "DUE" else "CURRENT_INPUT_RELEVANCE")
-                if (thought.has("version")) view.put("material_id", "material:thought:${thought.getString("id")}:${thought.getInt("version")}")
-                items += Item("thought:${thought.getString("id")}", "thoughts", view,
+                val projection = shallowObject(thought)
+                if (thought.optString("storage_kind") == "thought" && thought.has("version"))
+                    projection.put("material_id", "material:thought:${thought.getString("id")}:${thought.getInt("version")}")
+                items += Item("thought:${thought.getString("id")}", "thoughts", projection,
                     related, thought.optLong("updated"), false, true, true)
             }
         }
@@ -216,6 +214,9 @@ object InternalStateSelection {
             }
         }
         val ranked = compareByDescending<Item> { it.relevance }.thenByDescending { it.at }.thenBy { it.key }
+        items.firstOrNull { it.section == "thoughts" && it.value.has("surface_reason") }?.let {
+            include(it, it.value.getString("surface_reason"))
+        }
         val lanes = listOf(
             "CURRENT_INPUT_RELEVANCE" to items.filter { it.relevance > 0 }.sortedWith(ranked),
             "UNRESOLVED" to items.filter { it.unresolved }.sortedWith(ranked),
@@ -285,20 +286,4 @@ object InternalStateSelection {
         "object_ref", "unresolved", "desire", "choice", "effects", "reasons", "goal", "conclusion", "latest_note",
     ).filter { value.has(it) && !value.isNull(it) }.joinToString(" ") { value.get(it).toString() }
 
-    private fun terms(text: String, accepted: Set<String>? = null): Set<String> {
-        val lower = text.lowercase(Locale.ROOT)
-        val result = mutableSetOf<String>()
-        // Relevance needs only the intersection, not a second vocabulary for every history row.
-        fun add(term: String) { if (accepted == null || term in accepted) result += term }
-        wordPattern.findAll(lower).forEach { match ->
-            val term = match.value
-            if (term.length > 1) add(term)
-        }
-        hanPattern.findAll(lower).forEach { match ->
-            val value = match.value
-            if (value.length == 1) add(value)
-            else for (index in 0 until value.length - 1) add(value.substring(index, index + 2))
-        }
-        return result
-    }
 }

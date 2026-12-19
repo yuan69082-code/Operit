@@ -36,6 +36,12 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
             } }) { "先实际读取暂存事件材料，再标记处理；仅有触发索引不等于已读" }
         }
         val declared = declaration?.let { parseDeclaration(it, frame) }
+        val operation = tool.parameters.firstOrNull { it.name == "action" }?.value
+        val read = tool.name in setOf("companion_internal_state", "read_file", "list_files", "search", "web_search",
+            "query_memory", "get_memory_by_title", "query_memory_links") ||
+            operation in setOf("get", "list", "read", "form", "search", "status", "history", "sources", "queue",
+                "retained", "versions", "notes", "events", "activities", "free_status", "essence_get", "thoughts", "thought",
+                "story", "timeline", "source", "links", "thread_get")
         val digest = InnerStructure.hash(JSONObject().put("request", request).put("declaration", declared ?: JSONObject.NULL))
         var fresh = false
         val row = store.actionWrite(frame.roleId, id) { old ->
@@ -51,6 +57,12 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
                     .put("semantic_revision", frame.revision).put("trigger_sources", JSONArray(frame.eventIds.toList()))
                     .put("request", request).put("request_hash", digest)
                     .put("declaration", declared ?: JSONObject.NULL).put("declaration_authority", "model_request_not_adopted_experience")
+                    .apply {
+                        if (parent == "private" && declared != null && !read) {
+                            val links = SubjectOrigins.actionLinks(frame, declared)
+                            if (links.length() > 0) put("storage_kind", "action").put("origins", links)
+                        }
+                    }
                     .put("status", "requested").put("at", System.currentTimeMillis())
             }
         }
@@ -159,10 +171,12 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
                 val kind = SubjectContracts.text(ref, "kind", path = "$p.kind")
                 val id = SubjectContracts.text(ref, "id", path = "$p.id")
                 val version = SubjectContracts.integer(ref, "version", "$p.version")
-                val providedDecision = kind in (setOf("decision", "feedback") + LifeUnderstandings.kinds) && frame.materialSources.values.any { text ->
+                val providedDecision = kind in (setOf("decision", "feedback", "thought") + LifeUnderstandings.kinds) && frame.materialSources.values.any { text ->
                     val source = JSONObject(text)
                     val locator = source.optJSONObject("locator")
-                    source.optString("type") in setOf("adopted_$kind", "subject_$kind") && locator != null && locator.optString("id") == id &&
+                    source.optString("owner") == frame.roleId && (kind != "thought" || source.optString("type") == "subject_thought") &&
+                        source.optString("type") in setOf("adopted_$kind", "subject_$kind") && locator != null &&
+                        locator.optString("kind") == kind && locator.optString("id") == id &&
                         locator.optInt("version") == version
                 }
                 SubjectContracts.expect(providedDecision || frame.interactionMembers["$kind:$id"] == version,

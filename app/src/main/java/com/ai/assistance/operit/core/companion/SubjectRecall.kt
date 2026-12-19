@@ -4,13 +4,6 @@ import org.json.JSONObject
 
 /** Retrieval of adopted interpretations, not new experience, psychological scoring or dispatch. */
 internal object SubjectRecall {
-    suspend fun delivered(context: android.content.Context, frame: InternalStateFrame) =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val events = SubjectOrigins.delivered(frame, System.currentTimeMillis())
-            if (events.isNotEmpty() && !InternalStateStore(context).requireRecipient(frame.roleId, frame.chatId))
-                CompanionStore(context).activityTransaction(frame.roleId) { it.recordRecall(frame.chatId, events) }
-        }
-
     val kinds = setOf("decision", "feedback", "union", "experience", "direction", "episode", "dream", "dream_process", "dream_understanding")
     data class Entry(val id: String, val localChat: String, val terms: Set<String>, val at: Long = 0L) {
         val weight: Long get() = id.length.toLong() + localChat.length + terms.sumOf { it.length.toLong() + 32 }

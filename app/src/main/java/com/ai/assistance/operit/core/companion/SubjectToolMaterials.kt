@@ -13,6 +13,28 @@ import com.ai.assistance.operit.core.tools.InternalStateReadResultData
  * do not duplicate its body in the subject material block or claim an unexecuted read.
  */
 internal object SubjectToolMaterials {
+    suspend fun delivered(context: android.content.Context, frame: InternalStateFrame, history: List<PromptTurn>): Unit =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            // An earlier tool call may have been removed by compression. No tool
+            // text enters the local history index.
+            val present = history.filter { it.kind == PromptTurnKind.TOOL_RESULT }
+                .mapNotNull { it.metadata["subject_material_id"] as? String }.toSet()
+            val supplied = frame.materialSources.filterValues { raw ->
+                val source = JSONObject(raw)
+                !source.has("_tool_material") || source.getString("_tool_material") in present
+            }
+            val events = SubjectOrigins.delivered(frame.copy(materialSources = supplied), System.currentTimeMillis())
+            if (events.isNotEmpty() && !InternalStateStore(context).requireRecipient(frame.roleId, frame.chatId)) {
+                try {
+                    CompanionStore(context).activityTransaction(frame.roleId) { it.recordRecall(frame.chatId, events) }
+                } catch (failure: android.database.sqlite.SQLiteException) {
+                    // This observation must not cancel the existing read-progress or
+                    // dream receipts, or cause another execution of a completed action.
+                    com.ai.assistance.operit.util.AppLogger.e("SubjectRecall", "本轮回想历程未能写入", failure)
+                }
+            }
+        }
+
     /** These details already occupy the thoughts/episodes lanes. Bind only their
      * own words after final budgeting, never a nested copy of earlier evidence. */
     fun detail(row: JSONObject): JSONObject {
@@ -27,7 +49,7 @@ internal object SubjectToolMaterials {
         return JSONObject().put("id", "material:$kind:$key:$version").put("type", "subject_$kind")
             .put("owner", row.getString("owner")).put("status", "retrieved").put("subject_private_material", true)
             .put("text", text.take(600)).put("excerpt", text.length > 600).put("not_new_occurrence", true)
-            .put("at", if (kind == "thought") row.getLong("updated") else row.getLong("at"))
+            .put("at", row.opt(if (kind == "thought") "updated" else "at"))
             .put("selection_reason", row.optString("selection_reason", "ROTATION"))
             .put("surface_reason", row.opt("surface_reason"))
             .put("locator", JSONObject().put("kind", kind).put("id", key).put("version", version))
@@ -81,6 +103,7 @@ internal object SubjectToolMaterials {
             fun supply(source: JSONObject, opened: Boolean = body.optJSONObject("item") != null) {
                 if (source.optString("owner") != frame.roleId || source.optString("local_chat") !in setOf("", frame.chatId)) return
                 // Saving, listing, and opening a specific item have different receipts.
+                source.put("_tool_material", id)
                 if (opened && result.toolName != "companion_todo" && !body.optBoolean("index_only"))
                     source.put("_opened_by", result.subjectActionId ?: id)
                 if (result.toolName == "companion_todo" && receipt.section == "thought") source.put("_write_receipt", true)
@@ -181,14 +204,32 @@ internal object SubjectToolMaterials {
             }
         }
         val reads = if (frame.dailyMemory) com.ai.assistance.operit.core.memory.MemoryToolTrace.reads(results, turn.content) else emptyList()
+        // A successful native get names the exact revision. Searches and title lists
+        // remain discovery receipts, never proof of opening every result on the page.
+        for (raw in reads) {
+            val read = JSONObject(raw)
+            if (read.optString("why") != "get" || read.optInt("revision") <= 0 || !read.has("uuid")) continue
+            val uuid = read.getString("uuid")
+            val version = read.getInt("revision")
+            val ref = "material:memory_read:$uuid:$version"
+            val locator = JSONObject().put("tool", "companion_memory").put("uuid", uuid).put("revision", version)
+            val source = JSONObject().put("id", ref).put("type", "memory_record").put("owner", frame.roleId)
+                .put("status", "retrieved").put("subject_private_material", true).put("not_new_occurrence", true)
+                .put("locator", locator).put("at", at).put("_opened_by", id).put("_tool_material", id)
+                .put("text", read.getString("title")).put("excerpt", true)
+            sources.remove(ref)
+            sources[ref] = source.toString()
+            actionIds.add(ref)
+        }
+        val supplied = sources.entries.toList().takeLast(24).associate { it.key to it.value }
         val bound = CurrentRequestContext.bindInternalStateFrame(turns, frame.copy(
             memoryReads = (frame.memoryReads + reads).takeLast(48),
             innerVersions = innerVersions, innerPending = pendingBindings, innerReadParts = readParts,
             foundationVersions = foundations,
-            materialSources = sources.entries.toList().takeLast(24).associate { it.key to it.value }, interactionMembers = members))
+            materialSources = supplied, interactionMembers = members))
         return bound.mapIndexed { i, row ->
             if (i != index) row else row.copy(content = row.content +
-                "\n[宿主来源ID:$id；实际操作来源:${actionIds.joinToString(",")}；仅指上述实际工具返回，成功或失败以上述结果为准，不表示新亲历。]",
+                "\n[宿主来源ID:$id；实际操作来源:${actionIds.filter { it in supplied }.joinToString(",")}；仅指上述实际工具返回，成功或失败以上述结果为准，不表示新亲历。]",
                 metadata = row.metadata + ("subject_material_id" to id))
         }
     }

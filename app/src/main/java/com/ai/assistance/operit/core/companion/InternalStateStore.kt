@@ -799,7 +799,7 @@ class InternalStateStore(private val context: Context) {
             memoryCheckpoint("selection_start", data)
             val selected = InternalStateSelection.select(data, chat, now, selectionInput,
                 candidates(data, actor, chat, wake, capabilities, selectionInput),
-                if (groupInput) emptyList() else ThoughtPool.selected(context, actor, data.optLong("material_query_cursor")), inputEventId)
+                if (groupInput) emptyList() else ThoughtPool.selected(context, actor, data.optLong("material_query_cursor"), selectionInput, chat, now), inputEventId)
             memoryCheckpoint("selection_end", data)
             var frame = requestId?.let {
                 InternalStateFrame(id = "state-frame:$it", roleId = actor, chatId = chat,
@@ -811,7 +811,13 @@ class InternalStateStore(private val context: Context) {
                     foundationVersions = InnerFoundations.currentVersions(data),
                     innerSources = innerSources, innerObjects = innerObjects, innerGuard = InnerStructure.guard(data))
             }
-            val concerns = if (groupInput) emptyList() else SubjectConcerns.selected(data)
+            val categoryEvents = CategoryEvents.material(data, persist, now, selectionInput, chat)
+            val concerns = if (groupInput) emptyList() else SubjectConcerns.selected(data) { remaining ->
+                store.withThoughts(actor) { archive ->
+                    archive.recentCandidates(SubjectConcerns.INDEX, "short_term:rotating", chat, selectionInput,
+                        now, data.optLong("material_query_cursor"), remaining, SubjectConcerns.cues(categoryEvents.getJSONArray("episodes")))
+                }
+            }
             var payload = selected.payload
             // Only a short machine-readable failure notice from a prior turn can reappear.
             // It contains no rejected report text, no identity statements, and no retry command.
@@ -835,7 +841,7 @@ class InternalStateStore(private val context: Context) {
             } }
             payload.put("foundation", InnerFoundations.material(data, selectionInput, innerCursor, now))
             payload.put("inner_structure", InnerStructure.material(data, selectionInput, innerCursor))
-                .put("category_events", CategoryEvents.material(data, persist, now, selectionInput, chat))
+                .put("category_events", categoryEvents)
                 .put("unions", if (groupInput) JSONObject().put("restricted", true) else InnerInteractions.material(data, persist, chat, now, selectionInput))
                 .put("inner_source_ids", JSONArray(innerSources.keys.take(16))).put("inner_source_count", innerSources.size)
                 .put("inner_object_ids", JSONArray(innerObjects.sorted().take(32))).put("inner_object_count", innerObjects.size)

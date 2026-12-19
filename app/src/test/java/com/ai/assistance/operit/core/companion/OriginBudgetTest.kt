@@ -34,4 +34,14 @@ class OriginBudgetTest {
         assertEquals(sourceText, source.toString())
         assertTrue(SubjectMaterialBudget.estimate(sent.toString()) + SubjectMaterialBudget.ENVELOPE_RESERVE <= 2048)
     }
+
+    @Test fun anOversizedDuplicateCannotCrowdOutAShortExcerpt() {
+        val short = material("short")
+        val long = material("long").put("text", "额外的内容".repeat(4000) + short.getString("text"))
+        val source = JSONObject().put("inner_structure", JSONObject()).put("category_events", JSONObject())
+            .put("unions", JSONObject()).put("retrieved_materials", JSONArray().put(long).put(short))
+        val selection = SubjectMaterialBudget.select(source, 2048).getJSONArray("retrieved_materials")
+        assertEquals(1, selection.length())
+        assertEquals("short", selection.getJSONObject(0).getString("id"))
+    }
 }

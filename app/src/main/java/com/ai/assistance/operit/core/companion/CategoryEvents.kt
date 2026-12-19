@@ -287,6 +287,10 @@ internal object CategoryEvents {
 
     internal fun requestProjection(source: JSONObject): JSONObject {
         val view = JSONObject(source.toString())
+        // Archive-only pointers duplicate the source bindings. Projecting them
+        // can evict the actual episode from a normal 2048-token request.
+        view.remove("origins")
+        view.remove("user_input_evidence")
         if (view.optString("storage_kind") == "episode")
             view.put("material_id", "material:episode:${view.getString("id")}:${view.getInt("version")}")
         if (SubjectRestDreams.privateProvenance(source)) view.put("subject_private_material", true)
@@ -297,7 +301,7 @@ internal object CategoryEvents {
                 }
             }
         }
-        return view.put("projection", "来源快照完整保存在事件版本中；get section=episode或category_versions按ID读取。")
+        return view.put("projection", "快照见get section=episode")
     }
 
     val instructions = """

@@ -89,6 +89,10 @@ internal object SubjectConcerns {
         val c = row.getJSONObject("content")
         val a = c.optJSONObject("attention") ?: return
         val parent = if (c.getString("status") in active) a.getString("horizon") + if (a.getBoolean("pinned")) ":pinned" else ":rotating" else "inactive"
+        val episodeIds = row.optJSONArray("origins")?.let { links ->
+            (0 until links.length()).map { links.getJSONObject(it) }.filter { it.getString("kind") == "episode" }
+                .map { it.getString("id") }.distinct()
+        }.orEmpty()
         // Derived current heads are small; full text and all meaningful revisions remain
         // in the original life journal, not embedded into the request or snapshot.
         CategoryEvents.append(data, frame, JSONObject().put("storage_kind", INDEX)
@@ -96,12 +100,35 @@ internal object SubjectConcerns {
             .put("kind", row.getString("storage_kind")).put("target", row.getString("id"))
             .put("version", row.getInt("version")).put("owner", row.getString("owner")).put("at", row.getLong("at"))
             .put("brief", a.getString("brief").take(160)).put("status", c.getString("status"))
+            .put("focus", a.getString("focus").take(120)).put("waiting", a.optString("waiting").take(120))
+            .put("review_at", c.opt("review_at")).put("tags", a.optJSONArray("tags")?.let { tags ->
+                JSONArray((0 until minOf(tags.length(), 8)).map { tags.getString(it).take(30) })
+            })
+            .apply { if (episodeIds.isNotEmpty()) put("episode_ids", JSONArray(episodeIds)) }
             .put("progress", a.optString("progress").take(120)).put("importance", a.getString("importance").take(120)) )
     }
 
     fun page(data: JSONObject, offset: Int): JSONObject = CategoryEvents.page(data, INDEX, offset)
 
-    fun selected(data: JSONObject): List<JSONObject> {
+    /** Only current, explicitly linked appraisals can cue a short concern.
+     * No intensity, importance, or other subjective field is recomputed. */
+    fun cues(episodes: JSONArray): Map<String, String> = buildMap {
+        for (i in 0 until episodes.length()) {
+            val row = episodes.getJSONObject(i)
+            val content = row.getJSONObject("content")
+            if (content.optString("status") == "resolved" || content.optString("attention") == "aside") continue
+            if (content.optString("phase") in setOf("abandoned", "disappeared", "suppressed")) continue
+            val reason = when {
+                row.optString("category_family") == "desire" -> "DESIRE"
+                content.optString("attention") == "foreground" -> "FOREGROUND"
+                content.optString("status") == "unresolved" -> "UNRESOLVED"
+                else -> continue
+            }
+            put(row.getString("id"), reason)
+        }
+    }
+
+    fun selected(data: JSONObject, recent: (Int) -> List<JSONObject>): List<JSONObject> {
         val settings = config(data)
         val cursor = data.optLong("material_query_cursor").coerceAtLeast(0)
         val history = archive(data)
@@ -111,10 +138,21 @@ internal object SubjectConcerns {
             val slots = settings.getInt(horizon).coerceAtMost(SubjectMaterialBudget.MAX_TOKENS / 32)
             for (category in listOf("pinned", "rotating")) {
                 val parent = "$horizon:$category"
-                val count = history.categoryCount(INDEX, parent)
-                if (count == 0L) continue
                 val already = result.count { it.getJSONObject("content").getJSONObject("attention").getString("horizon") == horizon }
                 val remaining = (slots - already).coerceAtLeast(0)
+                if (remaining == 0) continue
+                if (parent == "short_term:rotating") {
+                    recent(remaining).forEach { entry ->
+                        val row = CategoryEvents.row(data, entry.getString("kind"), entry.getString("target"))
+                        if (row != null && row.getInt("version") == entry.getInt("version") &&
+                            row.getJSONObject("content").optString("status") in active) {
+                            result += JSONObject(row.toString()).put("surface_reason", entry.getString("surface_reason"))
+                        }
+                    }
+                    continue
+                }
+                val count = history.categoryCount(INDEX, parent)
+                if (count == 0L) continue
                 var offset = if (category == "pinned") 0 else (cursor % count).toInt()
                 var read = 0
                 while (read < minOf(remaining.toLong(), count).toInt()) {
@@ -145,6 +183,7 @@ internal object SubjectConcerns {
             .put("type", "subject_$kind").put("owner", row.getString("owner")).put("author", row.getString("owner"))
             .put("at", row.getLong("at")).put("status", "retrieved").put("not_new_occurrence", true)
             .put("subject_private_material", true).put("selection_reason", row.optString("selection_reason", "ROTATION"))
+            .put("surface_reason", row.opt("surface_reason"))
             .put("text", view.toString()).put("excerpt", true).put("full_concern_read", detail)
             .put("origin", c.optString("original_source", row.optString("source"))).put("detail", "companion_internal_state get section=concerns id=$kind:$id")
             .put("locator", JSONObject().put("kind", kind).put("id", id).put("version", row.getInt("version")))
@@ -210,7 +249,9 @@ internal object SubjectConcerns {
                     if (definition.family == "drive") add(payload.getJSONObject("foundation").getJSONArray("drive_values"), InnerFoundations.member(data, id, now))
                 }
                 "experience", "direction" -> CategoryEvents.row(data, ref.getString("kind"), id)?.let {
-                    add(payload.getJSONArray("retrieved_materials"), LifeUnderstandings.material(it))
+                    if (it.getJSONObject("content").optString("status") in active &&
+                        !it.getJSONObject("content").has("attention"))
+                        add(payload.getJSONArray("retrieved_materials"), LifeUnderstandings.material(it))
                 }
             }
         }
@@ -237,6 +278,7 @@ internal object SubjectConcerns {
 
     val instructions = """
         [持续牵挂便签]
+        没有行动目标也可记作experience。近期挂心可选attention.horizon=short_term、pinned=false，结合话题、未解感受、愿望或review_at参与浮现。status=paused暂时搁置，ended或abandoned放下，仍可自行查阅，重新理解后可改回active。
         便签沿用life的experience/direction原记录，不是另一套待办。需要持续挂心时才在life条目附attention:{horizon:"long_term|short_term",brief:"简况",importance:"长期重要程度",focus:"此刻注意",pinned:true,protected:true,progress?:"实际进展及未核实之处",waiting?:"等待条件",tags?:["野心","目标","决定"]}。不把每个念头自动变成目标。
         常驻简况在正常聊天和自主活动共用的材料预算内提供；详情默认不注入。get section=concerns分页看索引，id="direction:ID"或"experience:ID"读原文、来源、当前进度；category_versions id=kind:ID查变化。简况被省略不等于已处理。不会因便签存在或分数高强制行动、自动唤醒或续约。
         $PROGRESS_REPORT_INSTRUCTIONS

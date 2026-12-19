@@ -342,16 +342,140 @@ class SubjectRestDreamsEntryPointsTest {
         val work = SubjectLife(context).next(role, chat, System.currentTimeMillis())!!
         assertTrue(work.dream)
         var sawStimulus = false
-        ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { _, raw, _ ->
+        var providedMood = false
+        ParticipatoryDreams(context).run(work, ParticipatoryDreams.Model { system, raw, _ ->
             val message = JSONObject(raw)
             sawStimulus = sawStimulus || raw.contains("waking-stimulus") || raw.contains("今天找到了一件非常期待的事")
+            assertFalse(system.contains("waking-stimulus") || system.contains("今天找到了一件非常期待的事"))
+            if (message.has("subject_material")) {
+                assertFalse(message.has("dream_ingredients"))
+            } else {
+                val cue = message.getJSONObject("dream_ingredients").getJSONArray("inner_state").getJSONObject(0)
+                assertEquals("强烈感受", cue.getString("source_region"))
+                assertTrue(cue.getString("text").contains("喜悦"))
+                assertFalse(cue.has("id") || cue.has("locator"))
+                providedMood = true
+            }
             JSONObject().put("actor", if (message.has("subject_material")) "subject" else "environment")
                 .put("outcome", if (message.has("subject_material")) "end" else "continue")
                 .put("text", "看到一个熟悉的地方。").toString()
         })
         assertFalse(sawStimulus)
+        assertTrue(providedMood)
         val archive = DreamArchive(context).detail(role, "dream_process", work.id)!!.getJSONArray("segments")
         assertEquals(2, archive.length())
+    }
+
+    @Test fun crossNightContinuationFreezesOnlyLivedScenesAndWakesWithItsOwnSource(): Unit = runBlocking {
+        val life = SubjectLife(context)
+        val store = CompanionStore(context)
+        val runner = ParticipatoryDreams(context)
+        DreamSettings(context).saveTrigger(role, DreamTrigger.SUBJECT)
+        suspend fun sleep(version: Int): SubjectLife.Work {
+            submit(request().internalStateFrame!!, JSONObject().put("rest", rest("resting", version)
+                .put("mode", "sleep").put("until", System.currentTimeMillis() + 3_600_000)
+                .put("dream_plan", JSONObject().put("theme_mode", "single"))))
+            return requireNotNull(life.next(role, chat, System.currentTimeMillis())).also { assertTrue(it.dream) }
+        }
+        val script = "没有演出的预设：明天地板会变成云"
+        DreamNightPreset(context).save(role, null, script, "日常", "normal", "custom", interactions = 1)
+        val first = sleep(0)
+        runner.run(first, ParticipatoryDreams.Model { _, raw, _ ->
+            if (JSONObject(raw).has("subject_material")) {
+                assertFalse(raw.contains(script))
+                """{"actor":"subject","outcome":"end","text":"我收好那枚铜铃。"}"""
+            } else {
+                assertTrue(raw.contains(script))
+                """{"actor":"environment","outcome":"continue","text":"窗台上有一枚铜铃。"}"""
+            }
+        })
+        life.finish(first, "completed")
+        submit(request().internalStateFrame!!, JSONObject().put("rest", rest("awake", 1)))
+        val waking = request(wake = true).internalStateFrame!!
+        val original = waking.materialSources.entries.single { JSONObject(it.value).optBoolean("waking_recall") }
+        assertEquals(first.id, JSONObject(original.value).getJSONObject("locator").getString("id"))
+        DreamRecall(context).delivered(waking)
+        submit(waking, JSONObject().put("dream_understanding", JSONArray().put(interpretation(original.key)
+            .put("objects", JSONArray()).put("feeling", "好奇")
+            .put("meaning", "还想听听铜铃的声音").put("recurrence", "continue"))))
+        val reviewed = requireNotNull(store.activityRead(role, "dream_process", first.id))
+        assertEquals("continue", reviewed.getJSONObject("dream_review").getString("recurrence"))
+
+        // A second sleep gets a new process. Force only the random draw, never the archive or result.
+        val secondSleep = sleep(2)
+        assertNotEquals(first.id, secondSleep.id)
+        val chooseOld = object : kotlin.random.Random() {
+            override fun nextBits(bitCount: Int) = 0
+        }
+        var frozen: String? = null
+        try {
+            runner.run(secondSleep, ParticipatoryDreams.Model { _, raw, _ ->
+                assertFalse(raw.contains(script) || raw.contains(first.id))
+                val opening = JSONObject(raw).getJSONObject("dream_ingredients")
+                val fragment = opening.getJSONArray("inner_state").objects().single { it.optString("source_region") == "旧梦片段" }
+                assertTrue(fragment.getString("text").contains("铜铃"))
+                frozen = opening.toString()
+                throw java.io.IOException("opening interrupted")
+            }, random = chooseOld)
+            fail("interrupted scene must wait for a retry")
+        } catch (_: java.io.IOException) { }
+        assertNotNull(frozen)
+        life.dreamChoice(role, secondSleep.id, "resume", "从本次开场续接")
+        val retry = requireNotNull(life.next(role, chat, System.currentTimeMillis()))
+        assertEquals(secondSleep.id, retry.id)
+        val noDraw = object : kotlin.random.Random() {
+            override fun nextBits(bitCount: Int): Int = error("retry drew new material")
+        }
+        ParticipatoryDreams(context).run(retry, ParticipatoryDreams.Model { _, raw, _ ->
+            assertFalse(raw.contains(script) || raw.contains(first.id))
+            if (JSONObject(raw).has("subject_material")) {
+                assertFalse(raw.contains("旧梦片段") || raw.contains("铜铃"))
+                """{"actor":"subject","outcome":"end","text":"我走向那一片花海。"}"""
+            } else {
+                assertEquals(frozen, JSONObject(raw).getJSONObject("dream_ingredients").toString())
+                """{"actor":"environment","outcome":"continue","text":"一片花海在风里响起来。"}"""
+            }
+        }, random = noDraw)
+        life.finish(retry, "completed")
+        val completed = requireNotNull(store.activityRead(role, "dream_process", retry.id))
+        assertEquals("completed", completed.getString("status"))
+        assertNotEquals(reviewed.getString("rest_session"), completed.getString("rest_session"))
+        assertEquals(reviewed.toString(), store.activityRead(role, "dream_process", first.id).toString())
+        val link = completed.getJSONObject("cross_night")
+        assertEquals(role, link.getString("owner"))
+        assertEquals("dream_process", link.getString("kind"))
+        assertEquals(first.id, link.getString("id"))
+        assertEquals(reviewed.getInt("version"), link.getInt("version"))
+        assertEquals("continue", link.getString("mode"))
+        submit(request().internalStateFrame!!, JSONObject().put("rest", rest("awake", 3)))
+        val after = request(wake = true).internalStateFrame!!
+        val delivered = after.materialSources.entries.single { JSONObject(it.value).optBoolean("waking_recall") }
+        val recall = JSONObject(delivered.value)
+        assertEquals(retry.id, recall.getJSONObject("locator").getString("id"))
+        assertEquals(first.id, recall.getJSONObject("cross_night").getString("id"))
+        assertTrue(recall.getString("text").contains("花海"))
+        assertFalse(recall.getString("text").contains("铜铃"))
+        DreamRecall(context).delivered(after)
+        submit(after, JSONObject().put("dream_understanding", JSONArray().put(interpretation(delivered.key)
+            .put("objects", JSONArray()).put("feeling", "平静")
+            .put("id", "after-new-sleep").put("meaning", "我想保留这个梦，暂时不再重梦。")
+            .put("recurrence", "pause"))))
+        val meaning = item("dream_understanding", "after-new-sleep")
+        assertEquals(retry.id, meaning.getJSONArray("origins").objects().single().getString("id"))
+        assertEquals("pause", store.activityRead(role, "dream_process", retry.id)!!
+            .getJSONObject("dream_review").getString("recurrence"))
+        assertNull(DreamRecall(context).pending(role, item("rest", "current")))
+
+        // Even a favorable draw cannot resurrect either the paused sequel or the original invitation.
+        val fresh = sleep(4)
+        runner.run(fresh, ParticipatoryDreams.Model { _, raw, _ ->
+            assertFalse(raw.contains("铜铃") || raw.contains("花海") || raw.contains(script))
+            if (JSONObject(raw).has("subject_material"))
+                """{"actor":"subject","outcome":"end","text":"我沿着小路走。"}"""
+            else """{"actor":"environment","outcome":"continue","text":"远处是雪山。"}"""
+        }, random = chooseOld)
+        life.finish(fresh, "completed")
+        assertFalse(store.activityRead(role, "dream_process", fresh.id)!!.has("cross_night"))
     }
 
     @Test fun dreamSubjectKeepsAdoptedSelfAndActualFeelingsForThePersonInTheScene(): Unit = runBlocking {

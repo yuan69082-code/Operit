@@ -75,7 +75,8 @@ internal object LifeUnderstandings {
 
     fun materials(data: JSONObject, input: String = "", chat: String = ""): List<JSONObject> = kinds.flatMap { kind ->
         SubjectRecall.selected(data, kind, input, chat, data.optLong("material_query_cursor") * 8)
-            .filterNot { it.getJSONObject("content").has("attention") }.map { material(it) }
+            .filterNot { it.getJSONObject("content").let { c -> c.has("attention") ||
+                c.optString("status") in setOf("paused", "ended", "abandoned") } }.map { material(it) }
     }
     fun material(row: JSONObject, detail: Boolean = false): JSONObject {
         val c = row.getJSONObject("content")

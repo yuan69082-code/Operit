@@ -222,11 +222,14 @@ internal object ActivityNotes {
 
     fun material(row: JSONObject): JSONObject {
         val text = row.getJSONObject("content").getString("text")
-        return JSONObject().put("id", "material:activity:" + row.getString("id") + ":" + row.getInt("version"))
+        // A streaming paragraph key includes frame and activity IDs and may exceed
+        // evidence's 180 characters. Keep the unabridged key in the locator.
+        return JSONObject().put("id", "material:activity:" + InnerStructure.hash(row.getString("id")) + ":" + row.getInt("version"))
                         .put("type", if (row.getString("kind") == "waking") "waking_note_not_reality" else "activity_expression")
                         .put("owner", row.getString("owner")).put("author", row.getString("owner")).put("at", row.getLong("at"))
                         .put("text", text.take(600)).put("excerpt", text.length > 600)
                         .put("status", "retrieved").put("not_new_occurrence", true).put("subject_private_material", true)
+                        .put("retrieval", "companion_internal_state get section=activity_part id=${row.getString("activity_id")} offset=0")
                         .put("locator", JSONObject().put("kind", "activity_part").put("id", row.getString("id"))
                             .put("activity_id", row.getString("activity_id")).put("version", row.getInt("version")))
     }

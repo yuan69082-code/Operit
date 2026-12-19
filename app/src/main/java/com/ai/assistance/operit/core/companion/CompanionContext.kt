@@ -225,7 +225,7 @@ object CompanionContext {
                 reminders.joinToString("；") { it.optString("title") } + "。\n")
         }
         if (!internalEnabled && privateChat && !roleId.isNullOrBlank()) {
-            appendSections(ThoughtPool.promptSections(ThoughtPool.selected(context, roleId), System.currentTimeMillis()))
+            appendSections(ThoughtPool.promptSections(ThoughtPool.selected(context, roleId, chat = chatId), System.currentTimeMillis()))
         }
         if (store.proactiveEnabled && store.proactiveRole == roleId && roleId != null && !PrivateTime(context).unified(roleId)) {
             instructions.append(if (internalEnabled)

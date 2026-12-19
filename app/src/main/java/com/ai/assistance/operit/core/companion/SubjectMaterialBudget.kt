@@ -199,6 +199,12 @@ internal object SubjectMaterialBudget {
                 break
             }
         }
+        // A topical or due thought competes within the existing envelope, before bulk directories.
+        lanes.firstOrNull { it.path == "thoughts" }?.let { lane ->
+            val index = lane.rows.indexOfFirst { it is JSONObject && it.optString("surface_reason") == "CURRENT_INPUT_RELEVANCE" }
+                .takeIf { it >= 0 } ?: lane.rows.indexOfFirst { it is JSONObject && it.optString("surface_reason") == "DUE" }
+            if (index >= 0 && prioritized.add(lane.path to index)) include(lane, lane.rows[index])
+        }
         for (id in priority) {
             val match = lanes.asSequence().filter { it.path in setOf("inner_structure.identity",
                 "inner_structure.selected", "inner_structure.record_fragments") }.mapNotNull { lane ->

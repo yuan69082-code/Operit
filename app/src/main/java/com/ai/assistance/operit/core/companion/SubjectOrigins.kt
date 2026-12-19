@@ -51,7 +51,7 @@ internal object SubjectOrigins {
                 else -> null
             }
             requireNotNull(value) { "来源未在本轮实际提供，或缺少可查的原件版本。请先读取原记录。" }
-            origins[value.toString()] = value
+            origins[key(value).toString()] = value
         }
         return JSONArray(origins.values)
     }
@@ -84,6 +84,24 @@ internal object SubjectOrigins {
         if (links.isNotEmpty()) row.put("origins", JSONArray(links.distinctBy { it.toString() }))
     }
 
+    fun actionLinks(frame: InternalStateFrame, declaration: JSONObject): JSONArray {
+        val links = mutableListOf<JSONObject>()
+        val refs = declaration.optJSONArray("intention_refs")
+        if (refs != null) for (i in 0 until refs.length()) {
+            val ref = refs.getJSONObject(i)
+            pointer(frame.roleId, ref.getString("kind"), ref.getString("id"), ref.get("version"))?.let(links::add)
+        }
+        val evidence = declaration.optJSONArray("evidence")
+        if (evidence != null) for (i in 0 until evidence.length()) {
+            val ref = evidence.getString(i)
+            val source = frame.materialSources[ref]?.let(::JSONObject)
+            if (source != null && source.optString("id") == ref) {
+                origin(source, frame.roleId, frame.chatId)?.let(links::add)
+            } else if (ref in frame.eventIds) pointer(frame.roleId, "event", ref, 1)?.let(links::add)
+        }
+        return JSONArray(links.distinctBy { it.toString() })
+    }
+
     /** Adoption is the observable change. The target version is where the new
      * interpretation lives; neither a claim of remembering nor silence is a change. */
     fun changes(row: JSONObject): List<JSONObject> {
@@ -93,6 +111,7 @@ internal object SubjectOrigins {
         if (chat.isBlank() || row.optBoolean("withdrawn")) return emptyList()
         val target = record(row) ?: return emptyList()
         val links = row.optJSONArray("origins")
+        if (kind != "thought" && links == null) return emptyList()
         val content = row.optJSONObject("content")
         val version = row.getInt("version")
         val change = when (kind) {
@@ -115,11 +134,14 @@ internal object SubjectOrigins {
                 else -> "continued"
             }
         }
-        val at = when (kind) {
-            "thought" -> row.getLong("updated")
-            "action" -> row.getLong("finished_at")
-            else -> row.getLong("at")
+        val time = when (kind) {
+            "thought" -> "updated"
+            "action" -> "finished_at"
+            else -> "at"
         }
+        // Imported records without an observed time remain readable. They cannot
+        // establish when someone actually chose to revisit a subject.
+        val at = (row.opt(time) as? Number)?.toLong() ?: return emptyList()
         val reason = when {
             row.has("user_input_evidence") -> "USER_INPUT_CITED"
             kind == "activity_part" -> "WAKING_CONTEXT"
@@ -130,6 +152,12 @@ internal object SubjectOrigins {
         fun add(origin: JSONObject) {
             if (origin.optString("owner") != target.getString("owner")) return
             events += event(chat, kind, change, reason, at, origin, target)
+            if (kind == "thought" && row.optBoolean("reinterpreted"))
+                events += event(chat, kind, "reinterpreted", reason, at, origin, target)
+            if (kind == "dream_understanding") when (content?.optString("recurrence")) {
+                "pause" -> events += event(chat, kind, "paused", reason, at, origin, target)
+                "release" -> events += event(chat, kind, "released", reason, at, origin, target)
+            }
             if (row.has("review_changed")) events += event(chat, kind, "rescheduled", reason, at, origin, target)
         }
         if (links != null) for (i in 0 until links.length()) add(links.getJSONObject(i))
@@ -137,12 +165,13 @@ internal object SubjectOrigins {
         return events
     }
 
+    private fun key(row: JSONObject) = JSONArray(listOf(row.getString("owner"), row.getString("kind"),
+        row.getString("id"), row.getLong("version")))
+
     fun event(chat: String, receipt: String, kind: String, reason: String, at: Long,
               origin: JSONObject, target: JSONObject? = null): JSONObject {
         // Time of the callback is not part of identity. A repeated transport callback
         // for the same delivery must keep the first receipt, even after a restart.
-        fun key(row: JSONObject) = JSONArray(listOf(row.getString("owner"), row.getString("kind"),
-            row.getString("id"), row.getLong("version")))
         val id = JSONArray(listOf(chat, receipt, kind, key(origin), target?.let(::key) ?: JSONObject.NULL)).toString()
         return JSONObject().put("id", id).put("kind", kind).put("at", at)
             .put("reason", reason).put("origin", origin).put("target", target)
@@ -157,6 +186,8 @@ internal object SubjectOrigins {
             if (source.optString("id") != id || source.optBoolean("control_state") || source.optBoolean("_write_receipt")) continue
             val origin = origin(source, frame.roleId, frame.chatId) ?: continue
             val opened = source.optString("_opened_by")
+            if (source.has("_tool_material") && opened.isBlank()) continue
+            if (origin.getString("kind") == "action" && opened.isBlank()) continue
             val kind = if (opened.isNotBlank()) "opened" else "surfaced"
             val reason = when {
                 opened.isNotBlank() -> "EXPLICIT_READ"

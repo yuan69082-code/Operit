@@ -578,7 +578,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                 execution.activity?.opportunity?.delivered(frame)
                 com.ai.assistance.operit.core.companion.DreamRecall(context).delivered(frame)
                 CurrentRequestContext.internalStateFrame(history)?.let { delivered ->
-                    com.ai.assistance.operit.core.companion.SubjectRecall.delivered(context, delivered)
+                    com.ai.assistance.operit.core.companion.SubjectToolMaterials.delivered(context, delivered, history)
                 }
             }
             execution.activity?.let { ref ->

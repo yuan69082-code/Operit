@@ -457,8 +457,8 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         return text?.let { JSONObject(it) }
     }
 
-    /** Receipts stay on this device, outside category_current and the sync change
-     * log. Index both ends of a link in the existing history transaction. */
+    /** Receipts stay on this device, outside the sync change log. Index both ends
+     * of a link in the existing history transaction. */
     private fun recordChanges(row: JSONObject) {
         val events = SubjectOrigins.changes(row)
         if (events.isNotEmpty()) recordRecall(row.getString("source_chat"), events)
@@ -472,8 +472,19 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             val stored = JSONObject(event.toString()).put("id", id).toString()
             for (key in ends.map { it.getString("kind") + ":" + it.getString("id") }.distinct()) {
                 val lookup = JSONArray(listOf(chat, key)).toString()
-                db().execSQL("INSERT OR IGNORE INTO history(scope,kind,hash,lookup,payload) VALUES(?, 'recall_history', ?, ?, ?)",
-                    arrayOf(scope, "$id:$lookup", lookup, stored))
+                val inserted = db().compileStatement("INSERT OR IGNORE INTO history(scope,kind,hash,lookup,payload) VALUES(?, 'recall_history', ?, ?, ?)").use { stmt ->
+                    stmt.bindAllArgsAsStrings(arrayOf(scope, "$id:$lookup", lookup, stored))
+                    stmt.executeInsert() != -1L
+                }
+                val origin = event.getJSONObject("origin")
+                if (inserted && event.getString("kind") == "surfaced" &&
+                    origin.getString("kind") in setOf("thought", "experience", "direction")) {
+                    // A disposable per-window projection of actual deliveries. Never
+                    // change the subject row, its revision, the sync log or a timer.
+                    val receipt = JSONObject().put("version", origin.getLong("version")).put("at", event.getLong("at"))
+                    db().execSQL("INSERT OR REPLACE INTO category_current(scope,kind,id,parent,payload) VALUES(?, 'recall_surface', ?, ?, ?)",
+                        arrayOf(scope, "${chat.length}:$chat:$key", chat, receipt.toString()))
+                }
             }
         }
     }
@@ -483,6 +494,37 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         if (!file.exists()) return emptyList()
         return payloadPage("history", "WHERE scope=? AND kind='recall_history' AND lookup=? ORDER BY rowid DESC LIMIT 9 OFFSET ?",
             arrayOf(scope, JSONArray(listOf(chat, key)).toString(), offset.toString()))
+    }
+
+    /** Inspect all eligible heads and retain only the winning page. No history
+     * bodies or evidence snapshots are scanned for topic matches. */
+    fun recentCandidates(kind: String, parent: String, chat: String, input: String, now: Long, cursor: Long, limit: Int,
+                         episodeCues: Map<String, String> = emptyMap()): List<JSONObject> {
+        require(kind == "thought" && parent == "sink" || kind == SubjectConcerns.INDEX && parent == "short_term:rotating")
+        val count = categoryCount(kind, parent)
+        if (count == 0L || limit == 0) return emptyList()
+        val prefix = "${chat.length}:$chat:" + if (kind == "thought") "thought:" else ""
+        val sql = """SELECT item.rowid, CASE WHEN length(CAST(item.payload AS BLOB)) <= 262144 THEN item.payload END, seen.payload
+            FROM category_current item LEFT JOIN category_current seen
+            ON seen.scope=item.scope AND seen.kind='recall_surface' AND seen.id=(? || item.id)
+            WHERE item.scope=? AND item.kind=? AND item.parent=? ORDER BY item.id"""
+        return db().rawQuery(sql, arrayOf(prefix, scope, kind, parent)).use { c ->
+            val rows = sequence {
+                while (c.moveToNext()) {
+                    val raw = if (c.isNull(1)) DatabaseUtils.stringForQuery(db(),
+                        "SELECT payload FROM category_current WHERE scope=? AND rowid=?", arrayOf(scope, c.getString(0)))
+                        else c.getString(1)
+                    val row = JSONObject(raw)
+                    if (row.optString("local_chat") !in setOf("", chat)) continue
+                    if (!c.isNull(2)) {
+                        val seen = JSONObject(c.getString(2))
+                        if (seen.getLong("version") == row.optLong("version")) row.put("last_surface_at", seen.getLong("at"))
+                    }
+                    yield(row)
+                }
+            }
+            RecentRecall.select(rows, input, now, Math.floorMod(cursor, count), limit, episodeCues)
+        }
     }
 
     /** Activity facts reuse the archive. They are not psychological state changes. */
