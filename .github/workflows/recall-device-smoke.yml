@@ -1,4 +1,4 @@
-name: Compare repeated lifecycle transitions
+name: Validate lifecycle and terminal runtime on Android 15 and 16
 on:
   push:
     branches: [ci/reflective-recall-device]
@@ -10,7 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        method: [clean, baseline]
+        method: [clean, upgrade]
+        api: [35, 36]
     runs-on: ubuntu-24.04
     env:
       INSTALL_MODE: ${{ matrix.method }}
@@ -36,18 +37,14 @@ jobs:
           set -euo pipefail
           echo "Source head 48ebd54487083e184db56afb22dcd2e2395c9bf1"
           apk=$(find candidate -type f -name app-debug.apk)
-          if [[ "$INSTALL_MODE" == baseline ]]; then
-              apk=$(find previous -type f -name app-debug.apk)
-              NEW_BUILD=414
-          fi
           test -s "$apk"
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sudo setfacl -m "u:$USER:rw" /dev/kvm
-          sdkmanager "system-images;android-34;google_apis;x86_64" "emulator" "platform-tools" >/dev/null
+          sdkmanager "system-images;android-${{ matrix.api }};google_apis;x86_64" "emulator" "platform-tools" >/dev/null
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           export ANDROID_USER_HOME="$HOME/.android"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo no | avdmanager create avd --name operit --package "system-images;android-34;google_apis;x86_64" --device pixel_5
+          echo no | avdmanager create avd --name operit --package "system-images;android-${{ matrix.api }};google_apis;x86_64" --device pixel_5
           emulator -list-avds
           emulator @operit -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none > /tmp/emu.log 2>&1 &
           emupid=$!
