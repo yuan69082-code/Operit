@@ -26,7 +26,11 @@ jobs:
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sudo setfacl -m "u:$USER:rw" /dev/kvm
           sdkmanager "system-images;android-34;google_apis;x86_64" "emulator" "platform-tools" >/dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          export ANDROID_USER_HOME="$HOME/.android"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd --name operit --package "system-images;android-34;google_apis;x86_64" --device pixel_5
+          emulator -list-avds
           emulator @operit -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none > /tmp/emu.log 2>&1 &
           emupid=$!
           trap 'adb emu kill || true' EXIT
