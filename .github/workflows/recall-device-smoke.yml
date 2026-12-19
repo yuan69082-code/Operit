@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        method: [clean, upgrade]
+        method: [clean, upgrade, baseline]
     runs-on: ubuntu-24.04
     env:
       INSTALL_MODE: ${{ matrix.method }}
@@ -24,7 +24,7 @@ jobs:
           name: operit-android-418
           path: candidate
       - uses: actions/download-artifact@v4
-        if: matrix.method == 'upgrade'
+        if: matrix.method != 'clean'
         with:
           github-token: ${{ github.token }}
           run-id: 50300185154
@@ -36,6 +36,10 @@ jobs:
           set -euo pipefail
           echo "Source head 48ebd54487083e184db56afb22dcd2e2395c9bf1"
           apk=$(find candidate -type f -name app-debug.apk)
+          if [[ "$INSTALL_MODE" == baseline ]]; then
+              apk=$(find previous -type f -name app-debug.apk)
+              NEW_BUILD=414
+          fi
           test -s "$apk"
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sudo setfacl -m "u:$USER:rw" /dev/kvm
@@ -72,6 +76,13 @@ jobs:
           abis=$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')
           echo "ABI: $abis"
           [[ ",$abis," == *,arm64-v8a,* ]] || { echo "Image lacks arm64-v8a support" >&2; exit 1; }
+          diagnostics() {
+              set +e
+              adb logcat -d -b crash |tail -160
+              adb shell dumpsys activity exit-info "$pkg" |head -70
+              adb logcat -d -b events |grep -F "$pkg" |tail -32
+          }
+          trap 'diagnostics' ERR
           installed=$(adb shell pm list packages "$pkg" | tr -d '\r')
           [[ -z "$installed" ]] || { echo "Requires a clean emulator" >&2; exit 1; }
           adb shell input keyevent KEYCODE_WAKEUP
@@ -140,6 +151,6 @@ jobs:
           test "$(adb shell pidof "$pkg" | tr -d '\r')" = "$original"
           adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F "$component"
           adb exec-out uiautomator dump /dev/tty | grep -F "package=\"$pkg\"" > /dev/null
-          if adb logcat -d -b crash | grep -F "$pkg" >/dev/null; then echo 'Crash detected'; exit 1; fi
+          if adb logcat -d -b crash | grep -F "$pkg" >/dev/null; then echo 'Crash detected'; diagnostics; exit 1; fi
           echo "Foreground and rotation preserved the process and activity"
           echo "Application smoke checks completed"
