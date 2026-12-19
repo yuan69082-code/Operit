@@ -69,7 +69,7 @@ internal object ActionUnderstanding {
                 .put("selection_reason", row.optString("selection_reason", "ROTATION"))
                 .put("referenced_members_are_historical", true)
                 .put("text", content.toString())
-                .put("locator", JSONObject().put("tool", "companion_internal_state get section=$kind")
+                .put("locator", JSONObject().put("tool", "companion_internal_state get section=$kind").put("kind", kind)
                     .put("id", row.getString("id")).put("version", row.getInt("version")))
         }
     }

@@ -12,19 +12,33 @@ internal object MaterialEvidence {
     private fun sameRecord(a: JSONObject, b: JSONObject): Boolean {
         val x = a.optJSONObject("locator") ?: return false
         val y = b.optJSONObject("locator") ?: return false
-        return x.has("kind") && x.has("id") && x.has("version") &&
-            listOf("kind", "id", "version").all { x.opt(it) == y.opt(it) }
+        if (a.optString("owner").isBlank()) return false
+        val fields = if (x.has("uuid") && a.optString("type") == "memory_record" &&
+            b.optString("type") == "memory_record") listOf("uuid", "revision") else listOf("kind", "id", "version")
+        return fields.all { !x.isNull(it) && x.get(it) == y.opt(it) } &&
+            listOf("profile", "chat_id", "local_chat", "parent").all { x.opt(it) == y.opt(it) }
+    }
+
+    /** Only suppress a body after a covering record actually fit in some lane. A
+     * common ancestor alone says nothing about two descendants' emotions. */
+    fun covers(other: JSONObject, row: JSONObject): Boolean {
+        if (row.optString("owner") != other.optString("owner") ||
+            row.optString("local_chat") != other.optString("local_chat") ||
+            row.optString("status") != other.optString("status") ||
+            !row.has("text") || !other.has("text")) return false
+        val rawPair = setOf(row.optString("type"), other.optString("type")) == setOf("saved_chat_excerpt", "memory_record")
+        val same = sameRecord(row, other)
+        if (!same && !(rawPair && keys(row).intersect(keys(other)).isNotEmpty())) return false
+        if (same && !keys(other).containsAll(keys(row))) return false
+        val body = text(row)
+        return body.isNotEmpty() && (same && body == text(other) || body.length >= 8 && text(other).contains(body))
     }
     fun duplicateOf(rows: List<JSONObject>): Map<String, String> {
         val result = mutableMapOf<String, String>()
         // Richer text first; ties use the original order. Keep distinct historical excerpts.
         val kept = mutableListOf<JSONObject>()
         for (row in rows.sortedByDescending { text(it).length }) {
-            val duplicate = kept.firstOrNull { other ->
-                val rawPair = setOf(row.optString("type"), other.optString("type")) == setOf("saved_chat_excerpt", "memory_record")
-                val sameMeaning = sameRecord(row, other) || rawPair && keys(row).intersect(keys(other)).isNotEmpty()
-                sameMeaning && text(row).length >= 8 && text(other).contains(text(row))
-            }
+            val duplicate = kept.firstOrNull { covers(it, row) }
             if (duplicate != null) result[row.getString("id")] = duplicate.getString("id") else kept += row
         }
         return result

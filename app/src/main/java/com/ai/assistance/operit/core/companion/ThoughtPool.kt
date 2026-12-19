@@ -50,12 +50,17 @@ object ThoughtPool {
     fun surfaced(items: List<JSONObject>, now: Long): List<JSONObject> =
         items.filter { it.optString("state") == "sink" && it.optLong("surface_at") <= now }.sortedBy { it.optLong("surface_at") }
 
-    fun save(context: Context, role: String, id: String?, text: String?, choice: String, minutes: Int?, now: Long = System.currentTimeMillis()): JSONObject {
+    fun save(context: Context, role: String, id: String?, text: String?, choice: String, minutes: Int?,
+             now: Long = System.currentTimeMillis(), frame: InternalStateFrame? = null,
+             evidence: JSONArray = JSONArray()): JSONObject {
         require(choice in choices) { "choice 须为 now（现在讲）、sink（先沉着）或 drop（扔掉）" }
         val clean = text?.trim()
         require(id != null || !clean.isNullOrEmpty()) { "新念头要写内容" }
         val sink = minutes ?: DEFAULT_SINK_MINUTES
         require(choice != "sink" || sink in 1..43200) { "沉着时间须为1–43200分钟" }
+        require(frame == null || frame.roleId == role) { "念头来源归属错误" }
+        val links = if (evidence.length() == 0) null else
+            SubjectOrigins.resolve(requireNotNull(frame) { "本轮没有可绑定的来源" }, evidence)
         lateinit var saved: JSONObject
         CompanionStore(context).withThoughts(role) { archive ->
             val key = id ?: UUID.randomUUID().toString()
@@ -65,6 +70,19 @@ object ThoughtPool {
                 if (!clean.isNullOrEmpty()) item.put("text", clean)
                 item.put("state", choice).put("parent", choice).put("storage_kind", "thought")
                     .put("owner", role).put("updated", now).put("source", "assistant_thought")
+                if (frame != null) {
+                    item.put("source_chat", frame.chatId).put("frame_id", frame.id)
+                    item.remove("user_input_evidence")
+                    if (links != null) {
+                        val previous = item.optJSONArray("origins") ?: JSONArray()
+                        val combined = (0 until previous.length()).map { previous.getJSONObject(it) } +
+                            (0 until links.length()).map { links.getJSONObject(it) }
+                        item.put("origins", JSONArray(combined.distinctBy { it.toString() }))
+                        val input = "input:" + frame.id.removePrefix("state-frame:")
+                        if (!frame.memoryWake && (0 until evidence.length()).any { evidence.getString(it) == input })
+                            item.put("user_input_evidence", input)
+                    }
+                }
                 if (choice == "sink") item.put("surface_at", now + sink * 60_000L) else item.remove("surface_at")
                 item
             }

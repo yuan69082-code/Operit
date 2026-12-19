@@ -13,6 +13,26 @@ import com.ai.assistance.operit.core.tools.InternalStateReadResultData
  * do not duplicate its body in the subject material block or claim an unexecuted read.
  */
 internal object SubjectToolMaterials {
+    /** These details already occupy the thoughts/episodes lanes. Bind only their
+     * own words after final budgeting, never a nested copy of earlier evidence. */
+    fun detail(row: JSONObject): JSONObject {
+        val kind = row.getString("storage_kind")
+        val text = when (kind) {
+            "thought" -> row.getString("text")
+            "episode" -> row.getJSONObject("content").getString("understanding")
+            else -> error("Unsupported detail")
+        }
+        val key = row.getString("id")
+        val version = row.getInt("version")
+        return JSONObject().put("id", "material:$kind:$key:$version").put("type", "subject_$kind")
+            .put("owner", row.getString("owner")).put("status", "retrieved").put("subject_private_material", true)
+            .put("text", text.take(600)).put("excerpt", text.length > 600).put("not_new_occurrence", true)
+            .put("at", if (kind == "thought") row.getLong("updated") else row.getLong("at"))
+            .put("selection_reason", row.optString("selection_reason", "ROTATION"))
+            .put("surface_reason", row.opt("surface_reason"))
+            .put("locator", JSONObject().put("kind", kind).put("id", key).put("version", version))
+    }
+
     fun attach(turns: List<PromptTurn>, at: Long, results: List<ToolResult> = emptyList(),
                context: android.content.Context? = null): List<PromptTurn> {
         val frame = CurrentRequestContext.internalStateFrame(turns) ?: return turns
@@ -41,7 +61,7 @@ internal object SubjectToolMaterials {
             val receipt = row.optJSONObject("receipt") ?: return@forEach
             if (receipt.getString("text") != result.result.toString() ||
                 !turn.content.contains(result.result.toString())) return@forEach
-            val source = SubjectActions.material(row)
+            val source = SubjectActions.material(row).put("_write_receipt", true)
             sources[source.getString("id")] = source.toString()
             actionIds.add(source.getString("id"))
         }
@@ -50,13 +70,34 @@ internal object SubjectToolMaterials {
         val innerVersions = frame.innerVersions.toMutableMap()
         val pendingBindings = frame.innerPending.toMutableMap()
         val readParts = frame.innerReadParts.toMutableMap()
-        results.filter { it.success && it.toolName in setOf("companion_internal_state", "companion_life") }.forEach { result ->
+        results.filter { it.success && it.executionStatus in setOf(null, "completed") &&
+            it.toolName in setOf("companion_internal_state", "companion_life", "companion_todo") }.forEach { result ->
             val receipt = result.result as? InternalStateReadResultData ?: return@forEach
             // Only complete, actually delivered native reads establish member/version proof.
             // A truncated, transformed, foreign or historical result remains ordinary material.
             if (!receipt.privateContext || receipt.owner != frame.roleId || receipt.chatId != frame.chatId ||
                 !turn.content.contains(receipt.value)) return@forEach
             val body = JSONObject(receipt.value)
+            fun supply(source: JSONObject, opened: Boolean = body.optJSONObject("item") != null) {
+                if (source.optString("owner") != frame.roleId || source.optString("local_chat") !in setOf("", frame.chatId)) return
+                // Saving, listing, and opening a specific item have different receipts.
+                if (opened && result.toolName != "companion_todo" && !body.optBoolean("index_only"))
+                    source.put("_opened_by", result.subjectActionId ?: id)
+                if (result.toolName == "companion_todo" && receipt.section == "thought") source.put("_write_receipt", true)
+                val ref = source.getString("id")
+                sources.remove(ref)
+                sources[ref] = source.toString()
+                actionIds.add(ref)
+            }
+            if (receipt.section in setOf("thought", "thoughts", "episode")) {
+                val rows = if (receipt.section == "thoughts") body.optJSONObject("page")?.optJSONArray("items")
+                    else body.optJSONArray("items")
+                val details = listOfNotNull(body.optJSONObject("item"), body.optJSONObject("saved")) +
+                    (0 until (rows?.length() ?: 0)).map { requireNotNull(rows).getJSONObject(it) }
+                details.filter { it.optString("storage_kind") in setOf("thought", "episode") &&
+                    it.optString("owner") == frame.roleId && it.optString("local_chat") in setOf("", frame.chatId) }
+                    .forEach { supply(detail(it)) }
+            }
             if (receipt.section in setOf("life_event", "life_activity", "dream_process", "dream_step")) {
                 val rows = body.optJSONObject("item")?.let { JSONArray().put(it) } ?: body.optJSONArray("items")
                 if (rows != null) for (i in 0 until rows.length()) {
@@ -64,8 +105,7 @@ internal object SubjectToolMaterials {
                         else SubjectLife.material(requireNotNull(receipt.section), rows.getJSONObject(i)).apply {
                             if (receipt.section == "dream_process") put("type", "dream_not_reality")
                         }
-                    sources[source.getString("id")] = source.toString()
-                    actionIds.add(source.getString("id"))
+                    supply(source, body.optJSONObject("item") != null || receipt.section == "dream_step")
                 }
             }
             if (receipt.section == "inner_record_chunk") body.optJSONObject("fragment")?.let {
@@ -91,9 +131,7 @@ internal object SubjectToolMaterials {
                 if (rows != null) for (i in 0 until rows.length()) {
                     val row = rows.getJSONObject(i)
                     if (!row.optBoolean("withdrawn") && row.optString("kind") in setOf("note", "waking", "message")) {
-                        val source = ActivityNotes.material(row)
-                        sources[source.getString("id")] = source.toString()
-                        actionIds.add(source.getString("id"))
+                        supply(ActivityNotes.material(row))
                     }
                 }
             }
@@ -102,24 +140,21 @@ internal object SubjectToolMaterials {
                 if (rows != null) for (i in 0 until rows.length()) {
                     val source = if (receipt.section == "dream" && body.optBoolean("index_only")) DreamShelf.index(rows.getJSONObject(i))
                         else SubjectRestDreams.material(rows.getJSONObject(i))
-                    sources[source.getString("id")] = source.toString()
-                    actionIds.add(source.getString("id"))
+                    supply(source)
                 }
             }
             if (receipt.section in LifeUnderstandings.kinds || (receipt.section == "concerns" && !body.optBoolean("index_only"))) {
                 val rows = body.optJSONObject("item")?.let { JSONArray().put(it) } ?: body.optJSONArray("items")
                 if (rows != null) for (i in 0 until rows.length()) {
                     val source = LifeUnderstandings.material(rows.getJSONObject(i), detail = true)
-                    sources[source.getString("id")] = source.toString()
-                    actionIds.add(source.getString("id"))
+                    supply(source)
                 }
             }
             if (receipt.section == "action") {
                 val rows = body.optJSONObject("item")?.let { JSONArray().put(it) } ?: body.optJSONArray("items")
                 if (rows != null) for (i in 0 until rows.length()) {
                     val source = SubjectActions.material(rows.getJSONObject(i))
-                    sources[source.getString("id")] = source.toString()
-                    actionIds.add(source.getString("id"))
+                    supply(source)
                 }
             }
             fun rows(kind: String, values: JSONArray?) {

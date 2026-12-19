@@ -112,6 +112,7 @@ internal object CategoryEvents {
             data.put("category_commit", journal)
         }
         val rows = journal.getJSONArray("rows")
+        SubjectOrigins.bind(row, frame)
         rows.put(row)
     }
     fun apply(data: JSONObject, frame: InternalStateFrame, actions: JSONArray, now: Long,
@@ -286,6 +287,8 @@ internal object CategoryEvents {
 
     internal fun requestProjection(source: JSONObject): JSONObject {
         val view = JSONObject(source.toString())
+        if (view.optString("storage_kind") == "episode")
+            view.put("material_id", "material:episode:${view.getString("id")}:${view.getInt("version")}")
         if (SubjectRestDreams.privateProvenance(source)) view.put("subject_private_material", true)
         view.optJSONObject("content")?.let { content ->
             for (field in listOf("source_bindings", "original_sources")) {

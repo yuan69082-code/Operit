@@ -62,6 +62,8 @@ internal object LifeUnderstandings {
                 .put("parent", "private").put("owner", frame.roleId).put("source_chat", frame.chatId)
                 .put("version", version + 1).put("frame_id", frame.id).put("at", now)
                 .put("source", "subject_report").put("content", c)
+            if (submitted.has("review_at") && submitted.optLong("review_at") != old?.getJSONObject("content")?.optLong("review_at"))
+                row.put("review_changed", true)
             CategoryEvents.append(data, frame, row)
             SubjectConcerns.index(data, frame, row)
             } catch (failure: Exception) {

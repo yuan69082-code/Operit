@@ -62,7 +62,8 @@ object CompanionTools {
                 param("horizon", "short 或 long"), param("status", "open/checking/waiting_evidence/ready/doing/review/waiting_effect/paused/done/archived"),
                 param("details", "JSON对象，可含priority=P0..P3、origin(原话原文带时间)、goal(做完要什么效果)、conclusion(现在进展)、completed、blocker(卡在哪，没卡留空)、next、plan(后面规划)、materials(材料每行一条：本地路径/ob记忆ID/资料ID/链接+说明)、needs_decision、category、batch、evidence、linked_ids数组、expected_version。原作者不可修改。"),
                 param("minutes", "submit 安排0–43200分钟后处理；thought 时为沉着多少分钟"), param("offset", "list 分页起点，每页20项"),
-                param("choice", "thought 时 now/sink/drop"))),
+                param("choice", "thought 时 now/sink/drop"),
+                param("evidence", "thought 可选，JSON字符串数组，填本轮实际收到的多个原件来源ID。修改时保留原关联，不凭标题猜测。"))),
         ToolPrompt(name = "companion_schedule",
             description = "安排这位助手下次主动联系判断。action=get|set|cancel|predict|wake|request_extension|extend_sleep。predict仅在用户开启预测开关后使用，request_id填本轮prediction.ticket、minutes填1至30、purpose填预测依据；可安静查看后再预测，不必发消息。睡眠到点询问：wake同意醒来并由系统更新；request_extension选择延长并取得询问时长；extend_sleep用minutes延长1至10080分钟。上述操作无需开启主动联系，不要求额外交rest报告；仅自己的私聊有效。set 用 minutes 指定1至10080分钟后醒来，purpose 写下要留意的事；可以联系或保持安静。启用时间表后set增量加入时间表，默认15分钟；具体时长、取消某项用companion_life free_plan/free_progress。探索可用companion_explore加入同一时间表。已启用时间表时不需要独立主动联系或探索开关，执行时跟随最近活跃私聊；工具权限与正常聊天相同。启用连续性内部状态时，只有具体后续打算才预约；其他助手沿原机制在醒来后重新安排或取消，不必固定间隔轮询。",
             parametersStructured = listOf(param("action", "操作", true), param("request_id", "predict时使用本轮prediction.ticket"), param("minutes", "下次唤醒距现在的分钟数"), param("purpose", "下次主动联系判断想留意的事，最多500字；学习或探索计划用 companion_explore"))),
@@ -167,9 +168,13 @@ object CompanionTools {
                         } else if (action == "thought" || action == "thoughts") {
                             // 念头池
                             val actor = requireNotNull(roleId) { "请先选择独立助手" }
+                            check(!InternalStateStore(context).recipientScope(actor, chatId)) { "念头仅在本助手私聊读写" }
+                            val frame = com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.currentToolRuntimeContext()?.subjectFrame
+                            require(frame == null || frame.roleId == actor && frame.chatId == chatId)
                             val result = JSONObject()
                             if (action == "thought") result.put("saved", ThoughtPool.save(context, actor, value(tool, "id"), value(tool, "content"),
-                                required(tool, "choice"), value(tool, "minutes")?.let { ToolInputs.integer("minutes", it) }))
+                                required(tool, "choice"), value(tool, "minutes")?.let { ToolInputs.integer("minutes", it) },
+                                frame = frame, evidence = value(tool, "evidence")?.let(::JSONArray) ?: JSONArray()))
                             val now = System.currentTimeMillis()
                             val page = ThoughtPool.page(context, actor, pageOffset)
                             val items = page.getJSONArray("items").objects()
@@ -272,7 +277,10 @@ object CompanionTools {
                         }
                         else -> library(context, roleId, store, scope, tool, required(tool, "action"))
                     }
-                    val payload = if (name == "companion_internal_state" && action == "get")
+                    val payload = if (name == "companion_todo" && action in setOf("thought", "thoughts"))
+                        com.ai.assistance.operit.core.tools.InternalStateReadResultData(
+                            result.toString(), requireNotNull(roleId), chatId, action, true)
+                    else if (name == "companion_internal_state" && action == "get")
                         com.ai.assistance.operit.core.tools.InternalStateReadResultData(
                             result.toString(), requireNotNull(roleId), chatId, value(tool, "section"), privateStateRead)
                     else StringResultData(result.toString())

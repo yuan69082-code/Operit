@@ -183,7 +183,9 @@ object InternalStateSelection {
             // A directly relevant sunken thought may be reconsidered early. Dropped/already
             // spoken thoughts are history, not silently reactivated by the selector.
             if (thought.optString("state") == "sink" && (thought.optLong("surface_at") <= now || related > 0)) {
-                items += Item("thought:${thought.getString("id")}", "thoughts", thought,
+                val view = shallowObject(thought).put("surface_reason", if (thought.optLong("surface_at") <= now) "DUE" else "CURRENT_INPUT_RELEVANCE")
+                if (thought.has("version")) view.put("material_id", "material:thought:${thought.getString("id")}:${thought.getInt("version")}")
+                items += Item("thought:${thought.getString("id")}", "thoughts", view,
                     related, thought.optLong("updated"), false, true, true)
             }
         }

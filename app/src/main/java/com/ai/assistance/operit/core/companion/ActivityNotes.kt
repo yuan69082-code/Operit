@@ -75,22 +75,30 @@ internal object ActivityNotes {
         .put("source_chat", ref.chat).put("activity_id", ref.id).put("version", 1)
         .put("at", System.currentTimeMillis()).put("visibility", "user_visible_private_domain")
 
-    suspend fun part(context: Context, ref: Ref, key: String, kind: String, content: JSONObject) =
+    suspend fun part(context: Context, ref: Ref, key: String, kind: String, content: JSONObject, origins: JSONArray? = null) =
         withContext(Dispatchers.IO) {
             val id = ref.id + ":" + key
             CompanionStore(context).activityWrite(ref.role, "activity_part", id, ref.id) { old ->
                 if (old != null) {
                     require(old.getJSONObject("content").toString() == content.toString()) { "活动片段重放内容不一致" }
                     if (old.optBoolean("withdrawn")) old.put("withdrawn", false).put("version", old.getInt("version") + 1) else old
-                } else base(ref, "activity_part", id, ref.id).put("kind", kind).put("content", content)
+                } else base(ref, "activity_part", id, ref.id).put("kind", kind).put("content", content).put("origins", origins)
             }
         }
 
-    suspend fun note(context: Context, ref: Ref, key: String, text: String, waking: Boolean) {
+    suspend fun note(context: Context, ref: Ref, key: String, text: String, waking: Boolean, frame: InternalStateFrame? = null) {
         if (text.isBlank()) return
         val content = JSONObject().put("text", text).put("origin", "explicit_model_display_note")
             .put("reality", if (waking) "WAKING_NOTE_NOT_EXTERNAL_FACT" else "SUBJECT_EXPRESSION_NOT_EXECUTION_PROOF")
-        part(context, ref, key, if (waking) "waking" else "note", content)
+        // These are the dreams actually presented together on waking. Preserve this
+        // context without asserting which part the note describes or guessing from prose.
+        val origins = if (waking && frame != null && frame.roleId == ref.role && frame.chatId == ref.chat) {
+            val dreams = frame.materialSources.values.map { JSONObject(it) }
+                .filter { it.optBoolean("waking_recall") && it.optString("type") == "dream_not_reality" }
+                .mapNotNull { SubjectOrigins.origin(it, ref.role, ref.chat) }
+            if (dreams.isEmpty()) null else JSONArray(dreams)
+        } else null
+        part(context, ref, key, if (waking) "waking" else "note", content, origins)
         withContext(Dispatchers.IO) {
             val store = CompanionStore(context)
             store.activityWrite(ref.role, "activity", ref.id, "private") { old ->
@@ -103,6 +111,7 @@ internal object ActivityNotes {
                 val rest = CategoryEvents.row(InternalStateStore(context).read(ref.role), "rest", "current")
                 store.activityWrite(ref.role, "waking_note", ref.id + ":" + key, "private") { old ->
                     old?.put("withdrawn", false) ?: base(ref, "waking_note", ref.id + ":" + key, "private").put("kind", "waking").put("content", content)
+                        .put("origins", origins)
                         .put("rest_version", rest?.opt("version") ?: JSONObject.NULL)
                         .put("rest_source", rest?.opt("frame_id") ?: JSONObject.NULL)
                         .put("rest_link_status", if (rest == null) "not_recorded" else "existing_adopted_rest")
@@ -218,7 +227,8 @@ internal object ActivityNotes {
                         .put("owner", row.getString("owner")).put("author", row.getString("owner")).put("at", row.getLong("at"))
                         .put("text", text.take(600)).put("excerpt", text.length > 600)
                         .put("status", "retrieved").put("not_new_occurrence", true).put("subject_private_material", true)
-                        .put("locator", JSONObject().put("kind", "activity_part").put("id", row.getString("activity_id")))
+                        .put("locator", JSONObject().put("kind", "activity_part").put("id", row.getString("id"))
+                            .put("activity_id", row.getString("activity_id")).put("version", row.getInt("version")))
     }
 
     val instructions = """

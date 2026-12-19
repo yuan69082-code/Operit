@@ -394,6 +394,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
                 require(kind in setOf("episode", "focus", "experience_link", "union", "decision", "feedback", "inner_record", "inner_pending", "inner_index", "inner_family", "foundation_change", "inner_time", "dream_process", SubjectConcerns.INDEX) + SubjectRestDreams.kinds + LifeUnderstandings.kinds)
             // The attention row is a disposable index. Meaningful history stays on life.
             if (kind != SubjectConcerns.INDEX) put("category_versions", row)
+            recordChanges(row)
             db.execSQL("INSERT OR REPLACE INTO category_current(scope,kind,id,parent,payload) VALUES(?,?,?,?,?)",
                 arrayOf(scope, kind, row.getString("id"), row.getString("parent"), row.toString()))
             pendingRevisions.add(kind + ":" + row.getString("id"))
@@ -456,6 +457,34 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         return text?.let { JSONObject(it) }
     }
 
+    /** Receipts stay on this device, outside category_current and the sync change
+     * log. Index both ends of a link in the existing history transaction. */
+    private fun recordChanges(row: JSONObject) {
+        val events = SubjectOrigins.changes(row)
+        if (events.isNotEmpty()) recordRecall(row.getString("source_chat"), events)
+    }
+
+    fun recordRecall(chat: String, events: List<JSONObject>) {
+        check(writing)
+        for (event in events) {
+            val ends = listOfNotNull(event.getJSONObject("origin"), event.optJSONObject("target"))
+            val id = InnerStructure.hash(event.getString("id"))
+            val stored = JSONObject(event.toString()).put("id", id).toString()
+            for (key in ends.map { it.getString("kind") + ":" + it.getString("id") }.distinct()) {
+                val lookup = JSONArray(listOf(chat, key)).toString()
+                db().execSQL("INSERT OR IGNORE INTO history(scope,kind,hash,lookup,payload) VALUES(?, 'recall_history', ?, ?, ?)",
+                    arrayOf(scope, "$id:$lookup", lookup, stored))
+            }
+        }
+    }
+
+    fun recallPage(chat: String, key: String, offset: Int): List<JSONObject> {
+        require(chat.isNotBlank() && key.substringBefore(':').isNotBlank() && key.substringAfter(':', "").isNotBlank() && offset >= 0)
+        if (!file.exists()) return emptyList()
+        return payloadPage("history", "WHERE scope=? AND kind='recall_history' AND lookup=? ORDER BY rowid DESC LIMIT 9 OFFSET ?",
+            arrayOf(scope, JSONArray(listOf(chat, key)).toString(), offset.toString()))
+    }
+
     /** Activity facts reuse the archive. They are not psychological state changes. */
     fun activityWrite(kind: String, id: String, parent: String, change: (JSONObject?) -> JSONObject): JSONObject {
         require(kind in setOf("activity", "activity_part", "activity_contact", "waking_note", "inner_read", "thought", "thought_meta",
@@ -488,6 +517,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             val checkpoint = kind in setOf("runtime_run", "calendar_repeat_cursor", "calendar_open_day", "calendar_comment_pending") || calendarDeliveryOnly || (kind == "dream_step" && row.optString("status") in setOf("requested", "partial")) ||
                 (kind == "dream_process" && row.optString("status") == "running")
             if (!checkpoint) put("category_versions", row)
+            if (kind == "thought" || kind == "activity_part") recordChanges(row)
             if (old != null && (kind.startsWith("private_time_") || kind in setOf("life_event", "message_inbox", "life_activity", "dream_process", "dream_step", "life_run"))) {
                 db.execSQL("UPDATE category_current SET parent=?,payload=? WHERE scope=? AND kind=? AND id=?",
                     arrayOf(parent, row.toString(), scope, kind, id))
@@ -510,6 +540,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         val row = change(old)
         if (row.toString() != before) {
             put("action_history", row)
+            recordChanges(row)
             val head = JSONObject(row.toString())
             head.getJSONObject("request").remove("parameters")
             head.optJSONObject("receipt")?.let { receipt ->

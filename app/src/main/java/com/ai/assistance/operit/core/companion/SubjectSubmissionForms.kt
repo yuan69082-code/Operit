@@ -213,6 +213,12 @@ internal object SubjectSubmissionForms {
         val template=JSONObject().put("action",op)
         fields.getValue(op).split(' ').filter(String::isNotBlank).forEach { template.put(it,JSONObject.NULL) }
         if(target!=null) template.put("id",target)
+        if (tool == "companion_todo" && op == "thought") {
+            val frame = ToolExecutionManager.currentToolRuntimeContext()?.subjectFrame
+            if (frame != null && frame.roleId == actor) return answer(template.put("evidence", JSONArray()),
+                "companion_todo action=thought；evidence 用实际来源编号的 JSON 数组，可省略。", "带 id 修改原念头；choice 选 now、sink 或 drop。",
+                JSONObject().put("source_choices", sourceChoices(frame)))
+        }
         if(tool=="companion_diary" && target!=null) template.put("expected_version",AssistantRoom(context,actor).diary(target).getLong("version"))
         return answer(template,"使用原工具$tool，template的各项作为参数提交，原权限与成功回执继续生效。","按本工具对应字段说明填写；不能把计划、等待或失败改写成已经完成。")
     }

@@ -560,7 +560,7 @@ class EnhancedAIService private constructor(private val context: Context) {
     private fun activityStream(execution: MessageExecutionContext): ActivityNoteStream? =
         execution.activity?.let { ref ->
             ActivityNoteStream((execution.internalStateFrame?.id?.plus(":") ?: "") + execution.activityRound,
-                save = { key, text, waking -> ActivityNotes.note(context, ref, key, text, waking) },
+                save = { key, text, waking -> ActivityNotes.note(context, ref, key, text, waking, execution.internalStateFrame) },
                 withdraw = { key -> ActivityNotes.withdraw(context, ref, key) },
                 privateChoice = { key -> ActivityNotes.part(context, ref, key, "private_choice",
                     JSONObject().put("explicit_choice", true)) })
@@ -577,6 +577,9 @@ class EnhancedAIService private constructor(private val context: Context) {
                 }
                 execution.activity?.opportunity?.delivered(frame)
                 com.ai.assistance.operit.core.companion.DreamRecall(context).delivered(frame)
+                CurrentRequestContext.internalStateFrame(history)?.let { delivered ->
+                    com.ai.assistance.operit.core.companion.SubjectRecall.delivered(context, delivered)
+                }
             }
             execution.activity?.let { ref ->
                 com.ai.assistance.operit.core.companion.SubjectLife(context).recordRequest(ref, frame, execution.activityRound)

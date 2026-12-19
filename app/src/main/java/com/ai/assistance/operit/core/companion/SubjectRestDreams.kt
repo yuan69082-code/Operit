@@ -14,6 +14,7 @@ internal object SubjectRestDreams {
         is JSONObject -> value.optBoolean("subject_private_material") ||
             value.optString("type") in setOf("dream_not_reality", "subject_rest", "subject_dream_understanding") ||
             value.optString("storage_kind") in privateKinds ||
+            value.has("owner") && value.has("version") && value.optString("kind") in privateKinds ||
             value.keys().asSequence().any { privateProvenance(value.opt(it)) }
         is JSONArray -> (0 until value.length()).any { privateProvenance(value.opt(it)) }
         is String -> privateKinds.any { value.startsWith("material:$it:") } || value.startsWith("material:dream_index:")
@@ -24,7 +25,7 @@ internal object SubjectRestDreams {
             is JSONArray -> JSONArray((0 until v.length()).map { scrub(v.get(it)) })
             is JSONObject -> {
                 val direct = v.optBoolean("subject_private_material") || v.optString("storage_kind") in privateKinds ||
-                    listOf("evidence", "bindings", "source_bindings", "material_bindings", "before", "after")
+                    listOf("evidence", "bindings", "source_bindings", "material_bindings", "before", "after", "origins")
                         .any { privateProvenance(v.opt(it)) }
                 if (direct) JSONObject().put("private_material_omitted", true).also { out ->
                     for (key in listOf("id", "version", "at")) if (v.has(key)) out.put(key, v.get(key))
@@ -61,6 +62,7 @@ internal object SubjectRestDreams {
         CategoryEvents.append(data, frame, JSONObject().put("storage_kind", kind).put("id", id)
             .put("parent", "private").put("owner", frame.roleId).put("source_chat", frame.chatId)
             .put("version", version).put("frame_id", frame.id).put("at", now)
+            .apply { if (kind == "dream_understanding" && content.has("review_at")) put("review_changed", true) }
             .put("source", "subject_private_report").put("content", content))
     }
 

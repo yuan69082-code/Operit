@@ -90,13 +90,18 @@ internal object SubjectMaterialBudget {
             if (missing == 0) omitted.remove(lane.path) else omitted.put(lane.path, missing)
         }
         lanes.forEach(::count)
-        val materialRows = lanes.firstOrNull { it.path == "retrieved_materials" }?.rows.orEmpty().filterIsInstance<JSONObject>()
-        val duplicates = MaterialEvidence.duplicateOf(materialRows)
+        val bodies = mutableListOf<JSONObject>()
+        val duplicates = mutableMapOf<JSONObject, String>()
         // This envelope is small and bounded, regardless of the history volume.
         require(estimate(result.toString()) + ENVELOPE_RESERVE <= requested) { "主体材料预算不足以容纳来源与版本信息" }
         fun include(lane: Lane, row: Any) {
-            if (lane.path == "retrieved_materials" && row is JSONObject && row.optString("id") in duplicates &&
-                (0 until lane.target.length()).any { lane.target.optJSONObject(it)?.optString("id") == duplicates[row.optString("id")] }) return
+            if (row is JSONObject && row.has("id") && row.has("text")) {
+                val covered = bodies.firstOrNull { MaterialEvidence.covers(it, row) }
+                if (covered != null) {
+                    duplicates[row] = covered.getString("id")
+                    return
+                }
+            }
             if (lane.path == "retrieved_materials" && row is JSONObject && row.has("memory_lane")) {
                 val memoryCost = (0 until lane.target.length()).map { lane.target.getJSONObject(it) }
                     .filter { it.has("memory_lane") || it.optString("selection_reason") == "STANDING_CONCERN" }
@@ -127,7 +132,7 @@ internal object SubjectMaterialBudget {
                 }
                 lane.target.remove(lane.target.length() - 1)
                 count(lane)
-            }
+            } else if (row is JSONObject && row.has("id") && row.has("text")) bodies += row
         }
         // Reserve an opportunity for the best matching identity and other adopted record before
         // catalogue/filler overhead. Only two rows qualify; other domains still rotate normally.
@@ -290,9 +295,8 @@ internal object SubjectMaterialBudget {
                 if (id.isNotBlank()) it.optString("id", it.optString("record_id")) == id else it.toString() == row.toString()
             }
             decisions.put(MaterialEvidence.decision(sent ?: row, sent != null,
-                if (sent != null) "selected_within_budget" else if (id in duplicates && (0 until lane.target.length()).any {
-                    lane.target.optJSONObject(it)?.optString("id") == duplicates[id]
-                }) "duplicate_of:${duplicates.getValue(id)}" else "material_budget", lane.path))
+                if (sent != null) "selected_within_budget" else if (row in duplicates)
+                    "duplicate_of:${duplicates.getValue(row)}" else "material_budget", lane.path))
         }
         return result
     }
