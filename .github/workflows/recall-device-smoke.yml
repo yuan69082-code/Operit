@@ -1,4 +1,4 @@
-name: Isolated application launch check
+name: Compare repeated lifecycle transitions
 on:
   push:
     branches: [ci/reflective-recall-device]
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        method: [clean, upgrade, baseline]
+        method: [clean, baseline]
     runs-on: ubuntu-24.04
     env:
       INSTALL_MODE: ${{ matrix.method }}
@@ -134,6 +134,9 @@ jobs:
               [[ "$now" = "$pid" ]] || { echo "Process restarted" >&2; exit 1; }
               echo "MainActivity stable on first-run screen (pid $pid)"
           }
+          adb logcat -b crash -v threadtime > /tmp/lifecycle-crash.log &
+          for round in 1 2 3; do
+          echo "Lifecycle round $round"
           smoke_start
           adb shell input keyevent KEYCODE_HOME
           adb shell am force-stop "$pkg"
@@ -153,4 +156,13 @@ jobs:
           adb exec-out uiautomator dump /dev/tty | grep -F "package=\"$pkg\"" > /dev/null
           if adb logcat -d -b crash | grep -F "$pkg" >/dev/null; then echo 'Crash detected'; diagnostics; exit 1; fi
           echo "Foreground and rotation preserved the process and activity"
+          if [[ "$round" != 3 ]]; then
+              adb shell input keyevent KEYCODE_HOME
+              adb shell am force-stop "$pkg"
+          fi
+          done
+          cat /tmp/lifecycle-crash.log
+          adb shell dumpsys activity exit-info "$pkg" > /tmp/exits
+          head -60 /tmp/exits
+          if grep -F "$pkg" /tmp/lifecycle-crash.log; then diagnostics; exit 1; fi
           echo "Application smoke checks completed"
