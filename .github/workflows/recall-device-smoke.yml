@@ -71,12 +71,18 @@ jobs:
               pid=$(adb shell pidof "$pkg" | tr -d '\r')
               [[ -n "$pid" ]]
               sleep 12
-              if adb shell dumpsys window windows | grep -E "mCurrentFocus=.*(permissioncontroller|packageinstaller)" >/dev/null; then
-                  adb shell input keyevent KEYCODE_BACK
-                  sleep 2
-              fi
-              top=$(adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity:' | grep -F "$component" || true)
-              [[ -n "$top" ]] || { echo "MainActivity not resumed" >&2; exit 1; }
+              for attempt in {1..8}; do
+                  top=$(adb shell dumpsys activity activities | grep -Ei 'resumedActivity|topResumed|mFocusedApp' || true)
+                  echo "$top"
+                  if grep -Eiq 'permissioncontroller|packageinstaller' <<< "$top"; then
+                      adb shell input keyevent KEYCODE_BACK
+                  elif grep -Fq "$component" <<< "$top"; then
+                      break
+                  fi
+                  sleep 3
+              done
+              grep -Fq "$component" <<< "$top" || { adb logcat -d -b crash |tail -60; exit 1; }
+              sleep 2
               ui=$(adb exec-out uiautomator dump /dev/tty)
               grep -Fq "package=\"$pkg\"" <<< "$ui" || { echo "First-run UI not present" >&2; exit 1; }
               now=$(adb shell pidof "$pkg" | tr -d '\r')
