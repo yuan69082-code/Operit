@@ -1,28 +1,188 @@
-name: Isolated application launch check
+name: Android connected suite
 on:
   push:
     branches: [ci/reflective-recall-device]
 permissions:
-  actions: read
   contents: read
+env:
+  # Google-hosted Central mirror avoids Maven Central shared-runner HTTP 429 limits.
+  # https://docs.cloud.google.com/docs/buildpacks/java#google_cloud_hosted_maven_central_mirror
+  OPERIT_MAVEN_CENTRAL_URL: 'https://maven-central.storage-download.googleapis.com/maven2/'
+  JAVA_VERSION: '21'
+  NODE_VERSION: '22'
+  ANDROID_NDK_VERSION: '25.1.8937393'
+  ANDROID_CMAKE_VERSION: '3.22.1'
+  ANDROID_API_LEVEL: '26'
+  RUST_VERSION: '1.88.0'
+  MANUAL_DEPS_DIR: manual-deps
+
 jobs:
-  device:
+  instrumented:
+    name: Build both local test APKs
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 90
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Checkout source
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
-          github-token: ${{ github.token }}
-          run-id: 50300185154
-          name: operit-android-414
-          path: candidate
-      - name: Start a clean emulator and check the tested APK twice
+          ref: 813233e48a6c3420e2e0ee91f18df9a32a597afd
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Initialize terminal submodule
         shell: bash
         run: |
           set -euo pipefail
-          echo "Source head 813233e48a6c3420e2e0ee91f18df9a32a597afd"
-          apk=$(find candidate -type f -name app-debug.apk)
-          test -s "$apk"
+          git submodule sync -- terminal
+          git submodule update --init --recursive --depth 1 terminal
+          git submodule status -- terminal
+          git -C terminal apply --check ../ci/script/embedded-terminal.patch
+          git -C terminal apply ../ci/script/embedded-terminal.patch
+
+      - name: Set up JDK
+        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: gradle
+
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699 # v4
+        with:
+          packages: ''
+
+      - name: Install Android SDK, NDK and CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "platforms;android-36" \
+            "build-tools;34.0.0" \
+            "build-tools;35.0.0" \
+            "ndk;$ANDROID_NDK_VERSION" \
+            "cmake;$ANDROID_CMAKE_VERSION"
+
+      - name: Restore Android CMake source cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            **/.cxx/operit_deps/*-src
+          key: android-cmake-sources-${{ runner.os }}-${{ runner.arch }}-arm64-v8a-ndk-${{ env.ANDROID_NDK_VERSION }}-cmake-${{ env.ANDROID_CMAKE_VERSION }}-${{ hashFiles('cmake/**', '**/CMakeLists.txt', '**/*.cmake', '**/build.gradle.kts', 'gradle.properties') }}
+
+      - name: Restore Android dependency cache
+        id: cache-manual-deps
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ env.MANUAL_DEPS_DIR }}
+          key: android-full-deps-${{ runner.os }}-${{ hashFiles('ci/script/download_android_dependencies.sh', 'ci/script/prepare_android_dependencies.py') }}
+
+      - name: Restore generated STT asset cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: app/build/generated/stt-model-assets
+          key: stt-model-assets-${{ runner.os }}-${{ hashFiles('app/config/stt-model-assets.properties') }}
+
+      - name: Download Android dependencies
+        if: steps.cache-manual-deps.outputs.cache-hit != 'true'
+        run: bash ci/script/download_android_dependencies.sh full "$MANUAL_DEPS_DIR"
+
+      - name: Prepare Android dependencies
+        run: |
+          python3 ci/script/prepare_android_dependencies.py \
+            --profile full \
+            --archives "$MANUAL_DEPS_DIR" \
+            --repository "$GITHUB_WORKSPACE"
+
+      - name: Restore native ripgrep cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tools/native_ripgrep/target
+          key: native-ripgrep-arm64-${{ runner.os }}-${{ runner.arch }}-ndk-${{ env.ANDROID_NDK_VERSION }}-api-${{ env.ANDROID_API_LEVEL }}-rust-${{ env.RUST_VERSION }}-${{ hashFiles('tools/native_ripgrep/Cargo.toml', 'tools/native_ripgrep/Cargo.lock', 'tools/native_ripgrep/**/*.rs', 'tools/native_ripgrep/build_native_ripgrep.ps1') }}
+
+      - name: Build native ripgrep
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup target add --toolchain "$RUST_VERSION" aarch64-linux-android
+          cargo "+$RUST_VERSION" build \
+            --manifest-path tools/native_ripgrep/Cargo.toml \
+            --release \
+            --target aarch64-linux-android \
+            --locked
+          install -Dm755 \
+            tools/native_ripgrep/target/aarch64-linux-android/release/liboperit_ripgrep.so \
+            app/src/main/jniLibs/arm64-v8a/liboperit_ripgrep.so
+          test -s app/src/main/jniLibs/arm64-v8a/liboperit_ripgrep.so
+
+      - name: Install JavaScript dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install -g pnpm@10.34.5
+          npm ci --no-audit --no-fund
+          npm --prefix web-chat ci --no-audit --no-fund
+
+      - name: Build WebChat assets
+        run: |
+          npm run build:webchat
+
+      - name: Build bundled ToolPkg packages
+        run: |
+          npm run build:examples:github
+          python3 tools/example_packages/sync_example_packages.py --no-hot-reload
+
+      - name: Configure Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Build instrumented pair using ephemeral test key
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "813233e48a6c3420e2e0ee91f18df9a32a597afd"
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace --no-daemon
+          mkdir -p /tmp/connected
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/connected/
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk /tmp/connected/
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          path: /tmp/connected
+          name: ephemeral-instrumentation-only
+          if-no-files-found: error
+          retention-days: 1
+  device:
+    runs-on: ubuntu-24.04
+    needs: instrumented
+    timeout-minutes: 35
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ephemeral-instrumentation-only
+          path: candidate
+      - name: All instrumented tests on clean Android 14
+        shell: bash
+        run: |
+          set -euo pipefail
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sudo setfacl -m "u:$USER:rw" /dev/kvm
           sdkmanager "system-images;android-34;google_apis;x86_64" "emulator" "platform-tools" >/dev/null
@@ -39,58 +199,12 @@ jobs:
             if [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; then break; fi
             sleep 3
           done
-          set -- "$apk"
-          #!/usr/bin/env bash
-          # Usage: bash operit-smoke.sh app-debug.apk [app-debug-androidTest.apk]
-          # Only for an already booted disposable emulator. Does not accept agreements,
-          # request accounts, grant permissions, clear app data or replace installed apps.
-          set -euo pipefail
-          apk=${1:?Pass the APK from the candidate build}
-          tests=${2:-}
-          test -s "$apk"
-          if [[ -n "$tests" ]]; then test -s "$tests"; fi
-          pkg=com.ai.assistance.operit.debug
-          component="$pkg/com.ai.assistance.operit.ui.main.MainActivity"
-          serial=$(adb get-serialno)
-          [[ "$serial" == emulator-* ]] || { echo "Requires a disposable emulator" >&2; exit 1; }
-          export ANDROID_SERIAL="$serial"
-          [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
-          abis=$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')
-          echo "ABI: $abis"
-          [[ ",$abis," == *,arm64-v8a,* ]] || { echo "Image lacks arm64-v8a support" >&2; exit 1; }
-          installed=$(adb shell pm list packages "$pkg" | tr -d '\r')
-          [[ -z "$installed" ]] || { echo "Requires a clean emulator" >&2; exit 1; }
-          adb install "$apk"
+          [[ "$(adb get-serialno)" == emulator-* ]]
+          adb shell getprop ro.product.cpu.abilist
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
-          smoke_start() {
-              local started pid now top ui
-              started=$(adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$component" | tr -d '\r')
-              echo "$started"
-              grep -q '^Status: ok' <<< "$started"
-              pid=$(adb shell pidof "$pkg" | tr -d '\r')
-              [[ -n "$pid" ]]
-              sleep 12
-              for attempt in {1..8}; do
-                  top=$(adb shell dumpsys activity activities | grep -Ei 'resumedActivity|topResumed|mFocusedApp' || true)
-                  echo "$top"
-                  if grep -Eiq 'permissioncontroller|packageinstaller' <<< "$top"; then
-                      adb shell input keyevent KEYCODE_BACK
-                  elif grep -Fq "$component" <<< "$top"; then
-                      break
-                  fi
-                  sleep 3
-              done
-              grep -Fq "$component" <<< "$top" || { adb logcat -d -b crash |tail -60; exit 1; }
-              sleep 2
-              ui=$(adb exec-out uiautomator dump /dev/tty)
-              grep -Fq "package=\"$pkg\"" <<< "$ui" || { echo "First-run UI not present" >&2; exit 1; }
-              now=$(adb shell pidof "$pkg" | tr -d '\r')
-              [[ "$now" = "$pid" ]] || { echo "Process restarted" >&2; exit 1; }
-              echo "MainActivity stable on first-run screen (pid $pid)"
-          }
-          smoke_start
-          adb shell input keyevent KEYCODE_HOME
-          adb shell am force-stop "$pkg"
-          smoke_start
-          echo "Application smoke checks completed"
+          adb install candidate/app-debug.apk
+          adb install candidate/app-debug-androidTest.apk
+          adb shell pm list instrumentation
+          adb shell am instrument -w -r com.ai.assistance.operit.debug.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' | tee /tmp/connected.log
+          grep -Eq '^OK \([0-9]+ tests?\)' /tmp/connected.log
