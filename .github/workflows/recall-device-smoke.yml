@@ -1,0 +1,46 @@
+name: Isolated application launch check
+on:
+  push:
+    branches: [ci/reflective-recall-device]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50300185154
+          name: operit-android-414
+          path: candidate
+      - name: Start a clean emulator and check the tested APK twice
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Source head 813233e48a6c3420e2e0ee91f18df9a32a597afd"
+          apk=$(find candidate -type f -name app-debug.apk)
+          test -s "$apk"
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
+          sdkmanager "system-images;android-34;google_apis;x86_64" "emulator" "platform-tools" >/dev/null
+          echo no | avdmanager create avd --name operit --package "system-images;android-34;google_apis;x86_64" --device pixel_5
+          emulator @operit -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none > /tmp/emu.log 2>&1 &
+          emupid=$!
+          trap 'adb emu kill || true' EXIT
+          for i in {1..150}; do
+            kill -0 "$emupid" || { tail /tmp/emu.log; exit 1; }
+            if [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; then break; fi
+            sleep 3
+          done
+          set -- "$apk"
+          #!/usr/bin/env bash
+          # Usage: bash operit-smoke.sh app-debug.apk [app-debug-androidTest.apk]
+          # Only for an already booted disposable emulator. Does not accept agreements,
+          # request accounts, grant permissions, clear app data or replace installed apps.
+          set -euo pipefail
+          apk=${1:?Pass the APK from the candidate build}
+          tests=${2:-}
+          test -s "$apk"
