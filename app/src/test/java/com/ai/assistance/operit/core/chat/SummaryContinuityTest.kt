@@ -52,6 +52,57 @@ class SummaryContinuityTest {
         ChatMessage("ai", "answer $index", timestamp = index * 100L + 10)
     )
 
+    @Test fun aPrivateReferenceKeepsOneContinuousTailWithoutRepeatingVoiceOrToolEvidence() {
+        val rows = (1..12).flatMap(::turn).map { row ->
+            when (row.timestamp) {
+                310L -> row.copy(content = "[语音条] 红色围巾")
+                410L -> row.copy(content = "<tool_result>已完成</tool_result>")
+                1200L -> row.copy(content = """<reply_to sender="ai" timestamp="310">红色围巾</reply_to>在哪里？""")
+                else -> row
+            }
+        }
+        fun plan(source: List<ChatMessage>, privateChat: Boolean = true) =
+            requireNotNull(SummaryContextSlice.plan(source, privateChat = privateChat))
+        val slice = plan(rows)
+        assertEquals(rows.drop(4), slice.retained)
+        assertEquals(rows, slice.source + slice.retained)
+        assertEquals(1, slice.retained.count { it.content.startsWith("[语音条]") })
+        assertEquals(1, slice.retained.count { it.content.contains("tool_result") })
+        assertEquals(16, plan(rows, false).retained.size)
+        for (barrier in listOf(rows[7].copy(isVariantPreview = true),
+                rows[7].copy(displayMode = com.ai.assistance.operit.data.model.ChatMessageDisplayMode.HIDDEN_PLACEHOLDER),
+                rows[7].copy(content = "长".repeat(2049)))) {
+            assertEquals(16, plan(rows.toMutableList().apply { set(7, barrier) }).retained.size)
+        }
+    }
+
+    @Test fun favoritesCannotExpandBeyondTheLimitOrCrossTheSharedBudget() {
+        fun history(at: Long) = (1..12).flatMap(::turn).map { it.copy(isFavorite = it.timestamp == at) }
+        val nearby = history(410)
+        val baseline = requireNotNull(SummaryContextSlice.plan(nearby))
+        val cost = baseline.retained.sumOf { it.content.length.toLong() }
+        assertEquals(18, requireNotNull(SummaryContextSlice.plan(nearby, privateChat = true)).retained.size)
+        assertEquals(16, requireNotNull(SummaryContextSlice.plan(nearby, cost, privateChat = true)).retained.size)
+        assertEquals(16, requireNotNull(SummaryContextSlice.plan(history(210), privateChat = true)).retained.size)
+    }
+
+    @Test fun previewIncludesAllLaterTurnsAndRefusesAnEditedSource() {
+        val previous = (1..6).flatMap(::turn)
+        val slice = requireNotNull(minimumTail(previous))
+        val after = listOf(
+            ChatMessage("user", "[语音条] 晚上想吃什么", timestamp = 701),
+            ChatMessage("ai", "<tool_result>已查询</tool_result>面条", timestamp = 702),
+            ChatMessage("user", "[语音条] 晚上想吃什么", timestamp = 703)
+        )
+        val marker = slice.completedSummary(ChatMessage("summary", "旧话题", timestamp = 400), 850)
+        val current = previous + after
+        val preview = requireNotNull(slice.preview(current, marker))
+        assertEquals(listOf(marker) + slice.retained + after, preview)
+        assertEquals(2, preview.count { it.content == after.first().content })
+        assertNull(slice.preview(current.mapIndexed { i, m -> if (i == 0) m.copy(content = "更正第一句话") else m }, marker))
+        assertNull(slice.preview(slice.source, marker))
+    }
+
     @Test fun summaryKeepsTwoRecentWholeTurnsVerbatim() {
         val history = (1..5).flatMap(::turn)
         val slice = requireNotNull(minimumTail(history))

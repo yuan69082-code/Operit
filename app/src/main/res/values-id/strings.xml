@@ -6777,9 +6777,9 @@ Sekarang Anda dapat menggunakan mode AutoGLM di antarmuka percakapan.</string>
     <string name="openai_realtime_tts_error_send_failed">Gagal mengirim pesan ke WebSocket OpenAI Realtime</string>
     <string name="openai_realtime_tts_error_empty_audio">OpenAI Realtime tidak mengembalikan audio yang dapat diputar</string>
     <string name="conversation_language_chinese">Bahasa Tionghoa</string>
-    <string name="conversation_media_image_link">&lt;link type="image" id="%1$s"&gt;Gambar&lt;/link&gt;</string>
-    <string name="conversation_media_audio_link">&lt;link type="audio" id="%1$s"&gt;Audio&lt;/link&gt;</string>
-    <string name="conversation_media_video_link">&lt;link type="video" id="%1$s"&gt;Video&lt;/link&gt;</string>
+    <string name="conversation_media_image_link">&lt;link type=\"image\" id=\"%1$s\"&gt;Gambar&lt;/link&gt;</string>
+    <string name="conversation_media_audio_link">&lt;link type=\"audio\" id=\"%1$s\"&gt;Audio&lt;/link&gt;</string>
+    <string name="conversation_media_video_link">&lt;link type=\"video\" id=\"%1$s\"&gt;Video&lt;/link&gt;</string>
     <string name="conversation_analyze_image_prompt">Please analyze this image.</string>
     <string name="conversation_analyze_audio_prompt">Please analyze this audio.</string>
     <string name="conversation_analyze_video_prompt">Please analyze this video.</string>
@@ -7596,7 +7596,7 @@ Sekarang Anda dapat menggunakan mode AutoGLM di antarmuka percakapan.</string>
     <string name="workflow_storage_single_file_invalid">Format file alur kerja salah, tidak dapat dibuka: %1$s</string>
     <string name="mnn_error_request_cancelled">Permintaan telah dibatalkan oleh pengguna</string>
     <string name="openai_file_omitted">Konten file dihilangkan, model saat ini tidak mendukung pemrosesan file</string>
-    <string name="conversation_media_file_link">&lt;link type="file" id="%1$s" filename="%2$s"&gt;PDF&lt;/link&gt;</string>
+    <string name="conversation_media_file_link">&lt;link type=\"file\" id=\"%1$s\" filename=\"%2$s\"&gt;PDF&lt;/link&gt;</string>
     <string name="llama_error_request_cancelled">Permintaan telah dibatalkan oleh pengguna</string>
     <string name="chat_category_all">Semua</string>
     <string name="chat_category_recent">Terbaru</string>

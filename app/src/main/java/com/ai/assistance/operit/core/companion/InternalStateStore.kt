@@ -586,6 +586,15 @@ class InternalStateStore(private val context: Context) {
     private fun inspectCategoryLocal(role: String, chat: String, kind: String, id: String?, offset: Int): JSONObject {
         SubjectContracts.expect(offset >= 0, "offset", "PAGE_OFFSET", "分页起点须为非负整数。")
         if (kind == "contract") return SubjectContracts.query(id)
+        if (kind == "recall_history") {
+            require(!recipientScope(role, chat)) { "回想历程仅供本助手原私聊读取" }
+            // Include the latest adopted links even before another turn prepares.
+            store.readPrivateCategories(role)
+            val rows = store.recallPage(role, chat, requireNotNull(id) { "请提供 kind:ID" }, offset)
+            return JSONObject().put("items", JSONArray(rows.take(8)))
+                .put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
+                .put("notice", "仅列本机本窗口的实际记录。目标版本可沿原入口核对；浮现、查阅不等于在意或改变。")
+        }
         if (kind == "episode_repair") {
             require(!recipientScope(role, chat)) { "待修正事件仅供本助手原私聊读取" }
             return EpisodeRepair(context).page(role, chat, id, offset)
@@ -616,6 +625,7 @@ class InternalStateStore(private val context: Context) {
         }
         if (kind == "thought") {
             require(!recipientScope(role, chat)) { "念头仅在本助手私域读取" }
+            if (id != null) return JSONObject().put("item", store.withThoughts(role) { it.categoryRow("thought", id) } ?: JSONObject.NULL)
             return ThoughtPool.page(context, role, offset)
         }
         if (kind in ActivityNotes.kinds) {
@@ -698,7 +708,8 @@ class InternalStateStore(private val context: Context) {
         }
         if (kind == "category_versions") {
             require(!id.isNullOrBlank()) { "版本查询须给出 episode:ID 或 focus:类别ID" }
-            if (id.startsWith("inner_pending:")) require(!recipientScope(role, chat)) { "候选历史仅在本人私域读取" }
+            if (id.substringBefore(':') in setOf("inner_pending", "thought", "waking_note", "activity_part"))
+                require(!recipientScope(role, chat)) { "私人记录历史仅在本人私域读取" }
             if (id.startsWith("union:")) {
                 val union = CategoryEvents.row(data, "union", id.removePrefix("union:"))
                 require(union?.optString("local_chat").orEmpty() in setOf("", chat)) { "该联合属于另一个窗口" }
@@ -789,7 +800,8 @@ class InternalStateStore(private val context: Context) {
             }
             memoryCheckpoint("selection_start", data)
             val selected = InternalStateSelection.select(data, chat, now, selectionInput,
-                candidates(data, actor, chat, wake, capabilities, selectionInput), ThoughtPool.selected(context, actor, data.optLong("material_query_cursor")), inputEventId)
+                candidates(data, actor, chat, wake, capabilities, selectionInput),
+                if (groupInput) emptyList() else ThoughtPool.selected(context, actor, data.optLong("material_query_cursor"), selectionInput, chat, now), inputEventId)
             memoryCheckpoint("selection_end", data)
             var frame = requestId?.let {
                 InternalStateFrame(id = "state-frame:$it", roleId = actor, chatId = chat,
@@ -801,7 +813,13 @@ class InternalStateStore(private val context: Context) {
                     foundationVersions = InnerFoundations.currentVersions(data),
                     innerSources = innerSources, innerObjects = innerObjects, innerGuard = InnerStructure.guard(data))
             }
-            val concerns = if (groupInput) emptyList() else SubjectConcerns.selected(data)
+            val categoryEvents = CategoryEvents.material(data, persist, now, selectionInput, chat)
+            val concerns = if (groupInput) emptyList() else SubjectConcerns.selected(data) { remaining ->
+                store.withThoughts(actor) { archive ->
+                    archive.recentCandidates(SubjectConcerns.INDEX, "short_term:rotating", chat, selectionInput,
+                        now, data.optLong("material_query_cursor"), remaining, SubjectConcerns.cues(categoryEvents.getJSONArray("episodes")))
+                }
+            }
             var payload = selected.payload
             // Only a short machine-readable failure notice from a prior turn can reappear.
             // It contains no rejected report text, no identity statements, and no retry command.
@@ -825,7 +843,7 @@ class InternalStateStore(private val context: Context) {
             } }
             payload.put("foundation", InnerFoundations.material(data, selectionInput, innerCursor, now))
             payload.put("inner_structure", InnerStructure.material(data, selectionInput, innerCursor))
-                .put("category_events", CategoryEvents.material(data, persist, now, selectionInput, chat))
+                .put("category_events", categoryEvents)
                 .put("unions", if (groupInput) JSONObject().put("restricted", true) else InnerInteractions.material(data, persist, chat, now, selectionInput))
                 .put("inner_source_ids", JSONArray(innerSources.keys.take(16))).put("inner_source_count", innerSources.size)
                 .put("inner_object_ids", JSONArray(innerObjects.sorted().take(32))).put("inner_object_count", innerObjects.size)
@@ -870,7 +888,8 @@ class InternalStateStore(private val context: Context) {
             val recallTokens = if (groupInput || waking.isEmpty() || waking.size == 1 && !waking.first().has("page_start")) 0
                 else waking.sumOf { SubjectMaterialBudget.estimate(it.toString()).toInt() } + 256
             payload = SubjectMaterialBudget.select(payload,
-                (baseLimit + recallTokens).coerceIn(SubjectMaterialBudget.DEFAULT_TOKENS, SubjectMaterialBudget.MAX_TOKENS), materialDecisions)
+                (baseLimit + recallTokens).coerceIn(SubjectMaterialBudget.DEFAULT_TOKENS, SubjectMaterialBudget.MAX_TOKENS), materialDecisions,
+                singleWakeId = if (!groupInput && recallTokens == 0) waking.singleOrNull()?.getString("id") else null)
             frame = frame?.copy(dailyMemory = dailyMemory, memoryWake = wake, materialDecisions = (0 until materialDecisions.length()).map { materialDecisions.getJSONObject(it).toString() })
             if (!groupInput && frame != null) {
                 val members = mutableMapOf<String, Int>()
@@ -948,10 +967,20 @@ class InternalStateStore(private val context: Context) {
                         pendingBindings[row.getString("id")] = row.getString("hash")
                     }
                 }
+                val sources = (0 until materials.length()).map { materials.getJSONObject(it) }
+                    .filter { it.optString("status") == "retrieved" }.associate { it.getString("id") to it.toString() }.toMutableMap()
+                if (!groupInput) {
+                    for (rows in listOf(payload.getJSONArray("thoughts"), payload.getJSONObject("category_events").getJSONArray("episodes"))) {
+                        for (index in 0 until rows.length()) {
+                            val row = rows.getJSONObject(index)
+                            if (!row.has("material_id") || row.optString("owner") != actor || row.optString("local_chat") !in setOf("", chat)) continue
+                            val detail = SubjectToolMaterials.detail(row)
+                            sources[detail.getString("id")] = detail.toString()
+                        }
+                    }
+                }
                 frame = frame.copy(innerVersions = versions, innerPending = pendingBindings, innerReadParts = readParts,
-                    materialSources = (0 until materials.length())
-                    .map { materials.getJSONObject(it) }.filter { it.optString("status") == "retrieved" }
-                    .associate { it.getString("id") to it.toString() })
+                    materialSources = sources)
             }
             if (frame != null) {
                 val changes = payload.getJSONArray("important_changes")

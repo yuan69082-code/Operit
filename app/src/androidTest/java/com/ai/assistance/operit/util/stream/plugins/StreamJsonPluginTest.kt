@@ -92,7 +92,11 @@ class StreamJsonPluginTest {
         val groups = collectGroups(stream, plugin)
 
         assertEquals("Should produce 3 groups: before, json, after", 3, groups.size)
-        assertEquals("keyvalue123", groups[1].content)
+        assertNull(groups[0].tag)
+        assertEquals("Ignore this. ", groups[0].content)
+        assertSame(plugin, groups[1].tag)
+        assertEquals("keyvaluenumber123", groups[1].content)
+        assertNull(groups[2].tag)
         assertEquals(" And this.", groups[2].content)
     }
 
@@ -127,7 +131,7 @@ class StreamJsonPluginTest {
         val groups = collectGroups(stream, plugin)
         assertEquals(1, groups.size)
         assertSame(plugin, groups[0].tag)
-        assertEquals("usernametestactivepermissionsreadwrite", groups[0].content)
+        assertEquals("usernametestactivetruepermissionsreadwrite", groups[0].content)
     }
 
     @Test
@@ -138,7 +142,31 @@ class StreamJsonPluginTest {
 
         val groups = collectGroups(stream, plugin)
         assertEquals(1, groups.size)
-        assertEquals("""keyvaluewith"escaped quote"and\backslash""", groups[0].content)
+        assertSame(plugin, groups[0].tag)
+        assertEquals("""keyvalue with "escaped quote" and \ backslash""", groups[0].content)
+    }
+
+    @Test
+    fun testStringPunctuationAndTrailingBackslash() = runBlocking {
+        val json = """["", " {a:b},[] ", "end\\", false]"""
+        val full = StreamJsonPlugin()
+        val pure = StreamPureJsonPlugin()
+        assertEquals(GroupInfo(full, json), collectGroups(json.asCharStream(), full).single())
+        assertEquals(
+            GroupInfo(pure, """ {a:b},[] end\false"""),
+            collectGroups(json.asCharStream(), pure).single()
+        )
+    }
+
+    @Test
+    fun testPureResetAfterIncompleteEscape() = runBlocking {
+        val plugin = StreamPureJsonPlugin()
+        for (c in "[\"unfinished\\") plugin.processChar(c, false)
+        plugin.reset()
+        assertEquals(
+            GroupInfo(plugin, "next"),
+            collectGroups("""["next"]""".asCharStream(), plugin).single()
+        )
     }
 
     // --- Helper function ---

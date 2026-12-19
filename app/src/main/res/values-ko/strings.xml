@@ -6655,9 +6655,9 @@
     <string name="vits_tts_error_config_invalid_float">VITS/Piper TTS 매개변수가 숫자가 아닙니다: %1$s</string>
     <string name="vits_tts_error_config_invalid_bool">VITS/Piper TTS 매개변수가 부울이 아닙니다: %1$s</string>
     <string name="conversation_language_chinese">중국어</string>
-    <string name="conversation_media_image_link">&lt;link type=&quot;image&quot; id=&quot;%1$s&quot;&gt;Image&lt;/link&gt;</string>
-    <string name="conversation_media_audio_link">&lt;link type=&quot;audio&quot; id=&quot;%1$s&quot;&gt;Audio&lt;/link&gt;</string>
-    <string name="conversation_media_video_link">&lt;link type=&quot;video&quot; id=&quot;%1$s&quot;&gt;Video&lt;/link&gt;</string>
+    <string name="conversation_media_image_link">&lt;link type=\"image\" id=\"%1$s\"&gt;Image&lt;/link&gt;</string>
+    <string name="conversation_media_audio_link">&lt;link type=\"audio\" id=\"%1$s\"&gt;Audio&lt;/link&gt;</string>
+    <string name="conversation_media_video_link">&lt;link type=\"video\" id=\"%1$s\"&gt;Video&lt;/link&gt;</string>
     <string name="conversation_analyze_image_prompt">이 이미지를 분석해 보세요.</string>
     <string name="conversation_analyze_audio_prompt">이 오디오를 분석해 보세요.</string>
     <string name="conversation_analyze_video_prompt">이 동영상을 분석해 보세요.</string>
@@ -7443,7 +7443,7 @@
     <string name="workflow_storage_single_file_invalid">워크플로 파일 형식 오류로 열 수 없습니다: %1$s</string>
     <string name="mnn_error_request_cancelled">요청이 사용자에 의해 취소되었습니다.</string>
     <string name="openai_file_omitted">파일 내용이 생략되었습니다. 현재 모델은 파일 처리를 지원하지 않습니다.</string>
-    <string name="conversation_media_file_link">&lt;link type="file" id="%1$s" filename="%2$s"&gt;PDF&lt;/link&gt;</string>
+    <string name="conversation_media_file_link">&lt;link type=\"file\" id=\"%1$s\" filename=\"%2$s\"&gt;PDF&lt;/link&gt;</string>
     <string name="llama_error_request_cancelled">요청이 사용자에 의해 취소되었습니다.</string>
     <string name="chat_category_all">전체</string>
     <string name="chat_category_recent">최근</string>

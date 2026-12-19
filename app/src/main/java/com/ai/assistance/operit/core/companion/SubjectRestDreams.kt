@@ -14,6 +14,7 @@ internal object SubjectRestDreams {
         is JSONObject -> value.optBoolean("subject_private_material") ||
             value.optString("type") in setOf("dream_not_reality", "subject_rest", "subject_dream_understanding") ||
             value.optString("storage_kind") in privateKinds ||
+            value.has("owner") && value.has("version") && value.optString("kind") in privateKinds ||
             value.keys().asSequence().any { privateProvenance(value.opt(it)) }
         is JSONArray -> (0 until value.length()).any { privateProvenance(value.opt(it)) }
         is String -> privateKinds.any { value.startsWith("material:$it:") } || value.startsWith("material:dream_index:")
@@ -24,7 +25,7 @@ internal object SubjectRestDreams {
             is JSONArray -> JSONArray((0 until v.length()).map { scrub(v.get(it)) })
             is JSONObject -> {
                 val direct = v.optBoolean("subject_private_material") || v.optString("storage_kind") in privateKinds ||
-                    listOf("evidence", "bindings", "source_bindings", "material_bindings", "before", "after")
+                    listOf("evidence", "bindings", "source_bindings", "material_bindings", "before", "after", "origins")
                         .any { privateProvenance(v.opt(it)) }
                 if (direct) JSONObject().put("private_material_omitted", true).also { out ->
                     for (key in listOf("id", "version", "at")) if (v.has(key)) out.put(key, v.get(key))
@@ -61,6 +62,7 @@ internal object SubjectRestDreams {
         CategoryEvents.append(data, frame, JSONObject().put("storage_kind", kind).put("id", id)
             .put("parent", "private").put("owner", frame.roleId).put("source_chat", frame.chatId)
             .put("version", version).put("frame_id", frame.id).put("at", now)
+            .apply { if (kind == "dream_understanding" && content.optLong("review_at") > 0L) put("review_changed", true) }
             .put("source", "subject_private_report").put("content", content))
     }
 
@@ -143,7 +145,7 @@ internal object SubjectRestDreams {
                     .put("reality", "WAKING_INTERPRETATION_OF_DREAM_NOT_EXTERNAL_FACT")
                     .put("source_bindings", bindings(data, frame, evidence))
                 append(data, frame, "dream_understanding", id, (old?.getInt("version") ?: 0) + 1, content, now)
-                DreamShelf.review(original, change, now)?.let { review ->
+                DreamShelf.review(reviews["$kind:$dreamId"] ?: original, change, now)?.let { review ->
                     reviews["$kind:$dreamId"] = JSONObject(original.toString()).put("dream_review", review)
                         .put("version", original.getInt("version") + 1).put("frame_id", frame.id)
                 }
@@ -194,7 +196,8 @@ internal object SubjectRestDreams {
         系统也可能为某次睡眠提供一次梦境安排，仍走相同参与式流程。已提供的主线、固定素材、主题、程度与长短贯穿整场，侧景只穿插，不替换主线；主体仍可改变行动或结束。新梦开场可由场景模型参考本助手记忆库的一段正式记忆。聊天、摘要、资料、书房日记、阅读随记和待办仅在用户手选固定片段时使用。醒后source_regions只说明取材区块，若感兴趣可自行搜索。梦境原创素材是想象，梦里的待办进展不改变现实待办，梦中情绪的采用仍走既有内部状态报告。
         由触发方式管理的新睡眠通过现有参与式梦境流程生成，不提交dream字段。旧式休息记录继续支持 dream:{title,content,sources:[]}，只保存本轮实际生成的梦。sources可空，梦可自由、荒诞、混合或想象，不要求现实情节证据；不要为了休息凑梦。每轮最多一段，重试不重新生成。梦中行为不是任何人的现实行为，不作为现实指控或已证事实。
         选择awake后可选 dream_understanding:[{id,expected_version,dream_source,meaning,feeling,objects:[],evidence:[dream_source]}]；引用本轮实际读取的material:dream:...来源。余韵可用正常episodes/foundation/inner/unions承接，参与后续判断和自主选择，不是生成成功就机械加减数值。需要延续到中午或几天，可明确采用联合time_rule的hold/linear/exponential；不统一按两小时归零，保持多久也可以暂不确定。感受可以真实存在，剧情仍是梦；新理解可联系对象，不能编造其现实行为。以后可重新理解同一梦，读到不等于已理解、不自动叠加余波。既有updates/inner/episodes/unions可引用这些实际材料形成变化；人格、关系和稳定认识仍须原采用规则，不因梦直接越过约束。
-        dream_understanding可附retention:"active|archive"、retain_until?:未来毫秒或0、review_at?:未来毫秒或0、keywords?:字符串数组。归档或自选保留期到期后只退出普通轮换，关联检索或按ID仍可取回；复查时间不是唤醒预约。先实际查阅梦，再决定整理，不因到期删除原文、已形成感受或认识。
-        用companion_internal_state get section=rest|dream|dream_understanding|dream_process按id或offset查询；普通请求只选少量日期/关键词索引，不自动带全部梦或全文。醒来后waking_recall自动浮现一段或完整的梦，能直接作为梦的来源。梦因到点、报错或中断未完成时，已生成并保存的片段仍正常浮现，也能写梦醒随记；不补写未生成内容。只解释实际浮现的内容；想起更多时用retrieval按ID与dream_step分页主动回忆。其余索引只供定位。dream_step必须id=参与式dream_process的ID，再用offset分页读取步骤，section=category_versions id=种类:ID回看过程。get section=dream的participatory_processes同时提供参与式梦索引，不会因不在旧梦列表就丢失。参与式梦过程的来源为material:dream_process:...，同样只能作为梦的来源。梦与理解属于私域，不默认表达、写外部记忆或进入群聊。材料未选入本轮不代表遗忘。新记录在轮末报告采用后才供后续请求读取；普通报告不新增调用，无周期造梦。只有该次睡眠已安排梦才运行；无整场十分钟限制，主体主动结束和正常醒来仍生效。报错暂停后约三分钟重试未完成步骤，已完成片段不重放；失败则再等约三分钟。可用companion_life action=dream id=梦境过程ID details:{choice:"resume",note:"续接理由"}手动续梦，choice=end停止续接，旧retry_step仍兼容。仅所属睡眠仍在进行且未到结束时间时续接；旧梦不进入下一次睡眠、不阻塞新梦。停止原因end_reason及next_retry_at可查询。refused/invalid_response是模型未参与或结果格式不符，不是梦中经历；原始响应保留供核对。只对已生成的环境或主体参与分别形成理解。
+        dream_understanding可附retention:"active|archive"、retain_until?:未来毫秒或0、review_at?:未来毫秒或0、keywords?:字符串数组。归档或自选保留期到期后退出普通轮换和跨夜取材，关联检索或按ID仍可取回；复查时间不是唤醒预约。先实际查阅梦，再决定整理，不因到期删除原文、已形成感受或认识。
+        同一梦可有多种理解。按需附recurrence表达对原梦的选择，auto允许未解感受或持续牵挂带出旧梦，revisit希望重遇，continue希望从已发生的结尾发展，pause暂时搁置，release放下。以后可再读后改变。跨夜仅提供机会，不保证做梦或重现。新梦有自己的编号；醒后cross_night可查旧梦的编号、版本和取材方式，不代表重演了原情节。
+        用companion_internal_state get section=rest|dream|dream_understanding|dream_process按id或offset查询；普通请求只选少量日期/关键词索引，不自动带全部梦或全文。醒来后waking_recall自动浮现一段或完整的梦，能直接作为梦的来源。梦因到点、报错或中断未完成时，已生成并保存的片段仍正常浮现，也能写梦醒随记；不补写未生成内容。只解释实际浮现的内容；想起更多时用retrieval按ID与dream_step分页主动回忆。其余索引只供定位。dream_step必须id=参与式dream_process的ID，再用offset分页读取步骤，section=category_versions id=种类:ID回看过程。get section=dream的participatory_processes同时提供参与式梦索引，不会因不在旧梦列表就丢失。参与式梦过程的来源为material:dream_process:...，同样只能作为梦的来源。梦与理解属于私域，不默认表达、写外部记忆或进入群聊。材料未选入本轮不代表遗忘。新记录在轮末报告采用后才供后续请求读取；普通报告不新增调用，无周期造梦。只有该次睡眠已安排梦才运行；无整场十分钟限制，主体主动结束和正常醒来仍生效。报错暂停后约三分钟重试未完成步骤，已完成片段不重放；失败则再等约三分钟。可用companion_life action=dream id=梦境过程ID details:{choice:"resume",note:"续接理由"}手动续梦，choice=end停止续接，旧retry_step仍兼容。仅所属睡眠仍在进行且未到结束时间时续接；旧进程不跨睡眠恢复，也不阻塞新梦。停止原因end_reason及next_retry_at可查询。refused/invalid_response是模型未参与或结果格式不符，不是梦中经历；原始响应保留供核对。只对已生成的环境或主体参与分别形成理解。
     """.trimIndent()
 }

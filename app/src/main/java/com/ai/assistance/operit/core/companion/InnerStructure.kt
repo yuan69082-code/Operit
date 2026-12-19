@@ -346,6 +346,12 @@ internal object InnerStructure {
     internal fun source(data: JSONObject, frame: InternalStateFrame, ref: String, path: String = "evidence"): JSONObject {
         frame.materialSources[ref]?.let { raw ->
             val material = JSONObject(raw)
+            val locator = material.getJSONObject("locator")
+            SubjectContracts.expect(material.optString("id") == ref && material.optString("owner") == frame.roleId &&
+                material.optString("status") == "retrieved" && material.optString("local_chat") in setOf("", frame.chatId) &&
+                locator.optString("local_chat") in setOf("", frame.chatId) &&
+                (!locator.has("owner") || locator.optString("owner") == frame.roleId),
+                path, "SOURCE_NOT_DELIVERED", "只能使用本轮实际提供且归属匹配的来源。")
             return JSONObject().put("hash", hash(material)).put("source", "retrieved_material")
                 .put("snapshot", material)
                 .put("locator", material.getJSONObject("locator")).put("type", material.getString("type"))

@@ -11,6 +11,25 @@ import org.junit.Test
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ReviewedSummaryBatchesTest {
+    @Test fun editingASourceOrChangingTheModelUnlocksAutomaticCompression() {
+        val original = listOf(ChatMessage("user", "语音转写", timestamp = 100))
+        val key = ReviewedSummaryBatches.snapshot(original, "model-a")
+        assertEquals(key, ReviewedSummaryBatches.snapshot(original.map { it.copy() }, "model-a"))
+        assertNotEquals(key, ReviewedSummaryBatches.snapshot(original, "model-b"))
+        assertNotEquals(key, ReviewedSummaryBatches.snapshot(original.map { it.copy(content = "修正转写") }, "model-a"))
+        assertNotEquals(key, ReviewedSummaryBatches.snapshot(original + original.first().copy(timestamp = 101), "model-a"))
+    }
+
+    @Test fun aRejectedSummaryIsEvictedOnlyForTheCorrectChat() = runTest {
+        val keys = List(2) { UUID.randomUUID().toString() }
+        keys.forEach { id ->
+            ReviewedSummaryBatches.resolve(id, { "原稿" }, { "同一段摘要" }, { _, _, _ -> }, chat = id)
+        }
+        ReviewedSummaryBatches.discardRejected(keys.first(), "同一段摘要")
+        assertNull(ReviewedSummaryBatches.approved(keys.first()))
+        assertEquals("同一段摘要", ReviewedSummaryBatches.approved(keys.last()))
+    }
+
     @Test fun requestCountersDoNotInvalidateCacheButModelEditsDo() {
         val config = com.ai.assistance.operit.data.model.ModelConfigData(id = "test", name = "test",
             apiKeyPool = listOf(com.ai.assistance.operit.data.model.ApiKeyInfo("a", "not-a-real-key")))

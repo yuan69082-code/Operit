@@ -1748,86 +1748,73 @@ private fun ChatInputBottomBar(
         )
     }
 
-    fun restorePendingQueueItem(chatId: String, item: PendingQueueMessageItem) {
-        actualViewModel.restorePendingQueueMessage(chatId, item)
-    }
-
     fun removePendingQueueMessageById(id: Long): PendingQueueMessageItem? {
         val chatId = currentChatId ?: return null
         return actualViewModel.removePendingQueueMessage(chatId, id)
     }
 
     val sendQueuedItemNow: (String, PendingQueueMessageItem, Boolean) -> Unit =
-        { queueChatId, item, cancelCurrentConversation ->
+        { queueChatId, item, interject ->
             coroutineScope.launch {
-                val submitDecision =
-                    ChatInputHookRegistry.dispatchSubmitRequested(
-                        buildChatInputHookContext(
-                            eventName = ChatInputEvents.SUBMIT_REQUESTED,
-                            text = item.text,
-                            selectionStart = item.text.length,
-                            selectionEnd = item.text.length,
+                val attempt = actualViewModel.beginQueueHandoff(queueChatId, item.id) ?: return@launch
+                var dispatched = false
+                try {
+                    val submitDecision =
+                        ChatInputHookRegistry.dispatchSubmitRequested(
+                            buildChatInputHookContext(
+                                eventName = ChatInputEvents.SUBMIT_REQUESTED,
+                                text = item.text,
+                                selectionStart = item.text.length,
+                                selectionEnd = item.text.length,
+                                source = "queue",
+                                submitSource = "queue",
+                                chatId = queueChatId,
+                            )
+                        )
+                    when (submitDecision.action) {
+                        ChatInputSubmitActions.BLOCK, ChatInputSubmitActions.CONSUME -> {
+                            showChatInputHookMessage(submitDecision.message)
+                            return@launch
+                        }
+                    }
+                    showChatInputHookMessage(submitDecision.noticeMessage)
+                    val finalText = submitDecision.text ?: item.text
+                    if (finalText.isBlank()) return@launch
+                    focusManager.clearFocus()
+                    val submitted = buildChatInputHookContext(
+                            eventName = ChatInputEvents.SUBMITTED,
+                            text = finalText,
+                            selectionStart = finalText.length,
+                            selectionEnd = finalText.length,
                             source = "queue",
                             submitSource = "queue",
                             chatId = queueChatId,
                         )
-                    )
-                when (submitDecision.action) {
-                    ChatInputSubmitActions.BLOCK -> {
-                        restorePendingQueueItem(queueChatId, item)
-                        showChatInputHookMessage(submitDecision.message)
-                        return@launch
+                    actualViewModel.sendQueueHandoff(attempt, finalText, interject) {
+                        ChatInputHookRegistry.dispatchNotification(submitted)
                     }
-                    ChatInputSubmitActions.CONSUME -> {
-                        showChatInputHookMessage(submitDecision.message)
-                        return@launch
-                    }
+                    dispatched = true
+                    if (latestCurrentChatId.value == queueChatId) onRequestAutoScrollToBottom()
+                } finally {
+                    if (!dispatched) actualViewModel.rejectQueueHandoff(attempt)
                 }
-                showChatInputHookMessage(submitDecision.noticeMessage)
-                val finalText = submitDecision.text ?: item.text
-                val shouldWaitForCancel = cancelCurrentConversation && latestQueueBlocked.value
-                if (shouldWaitForCancel) {
-                    actualViewModel.suppressNextPendingQueueAutoDequeue(queueChatId)
-                }
-                if (cancelCurrentConversation) {
-                    actualViewModel.cancelMessage(queueChatId)
-                }
-                if (shouldWaitForCancel) {
-                    snapshotFlow { latestQueueBlocked.value }.first { !it }
-                }
-
-                focusManager.clearFocus()
-                actualViewModel.sendTextMessage(finalText, chatId = queueChatId)
-                if (latestCurrentChatId.value == queueChatId) {
-                    onRequestAutoScrollToBottom()
-                }
-                ChatInputHookRegistry.dispatchNotification(
-                    buildChatInputHookContext(
-                        eventName = ChatInputEvents.SUBMITTED,
-                        text = finalText,
-                        selectionStart = finalText.length,
-                        selectionEnd = finalText.length,
-                        source = "queue",
-                        submitSource = "queue",
-                        chatId = queueChatId,
-                    )
-                )
             }
         }
 
-    LaunchedEffect(isQueueBlocked, pendingQueueMessages.size, currentChatId) {
+    val acceptingDuringSummary = inputState is InputProcessingState.Summarizing ||
+        (!isMessageProcessing && (isSummarizing || isSendTriggeredSummarizing))
+    LaunchedEffect(isQueueBlocked, acceptingDuringSummary, pendingQueueMessages.size, currentChatId) {
         val queueChatId = currentChatId ?: return@LaunchedEffect
         // Consume the busy-to-idle transition only after the cancellable debounce. A new
         // queued message restarts this effect; consuming before delay stranded the queue.
         if (!isQueueBlocked) {
             delay(250)
         }
-        if (actualViewModel.consumePendingQueueAutoDequeueSignal(queueChatId, latestQueueBlocked.value)) {
+        val wait = latestQueueBlocked.value && !acceptingDuringSummary
+        if (actualViewModel.consumePendingQueueAutoDequeueSignal(queueChatId, wait)) {
             val nextMessage = pendingQueueMessages.firstOrNull()
-            if (!latestQueueBlocked.value && nextMessage != null) {
-                actualViewModel.removePendingQueueMessage(queueChatId, nextMessage.id)?.let { item ->
-                    sendQueuedItemNow(queueChatId, item, false)
-                }
+            if (!wait && nextMessage != null) {
+                sendQueuedItemNow(queueChatId, nextMessage, false)
             }
         }
     }
@@ -2049,7 +2036,7 @@ private fun ChatInputBottomBar(
                     }
                 },
                 onSendPendingQueueMessage = { id ->
-                    removePendingQueueMessageById(id)?.let { queueItem ->
+                    pendingQueueMessages.firstOrNull { it.id == id }?.let { queueItem ->
                         currentChatId?.let { chatId ->
                             sendQueuedItemNow(chatId, queueItem, true)
                         }
@@ -2113,7 +2100,7 @@ private fun ChatInputBottomBar(
                     }
                 },
                 onSendPendingQueueMessage = { id ->
-                    removePendingQueueMessageById(id)?.let { queueItem ->
+                    pendingQueueMessages.firstOrNull { it.id == id }?.let { queueItem ->
                         currentChatId?.let { chatId ->
                             sendQueuedItemNow(chatId, queueItem, true)
                         }

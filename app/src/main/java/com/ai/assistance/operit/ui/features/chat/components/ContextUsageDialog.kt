@@ -38,8 +38,9 @@ internal fun ContextUsageDialog(chat: String?, windowLimit: Long, onClose: () ->
                 }
                 Text("分项是准备下一轮时的文本估算。模型的计算口径、媒体及消息封装可能让总量与分项之和不同。",
                     style = MaterialTheme.typography.bodySmall)
+                snapshot.gain?.let { Text(it.notice(), style = MaterialTheme.typography.bodyMedium) }
                 snapshot.summary?.let { comparison ->
-                    Text("最近一次压缩 · 前 → 后", style = MaterialTheme.typography.titleSmall)
+                    Text("最近一次已写入的压缩 · 前 → 后", style = MaterialTheme.typography.titleSmall)
                     Text("${window(comparison.before.windowTokens)} → ${window(comparison.after.windowTokens)} tokens")
                     val names = comparison.before.parts.keys + comparison.after.parts.keys
                     names.forEach { name ->

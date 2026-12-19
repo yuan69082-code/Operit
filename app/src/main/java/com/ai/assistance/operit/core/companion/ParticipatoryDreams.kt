@@ -132,6 +132,7 @@ internal class ParticipatoryDreams(private val context: Context) {
             val ownState = InternalStateStore(context).read(role).let { snapshot ->
                 InternalStateStore(context).readRestMaterials(role).apply {
                     put("material_budget_tokens", snapshot.optInt("material_budget_tokens", SubjectMaterialBudget.DEFAULT_TOKENS))
+                    put("concern_settings", snapshot.optJSONObject("concern_settings"))
                     snapshot.optJSONObject("foundation_state")?.let { clock ->
                         put("foundation_state", JSONObject().apply {
                             listOf("paused_elapsed", "paused_at").forEach { key -> if (clock.has(key)) put(key, clock.get(key)) }
@@ -160,12 +161,14 @@ internal class ParticipatoryDreams(private val context: Context) {
                     require(DreamContinuation.sameSleep(it, sleep))
                 }
             } else null
+            val recent by lazy { DreamMaterials.recent(store, role, work.chat) }
             // Persist each draw before gathering material. A crash cannot secretly reroll it.
             if (!session.has("design")) {
                 val design = if (prior != null) DreamSeries.continuationDesign(prior.getJSONObject("design"), random)
-                else if (plan.has("episode")) DreamDesign.draw(plan, random)
-                else if (session.optInt("design_version") >= 3) DreamDesign.draw(plan, random,
-                    DreamNightPreset(context).claim(role, work.id, rest.getJSONObject("content").getLong("started_at"))) else JSONObject()
+                else if (session.optInt("design_version") >= 3) {
+                    val anchor = if (plan.has("episode")) null else DreamNightPreset(context).claim(role, work.id, sleep.getLong("started_at"))
+                    DreamDesign.draw(plan, random, anchor, if (anchor == null) DreamMaterials.recentThemes(recent) else emptySet())
+                } else JSONObject()
                     .put("version", 0).put("legacy_continuation", true).put("basis", "inner_state")
                     .put("themes", org.json.JSONArray(listOf(plan.optString("theme"), plan.optString("tone")).filter { it.isNotBlank() }))
                     .put("may_change_during_dream", true).put("not_a_sequence", true)
@@ -222,9 +225,14 @@ internal class ParticipatoryDreams(private val context: Context) {
             // rehydrate older versions' mixed chat/action ingredients. Continuations keep their ending.
             val opening = if (cursor == 0 && prior == null && session.optInt("design_version") == 5) {
                 if (!session.has("ingredients")) {
-                    val drawn = DreamMaterials.opening(context, role, work.chat, design, random)
-                    val snapshot = JSONObject().put("materials", org.json.JSONArray(drawn)).put("inner_state", org.json.JSONArray())
-                    session = store.activityWrite(role, "dream_process", work.id, "pending") { requireNotNull(it).put("ingredients", snapshot) }
+                    val drawn = DreamMaterials.snapshot(context, role, work.chat, ownState, sleep, design,
+                        if (design.has("anchor")) emptyList() else recent, plan.has("episode"), clock(), random)
+                    val snapshot = DreamDesign.fit(drawn, budget)
+                    val priorDream = snapshot.getJSONArray("inner_state").objects()
+                        .firstOrNull { it.optString("kind") == "prior_dream" }
+                    session = store.activityWrite(role, "dream_process", work.id, "pending") {
+                        requireNotNull(it).put("ingredients", snapshot).put("cross_night", priorDream?.getJSONObject("locator"))
+                    }
                 }
                 session.getJSONObject("ingredients")
             } else emptyIngredients

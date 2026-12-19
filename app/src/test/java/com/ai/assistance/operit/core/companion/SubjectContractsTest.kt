@@ -82,6 +82,9 @@ class SubjectContractsTest {
         assertTrue(saved.getJSONObject("content").toString().length > 5000)
         val projection = CategoryEvents.requestProjection(saved)
         assertEquals(original, saved.toString())
+        assertFalse(projection.has("origins"))
+        assertFalse(projection.has("user_input_evidence"))
+        assertEquals("material:episode:event:1", projection.getString("material_id"))
         assertTrue(projection.optBoolean("subject_private_material"))
         for (key in listOf("source_bindings", "original_sources")) {
             val full = saved.getJSONObject("content").getJSONObject(key).getJSONObject(m.getString("id"))

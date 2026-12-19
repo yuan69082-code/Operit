@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 /** Small retrieval cards and subject-chosen filing, on the existing dream archive. */
 internal object DreamShelf {
-    val reviewFields = setOf("retention", "retain_until", "review_at", "keywords")
+    val reviewFields = setOf("retention", "retain_until", "review_at", "keywords", "recurrence")
     fun archived(row: JSONObject, now: Long): Boolean {
         val review = row.optJSONObject("dream_review") ?: return false
         return review.optString("retention") == "archive" ||
@@ -13,6 +13,8 @@ internal object DreamShelf {
     fun review(original: JSONObject, change: JSONObject, now: Long): JSONObject? {
         if (reviewFields.none(change::has)) return null
         val r = original.optJSONObject("dream_review")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        if (change.has("recurrence")) r.put("recurrence", SubjectContracts.choice(change, "recurrence",
+            setOf("auto", "revisit", "continue", "pause", "release")))
         if (change.has("retention")) r.put("retention", SubjectContracts.choice(change, "retention", setOf("active", "archive")))
         if (change.optString("retention") == "active" && !change.has("retain_until")) r.remove("retain_until")
         for (field in listOf("retain_until", "review_at")) if (change.has(field)) {
@@ -37,6 +39,7 @@ internal object DreamShelf {
         val card = JSONObject().put("date", java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.ROOT).format(java.util.Date(row.getLong("at"))))
             .put("title", title.take(120)).put("keywords", org.json.JSONArray((0 until minOf(6, keywords.length())).map { keywords.getString(it) }))
             .put("keyword_count", keywords.length())
+            .put("recurrence", review?.opt("recurrence")).put("cross_night", row.opt("cross_night"))
             .put("archived", archived(row, now)).put("status", row.optString("status", "saved"))
             .put("review_due", review?.optLong("review_at")?.let { it > 0 && now >= it } == true)
             .put("notice", "这是梦的索引，不是梦境全文或新经历；需要时按ID查阅。归档不清除余韵和已采用认识。")

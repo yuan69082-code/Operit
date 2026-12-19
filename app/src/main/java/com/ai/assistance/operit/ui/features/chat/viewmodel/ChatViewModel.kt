@@ -877,7 +877,9 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     val isGroupChat = currentChat?.characterGroupId != null
                     val summaryConfig = messageCoordinationDelegate.readSummaryConfig(reviewRoleCardId)
 
-                    val slice = com.ai.assistance.operit.core.chat.SummaryContextSlice.plan(messagesToSummarize)
+                    val slice = messageCoordinationDelegate.planManualSummary(
+                        currentChatId, reviewRoleCardId, messagesToSummarize
+                    )
                     if (slice == null) {
                         uiStateDelegate.showToast(context.getString(R.string.chat_no_messages_to_summarize))
                         return@withSummaryAfterTurn
@@ -893,21 +895,9 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                         roleCardId = reviewRoleCardId
                     ) } finally { EnhancedAIService.releaseChatInstance(serviceKey) }
 
-                    if (summaryMessage != null) {
-                        // 插入总结消息
-                        chatHistoryDelegate.addSummaryMessage(
-                            summaryMessage = slice.completedSummary(summaryMessage, System.currentTimeMillis()),
-                            beforeTimestamp = slice.beforeTimestamp,
-                            afterTimestamp = slice.afterTimestamp,
-                            chatIdOverride = currentChatId,
-                            expectedSource = slice.source,
-                        )
-
-                        messageCoordinationDelegate.refreshStableContextWindow(chatId = currentChatId)
-
+                    if (messageCoordinationDelegate.insertReviewedSummary(currentChatId, reviewRoleCardId,
+                            slice, summaryMessage, summaryConfig)) {
                         uiStateDelegate.showToast(context.getString(R.string.chat_summary_inserted))
-                    } else {
-                        uiStateDelegate.showToast(context.getString(R.string.chat_summary_generation_failed))
                     }
 
                     // 清除输入处理状态
@@ -1738,6 +1728,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 activeStreamingChatIds.first { !it.contains(chatId) }
             }
             val response = kotlinx.coroutines.CompletableDeferred<String>()
+            val completeCall: (String) -> Unit = { response.complete(it) }
             // Stream callbacks run in the message service, whose lifetime exceeds a call turn.
             // Own every text delivery here and join cancellation before the caller closes its queue.
             val callTextJob = kotlinx.coroutines.Job(kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job])
@@ -1784,7 +1775,8 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                             }
                         },
                         onUserMessageRejected = { response.completeExceptionally(IllegalStateException(it)) },
-                        onVoiceCallComplete = { response.complete(it) },
+                        onVoiceCallComplete = completeCall,
+                        voiceCallActive = { callTextJob.isActive },
                     ),
                 )
                 // StateFlow can conflate a short busy -> idle transition. A callback
@@ -1810,6 +1802,14 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                         }
                     } finally { failure.cancel() }
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                // Cancel this request only. The same window may already be compressing
+                // or serving a later message while the speaker is still draining.
+                callTextJob.cancel()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    messageProcessingDelegate.cancelCallAndWait(chatId, completeCall)?.join()
+                }
+                throw cancelled
             } finally {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                     callTextJob.cancelAndJoin()
@@ -1833,10 +1833,27 @@ class ChatViewModel(private val context: Context) : ViewModel() {
 
     fun enqueuePendingQueueMessage(chatId: String, text: String, isQueueBlocked: Boolean) {
         pendingMessageQueueStore.enqueue(chatId, text, isQueueBlocked)
-        // The normal busy UI queues typed input. A proactive activity must yield immediately;
-        // once cancellation clears busy state, the existing queue sends the saved message.
-        if (com.ai.assistance.operit.core.companion.CompanionRuntime.isWake(chatId))
-            com.ai.assistance.operit.core.companion.CompanionRuntime.noteUserInteraction()
+    }
+
+    internal fun beginQueueHandoff(chat: String, id: Long) = pendingMessageQueueStore.begin(chat, id)
+
+    internal fun rejectQueueHandoff(attempt: PendingMessageQueueStore.Handoff) {
+        pendingMessageQueueStore.finish(attempt, accepted = false)
+    }
+
+    internal fun sendQueueHandoff(attempt: PendingMessageQueueStore.Handoff, text: String,
+                                  interject: Boolean, onAccepted: () -> Unit) {
+        require(text.isNotBlank())
+        messageCoordinationDelegate.sendUserMessage(
+            chatIdOverride = attempt.chatId, messageTextOverride = text,
+            turnOptions = com.ai.assistance.operit.data.model.ChatTurnOptions(
+                queuedMessageId = attempt.message.id, interject = interject,
+                onUserMessagePersisted = {
+                    if (pendingMessageQueueStore.finish(attempt, accepted = true)) viewModelScope.launch { onAccepted() }
+                },
+                onUserMessageRejected = { rejectQueueHandoff(attempt) }
+            )
+        )
     }
 
     fun removePendingQueueMessage(chatId: String, messageId: Long): PendingQueueMessageItem? =

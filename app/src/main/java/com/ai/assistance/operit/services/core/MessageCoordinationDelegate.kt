@@ -5,6 +5,12 @@ import com.ai.assistance.operit.R
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.api.chat.EnhancedAIService
 import com.ai.assistance.operit.core.chat.AIMessageManager
+import com.ai.assistance.operit.core.chat.ContextUsageBreakdown
+import com.ai.assistance.operit.core.chat.ContextUsageDiagnostics
+import com.ai.assistance.operit.core.chat.ReviewedSummaryBatches
+import com.ai.assistance.operit.core.chat.SummaryContextSlice
+import com.ai.assistance.operit.core.chat.SummaryGain
+import com.ai.assistance.operit.core.chat.hooks.SummaryHookRegistry
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.core.config.FunctionalPrompts
@@ -171,6 +177,7 @@ class MessageCoordinationDelegate(
         chatModelConfigIdOverride: String? = null,
         chatModelIndexOverride: Int? = null,
         memorySpaceIdOverride: String? = null,
+        historyOverride: List<ChatMessage>? = null,
         onBreakdown: ((com.ai.assistance.operit.core.chat.ContextUsageBreakdown) -> Unit)? = null
     ): Long {
         val currentChat = chatHistoryDelegate.chatHistories.value.firstOrNull { it.id == chatId }
@@ -182,7 +189,7 @@ class MessageCoordinationDelegate(
         return AIMessageManager.calculateStableContextWindow(
             enhancedAiService = service,
             chatId = chatId,
-            chatHistory = chatId?.let { chatHistoryDelegate.getRuntimeChatHistory(it) }.orEmpty(),
+            chatHistory = historyOverride ?: chatId?.let { chatHistoryDelegate.getRuntimeChatHistory(it) }.orEmpty(),
             workspacePath = currentChat?.workspace,
             workspaceEnv = currentChat?.workspaceEnv,
             promptFunctionType = promptFunctionType,
@@ -364,6 +371,7 @@ class MessageCoordinationDelegate(
     ) {
         // Capture before waiting for a background turn: the composer and selected window can
         // change while cancellation completes. Durable receipt is independent of model availability.
+        if (turnOptions.voiceCallActive?.invoke() == false) return
         val targetChat = chatIdOverride ?: chatHistoryDelegate.currentChatId.value
         if (turnOptions.subjectInboxId == null && targetChat != null && !turnOptions.proactiveWake &&
             !turnOptions.voiceCall && !turnOptions.voiceCallEnded && !turnOptions.hideUserMessage && proxySenderNameOverride == null) {
@@ -373,27 +381,47 @@ class MessageCoordinationDelegate(
                 !com.ai.assistance.operit.core.engine.EngineWindow.associated(context, targetRole) &&
                 com.ai.assistance.operit.core.companion.InternalStateStore(context).enabled(targetRole)) {
                 val captured = messageTextOverride ?: messageProcessingDelegate.userMessage.value.text
-                val fromComposer = !turnOptions.notificationReply && turnOptions.voiceMessageTimestamp == null
+                val fromComposer = !turnOptions.detachedText && turnOptions.voiceMessageTimestamp == null
                 val capturedAttachments = turnOptions.acceptedAttachments
                     ?: if (fromComposer) attachmentDelegate.attachments.value.toList() else emptyList()
                 val capturedReply = if (fromComposer) uiBridge.getReplyToMessage()?.copy() else null
                 if (captured.isBlank() && capturedAttachments.isEmpty()) return
-                val inputId = turnOptions.voiceMessageTimestamp?.let { "voice-$it" } ?: java.util.UUID.randomUUID().toString()
+                val inputId = turnOptions.queuedMessageId?.let {
+                    com.ai.assistance.operit.core.companion.InboxHandoff.id(targetChat, it)
+                } ?: turnOptions.voiceMessageTimestamp?.let { "voice-$it" } ?: java.util.UUID.randomUUID().toString()
+                // Pin the specific running turn now. Receipt I/O can outlast it.
+                // A direct send during background work follows the same safe boundary.
+                val interject = turnOptions.interject || (turnOptions.queuedMessageId == null &&
+                    com.ai.assistance.operit.core.companion.CompanionRuntime.isWake(targetChat))
+                val boundary = if (interject)
+                    EnhancedAIService.getChatInstance(context, targetChat).currentInputBoundary() else null
                 coroutineScope.launch {
+                    val inbox = com.ai.assistance.operit.core.companion.SubjectMessageInbox(context)
                     try {
-                        val inbox = com.ai.assistance.operit.core.companion.SubjectMessageInbox(context)
                         val (row, originals) = withContext(Dispatchers.IO) {
+                            if (turnOptions.queuedMessageId != null) {
+                                val destination = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context)
+                                    .getChatMetadata(targetChat)
+                                check(destination != null && destination.characterCardId == targetRole && destination.characterGroupId.isNullOrBlank()) {
+                                    "原会话归属已变化，消息保留在待发送列表。"
+                                }
+                            }
                             val originals = if (capturedAttachments.isEmpty()) emptyList() else
                                 capturedAttachments.map(com.ai.assistance.operit.data.sync.CloudSyncAssets(context)::retain)
                             val acceptedInput = inbox.accept(targetRole, targetChat, inputId, captured, originals,
-                                capturedReply, voiceTimestamp = turnOptions.voiceMessageTimestamp)
-                            com.ai.assistance.operit.core.companion.ReplyPrediction(context).invalidate(targetRole)
+                                capturedReply, voiceTimestamp = turnOptions.voiceMessageTimestamp, interject = interject)
                             acceptedInput to originals
                         }
+                        // The receipt is durable before either a summary or a running tool yields.
+                        // A duplicate acknowledgement must not start or interrupt another turn.
+                        turnOptions.onUserMessagePersisted?.invoke()
+                        if (row.getString("status") != "queued") return@launch
                         val accepted = turnOptions.copy(subjectInboxId = inputId, subjectDispatch = true, subjectInputTimestamp = row.getLong("timestamp"),
-                            acceptedAttachments = originals, acceptedReplyTo = capturedReply)
-                        if (turnOptions.notificationReply || turnOptions.voiceMessageTimestamp != null)
-                            turnOptions.onUserMessagePersisted?.invoke()
+                            acceptedAttachments = originals, acceptedReplyTo = capturedReply,
+                            onUserMessagePersisted = null, onUserMessageRejected = null)
+                        withContext(Dispatchers.IO) {
+                            com.ai.assistance.operit.core.companion.ReplyPrediction(context).invalidate(targetRole)
+                        }
                         if (messageTextOverride == null && messageProcessingDelegate.userMessage.value.text == captured) {
                             messageProcessingDelegate.clearUserMessageDraft(targetChat)
                             attachmentDelegate.clearAttachments()
@@ -404,12 +432,18 @@ class MessageCoordinationDelegate(
                             uiStateDelegate.showToast("消息已保存，等待按休息安排处理。可在首页查看。")
                             return@launch
                         }
-                        com.ai.assistance.operit.core.companion.CompanionRuntime.noteUserInteraction()?.join()
+                        if (interject) boundary?.request(targetRole, targetChat)
+                        else if (turnOptions.queuedMessageId == null) {
+                            com.ai.assistance.operit.core.companion.CompanionRuntime.noteUserInteraction(messageInterrupt = true)?.join()
+                        }
                         com.ai.assistance.operit.api.chat.ChatRuntimeHolder.getInstance(context).withReadyConversation(targetChat) {
                             sendUserMessage(promptFunctionType, targetRole, targetChat, captured, proxySenderNameOverride,
                                 chatModelConfigIdOverride, chatModelIndexOverride, accepted, preferActiveRoleCard)
                         }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        turnOptions.onUserMessageRejected?.invoke("接收已取消")
+                        throw cancelled
+                    }
                     catch (failure: Exception) {
                         AppLogger.e(TAG, "Accepted input dispatch failed", failure)
                         turnOptions.onUserMessageRejected?.invoke(failure.message ?: "发送失败")
@@ -418,6 +452,26 @@ class MessageCoordinationDelegate(
                 }
                 return
             }
+        }
+        if (turnOptions.queuedMessageId != null && !turnOptions.subjectDispatch) {
+            // Group and ordinary chats have no subject inbox. Keep the queue item
+            // until their own user row is durable. Never displace a running group.
+            val chat = requireNotNull(targetChat)
+            coroutineScope.launch {
+                try {
+                    groupJobs[chat]?.join()
+                    com.ai.assistance.operit.api.chat.ChatRuntimeHolder.getInstance(context).withReadyConversation(chat) {
+                        sendMessageInternal(promptFunctionType, chatIdOverride = chat,
+                            messageTextOverride = messageTextOverride, turnOptions = turnOptions)
+                    }
+                } catch (failure: Exception) {
+                    turnOptions.onUserMessageRejected?.invoke(failure.message.orEmpty())
+                    if (failure is CancellationException) throw failure
+                    AppLogger.e(TAG, "Queue handoff failed", failure)
+                    uiStateDelegate.showErrorMessage("消息未交接，原文仍在待发送列表。")
+                }
+            }
+            return
         }
         // 仅在没有指定 chatId 的情况下，才需要确保有当前对话
         val wakeCancellation = if (!turnOptions.proactiveWake && !turnOptions.subjectDispatch)
@@ -474,18 +528,36 @@ class MessageCoordinationDelegate(
                 )
             }
         } else {
-            // 已有对话，直接发送消息
-            sendMessageInternal(
-                promptFunctionType,
-                roleCardIdOverride = roleCardIdOverride,
-                preferActiveRoleCard = preferActiveRoleCard,
-                chatIdOverride = chatIdOverride,
-                messageTextOverride = messageTextOverride,
-                proxySenderNameOverride = proxySenderNameOverride,
-                chatModelConfigIdOverride = chatModelConfigIdOverride,
-                chatModelIndexOverride = chatModelIndexOverride,
-                turnOptions = turnOptions
-            )
+            try {
+                sendMessageInternal(
+                    promptFunctionType,
+                    roleCardIdOverride = roleCardIdOverride,
+                    preferActiveRoleCard = preferActiveRoleCard,
+                    chatIdOverride = chatIdOverride,
+                    messageTextOverride = messageTextOverride,
+                    proxySenderNameOverride = proxySenderNameOverride,
+                    chatModelConfigIdOverride = chatModelConfigIdOverride,
+                    chatModelIndexOverride = chatModelIndexOverride,
+                    turnOptions = turnOptions
+                )
+            } catch (failure: Exception) {
+                if (failure !is CancellationException && targetChat != null)
+                    rejectBeforeClaim(turnOptions, roleCardIdOverride, targetChat, failure)
+                throw failure
+            }
+        }
+    }
+
+    // A broken destination or configuration must not be submitted by the life
+    // dispatcher every two seconds. A claimed receipt belongs to its active turn.
+    private fun rejectBeforeClaim(options: ChatTurnOptions, role: String?, chat: String, failure: Exception) {
+        val id = options.subjectInboxId ?: return
+        if (role == null) return
+        try {
+            com.ai.assistance.operit.core.companion.SubjectMessageInbox(context).rejectQueued(
+                role, chat, id, failure.message ?: failure.javaClass.simpleName)
+        } catch (storageFailure: Exception) {
+            AppLogger.e(TAG, "发送前失败记录未保存", storageFailure)
         }
     }
 
@@ -649,7 +721,7 @@ class MessageCoordinationDelegate(
         val isBackgroundSend =
             !chatIdOverride.isNullOrBlank() && chatIdOverride != chatHistoryDelegate.currentChatId.value
         // 自动续聊由总结消息中的续接指令驱动，不能消费用户尚未提交的编辑器状态。
-        val shouldReadComposerState = !turnOptions.notificationReply && turnOptions.subjectInboxId == null && turnOptions.voiceMessageTimestamp == null && !isGroupOrchestrationTurn && !isBackgroundSend && !isAutoContinuation && !turnOptions.voiceCall && !turnOptions.voiceCallEnded && !turnOptions.proactiveWake
+        val shouldReadComposerState = !turnOptions.detachedText && turnOptions.subjectInboxId == null && turnOptions.voiceMessageTimestamp == null && !isGroupOrchestrationTurn && !isBackgroundSend && !isAutoContinuation && !turnOptions.voiceCall && !turnOptions.voiceCallEnded && !turnOptions.proactiveWake
         val effectiveMessageTextOverride = if (isAutoContinuation) "" else messageTextOverride
         // 获取当前聊天ID和工作区路径
         val chatId = chatIdOverride ?: chatHistoryDelegate.currentChatId.value
@@ -679,12 +751,21 @@ class MessageCoordinationDelegate(
                 proxySenderNameOverride = proxySenderNameOverride,
                 messageTextOverride = messageTextOverride,
                 chatIdOverride = chatIdOverride,
-                notificationReply = turnOptions.notificationReply
+                detachedText = turnOptions.detachedText
             )
         ) {
+            if (turnOptions.queuedMessageId != null && groupJobs[chatId]?.isActive == true) {
+                turnOptions.onUserMessageRejected?.invoke("群聊正在进行")
+                return
+            }
             launchGroup(chatId) {
-                try { orchestrateGroupConversation(chatId, promptFunctionType, turnOptions, messageTextOverride) }
-                catch (cancelled: CancellationException) { throw cancelled }
+                try {
+                    if (!orchestrateGroupConversation(chatId, promptFunctionType, turnOptions, messageTextOverride))
+                        turnOptions.onUserMessageRejected?.invoke("群聊未接收消息")
+                } catch (cancelled: CancellationException) {
+                    turnOptions.onUserMessageRejected?.invoke("群聊发送取消")
+                    throw cancelled
+                }
                 catch (failure: Exception) {
                     turnOptions.onUserMessageRejected?.invoke(failure.message ?: "群聊回复失败")
                     throw failure
@@ -716,17 +797,7 @@ class MessageCoordinationDelegate(
             throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "解析聊天所属助手失败", e)
-            // A durable input has not reached claim() yet. Leaving it queued makes the
-            // life dispatcher submit the same missing conversation every two seconds.
-            if (turnOptions.subjectInboxId != null && roleCardIdOverride != null) {
-                try {
-                    com.ai.assistance.operit.core.companion.SubjectMessageInbox(context).rejectQueued(
-                        roleCardIdOverride, chatId, turnOptions.subjectInboxId,
-                        e.message ?: "无法确定聊天所属助手")
-                } catch (storageFailure: Exception) {
-                    AppLogger.e(TAG, "发送前失败记录未保存", storageFailure)
-                }
-            }
+            rejectBeforeClaim(turnOptions, roleCardIdOverride, chatId, e)
             turnOptions.onCompanionFailure?.invoke(e)
             turnOptions.onUserMessageRejected?.invoke(e.message ?: "无法确定聊天所属助手")
             uiStateDelegate.showErrorMessage(e.message ?: "无法确定聊天所属助手")
@@ -776,6 +847,8 @@ class MessageCoordinationDelegate(
             }
         } catch (e: Exception) {
             AppLogger.e(TAG, "解析角色卡对话模型绑定失败", e)
+            if (e is CancellationException) throw e
+            rejectBeforeClaim(turnOptions, roleCardId, chatId, e)
             turnOptions.onUserMessageRejected?.invoke(e.message ?: "无法读取模型配置")
             uiStateDelegate.showErrorMessage(
                 e.message ?: context.getString(R.string.role_card_chat_model_binding_parse_failed)
@@ -841,8 +914,14 @@ class MessageCoordinationDelegate(
                             com.ai.assistance.operit.core.chat.SummaryContextSlice.activeHistory(currentMessages)
                                 .any(com.ai.assistance.operit.core.chat.SummaryTriggerPolicy::hasSavedTools)
                         }) return@launch
-                    val prefix = com.ai.assistance.operit.core.chat.ReviewedSummaryBatches.preparationPrefix(currentMessages)
+                    val prefix = ReviewedSummaryBatches.preparationPrefix(currentMessages)
                     if (prefix.isNotEmpty()) {
+                        val config = readSummaryConfig(roleCardId)
+                        val key = withContext(Dispatchers.Default) {
+                            ReviewedSummaryBatches.snapshot(prefix, listOf(roleCardId, resolvedChatModelConfigIdOverride,
+                                resolvedChatModelIndexOverride, config, SummaryHookRegistry.cacheRevision()).toString())
+                        }
+                        if (SummaryGain.blocked("prepare:$chatId", key)) return@launch
                         summaryPreparationChatId = chatId
                         summaryPreparationJob = coroutineScope.launch(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId)) {
                             val serviceKey = "summary-preparation:${java.util.UUID.randomUUID()}"
@@ -850,12 +929,13 @@ class MessageCoordinationDelegate(
                                 // Separate service and no processing-state changes: preparing must not lock input.
                                 AIMessageManager.summarizeMemory(
                                     enhancedAiService = EnhancedAIService.getChatInstance(context, serviceKey),
-                                    messages = prefix.map { it.copy() }, summaryConfig = readSummaryConfig(),
+                                    messages = prefix.map { it.copy() }, summaryConfig = config,
                                     chatId = chatId, roleCardId = roleCardId,
                                     chatModelConfigIdOverride = resolvedChatModelConfigIdOverride,
                                     chatModelIndexOverride = resolvedChatModelIndexOverride,
                                     isGroupChat = isGroupChatSession(chatId), summaryProgress = false
                                 )
+                                SummaryGain.remember("prepare:$chatId", key)
                             } catch (cancelled: CancellationException) { throw cancelled
                             } catch (error: Exception) {
                                 preparationRetryAfter[chatId] = android.os.SystemClock.elapsedRealtime() + 300_000
@@ -921,7 +1001,7 @@ class MessageCoordinationDelegate(
         )
 
         // 只有在非续写（即用户主动发送）时才清空附件和UI状态
-        if (!turnOptions.notificationReply && turnOptions.voiceMessageTimestamp == null && !isBackgroundSend && !isContinuation && !turnOptions.voiceCall && !turnOptions.voiceCallEnded) {
+        if (!turnOptions.detachedText && turnOptions.subjectInboxId == null && turnOptions.voiceMessageTimestamp == null && !isBackgroundSend && !isContinuation && !turnOptions.voiceCall && !turnOptions.voiceCallEnded) {
             if (currentAttachments.isNotEmpty()) {
                 attachmentDelegate.clearAttachments()
             }
@@ -939,14 +1019,14 @@ class MessageCoordinationDelegate(
         proxySenderNameOverride: String?,
         messageTextOverride: String?,
         chatIdOverride: String?,
-        notificationReply: Boolean = false
+        detachedText: Boolean = false
     ): Boolean {
         if (promptFunctionType != PromptFunctionType.CHAT) return false
         if (isContinuation || isAutoContinuation || skipSummaryCheck) return false
         if (!roleCardIdOverride.isNullOrBlank()) return false
         if (!proxySenderNameOverride.isNullOrBlank()) return false
-        if (!notificationReply && !messageTextOverride.isNullOrBlank()) return false
-        if (!notificationReply && !chatIdOverride.isNullOrBlank()) return false
+        if (!detachedText && !messageTextOverride.isNullOrBlank()) return false
+        if (!detachedText && !chatIdOverride.isNullOrBlank()) return false
         val chatId = chatIdOverride ?: chatHistoryDelegate.currentChatId.value ?: return false
         return runBlocking {
             !com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context)
@@ -982,10 +1062,10 @@ class MessageCoordinationDelegate(
         check(existingBinding == group.id) { "群聊归属不一致，请重新打开群聊" }
 
         val thoughtAccess = com.ai.assistance.operit.core.companion.HumanThoughtAccess(context)
-        val submittedText = if (turnOptions.notificationReply) requireNotNull(messageTextOverride) else messageProcessingDelegate.userMessage.value.text
+        val submittedText = if (turnOptions.detachedText) requireNotNull(messageTextOverride) else messageProcessingDelegate.userMessage.value.text
         val originalUserText = thoughtAccess.submit(submittedText.trim(),
             orderedMembers.any { thoughtAccess.enabled(it.characterCardId) })
-        val attachments = if (turnOptions.notificationReply) emptyList() else attachmentDelegate.attachments.value
+        val attachments = if (turnOptions.detachedText) emptyList() else attachmentDelegate.attachments.value
         val hasAttachments = attachments.isNotEmpty()
         val hasEngineMember = orderedMembers.any {
             com.ai.assistance.operit.core.engine.EngineWindow.associated(context, it.characterCardId)
@@ -999,7 +1079,7 @@ class MessageCoordinationDelegate(
             AppLogger.d(TAG, "群组编排终止: 输入为空且无附件")
             return false
         }
-        if (originalUserText.isNotBlank() && !turnOptions.notificationReply) {
+        if (originalUserText.isNotBlank() && !turnOptions.detachedText) {
             messageProcessingDelegate.updateUserMessage("")
         }
 
@@ -1016,7 +1096,7 @@ class MessageCoordinationDelegate(
         val currentChat = chatHistoryDelegate.chatHistories.value.firstOrNull { it.id == chatId }
         val workspacePath = currentChat?.workspace
         val workspaceEnv = currentChat?.workspaceEnv
-        val replyToMessage = if (turnOptions.notificationReply) null else uiBridge.getReplyToMessage()
+        val replyToMessage = if (turnOptions.detachedText) null else uiBridge.getReplyToMessage()
 
         val isFirstMessage = !chatHistoryDelegate.hasUserMessage(chatId)
         val titleFallback = if (isFirstMessage) {
@@ -1067,7 +1147,7 @@ class MessageCoordinationDelegate(
         val selected = com.ai.assistance.operit.core.group.GroupPolicy.targets(
             orderedMembers.map { it.characterCardId }, addressed)
         groupStore.update(chatId) { it.put("addressed", JSONArray(addressed)).remove("mentions") }
-        if (!turnOptions.notificationReply) {
+        if (!turnOptions.detachedText) {
             attachmentDelegate.clearAttachments()
             uiBridge.resetAttachmentPanelState()
             uiBridge.clearReplyToMessage()
@@ -1490,7 +1570,7 @@ class MessageCoordinationDelegate(
                 chatIdOverride = chatId,
                 chatModelConfigIdOverride = currentChatModelConfigIdOverride,
                 chatModelIndexOverride = currentChatModelIndexOverride,
-                isGroupChat = true
+                isGroupChat = true, automatic = true
             )
         }
     }
@@ -1928,6 +2008,87 @@ class MessageCoordinationDelegate(
         }
     }
 
+    /** Use one model, prompt mode, workspace and saved-history projection on
+     * both sides. No unapproved marker enters the database for a trial run. */
+    private inner class SummaryWindow(
+        val chat: String, val owner: String, val model: String?, val modelIndex: Int?, val memory: String?,
+        val groupTurn: Boolean = false, val participants: String? = null
+    ) {
+        private val prompt = currentPromptFunctionType
+        private val service = requireNotNull(resolveWindowEstimateService(chat))
+
+        suspend fun measure(history: List<ChatMessage>): ContextUsageBreakdown {
+            var measured: ContextUsageBreakdown? = null
+            recalculateStableWindowSize(service, chat, owner, prompt, groupTurn, participants,
+                model, modelIndex, memory, historyOverride = history, onBreakdown = { measured = it })
+            return requireNotNull(measured) { "没有可比较的窗口估算，原对话已保留。" }
+        }
+
+        suspend fun key(slice: SummaryContextSlice, config: ConversationSummaryConfig) = withContext(Dispatchers.Default) {
+            ReviewedSummaryBatches.snapshot(slice.source, listOf(owner, model, modelIndex, memory, prompt,
+                groupTurn, participants, config, SummaryHookRegistry.cacheRevision()).toString())
+        }
+
+        suspend fun commit(history: List<ChatMessage>, slice: SummaryContextSlice, summary: ChatMessage?,
+                           before: ContextUsageBreakdown, key: String, automatic: Boolean): Boolean {
+            val marker = summary?.takeIf { it.content.isNotBlank() }?.let {
+                slice.completedSummary(it, System.currentTimeMillis())
+            }
+            val after = marker?.let {
+                val preview = requireNotNull(slice.preview(history, it)) {
+                    context.getString(R.string.conversation_summary_source_changed)
+                }
+                measure(preview)
+            }
+            val gain = SummaryGain.evaluate(marker?.content, before.windowTokens, after?.windowTokens ?: 0L,
+                before.beforeTextRemoval, after?.beforeTextRemoval)
+            if (!gain.accepted) {
+                SummaryGain.remember(chat, key)
+                if (marker != null) ReviewedSummaryBatches.discardRejected(chat, marker.content)
+                ContextUsageDiagnostics.recordGain(chat, before, gain)
+                AppLogger.i(TAG, gain.notice())
+                if (!automatic) uiStateDelegate.showToast(gain.notice())
+                // An automatic check completed normally. No failed-task retry is due.
+                return automatic
+            }
+            coroutineContext.ensureActive()
+            chatHistoryDelegate.addSummaryMessage(summaryMessage = requireNotNull(marker),
+                beforeTimestamp = slice.beforeTimestamp, afterTimestamp = slice.afterTimestamp,
+                chatIdOverride = chat, expectedSource = slice.source)
+            SummaryGain.clear(chat)
+            SummaryGain.clear("prepare:$chat")
+            ContextUsageDiagnostics.recordGain(chat, before, gain)
+            refreshStableContextWindow(chatId = chat, roleCardId = owner, promptFunctionType = prompt,
+                groupOrchestrationMode = groupTurn, groupParticipantNamesText = participants,
+                chatModelConfigIdOverride = model, chatModelIndexOverride = modelIndex,
+                memorySpaceIdOverride = memory, beforeSummary = before)
+            return true
+        }
+    }
+
+    // At most a quarter of the configured context for extra verbatim history.
+    // This is a text budget, not an exact provider token count.
+    private fun ChatContextSettings.retainedCharBudget() =
+        (effectiveContextLength.toDouble() * 1024 / 4).toLong().coerceIn(0L, 16_384L)
+
+    internal suspend fun planManualSummary(chat: String, role: String?, history: List<ChatMessage>): SummaryContextSlice? {
+        val owner = resolveRoleCardId(chat, role)
+        check(!com.ai.assistance.operit.core.engine.EngineWindow.associated(context, owner)) { "主体上下文由引擎管理" }
+        val model = resolveRoleCardChatModelOverrides(owner)
+        val settings = resolveChatContextSettingsForRequest(model.first)
+        return SummaryContextSlice.plan(history, settings.retainedCharBudget(), privateChat = !isGroupChatSession(chat))
+    }
+
+    internal suspend fun insertReviewedSummary(chat: String, role: String?, slice: SummaryContextSlice,
+                                               summary: ChatMessage?, config: ConversationSummaryConfig): Boolean {
+        val owner = resolveRoleCardId(chat, role)
+        check(!com.ai.assistance.operit.core.engine.EngineWindow.associated(context, owner)) { "主体上下文由引擎管理" }
+        val model = resolveRoleCardChatModelOverrides(owner)
+        val window = SummaryWindow(chat, owner, model.first, model.second, resolveRoleCardMemoryProfileOverride(owner))
+        val history = chatHistoryDelegate.getRuntimeChatHistory(chat).map { it.copy() }
+        return window.commit(history, slice, summary, window.measure(history), window.key(slice, config), false)
+    }
+
     private suspend fun summarizeIdleHistory(
         chatIdOverride: String? = null,
         chatModelConfigIdOverride: String? = null,
@@ -1968,33 +2129,17 @@ class MessageCoordinationDelegate(
             }
 
             val contextSettings = resolveChatContextSettingsForRequest(effectiveChatModelConfigIdOverride)
-            // Reserve at most a quarter of the configured context for extra verbatim history.
-            // Character count is a conservative text budget, not an exact provider token count.
-            val retainedCharBudget = (contextSettings.effectiveContextLength.toDouble() * 1024 / 4)
-                .toLong().coerceIn(0L, 16_384L)
-            val slice = com.ai.assistance.operit.core.chat.SummaryContextSlice.plan(
-                currentMessages, retainedCharBudget = retainedCharBudget,
-            )
-                ?: return false
-            val beforeTimestamp = slice.beforeTimestamp
-            val afterTimestamp = slice.afterTimestamp
-            var beforeSummary: com.ai.assistance.operit.core.chat.ContextUsageBreakdown? = null
-            try {
-                resolveWindowEstimateService(currentChatId)?.let { estimateService ->
-                    recalculateStableWindowSize(estimateService, currentChatId, owner,
-                        promptFunctionType = currentPromptFunctionType,
-                        groupOrchestrationMode = isGroupOrchestrationTurn,
-                        groupParticipantNamesText = groupParticipantNamesText,
-                        chatModelConfigIdOverride = effectiveChatModelConfigIdOverride,
-                        chatModelIndexOverride = effectiveChatModelIndexOverride,
-                        memorySpaceIdOverride = effectiveMemorySpaceIdOverride,
-                        onBreakdown = { beforeSummary = it })
-                }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { AppLogger.w(TAG, "压缩前占用统计失败", failure) }
+            val slice = SummaryContextSlice.plan(currentMessages, contextSettings.retainedCharBudget(),
+                privateChat = !effectiveIsGroupChat) ?: return false
+            val summaryConfig = readSummaryConfig(owner)
+            val window = SummaryWindow(currentChatId, owner, effectiveChatModelConfigIdOverride,
+                effectiveChatModelIndexOverride, effectiveMemorySpaceIdOverride, isGroupOrchestrationTurn, groupParticipantNamesText)
+            val key = window.key(slice, summaryConfig)
+            if (automatic && SummaryGain.blocked(currentChatId, key)) return true
+            val beforeSummary = window.measure(currentMessages)
             // A live result can fill the window. Only after the turn is persisted can the
             // normal private-chat projection fold it and safely decide whether text must go.
-            val pressure = beforeSummary?.beforeTextRemoval
+            val pressure = beforeSummary.beforeTextRemoval
             if (automatic && !effectiveIsGroupChat && pressure != null) {
                 val limit = (contextSettings.effectiveContextLength * 1024).toLong()
                     .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
@@ -2013,7 +2158,6 @@ class MessageCoordinationDelegate(
                     return true
                 }
             }
-            val summaryConfig = readSummaryConfig(resolveRoleCardId(currentChatId, roleCardIdOverride))
             val summaryMessage =
                 AIMessageManager.summarizeMemory(
                     service,
@@ -2022,35 +2166,12 @@ class MessageCoordinationDelegate(
                     effectiveIsGroupChat,
                     summaryConfig,
                     chatId = currentChatId,
-                    roleCardId = resolveRoleCardId(currentChatId, roleCardIdOverride),
+                    roleCardId = owner,
                     chatModelConfigIdOverride = effectiveChatModelConfigIdOverride,
                     chatModelIndexOverride = effectiveChatModelIndexOverride
                 )
 
-            if (summaryMessage != null) {
-                chatHistoryDelegate.addSummaryMessage(
-                    summaryMessage = slice.completedSummary(summaryMessage, System.currentTimeMillis()),
-                    beforeTimestamp = beforeTimestamp,
-                    afterTimestamp = afterTimestamp,
-                    chatIdOverride = currentChatId,
-                    expectedSource = slice.source,
-                )
-
-                refreshStableContextWindow(
-                    chatId = currentChatId,
-                    roleCardId = roleCardIdOverride,
-                    groupOrchestrationMode = isGroupOrchestrationTurn,
-                    groupParticipantNamesText = groupParticipantNamesText,
-                    chatModelConfigIdOverride = effectiveChatModelConfigIdOverride,
-                    chatModelIndexOverride = effectiveChatModelIndexOverride,
-                    memorySpaceIdOverride = effectiveMemorySpaceIdOverride,
-                    beforeSummary = beforeSummary
-                )
-                summarySuccess = true
-            } else {
-                AppLogger.w(TAG, "总结失败或无需总结")
-                uiStateDelegate.showErrorMessage(context.getString(R.string.chat_summarize_failed_no_valid_summary))
-            }
+            summarySuccess = window.commit(currentMessages, slice, summaryMessage, beforeSummary, key, automatic)
         } catch (e: CancellationException) {
             // 总结被取消，这是正常流程
             AppLogger.d(TAG, "总结操作被取消")

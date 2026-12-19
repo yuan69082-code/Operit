@@ -44,8 +44,10 @@ enum class DreamTrigger(val label: String, val instruction: String) {
             val content = it.getJSONObject("content")
             rest.put("dream_stimulus", JSONObject().put("id", it.getString("id"))
                 .put("version", it.getInt("version")).put("at", it.getLong("at"))
-                .put("category_ref", content.getString("category_ref"))
-                .put("understanding", content.optString("understanding").take(280)))
+                .put("owner", it.opt("owner")).put("source_chat", it.opt("source_chat")).put("local_chat", it.opt("local_chat"))
+                .put("category_ref", content.getString("category_ref")).put("category_family", it.opt("category_family"))
+                .put("status", content.opt("status")).put("has_goal", (content.optJSONArray("goals")?.length() ?: 0) > 0)
+                .put("involves_others", (content.optJSONArray("objects")?.length() ?: 0) > 0))
         }
     }
 

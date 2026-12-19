@@ -34,7 +34,11 @@ data class ChatTurnOptions(
     val proactiveWake: Boolean = false,
     val onCompanionComplete: ((String) -> Unit)? = null,
     val onCompanionFailure: ((Throwable) -> Unit)? = null,
-    val notificationReply: Boolean = false
+    val notificationReply: Boolean = false,
+    val queuedMessageId: Long? = null,
+    val interject: Boolean = false,
+    val voiceCallActive: (() -> Boolean)? = null
 ) {
+    val detachedText: Boolean get() = notificationReply || queuedMessageId != null
     val voiceCallEnded: Boolean get() = voiceCallOutcome != null
 }

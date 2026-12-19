@@ -20,7 +20,8 @@ internal object SubjectReportInstructions {
         仅在业务轮最终成功的模型子响应单独附一次<operit_state_report>{"frame_id":"本轮frame_id","updates":[],"create":[]}</operit_state_report>。可附在公开表达、随记或安静标记前后，不嵌入工具、其他标签或代码。工具中间稿不采用，缺少或截断最终报告时，同轮仅补交报告；不重放正文和成功操作。空数组合法；只写真实体验、依据与选择，不写隐藏思考过程。合法变化整份采用。宿主指出可修正的字段时，仅按指定字段重交；版本或来源冲突保留现状。不重放整轮。报告上限16,384字符。
         frame_id逐字使用本轮内部状态材料提供的完整值（state-frame:…）；不能留空，也不能使用时间戳、input编号、prediction.ticket或reply_prediction.request_id。即使只填预测、updates/create均为空，也要填写本轮frame_id。
         完整字段、边界及例子用 companion_internal_state get section=contract 选择id=inner|episodes|unions|action|life|concerns|rest|foundation|legacy。以下简式字段用实际ID与版本填写。可按预算分批。
-        沉着念头用companion_todo action=thought id=念头ID choice=now/sink/drop。兼容updates为{id,value,reason,evidence?}，未知旧值不编造；evidence省略时使用本轮真实来源。time_conditions只填state_catalog.reportable_time_conditions列出的custom方向布尔值，可不带value。时间按真实经过时长由宿主结算。旧规则继续承接，create/revise、对象、联系条件与涨落细则见contract id=legacy。
+        念头可带 evidence 数组，填本轮真实来源编号。念头和事件的 material_id 也可给 life、episodes、决定或梦醒理解作依据。不同感受各自保存，可共用多项来源。查原件用 get section=thought 或 episode 加 id；回想历程用 get section=recall_history id=类别:原ID，按 origin、target 查对应版本。浮现和主动查阅分开，次数和未回应不说明更在意或已经放下。
+        一闪而过可不保存。继续想用companion_todo action=thought choice=now/sink/pause/drop。带id可用新content重评、sink重设minutes、pause暂停提醒或drop放下，仍可自行查阅。另起分支省略id，填已读父念头的parent_id和新content，原念头结束不影响分支。转为决定可引用已读念头，不自动立项或唤醒。兼容updates为{id,value,reason,evidence?}，未知旧值不编造；evidence省略时使用本轮真实来源。time_conditions只填state_catalog.reportable_time_conditions列出的custom方向布尔值，可不带value。时间按真实经过时长由宿主结算。旧规则继续承接，create/revise、对象、联系条件与涨落细则见contract id=legacy。
     """.trimIndent()
 
     private val foundation = """
@@ -38,7 +39,7 @@ internal object SubjectReportInstructions {
         [联合、行动与反馈]
         unions只用实际读到的成员和版本。decisions/action_feedback的expected_version新建填数字0、更新用刚读取版本；evidence逐字用本轮真实来源ID。工具可用__operit_action关联意图，真实回执只证明本次操作，不能推定目标完成或重复执行。详见contract id=unions或action。
         [休息、梦与醒后]
-        休息由自己决定，设备重启不代表醒来。私聊或授权后台先读rest版本。rest内填expected_version,state,meaning,evidence，睡眠用mode=sleep并填until或wake_sources，dream_plan放在rest内。完整策略查contract id=rest。未完梦也浮现，惊醒、挣扎醒完整浮现，more=true会衔接。dream_understanding引用waking_recall，按retrieval回忆；梦非现实，醒后反应可更新状态，私域不外传。
+        休息由自己决定，设备重启不代表醒来。私聊或授权后台先读rest版本。rest内填expected_version,state,meaning,evidence，睡眠用mode=sleep并填until或wake_sources，dream_plan放在rest内。完整策略查contract id=rest。未完梦也浮现，惊醒、挣扎醒完整浮现，more=true会衔接。dream_understanding引用waking_recall，按retrieval回忆。可附recurrence=auto|revisit|continue|pause|release表达跨夜重梦、接续或放下的意愿；梦非现实，醒后反应可更新状态，私域不外传。
     """.trimIndent()
 
     private val life = """

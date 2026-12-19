@@ -6841,9 +6841,9 @@ Ahora puede usar el modo AutoGLM en la interfaz de conversación.</string>
     <string name="web_session_downloads">Descargas</string>
     <string name="web_session_downloads_summary">%1$d en curso / %2$d fallidas</string>
 
-    <string name="conversation_media_image_link">&lt;link type="image" id="%1$s"&gt;Imagen&lt;/link&gt;</string>
-    <string name="conversation_media_audio_link">&lt;link type="audio" id="%1$s"&gt;Audio&lt;/link&gt;</string>
-    <string name="conversation_media_video_link">&lt;link type="video" id="%1$s"&gt;Video&lt;/link&gt;</string>
+    <string name="conversation_media_image_link">&lt;link type=\"image\" id=\"%1$s\"&gt;Imagen&lt;/link&gt;</string>
+    <string name="conversation_media_audio_link">&lt;link type=\"audio\" id=\"%1$s\"&gt;Audio&lt;/link&gt;</string>
+    <string name="conversation_media_video_link">&lt;link type=\"video\" id=\"%1$s\"&gt;Video&lt;/link&gt;</string>
     <string name="conversation_analyze_image_prompt">Por favor, analiza esta imagen.</string>
     <string name="conversation_analyze_audio_prompt">Por favor, analiza este audio.</string>
     <string name="conversation_analyze_video_prompt">Por favor, analiza este video.</string>
@@ -7664,7 +7664,7 @@ Ahora puede usar el modo AutoGLM en la interfaz de conversación.</string>
     <string name="workflow_storage_single_file_invalid">Error de formato del archivo de flujo de trabajo, no se puede abrir: %1$s</string>
     <string name="mnn_error_request_cancelled">La solicitud ha sido cancelada por el usuario</string>
     <string name="openai_file_omitted">El contenido del archivo se ha omitido; el modelo actual no admite el procesamiento de archivos</string>
-    <string name="conversation_media_file_link">&lt;link type="file" id="%1$s" filename="%2$s"&gt;PDF&lt;/link&gt;</string>
+    <string name="conversation_media_file_link">&lt;link type=\"file\" id=\"%1$s\" filename=\"%2$s\"&gt;PDF&lt;/link&gt;</string>
     <string name="llama_error_request_cancelled">La solicitud ha sido cancelada por el usuario</string>
     <string name="chat_category_all">Todos</string>
     <string name="chat_category_recent">Recientes</string>

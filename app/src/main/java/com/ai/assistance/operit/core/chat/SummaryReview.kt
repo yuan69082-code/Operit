@@ -9,7 +9,7 @@ import org.json.JSONObject
 /** No summary may leave this gate until the reviewer explicitly accepts a final text. */
 internal object SummaryReview {
     suspend fun finalize(draft: String, review: suspend (String) -> String): String {
-        require(draft.isNotBlank()) { "压缩草稿为空，原上下文已保留。" }
+        if (draft.isBlank()) throw SummaryGain.Empty("压缩草稿为空，原上下文已保留。")
         val response = withTimeoutOrNull(300_000) { review(draft) }
             ?: error("AI 审阅超时，本次未压缩，原上下文已保留。")
         currentCoroutineContext().ensureActive()
@@ -19,9 +19,12 @@ internal object SummaryReview {
         if (text == "<summary_review>approve</summary_review>") return draft
         if (text == "<summary_review>reject</summary_review>") error("AI 未批准这次压缩，原上下文已保留。")
         val revision = "<summary_review>revise</summary_review>\n"
+        if (text.isBlank() || text == revision.trimEnd()) {
+            throw SummaryGain.Empty("AI 未返回明确的审阅正文，未执行压缩。")
+        }
         if (text.startsWith(revision)) {
             return text.removePrefix(revision).trim().also {
-                require(it.isNotBlank()) { "AI 未返回修改后的完整摘要，未执行压缩。" }
+                if (it.isBlank()) throw SummaryGain.Empty("AI 未返回修改后的完整摘要，未执行压缩。")
             }
         }
         val json = text.removeSurrounding("```json\n", "\n```").removeSurrounding("```\n", "\n```").trim()
@@ -38,7 +41,7 @@ internal object SummaryReview {
             }
             "revise" -> {
                 val revised = result.opt("summary")
-                require(revised is String && revised.isNotBlank()) { "AI 未返回修改后的完整摘要，未执行压缩。" }
+                if (revised !is String || revised.isBlank()) throw SummaryGain.Empty("AI 未返回修改后的完整摘要，未执行压缩。")
                 revised.trim()
             }
             "reject" -> error("AI 未批准这次压缩，原上下文已保留。")

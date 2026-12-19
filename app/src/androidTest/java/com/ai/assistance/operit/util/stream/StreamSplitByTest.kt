@@ -24,8 +24,8 @@ class StreamSplitByTest {
 
     @Test
     fun testSplitByWithXmlPlugin() = runBlocking {
-        // 创建包含XML和普通文本的字符流
-        val charStream = "Text before <tag>Content</tag> and after".asSequence().asStream()
+        // 标点后的空格保留标签起始资格，普通句中的标签示例则保留为原文。
+        val charStream = "Text before: <tag>Content</tag> and after".asSequence().asStream()
 
         // 用XML插件分割字符流
         val groupedStream = charStream.splitBy(listOf(xmlPlugin))
@@ -47,7 +47,7 @@ class StreamSplitByTest {
 
         // 第一组应该是普通文本（tag为null）
         assertNull("第一组应该是普通文本", contents[0].first)
-        assertEquals("第一组内容应该匹配", "Text before ", contents[0].second)
+        assertEquals("第一组内容应该匹配", "Text before: ", contents[0].second)
 
         // 第二组应该是XML（tag为xmlPlugin）
         assertSame("第二组应该是XML标签", xmlPlugin, contents[1].first)
@@ -61,7 +61,7 @@ class StreamSplitByTest {
     @Test
     fun testSplitByWithMultipleXmlTags() = runBlocking {
         // 创建包含多个XML标签的字符流
-        val charStream = "<tag1>First</tag1>Middle<tag2>Second</tag2>".asSequence().asStream()
+        val charStream = "<tag1>First</tag1>Middle\n<tag2>Second</tag2>".asSequence().asStream()
 
         // 用XML插件分割字符流
         val groupedStream = charStream.splitBy(listOf(xmlPlugin))
@@ -87,7 +87,7 @@ class StreamSplitByTest {
 
         // 第二组应该是普通文本（tag为null）
         assertNull("第二组应该是普通文本", contents[1].first)
-        assertEquals("第二组内容应该匹配", "Middle", contents[1].second)
+        assertEquals("第二组内容应该匹配", "Middle\n", contents[1].second)
 
         // 第三组应该是XML（tag为xmlPlugin）
         assertSame("第三组应该是XML标签", xmlPlugin, contents[2].first)
@@ -97,7 +97,7 @@ class StreamSplitByTest {
     @Test
     fun testSplitByWithIncompleteXml() = runBlocking {
         // 创建包含不完整XML标签的字符流
-        val charStream = "Start <tag>Incomplete".asSequence().asStream()
+        val charStream = "Start\n<tag>Incomplete".asSequence().asStream()
 
         // 用XML插件分割字符流
         val groupedStream = charStream.splitBy(listOf(xmlPlugin))
@@ -119,11 +119,24 @@ class StreamSplitByTest {
 
         // 第一组应该是普通文本（tag为null）
         assertNull("第一组应该是普通文本", contents[0].first)
-        assertEquals("第一组内容应该匹配", "Start ", contents[0].second)
+        assertEquals("第一组内容应该匹配", "Start\n", contents[0].second)
 
         // 第二组应该是XML（tag为xmlPlugin）
         assertSame("第二组应该是XML标签", xmlPlugin, contents[1].first)
         assertEquals("第二组内容应该匹配", "<tag>Incomplete", contents[1].second)
+    }
+
+    @Test
+    fun testInlineXmlExamplesRemainPlainText() = runBlocking {
+        for (input in listOf("Text before <tag>Content</tag> and after", "Start <tag>Incomplete")) {
+            val groups = mutableListOf<StreamGroup<StreamPlugin?>>()
+            input.asSequence().asStream().splitBy(listOf(xmlPlugin)).collect { groups.add(it) }
+            assertEquals(1, groups.size)
+            assertNull(groups.single().tag)
+            val text = StringBuilder()
+            groups.single().stream.collect { text.append(it) }
+            assertEquals(input, text.toString())
+        }
     }
 
     @Test

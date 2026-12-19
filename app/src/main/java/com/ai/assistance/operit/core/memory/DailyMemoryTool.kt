@@ -40,7 +40,7 @@ internal object DailyMemoryTool {
 
     fun contract() = JSONObject().put("rules", DailyMemoryContract.instructions)
         .put("device", "双机整理归用户手动指定。先查status的sync_state与organizer。writer表示本机可整理，reader表示由另一台整理，unassigned为用户尚未指定或已取消。waiting和connecting先等待联网确认，不抢占、不循环提交。暂停或换机后可继续读，接手前的旧一轮不能借新权限。")
-        .put("how_to_read", DailyMemoryContract.readingGuide).put("how_to_write", DailyMemoryContract.writingGuide)
+        .put("how_to_read", DailyMemoryContract.readingGuide).put("how_to_write", DailyMemoryContract.writingGuide + "\n" + DailyMemoryReflection.rules)
         .put("revision_review",DailyMemoryRevisionReview.rules)
         .put("actions", "revision_reviews|revision_review|revision_dependencies|revision_decision|thread_list|thread_get|thread_save|imports|import_items|import_original|import_metadata|backup_rows|status|capture_current|sources|source|pool|pool_item|get|history|search|story|links|timeline|batches|retry_collection|operations|receipt|retry|repair_index|save|review_status|review_batch|review_decision|review_resume|edit_draft|maintenance_status|maintenance_item|maintenance_decision|maintenance_resume|contract")
         .put("threads", DailyMemoryThreads.rules + "\nthread_save: id=稳定话题编号，details={expected_version:首次0或当前版本,title,summary,kind:conversation|affair,state:open|waiting|ready|closed,horizon:short|long,review_date:YYYY-MM-DD,carry_today:true或false,state_refs:[],source_ids:[],draft_ids:[],reason}。来源关联追加保留；不覆盖旧日期片段。")
@@ -64,7 +64,7 @@ internal object DailyMemoryTool {
     suspend fun execute(context: Context, actor: String, chat: String, action: String, id: String?, details: JSONObject, offset: Int): JSONObject {
         if (action == "contract") return when (id) {
             "read" -> JSONObject().put("guide", DailyMemoryContract.readingGuide)
-            "write" -> JSONObject().put("guide", DailyMemoryContract.writingGuide)
+            "write" -> JSONObject().put("guide", DailyMemoryContract.writingGuide + "\n" + DailyMemoryReflection.rules)
             else -> contract()
         }
         val store = DailyMemoryStore(context)
@@ -89,7 +89,7 @@ internal object DailyMemoryTool {
         return when (action) {
             "revision_reviews" -> DailyMemoryRevisionReview(context).page(actor,offset)
             "revision_dependencies" -> DailyMemoryRevisionReview(context).dependencies(context,actor,requiredId(),offset)
-            "revision_review" -> DailyMemoryRevisionReview(context).get(actor,requiredId())
+            "revision_review" -> DailyMemoryRevisionReview(context).get(actor,requiredId(),chat)
             "revision_decision" -> DailyMemoryRevisionReview(context).decide(context,actor,requiredId(),details)
             "capture_current" -> DailyMemoryCapture(context).current(actor, chat,
                 if (details.has("message_at")) DailyMemoryContract.integer(details, "message_at", 1, Long.MAX_VALUE) else null, offset)
@@ -134,7 +134,7 @@ internal object DailyMemoryTool {
                 DailyMemoryMaintenance(context).resume(actor, requiredId())
                 DailyMemoryMaintenance(context).status(actor, 0)
             }
-            "review_batch" -> DailyMemoryReview(context).batch(actor, DailyMemoryContract.text(details, "day", 10), details.optBoolean("compact"))
+            "review_batch" -> DailyMemoryReview(context).batch(actor, DailyMemoryContract.text(details, "day", 10), details.optBoolean("compact"), chat)
             "review_decision" -> {
                 val cloud = DailyMemoryCloud(context)
                 DailyMemoryReview(context).submit(actor, details, { key -> cloud.originalPayload(actor, "draft", key) }) { item ->
@@ -149,7 +149,8 @@ internal object DailyMemoryTool {
             "edit_draft" -> {
                 val version = DailyMemoryContract.integer(details, "expected_version", 1, Int.MAX_VALUE.toLong()).toInt()
                 val reason = DailyMemoryContract.text(details, "reason", 800)
-                store.amendDraft(actor, requiredId(), version, details.getJSONObject("payload"), reason, validateOnly = true)
+                val checked = store.amendDraft(actor, requiredId(), version, details.getJSONObject("payload"), reason, validateOnly = true)
+                if (checked.optBoolean("unchanged")) return checked
                 DailyMemoryCloud(context).draft(actor, "edit", requiredId(), details)
                 store.amendDraft(actor, requiredId(), version, details.getJSONObject("payload"), reason)
             }
@@ -161,7 +162,7 @@ internal object DailyMemoryTool {
                 DailyMemoryPublisher(context).repairNextIndex(actor)
                 store.status(actor)
             }
-            "save" -> DailyMemoryPublisher(context).save(actor, if (details.has("quote")) quickSave(context, actor, chat, details) else details)
+            "save" -> DailyMemoryPublisher(context).save(actor, if (details.has("quote")) quickSave(context, actor, chat, details) else details, chat)
             "get", "history" -> {
                 require(offset >= 0)
                 if (action == "get") return DailyMemoryIndex(context).detail(actor, requiredId(), offset).also {

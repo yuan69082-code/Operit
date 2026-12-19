@@ -48,7 +48,7 @@ internal object InnerStructureContext {
                                  else emptyList())
                         } +
                         ActivityNotes.materials(context, role) +
-                        SubjectLife(context).materials(role) + PrivateTime(context).materials(role, selectionInput) + ParticipatoryDreams.materials(context, role, selectionInput, chat)),
+                        SubjectLife(context).materials(role, chat) + PrivateTime(context).materials(role, selectionInput) + ParticipatoryDreams.materials(context, role, selectionInput, chat)),
                 selectionInput, daily)
             prepared.copy(instructions = prepared.instructions +
                 if (!group && prepared.internalStateFrame != null) {

@@ -30,11 +30,17 @@ internal class DailyMemoryRevisionReview(private val db: SupportSQLiteDatabase) 
         }
         return JSONObject().put("items",JSONArray(rows.take(limit))).put("next_offset",if(rows.size>limit) offset+limit else JSONObject.NULL)
     }
-    fun get(actor:String,id:String):JSONObject = db.query("SELECT uuid,version,refs,links,state,result FROM dm_revision_review WHERE actor=? AND id=?",arrayOf<Any>(actor,id)).use { c ->
+    fun get(actor:String,id:String,chat:String?=null):JSONObject = db.query("SELECT uuid,version,refs,links,state,result FROM dm_revision_review WHERE actor=? AND id=?",arrayOf<Any>(actor,id)).use { c ->
         require(c.moveToFirst()) { "没有本助手的该复核项" }
         val current=requireNotNull(DailyMemoryStore(db).record(actor,c.getString(0)))
         require(current.getInt("version")>=c.getInt(1)) { "该次修订尚未确认发布" }
         JSONObject().put("id",id).put("uuid",c.getString(0)).put("changed_version",c.getInt(1)).put("current_version",current.getInt("version"))
+            .apply {
+                if (chat != null && c.getString(4) == "pending" && c.getInt(1) == current.getInt("version")) {
+                    val index = DailyMemoryIndex(db)
+                    index.row(actor, c.getString(0))?.let { put("comparison", index.comparison(actor, chat, it)) }
+                }
+            }
             .put("related_state",JSONArray(c.getString(2))).put("historical_outgoing_links",JSONArray(c.getString(3))).put("state",c.getString(4))
             .put("result",c.getString(5)).put("next","用get/history读修订，用links分页查相关记忆（含入向）；用原模块读取关联状态和便签、精华。此列表是复核线索，不断言它们已经过时。")
     }

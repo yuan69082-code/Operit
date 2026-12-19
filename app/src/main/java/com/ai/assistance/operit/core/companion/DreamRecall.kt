@@ -56,6 +56,7 @@ internal class DreamRecall(private val context: Context) {
                 else "companion_internal_state get section=dream id=$id")
         val outcome = if (dream === process) {
             material.put("process_status", dream.optString("status"))
+                .put("cross_night", dream.opt("cross_night"))
                 .put("was_resumed", DreamContinuation.resumed(dream))
                 .put("end_reason", dream.optString("end_reason"))
             DreamContinuation.outcome(dream)

@@ -27,6 +27,7 @@ import com.ai.assistance.operit.core.chat.CurrentPerceptionContext
 import com.ai.assistance.operit.core.chat.CurrentRequestContext
 import com.ai.assistance.operit.core.chat.HistoricalPackageContext
 import com.ai.assistance.operit.core.companion.InternalStateFrame
+import com.ai.assistance.operit.core.companion.InboxHandoff
 import com.ai.assistance.operit.core.companion.ActivityNotes
 import com.ai.assistance.operit.core.companion.ActivityNoteStream
 import com.ai.assistance.operit.core.companion.InternalStateReportStream
@@ -464,6 +465,7 @@ class EnhancedAIService private constructor(private val context: Context) {
         val eventChannel: MutableSharedStream<TextStreamEvent>,
         val memoryWork: Boolean,
         val voiceNoteRoute: VoiceNoteRoute?,
+        val inputBoundary: InboxHandoff.Boundary? = null,
         var modelExecutionSnapshot: ModelExecutionSnapshot? = null,
         var internalStateFrame: InternalStateFrame? = null,
         var failureFeedback: com.ai.assistance.operit.util.FailureFeedback.Batch? = null,
@@ -481,6 +483,9 @@ class EnhancedAIService private constructor(private val context: Context) {
     private val activeExecutionContexts = ConcurrentHashMap<Int, MessageExecutionContext>()
     private val activeFunctionServices = ConcurrentHashMap<Int, AIService>()
     private val nextExecutionContextId = AtomicInteger(0)
+
+    internal fun currentInputBoundary(): InboxHandoff.Boundary? = activeExecutionContexts.values
+        .singleOrNull { it.publishesInputState && it.isConversationActive.get() }?.inputBoundary
 
     private fun registerExecutionContext(context: MessageExecutionContext) {
         activeExecutionContexts[context.executionId] = context
@@ -560,7 +565,7 @@ class EnhancedAIService private constructor(private val context: Context) {
     private fun activityStream(execution: MessageExecutionContext): ActivityNoteStream? =
         execution.activity?.let { ref ->
             ActivityNoteStream((execution.internalStateFrame?.id?.plus(":") ?: "") + execution.activityRound,
-                save = { key, text, waking -> ActivityNotes.note(context, ref, key, text, waking) },
+                save = { key, text, waking -> ActivityNotes.note(context, ref, key, text, waking, execution.internalStateFrame) },
                 withdraw = { key -> ActivityNotes.withdraw(context, ref, key) },
                 privateChoice = { key -> ActivityNotes.part(context, ref, key, "private_choice",
                     JSONObject().put("explicit_choice", true)) })
@@ -577,6 +582,9 @@ class EnhancedAIService private constructor(private val context: Context) {
                 }
                 execution.activity?.opportunity?.delivered(frame)
                 com.ai.assistance.operit.core.companion.DreamRecall(context).delivered(frame)
+                CurrentRequestContext.internalStateFrame(history)?.let { delivered ->
+                    com.ai.assistance.operit.core.companion.SubjectToolMaterials.delivered(context, delivered, history)
+                }
             }
             execution.activity?.let { ref ->
                 com.ai.assistance.operit.core.companion.SubjectLife(context).recordRequest(ref, frame, execution.activityRound)
@@ -1172,6 +1180,9 @@ class EnhancedAIService private constructor(private val context: Context) {
                 MessageExecutionContext(
                     memoryWork = com.ai.assistance.operit.core.companion.CompanionRuntime.isMemoryWork(chatId),
                     voiceNoteRoute = options.voiceNoteRoute,
+                    inputBoundary = if (!isSubTask && !enableGroupOrchestrationHint &&
+                        promptFunctionType == PromptFunctionType.CHAT && proxySenderName.isNullOrBlank() &&
+                        roleCardId != null && chatId != null) InboxHandoff.Boundary(roleCardId, chatId) else null,
                     memoryFence = com.ai.assistance.operit.core.memory.DailyMemoryCloud.capture(roleCardId),
                     executionId = nextExecutionContextId.incrementAndGet(),
                     publishesInputState = !isSubTask,
@@ -2879,6 +2890,18 @@ class EnhancedAIService private constructor(private val context: Context) {
             onNonFatalError("本次提交遇到存储故障或执行结果不明。草稿与回执保留；停止自动续试，成功部分不重做。")
             finalizeAssistantResponse(context,context.streamBuffer.toString(),enableMemoryAutoUpdate,onNonFatalError,isSubTask,
                 chatId,characterName,avatarUri,notifyReplyOverride,memorySpaceIdOverride,commitStateReport=false)
+            return
+        }
+
+        // Yield only after all tools returned their successful durable receipts.
+        // A permission wait, validation repair or uncertain side effect stays owned
+        // by this request. The admitted input starts through the normal idle gate.
+        if (!context.memoryWork && !context.stateReportParsingRejected && roleCardId != null && chatId != null &&
+            context.inputBoundary?.canYield(results.map { if (it.success) it.executionStatus else null }) == true) {
+            com.ai.assistance.operit.core.companion.CompanionRuntime.yieldToInput(chatId, roleCardId)
+            finalizeAssistantResponse(context, context.streamBuffer.toString(), false, onNonFatalError, isSubTask,
+                chatId, characterName, avatarUri, false, memorySpaceIdOverride,
+                commitStateReport = context.pendingStateReport != null)
             return
         }
 

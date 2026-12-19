@@ -136,7 +136,8 @@ internal class DreamMaterialCatalog(private val context: Context, private val ro
             .put("locator", locator).put("source_hash", InnerStructure.hash(part)).put("excerpt", total > 600)
     }
 
-    suspend fun sample(allowed: Set<String> = kinds.keys, random: Random = Random.Default): List<JSONObject> {
+    suspend fun sample(allowed: Set<String> = kinds.keys, random: Random = Random.Default,
+                       usedMemory: Set<String> = emptySet()): List<JSONObject> {
         require(allowed.all { it in kinds })
         val result = mutableListOf<JSONObject>()
         // One candidate per source family, then shuffle. A large chat history cannot crowd out diaries/todos.
@@ -146,8 +147,16 @@ internal class DreamMaterialCatalog(private val context: Context, private val ro
             val total = first.getLong("total")
             if (total == 0L) continue
             val offset = random.nextLong(total.coerceAtMost(Int.MAX_VALUE.toLong())).toInt()
-            val rows = if (offset == 0) first else page(kind, offset = offset, limit = 1)
-            val row = rows.getJSONArray("items").optJSONObject(0) ?: continue // Concurrent deletion: no reroll loop.
+            val row = if (kind == "memory" && usedMemory.isNotEmpty()) {
+                // At most one page, even when every published memory has been used.
+                val size = minOf(total, usedMemory.size + 1L, 12L).toInt()
+                val start = minOf(offset.toLong(), total - size).toInt()
+                DreamInspiration.preferFresh(page(kind, offset = start, limit = size)
+                    .getJSONArray("items").objects(), usedMemory, random)
+            } else {
+                val rows = if (offset == 0) first else page(kind, offset = offset, limit = 1)
+                rows.getJSONArray("items").optJSONObject(0)
+            } ?: continue // Concurrent deletion: no reroll loop.
             val beginning = fragment(kind, row.getString("id"))
             val length = beginning.getInt("total_chars")
             val start = if (length <= 600) 0 else random.nextInt((length + 599) / 600) * 600

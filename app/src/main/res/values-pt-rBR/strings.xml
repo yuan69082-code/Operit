@@ -6170,9 +6170,9 @@ Agora é possível usar o modo AutoGLM na interface de diálogo.</string>
     <string name="openai_realtime_tts_error_send_failed">Falha ao enviar mensagem para OpenAI Realtime WebSocket</string>
     <string name="openai_realtime_tts_error_empty_audio">OpenAI Realtime não retorna áudio reproduzível</string>
     <string name="conversation_language_chinese">chinês</string>
-    <string name="conversation_media_image_link">&lt;link type="image" id="%1$s"&gt;Imagem&lt;/link&gt;</string>
-    <string name="conversation_media_audio_link">&lt;link type="audio" id="%1$s"&gt;Áudio&lt;/link&gt;</string>
-    <string name="conversation_media_video_link">&lt;link type="video" id="%1$s"&gt;Vídeo&lt;/link&gt;</string>
+    <string name="conversation_media_image_link">&lt;link type=\"image\" id=\"%1$s\"&gt;Imagem&lt;/link&gt;</string>
+    <string name="conversation_media_audio_link">&lt;link type=\"audio\" id=\"%1$s\"&gt;Áudio&lt;/link&gt;</string>
+    <string name="conversation_media_video_link">&lt;link type=\"video\" id=\"%1$s\"&gt;Vídeo&lt;/link&gt;</string>
     <string name="conversation_analyze_image_prompt">Por favor, analise esta imagem.</string>
     <string name="conversation_analyze_audio_prompt">Por favor, analise este áudio.</string>
     <string name="conversation_analyze_video_prompt">Por favor, analise este vídeo.</string>
@@ -7434,7 +7434,7 @@ Agora é possível usar o modo AutoGLM na interface de diálogo.</string>
     <string name="workflow_storage_single_file_invalid">Erro de formato do arquivo de fluxo de trabalho, não foi possível abrir: %1$s</string>
     <string name="mnn_error_request_cancelled">A solicitação foi cancelada pelo usuário</string>
     <string name="openai_file_omitted">O conteúdo do arquivo foi omitido, o modelo atual não suporta processamento de arquivos</string>
-    <string name="conversation_media_file_link">&lt;link type="file" id="%1$s" filename="%2$s"&gt;PDF&lt;/link&gt;</string>
+    <string name="conversation_media_file_link">&lt;link type=\"file\" id=\"%1$s\" filename=\"%2$s\"&gt;PDF&lt;/link&gt;</string>
     <string name="llama_error_request_cancelled">A solicitação foi cancelada pelo usuário</string>
     <string name="chat_category_all">Todos</string>
     <string name="chat_category_recent">Recentes</string>

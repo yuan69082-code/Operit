@@ -2,6 +2,7 @@ package com.ai.assistance.operit.core.chat
 
 import com.ai.assistance.operit.data.model.ChatMessage
 import com.ai.assistance.operit.data.model.ChatMessageDisplayMode
+import com.ai.assistance.operit.util.ChatMarkupRegex
 
 /** The marker replaces only source; retained turns remain verbatim after that marker. */
 internal data class SummaryContextSlice(
@@ -19,6 +20,15 @@ internal data class SummaryContextSlice(
         return summary.copy(sentAt = snapshotTimestamp, completedAt = completedAt)
     }
 
+    /** Manual insertion can select a prefix. Keep the *entire* current suffix
+     * for the estimate, including later turns outside the selected UI range. */
+    fun preview(current: List<ChatMessage>, marker: ChatMessage): List<ChatMessage>? {
+        val active = activeHistory(current)
+        val boundary = active.indexOfFirst { it.timestamp == afterTimestamp }
+        if (boundary <= 0 || !SummaryReview.canCommit(source, active.take(boundary), beforeTimestamp, afterTimestamp)) return null
+        return listOf(marker) + active.drop(boundary)
+    }
+
     companion object {
         fun activeHistory(messages: List<ChatMessage>): List<ChatMessage> =
             messages.drop(messages.indexOfLast { it.sender == "summary" }.coerceAtLeast(0))
@@ -27,6 +37,7 @@ internal data class SummaryContextSlice(
             messages: List<ChatMessage>,
             retainedCharBudget: Long = 16_384,
             maxRetainedTurns: Int = 8,
+            privateChat: Boolean = false,
         ): SummaryContextSlice? {
             require(retainedCharBudget >= 0 && maxRetainedTurns >= 2)
             val active = activeHistory(messages)
@@ -63,6 +74,27 @@ internal data class SummaryContextSlice(
                 if (retainedChars + chars > retainedCharBudget) break
                 retainedChars += chars
                 retainedTurns++
+            }
+            // Extend the existing boundary only. A separate overlap copy would repeat
+            // voice transcripts, lose tool pairing and leak around history filtering.
+            if (privateChat && retainedTurns == maxRetainedTurns && retainedChars < retainedCharBudget) {
+                val tail = turnStarts.size - retainedTurns
+                val references = active.subList(turnStarts[tail], active.size).asSequence()
+                    .filter { it.sender == "user" && it.displayMode == ChatMessageDisplayMode.NORMAL && !it.isVariantPreview }
+                    .flatMap { ChatMarkupRegex.replyToTag.findAll(it.content) }
+                    .mapNotNull { it.groupValues[2].toLongOrNull() }.toSet()
+                val allowance = minOf(2_048L, retainedCharBudget - retainedChars)
+                var chars = 0L
+                for (distance in 1..minOf(2, tail - 1)) {
+                    val i = tail - distance
+                    val turn = active.subList(turnStarts[i], turnStarts[i + 1])
+                    chars += turn.sumOf { it.content.length.toLong() }
+                    if (chars > allowance || turn.first().sender != "user" || turn.none { it.sender == "ai" } ||
+                        turn.any { it.displayMode != ChatMessageDisplayMode.NORMAL || it.isVariantPreview }) break
+                    if (turn.any { it.isFavorite || it.timestamp in references }) {
+                        retainedTurns = maxRetainedTurns + distance
+                    }
+                }
             }
             val boundary = turnStarts[turnStarts.size - retainedTurns]
             val source = active.take(boundary)

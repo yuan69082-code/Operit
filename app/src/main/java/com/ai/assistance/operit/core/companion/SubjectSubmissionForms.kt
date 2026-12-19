@@ -41,7 +41,7 @@ internal object SubjectSubmissionForms {
             "companion_internal_state" -> state(context,actor,chat,operation,target,details)
             "companion_memory" -> memory(context,actor,operation,target)
             "companion_life" -> life(context,actor,operation,target,details)
-            else -> simple(context,actor,tool.name,operation,target)
+            else -> simple(context,actor,chat,tool.name,operation,target)
         }
         require(result.toString().length<=SubjectContracts.JSON_CHARS) { "本条表格与当前内容过长，先按原入口分页读取，不能截断原意" }
         return result.put("identity",JSONObject().put("assistant",actor).put("chat",chat).put("owned_by_host",true))
@@ -199,12 +199,12 @@ internal object SubjectSubmissionForms {
         return answer(template,"companion_life action=$op；template填入details；原记录id=${target.orEmpty()}",PrivateTimePolicy.help+"\n"+CalendarAppointmentChanges.instructions+"\n"+CalendarEventEdits.instructions+
             "\nactivity.choice=continue|pause|end；dream.choice=resume|retry_step|end；ack.ids只填实际处理过的事件；runtime_wait.minutes=1..10080或null暂停。")
     }
-    private fun simple(context: Context, actor: String, tool: String, op: String?, target: String?): JSONObject {
+    private fun simple(context: Context, actor: String, chat: String, tool: String, op: String?, target: String?): JSONObject {
         val fields=when(tool) {
             "companion_schedule"->mapOf("set" to "minutes purpose","cancel" to "","wake" to "","request_extension" to "","extend_sleep" to "minutes")
             "companion_explore"->mapOf("schedule" to "minutes purpose","pause" to "")
             "companion_library"->mapOf("save" to "title category kind content tags","category" to "category","theme" to "query tags")
-            "companion_todo"->mapOf("save" to "title content urgency horizon status details","comment" to "content","submit" to "minutes","feel" to "content","thought" to "content choice minutes")
+            "companion_todo"->mapOf("save" to "title content urgency horizon status details","comment" to "content","submit" to "minutes","feel" to "content","thought" to "content choice minutes parent_id")
             "companion_diary"->mapOf("save" to "date title text")
             else->emptyMap()
         }
@@ -213,6 +213,12 @@ internal object SubjectSubmissionForms {
         val template=JSONObject().put("action",op)
         fields.getValue(op).split(' ').filter(String::isNotBlank).forEach { template.put(it,JSONObject.NULL) }
         if(target!=null) template.put("id",target)
+        if (tool == "companion_todo" && op == "thought") {
+            val frame = ToolExecutionManager.currentToolRuntimeContext()?.subjectFrame
+            if (frame != null && frame.roleId == actor && frame.chatId == chat) return answer(template.put("evidence", JSONArray()),
+                "companion_todo action=thought；evidence 用实际来源编号的 JSON 数组，可省略。", "带 id 修改原念头；新分支只填已读的 parent_id 和新内容。choice 选 now、sink、pause 或 drop。",
+                JSONObject().put("source_choices", sourceChoices(frame)))
+        }
         if(tool=="companion_diary" && target!=null) template.put("expected_version",AssistantRoom(context,actor).diary(target).getLong("version"))
         return answer(template,"使用原工具$tool，template的各项作为参数提交，原权限与成功回执继续生效。","按本工具对应字段说明填写；不能把计划、等待或失败改写成已经完成。")
     }

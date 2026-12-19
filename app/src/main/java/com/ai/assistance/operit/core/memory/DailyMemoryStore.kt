@@ -28,6 +28,7 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
                 "CREATE TABLE IF NOT EXISTS dm_operation (actor TEXT NOT NULL, id TEXT NOT NULL, request_hash TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', PRIMARY KEY(actor,id))",
                 "CREATE TABLE IF NOT EXISTS dm_point (actor TEXT NOT NULL, source TEXT NOT NULL, point TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, quote TEXT NOT NULL, uuid TEXT NOT NULL, version INTEGER NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(actor,point,uuid))",
                 "CREATE INDEX IF NOT EXISTS dm_point_source ON dm_point(actor,source)",
+                "CREATE INDEX IF NOT EXISTS dm_point_memory ON dm_point(actor,uuid,point)",
                 "CREATE TABLE IF NOT EXISTS dm_record (actor TEXT NOT NULL, uuid TEXT NOT NULL, version INTEGER NOT NULL, kind TEXT NOT NULL, layer INTEGER NOT NULL, importance REAL NOT NULL, protected INTEGER NOT NULL, state TEXT NOT NULL, source_at INTEGER NOT NULL, recorded_at INTEGER NOT NULL, reviewed_day INTEGER NOT NULL, review_after INTEGER NOT NULL, title TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(actor,uuid))",
                 "CREATE INDEX IF NOT EXISTS dm_record_review ON dm_record(actor,state,review_after)",
                 "CREATE TABLE IF NOT EXISTS dm_interaction (actor TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(actor,day))",
@@ -313,6 +314,41 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         arrayOf<Any>(JSONObject().put("saved", false).put("reason", reason.take(1000)).toString(), actor, id))
 
     fun record(actor: String, uuid: String) = one("SELECT * FROM dm_record WHERE actor=? AND uuid=?", actor, uuid)
+
+    /** Check every retained source, including points added before the latest revision. */
+    fun reflectionVersion(actor: String, chat: String, uuid: String): Int? = one("""
+        SELECT r.version FROM dm_record r JOIN dm_point p ON p.actor=r.actor AND p.uuid=r.uuid
+        LEFT JOIN dm_source s ON s.actor=p.actor AND s.id=p.source
+        WHERE r.actor=? AND r.uuid=? GROUP BY r.version
+        HAVING count(*)=sum(CASE WHEN s.chat=? AND s.author IN ('user','ai','assistant','tool_result') THEN 1 ELSE 0 END)
+    """, actor, uuid, chat)?.getInt("version")
+
+    /** An unchanged interpretation reuses the original acknowledged operation.
+     * Candidate lookup starts from one exact point, never a title or fuzzy match. */
+    fun unchangedReflection(actor: String, point: String, request: JSONObject): JSONObject? {
+        val target = request.optString("target_uuid")
+        db.query("""SELECT r.uuid,r.version,o.request,o.result FROM dm_point p
+            JOIN dm_record r ON r.actor=p.actor AND r.uuid=p.uuid AND r.kind='interpretation'
+            JOIN dm_operation o ON o.actor=r.actor AND o.id=r.receipt AND o.state='saved'
+            WHERE p.actor=? AND p.point=? AND (?='' OR r.uuid=?)""", arrayOf<Any>(actor, point, target, target)).use { c ->
+            while (c.moveToNext()) {
+                val previous = JSONObject(c.getString(2))
+                // Compare against the actual current target. The prior command may
+                // have created this same record, or updated its preceding revision.
+                if (target.isNotEmpty()) {
+                    previous.put("target_uuid", c.getString(0)).put("expected_version", c.getInt(1))
+                } else {
+                    previous.remove("target_uuid")
+                    previous.remove("expected_version")
+                }
+                if (!DailyMemoryReflection.samePublication(previous, request)) continue
+                val receipt = JSONObject(c.getString(3))
+                if (receipt.optBoolean("saved") && receipt.optString("uuid") == c.getString(0) &&
+                    receipt.optInt("version") == c.getInt(1)) return receipt.put("unchanged", true)
+            }
+        }
+        return null
+    }
     fun registerRecord(actor: String, uuid: String, version: Int, memory: JSONObject, sourceAt: Long, receipt: String, now: Long) {
         val day = effectiveDays(actor)
         val layer = memory.getInt("layer")
@@ -363,6 +399,8 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         val clean = DailyMemoryContract.draft(payload, sources)
         if (old.getInt("version") == expected + 1 && canonical(clean) == canonical(old.getJSONObject("payload"))) return@transaction old
         require(old.getInt("version") == expected && old.getString("state") in setOf("pending", "deferred")) { "池条目已变化或已处理，先重读当前版本" }
+        if (validateOnly && DailyMemoryReflection.samePublication(clean, old.getJSONObject("payload")))
+            return@transaction old.put("unchanged", true)
         val original = old.getJSONObject("payload").getJSONArray("evidence")
         require((0 until original.length()).any { original.getJSONObject(it).getString("source") in sources }) { "修订须保留与原条目的来源联系；新事件单独保存" }
         if (validateOnly) return@transaction JSONObject().put("validated", true)

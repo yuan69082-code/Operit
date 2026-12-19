@@ -62,6 +62,7 @@ object CompanionContext {
         val hostMaterials = mutableListOf<JSONObject>()
         if (roleMaterial.isNotBlank()) hostMaterials.add(JSONObject().put("source", "user_configured_worldbook").put("text", roleMaterial))
         val retrievedMaterials = mutableListOf<JSONObject>()
+        var privateChat = false
         var internalStateFrame: InternalStateFrame? = null
         fun appendSections(sections: RuntimeContextSections) {
             instructions.append(sections.instructions)
@@ -91,6 +92,7 @@ object CompanionContext {
             val metadata = history.getChatMetadata(chatId)
             // No private cross-window material enters a group or another assistant's request.
             if (metadata?.characterCardId == roleId && metadata.characterGroupId.isNullOrBlank()) {
+                privateChat = true
                 try {
                     val game = com.ai.assistance.operit.core.companion.games.GameHouse(context).hint(roleId)
                     if (game.isNotEmpty()) state.append(game).append("\n")
@@ -222,8 +224,8 @@ object CompanionContext {
             if (reminders.isNotEmpty()) state.append("有${open.size}项可以考虑的私人事项，最近的候选：" +
                 reminders.joinToString("；") { it.optString("title") } + "。\n")
         }
-        if (!internalEnabled && !roleId.isNullOrBlank()) {
-            appendSections(ThoughtPool.promptSections(ThoughtPool.selected(context, roleId), System.currentTimeMillis()))
+        if (!internalEnabled && privateChat && !roleId.isNullOrBlank()) {
+            appendSections(ThoughtPool.promptSections(ThoughtPool.selected(context, roleId, chat = chatId), System.currentTimeMillis()))
         }
         if (store.proactiveEnabled && store.proactiveRole == roleId && roleId != null && !PrivateTime(context).unified(roleId)) {
             instructions.append(if (internalEnabled)

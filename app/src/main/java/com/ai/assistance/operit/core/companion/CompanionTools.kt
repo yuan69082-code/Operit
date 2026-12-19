@@ -33,7 +33,7 @@ object CompanionTools {
                 param("target", "merge 同作用域目标维度ID；来源停用，历史保留"),
                 param("tokens", "budget 时主体材料预算2048至16384，非模型上下文总额度"),
                 param("offset", "分页起点；按返回的next_offset继续直到完整"),
-                param("section", "get 可选 concerns（便签索引/详情）、concern_config（名额配置）、contract（按id查询输入细则）、foundation（id=drive/need/desire/emotion/sentiment/feeling/personality/self_knowledge/value/stance/relation/preference）、legacy_handoff、foundation_history（id=基础类别ID）、inner/inner_pending/inner_family/episode_repair/inner_chunk/inner_record_chunk/episode/episode_category/focus/union/source/action/decision/feedback/activity/activity_part（必填 id=活动ID，用 offset 分页核对真实回执）/waking_note/rest/dream/dream_understanding等；每次按offset分页，私域内容仅本人私聊")
+                param("section", "get 可选 thought（可按id查念头）、recall_history（id=类别:原ID，查实际浮现、查阅和改变）、concerns（便签索引/详情）、concern_config（名额配置）、contract（按id查询输入细则）、foundation（id=drive/need/desire/emotion/sentiment/feeling/personality/self_knowledge/value/stance/relation/preference）、legacy_handoff、foundation_history（id=基础类别ID）、inner/inner_pending/inner_family/episode_repair/inner_chunk/inner_record_chunk/episode/episode_category/focus/union/source/action/decision/feedback/activity/activity_part（必填 id=活动ID，用 offset 分页核对真实回执）/waking_note/rest/dream/dream_understanding等；每次按offset分页，私域内容仅本人私聊")
             )),
         ToolPrompt(name = "companion_explore",
             description = "查询或安排自己的探索活动。action=status|schedule|pause；时间表开启后schedule用minutes（1–10080）和purpose增量安排一次探索，与联系、休息等共用同一时间表，无独立探索开关或轮次预算。pause暂停由此入口预约的后续探索，不影响其他活动；具体改期或取消用companion_life free_plan/free_progress。只在自己的私聊使用，执行跟随最近活跃私聊。工具与设备权限照常检查，不因安排而扩大授权。没有明确后续安排就结束，不自动续约。旧版尚未迁入时间表的预约仍可查询。资料与随记用companion_library保存，私人打算用companion_todo记录。",
@@ -56,13 +56,15 @@ object CompanionTools {
                 param("query", "检索词；theme/delete_theme 时为主题名"), param("offset", "分页起点，非负整数"),
                 param("tags", "逗号分隔的主题标签，或 theme 时挂在主题下的词"))),
         ToolPrompt(name = "companion_todo",
-            description = "独立助手自己的待办与私人打算。你可以自己创建心愿、批注和提交处理，不必等用户布置任务。action=list|get|save|comment|submit|delete|distill|thought|thoughts|feel。feel 用 content 记下我此刻的真实感受或心情（一两句原话），压缩时原样放进这段对话的“我的感受”，不交给模型代写；没记的段就空着。list 返回简表；get 用 id 读取详情，offset 为历史分页起点。comment 用 content 添加署名批注；submit 指定 id 和 minutes（0为尽快），空闲时由你按自己当前能力继续处理。保存和批注不会强迫立即执行。save 新建或用 id 更新，判断紧急性、时间线与完成状态；distill 将已完成事项的实际收获 content 存到资料库并移除待办。不要把计划当作已完成。念头池：thought 用 content 存一个念头，choice 自己选 now（现在讲，记一笔然后直接说）、sink（先沉着，minutes 可选，默认两天后浮上来）或 drop（扔掉）；带 id 改已有念头的去留。thoughts 查看浮上来的念头。",
+            description = "独立助手自己的待办与私人打算。你可以自己创建心愿、批注和提交处理，不必等用户布置任务。action=list|get|save|comment|submit|delete|distill|thought|thoughts|feel。feel 用 content 记下我此刻的真实感受或心情（一两句原话），压缩时原样放进这段对话的“我的感受”，不交给模型代写；没记的段就空着。list 返回简表；get 用 id 读取详情，offset 为历史分页起点。comment 用 content 添加署名批注；submit 指定 id 和 minutes（0为尽快），空闲时由你按自己当前能力继续处理。保存和批注不会强迫立即执行。save 新建或用 id 更新，判断紧急性、时间线与完成状态；distill 将已完成事项的实际收获 content 存到资料库并移除待办。不要把计划当作已完成。念头池：thought 用 content 存一个念头，choice 自己选 now（现在讲，记一笔然后直接说）、sink（先沉着，minutes 可选，默认两天后可再浮现）、pause（暂停提醒）或 drop（放下）。带 id 修改已有念头；另起分支只带 parent_id 和新内容。thoughts 分页查阅。",
             parametersStructured = listOf(param("action", "操作", true), param("id", "待办ID"), param("title", "标题"),
                 param("content", "待办说明或实际沉淀内容"), param("urgency", "urgent 或 normal"),
                 param("horizon", "short 或 long"), param("status", "open/checking/waiting_evidence/ready/doing/review/waiting_effect/paused/done/archived"),
                 param("details", "JSON对象，可含priority=P0..P3、origin(原话原文带时间)、goal(做完要什么效果)、conclusion(现在进展)、completed、blocker(卡在哪，没卡留空)、next、plan(后面规划)、materials(材料每行一条：本地路径/ob记忆ID/资料ID/链接+说明)、needs_decision、category、batch、evidence、linked_ids数组、expected_version。原作者不可修改。"),
                 param("minutes", "submit 安排0–43200分钟后处理；thought 时为沉着多少分钟"), param("offset", "list 分页起点，每页20项"),
-                param("choice", "thought 时 now/sink/drop"))),
+                param("choice", "thought 时 now/sink/pause/drop"),
+                param("parent_id", "仅新念头分支，填本轮已读父念头的ID，不与id同填"),
+                param("evidence", "thought 可选，JSON字符串数组，填本轮实际收到的多个原件来源ID。修改时保留原关联，不凭标题猜测。"))),
         ToolPrompt(name = "companion_schedule",
             description = "安排这位助手下次主动联系判断。action=get|set|cancel|predict|wake|request_extension|extend_sleep。predict仅在用户开启预测开关后使用，request_id填本轮prediction.ticket、minutes填1至30、purpose填预测依据；可安静查看后再预测，不必发消息。睡眠到点询问：wake同意醒来并由系统更新；request_extension选择延长并取得询问时长；extend_sleep用minutes延长1至10080分钟。上述操作无需开启主动联系，不要求额外交rest报告；仅自己的私聊有效。set 用 minutes 指定1至10080分钟后醒来，purpose 写下要留意的事；可以联系或保持安静。启用时间表后set增量加入时间表，默认15分钟；具体时长、取消某项用companion_life free_plan/free_progress。探索可用companion_explore加入同一时间表。已启用时间表时不需要独立主动联系或探索开关，执行时跟随最近活跃私聊；工具权限与正常聊天相同。启用连续性内部状态时，只有具体后续打算才预约；其他助手沿原机制在醒来后重新安排或取消，不必固定间隔轮询。",
             parametersStructured = listOf(param("action", "操作", true), param("request_id", "predict时使用本轮prediction.ticket"), param("minutes", "下次唤醒距现在的分钟数"), param("purpose", "下次主动联系判断想留意的事，最多500字；学习或探索计划用 companion_explore"))),
@@ -167,9 +169,14 @@ object CompanionTools {
                         } else if (action == "thought" || action == "thoughts") {
                             // 念头池
                             val actor = requireNotNull(roleId) { "请先选择独立助手" }
+                            check(!InternalStateStore(context).recipientScope(actor, chatId)) { "念头仅在本助手私聊读写" }
+                            val frame = com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.currentToolRuntimeContext()?.subjectFrame
+                            require(frame == null || frame.roleId == actor && frame.chatId == chatId)
                             val result = JSONObject()
                             if (action == "thought") result.put("saved", ThoughtPool.save(context, actor, value(tool, "id"), value(tool, "content"),
-                                required(tool, "choice"), value(tool, "minutes")?.let { ToolInputs.integer("minutes", it) }))
+                                required(tool, "choice"), value(tool, "minutes")?.let { ToolInputs.integer("minutes", it) },
+                                frame = frame, evidence = value(tool, "evidence")?.let(::JSONArray) ?: JSONArray(),
+                                parentId = value(tool, "parent_id")))
                             val now = System.currentTimeMillis()
                             val page = ThoughtPool.page(context, actor, pageOffset)
                             val items = page.getJSONArray("items").objects()
@@ -272,7 +279,10 @@ object CompanionTools {
                         }
                         else -> library(context, roleId, store, scope, tool, required(tool, "action"))
                     }
-                    val payload = if (name == "companion_internal_state" && action == "get")
+                    val payload = if (name == "companion_todo" && action in setOf("thought", "thoughts"))
+                        com.ai.assistance.operit.core.tools.InternalStateReadResultData(
+                            result.toString(), requireNotNull(roleId), chatId, action, true)
+                    else if (name == "companion_internal_state" && action == "get")
                         com.ai.assistance.operit.core.tools.InternalStateReadResultData(
                             result.toString(), requireNotNull(roleId), chatId, value(tool, "section"), privateStateRead)
                     else StringResultData(result.toString())

@@ -19,9 +19,9 @@ internal class DailyMemoryPublisher(private val context: Context) {
         suspend fun <T> exclusive(actor: String, block: suspend () -> T): T = locks.computeIfAbsent(actor) { Mutex() }.withLock { block() }
     }
 
-    suspend fun save(actor: String, request: JSONObject): JSONObject {
+    suspend fun save(actor: String, request: JSONObject, chat: String? = null): JSONObject {
         DailyMemoryCloud(context).ensureWriter(actor)
-        return saveLocal(actor, request, null)
+        return saveLocal(actor, request, null, chat)
     }
 
     internal suspend fun receive(actor: String, packet: JSONObject): JSONObject {
@@ -36,12 +36,38 @@ internal class DailyMemoryPublisher(private val context: Context) {
         return saveLocal(actor, packet.getJSONObject("request"), packet)
     }
 
-    private suspend fun saveLocal(actor: String, request: JSONObject, replica: JSONObject?): JSONObject = locks.computeIfAbsent(actor) { Mutex() }.withLock {
+    private suspend fun saveLocal(actor: String, submitted: JSONObject, replica: JSONObject?, chat: String? = null): JSONObject = locks.computeIfAbsent(actor) { Mutex() }.withLock {
         DailyMemoryResources.requireSpace(context)
         val store = DailyMemoryStore(context)
         require(if (replica == null) store.enabled(actor) else store.config(actor) != null) { "本助手尚未启用当日记忆" }
+        val op = DailyMemoryContract.text(submitted, "operation_id", 160)
+        val e = DailyMemoryContract.array(submitted, "evidence", 1)
+        val sources = (0 until e.length()).map { DailyMemoryContract.text(e.getJSONObject(it), "source", 200) }.distinct()
+            .associateWith { store.source(actor, it) }
+        val reflecting = submitted.has("reflection")
+        val replay = reflecting && store.receipt(actor, op).optString("state") in setOf("saved", "prepared", "needs_review")
+        val request = if (reflecting) {
+            // Normalize once, before preparing the existing publication. Recovery,
+            // replication and backups continue to use the ordinary memory protocol.
+            require(replica == null) { "不能从同步内容重新发起跨经历整理" }
+            val window = chat ?: sources.values.first().getString("chat")
+            require(sources.values.all { it.getString("chat") == window }) { "只能对照当前私聊的原话与回执" }
+            val edges = submitted.optJSONArray("links") ?: JSONArray()
+            val versions = (0 until edges.length()).associate { index ->
+                val edge = edges.getJSONObject(index)
+                val id = DailyMemoryContract.text(edge, "target_uuid", 160)
+                // Replays still have to match the complete persisted request hash.
+                id to if (replay) edge.optInt("expected_version") else
+                    requireNotNull(store.reflectionVersion(actor, window, id)) { "须先核对本窗口关联记忆的来源和版本" }
+            }
+            if (!replay && submitted.optString("target_uuid").isNotBlank()) {
+                val id = submitted.getString("target_uuid")
+                require(store.reflectionVersion(actor, window, id) == submitted.optInt("expected_version") &&
+                    store.record(actor, id)?.optString("kind") == "interpretation") { "只能修订当前窗口已复核版本的理解，原经历另存" }
+            }
+            DailyMemoryReflection.prepare(submitted, sources, versions)
+        } else submitted
         DailyMemoryContract.keys(request, setOf("operation_id", "memory", "evidence", "target_uuid", "expected_version", "reason", "change", "links", "state_refs"))
-        val op = DailyMemoryContract.text(request, "operation_id", 160)
         val reason = DailyMemoryContract.text(request, "reason", 800)
         val change = DailyMemoryContract.choice(request, "change", setOf("development", "correction", "explanation", "repair", "recall", "uncertain"))
         val memory = request.optJSONObject("memory") ?: throw DailyMemoryContract.Issue("memory", "需要固定格式对象，先读contract")
@@ -60,10 +86,8 @@ internal class DailyMemoryPublisher(private val context: Context) {
         val tags = DailyMemoryContract.array(memory, "tags", max = 8).let { a -> (0 until a.length()).map {
             val tag = a.opt(it); require(tag is String && tag.isNotBlank() && tag.length <= 40) { "memory.tags 须为最多8个短主题词" }; tag
         } }
-        val e = DailyMemoryContract.array(request, "evidence", 1)
-        val sources = (0 until e.length()).map { DailyMemoryContract.text(e.getJSONObject(it), "source", 200) }.distinct()
-            .associateWith { store.source(actor, it) }
-        val points = DailyMemoryContract.points(e, sources)
+        val points = DailyMemoryContract.points(request.getJSONArray("evidence"), sources)
+        if (reflecting && !replay) store.unchangedReflection(actor, points.first().id, request)?.let { return@withLock it }
         val receiptKey = "daily:" + DailyMemoryContract.hash("$actor:$op")
         val repository = MemoryRepository(context, store.profile(actor))
         // A successful retry must work even if its target has since acquired a newer version.

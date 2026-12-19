@@ -660,6 +660,13 @@ class MessageProcessingDelegate(
         return cancelMessageAndWait(chatId, turnId)
     }
 
+    internal fun cancelCallAndWait(chatId: String, completion: (String) -> Unit): Job? {
+        val runtime = runtimeFor(chatId)
+        val turnId = runtime.activeTurnId
+        if (runtime.currentTurnOptions.onVoiceCallComplete !== completion) return null
+        return cancelMessageAndWait(chatId, turnId)
+    }
+
     fun cancelMessageAndWait(chatId: String): Job =
         cancelMessageAndWait(chatId, runtimeFor(chatId).activeTurnId)
 
@@ -789,12 +796,16 @@ class MessageProcessingDelegate(
     ) {
         val raw = messageTextOverride ?: _userMessage.value.text
         val runtime = runtimeFor(chatId)
-        if (!claimTurn(chatId)) return
+        if (!claimTurn(chatId)) {
+            turnOptions.onUserMessageRejected?.invoke("当前会话正在使用")
+            return
+        }
         val turnId = runtime.turnSequence.incrementAndGet()
         runtime.activeTurnId = turnId
         runtime.currentTurnOptions = turnOptions
         updateGlobalLoadingState()
         setChatInputProcessingState(chatId, EnhancedInputProcessingState.Processing("正在保存引擎窗口事件"))
+        var accepted = false
         val job = coroutineScope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 check(attachments.isEmpty() && turnOptions.voiceCallAudioPath == null && turnOptions.voiceCallVisualPath == null) {
@@ -824,6 +835,8 @@ class MessageProcessingDelegate(
                 if (group) payload.put("scope", "group")
                 val store = com.ai.assistance.operit.core.engine.EngineWindow(context)
                 val eventId = store.enqueue(roleCardId, chatId, kind, payload)
+                accepted = true
+                if (turnOptions.queuedMessageId != null) turnOptions.onUserMessagePersisted?.invoke()
                 if (turnOptions.persistTurn && !suppressUser && !turnOptions.hideUserMessage &&
                     !turnOptions.proactiveWake && !turnOptions.voiceCall && !turnOptions.voiceCallEnded) {
                     addMessageToChat(chatId, ChatMessage(sender = "user", content = raw,
@@ -848,6 +861,9 @@ class MessageProcessingDelegate(
             }
         }
         runtime.sendJob = job
+        if (turnOptions.queuedMessageId != null) job.invokeOnCompletion {
+            if (!accepted) turnOptions.onUserMessageRejected?.invoke("未确认保存")
+        }
         job.start()
     }
 
@@ -885,9 +901,10 @@ class MessageProcessingDelegate(
         )
         fun rejectAcceptedInput(failure: Exception) {
             turnOptions.subjectInboxId?.let { id ->
-                try { com.ai.assistance.operit.core.companion.SubjectMessageInbox(context).finish(roleCardId, id, "failed") }
+                try { com.ai.assistance.operit.core.companion.SubjectMessageInbox(context).rejectQueued(roleCardId, chatId, id, failure.message.orEmpty()) }
                 catch (storageFailure: Exception) { AppLogger.e(TAG, "Rejected input receipt could not be saved", storageFailure) }
             }
+            turnOptions.onUserMessageRejected?.invoke(failure.message.orEmpty())
             companionCompletion.failure(failure)
         }
         check(!com.ai.assistance.operit.core.engine.EngineWindow.associated(context, roleCardId)) {
@@ -914,7 +931,6 @@ class MessageProcessingDelegate(
         } catch (failure: IllegalArgumentException) {
             rejectAcceptedInput(failure)
             reportNonFatalError(failure.message.orEmpty())
-            turnOptions.onUserMessageRejected?.invoke(failure.message.orEmpty())
             return
         }
         if (humanInput && submittedText.isBlank() && attachments.isEmpty()) {
@@ -971,6 +987,9 @@ class MessageProcessingDelegate(
             }
             val sendUserMessageStartTime = messageTimingNow()
             val effectivePersistTurn = turnOptions.persistTurn
+            // The call controller owns audible assistant history. Generated text can
+            // still be queued in the speaker when an interruption or hangup arrives.
+            val callPlayback = turnOptions.voiceCall && turnOptions.onVoiceCallText != null
             val effectiveHideUserMessage = effectivePersistTurn && turnOptions.hideUserMessage
             var userMessageAdded = false
             lateinit var userMessage: ChatMessage
@@ -1367,7 +1386,7 @@ class MessageProcessingDelegate(
                 )
 
                 val waifuPreferences = WaifuPreferences.getInstance(context)
-                isWaifuModeEnabled = !turnOptions.proactiveWake && waifuPreferences.enableWaifuModeFlow.first()
+                isWaifuModeEnabled = !callPlayback && !turnOptions.proactiveWake && waifuPreferences.enableWaifuModeFlow.first()
                 val waifuCharDelay = waifuPreferences.waifuCharDelayFlow.first()
                 val waifuRemovePunctuation =
                     if (isWaifuModeEnabled) {
@@ -1507,7 +1526,7 @@ class MessageProcessingDelegate(
                 if (isGroupOrchestrationTurn && !effectiveRoleCardId.isNullOrBlank()) {
                     com.ai.assistance.operit.core.group.GroupProvenance.record(context, activeChatId, aiMessage, effectiveRoleCardId)
                 }
-                if (effectivePersistTurn && chatId != null) {
+                if (!callPlayback && effectivePersistTurn && chatId != null) {
                     chatRuntime.activeStreamingTurn =
                         ActiveStreamingTurn(
                             message = aiMessage,
@@ -1602,7 +1621,7 @@ class MessageProcessingDelegate(
                             val autoReadBuffer = StringBuilder()
                             var isFirstAutoReadSegment = true
                             val autoReadStream =
-                                if (!isWaifuModeEnabled) {
+                                if (!callPlayback && !isWaifuModeEnabled) {
                                     WaifuMessageProcessor.streamTtsText(sharedCharStream)
                                 } else {
                                     null
@@ -1647,7 +1666,7 @@ class MessageProcessingDelegate(
                             }
 
                             fun claimStreamingSnapshot(): Boolean {
-                                if (!effectivePersistTurn || isWaifuModeEnabled || chatId == null) return false
+                                if (callPlayback || !effectivePersistTurn || isWaifuModeEnabled || chatId == null) return false
                                 val now = messageTimingNow()
                                 if (now - lastStreamingPersistAt < STREAM_PERSIST_INTERVAL_MS) {
                                     return false
@@ -1786,7 +1805,7 @@ class MessageProcessingDelegate(
                             waifuSegmentsJob?.join()
                             requireSuccessfulResponse(responseStream, sharedCharStream)
 
-                            if ((getIsAutoReadEnabled() && !turnOptions.proactiveWake) && !isWaifuModeEnabled) {
+                            if (!callPlayback && getIsAutoReadEnabled() && !turnOptions.proactiveWake && !isWaifuModeEnabled) {
                                 val remaining = autoReadBuffer.toString()
                                 autoReadBuffer.clear()
                                 AppLogger.d(
@@ -1940,7 +1959,12 @@ class MessageProcessingDelegate(
                 val interruptedTurn =
                     if (shouldFinalizeInterruptedMessage) chatRuntime.activeStreamingTurn else null
                 try {
-                    if (interruptedTurn != null && chatId != null) {
+                    if (callPlayback && effectivePersistTurn && aiMessageInitialized && chatId != null) {
+                        val tools = com.ai.assistance.operit.ui.features.chat.voice.VoiceCallPlayback.toolHistory(aiMessage.content)
+                        if (tools.isNotEmpty()) withContext(NonCancellable) {
+                            addMessageToChat(chatId, aiMessage.copy(content = tools, contentStream = null))
+                        }
+                    } else if (interruptedTurn != null && chatId != null) {
                         // Network errors can arrive after partial output; do not overwrite it as a completed reply.
                         detachStreamingAiMessage(
                             chatId = chatId,
@@ -1948,7 +1972,7 @@ class MessageProcessingDelegate(
                             snapshot = readCurrentTurnCancellationSnapshot(chatId),
                             completedAt = 0L,
                         )
-                    } else if (!shouldFinalizeInterruptedMessage && cancellationToPropagate == null) {
+                    } else if (!callPlayback && !shouldFinalizeInterruptedMessage && cancellationToPropagate == null) {
                         finalizeMessage(
                             chatId = chatId,
                             aiMessageProvider = { aiMessage },
@@ -2075,6 +2099,8 @@ class MessageProcessingDelegate(
         // turns off before the model service has started. Never keep the screen on.
         val cpu = com.ai.assistance.operit.api.chat.ActiveSendPower.acquire(context)
         sendJob.invokeOnCompletion { cause ->
+            if (turnOptions.queuedMessageId != null && cause != null)
+                turnOptions.onUserMessageRejected?.invoke(cause.message.orEmpty())
             cpu?.let { if (it.isHeld) it.release() }
             // A LAZY job cancelled before its body starts never reaches its finally.
             // This also closes the terminal signal for all early preparation failures.
