@@ -18,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
 
 /** Simulated model responses; actual report parsing, request preparation and archive are used. */
 @RunWith(OperitStorageTestRunner::class)
@@ -154,6 +155,43 @@ class SubjectLifeEntryPointsTest {
         assertEquals("sleep", CategoryEvents.row(InternalStateStore(context).read(role), "rest", "current")!!
             .getJSONObject("content").getString("mode"))
     }
+    @SQLiteMode(SQLiteMode.Mode.NATIVE)
+    @Test fun dreamRecoveryReadsRestBeforeWritingAndOnlyRetriesTheCurrentSleep() = runBlocking {
+        adopt(rest(JSONObject().put("steps", 2)))
+        val store = CompanionStore(context)
+        val session = SubjectLife(context).rest(role)!!.getJSONObject("content").getString("session_id")
+        fun seed(id: String, status: String, sleep: String, retries: Int = 0) {
+            store.activityWrite(role, "dream_process", id, "pending") {
+                JSONObject().put("id", id).put("parent", "pending").put("status", status)
+                    .put("rest_session", sleep).put("retry_count", retries)
+            }
+        }
+        seed("current", "running", session)
+        seed("previous", "resume_claimed", "older-sleep")
+        seed("exhausted", "resume_claimed", session, DreamContinuation.MAX_RETRIES)
+        fun read(id: String) = store.activityRead(role, "dream_process", id)!!
+        SubjectLife(context).recover(role)
+        val recovered = read("current")
+        assertEquals("interrupted", recovered.getString("status"))
+        assertEquals("process_recreated", recovered.getString("end_reason"))
+        assertTrue(recovered.getLong("next_retry_at") >= recovered.getLong("stopped_at") + DreamContinuation.RETRY_DELAY)
+        for (id in listOf("previous", "exhausted")) {
+            assertEquals("interrupted", read(id).getString("status"))
+            assertFalse(read(id).has("next_retry_at"))
+        }
+        SubjectLife(context).recover(role)
+        assertEquals(recovered.getInt("version"), read("current").getInt("version"))
+    }
+
+    @Test fun pauseWithMissingOriginalExplainsTheMissingRecordAndDoesNotRecreateIt() {
+        val life = SubjectLife(context)
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            life.chooseActivity(role, "missing", "pause", "稍后再读", chat = chat)
+        }
+        assertTrue(error.message.orEmpty().contains("原活动不存在"))
+        assertNull(CompanionStore(context).activityRead(role, "life_activity", "missing"))
+    }
+
     @Test fun acceptedMessagesSurviveReopenAndClaimIsIdempotent() {
         val inbox = SubjectMessageInbox(context)
         val accepted = inbox.accept(role, chat, "input-one", "自己的原始消息", emptyList())

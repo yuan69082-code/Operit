@@ -9,6 +9,7 @@ import android.media.ImageReader
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Size
 import android.view.Surface
@@ -31,6 +32,7 @@ class VoiceCallCamera(
     private val scope: CoroutineScope,
     private val video: Boolean,
     private val intervalSeconds: Int,
+    private val facing: Int,
     private val onMedia: (File, Boolean) -> Unit,
     private val onError: (String) -> Unit,
 ) {
@@ -41,6 +43,10 @@ class VoiceCallCamera(
     private var reader: ImageReader? = null
     private var recorder: MediaRecorder? = null
     private var job: Job? = null
+    private val deviceClosed = CompletableDeferred<Unit>()
+    val closedSignal: Deferred<Unit> get() = deviceClosed
+    var switchTarget by mutableStateOf<Int?>(null)
+        private set
     @Volatile private var latestJpeg: ByteArray? = null
     @Volatile private var closed = false
     var rotation by mutableStateOf(0)
@@ -54,13 +60,18 @@ class VoiceCallCamera(
     private var clip: File? = null
 
     @SuppressLint("MissingPermission") // Camera permission is checked before promoting the service.
-    fun start() {
+    fun start(previousClosed: Deferred<Unit>? = null) {
         job = scope.launch {
             try {
+                if (previousClosed != null) {
+                    check(withTimeoutOrNull(5000) { previousClosed.await() } != null) { "原摄像头未能及时关闭" }
+                }
                 val manager = context.getSystemService(CameraManager::class.java)
-                val id = manager.cameraIdList.firstOrNull {
-                    manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
-                } ?: error("没有可用的前置摄像头")
+                val lenses = manager.cameraIdList.associateWith {
+                    manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING)
+                }
+                val id = lenses.entries.firstOrNull { it.value == facing }?.key
+                    ?: error("所选摄像头不可用")
                 val characteristics = manager.getCameraCharacteristics(id)
                 rotation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: error("无法读取摄像头方向")
                 val sizes = checkNotNull(characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP))
@@ -91,7 +102,11 @@ class VoiceCallCamera(
                     } finally { image.close() }
                 }, handler)
                 device = suspendCancellableCoroutine { continuation ->
+                    // Device callbacks must outlive the image processing thread during a lens change.
                     manager.openCamera(id, object : CameraDevice.StateCallback() {
+                        override fun onClosed(camera: CameraDevice) {
+                            deviceClosed.complete(Unit)
+                        }
                         override fun onOpened(camera: CameraDevice) {
                             if (continuation.isActive) {
                                 continuation.invokeOnCancellation { camera.close() }
@@ -108,8 +123,9 @@ class VoiceCallCamera(
                             if (continuation.isActive) continuation.resumeWithException(IllegalStateException("摄像头错误：$error"))
                             else scope.launch { onError("摄像头错误：$error"); stop() }
                         }
-                    }, handler)
+                    }, Handler(Looper.getMainLooper()))
                 }
+                switchTarget = VoiceCallVideoPolicy.switchTarget(facing, lenses.values)
                 if (video) {
                     while (isActive) recordClip(size, imageReader)
                 } else {
@@ -246,7 +262,9 @@ class VoiceCallCamera(
     fun stop() { job?.cancel(); release() }
 
     private fun release() {
+        if (closed) return
         closed = true
+        switchTarget = null
         session?.close(); session = null
         device?.close(); device = null
         previewSurface?.release(); previewSurface = null

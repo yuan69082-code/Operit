@@ -19,7 +19,11 @@ internal object StudyTool {
                 val noteId = ToolInputs.field(data, "note_id")
                 val note = book.getJSONArray("notes").objects().firstOrNull { it.getString("id") == noteId }
                     ?: error("此书目中不存在指定批注或回复")
+                val replies = book.getJSONArray("notes").objects().filter {
+                    it.optString("author") != "user" && it.optString("reply_to") == noteId
+                }
                 JSONObject(note.toString()).put("book", bookId()).put("saved", true)
+                    .put("assistant_reply_ids", JSONArray(replies.map { it.getString("id") }))
                     .put("awaiting_user_reminder", StudyAnnotations.awaitingReminder(book, note.getString("id")))
             }
             "list" -> page(store.books().filter { (data.optString("section").isEmpty() || it.getString("section") == data.getString("section")) &&
@@ -46,12 +50,17 @@ internal object StudyTool {
                     .apply { if (StudyAuthorNotes.owns(role, book)) put("author_note", "可凭本次 chapter 和 version 单独留手记，不重复写入正文。") }
             }
             "reply" -> {
-                val parent = store.book(bookId()).getJSONArray("notes").objects().firstOrNull { it.getString("id") == data.getString("reply_to") } ?: error("被回复的批注不存在")
+                // Invalid parameters are correctable before a write. Do not classify
+                // operation conflicts or storage errors as safe to retry.
+                val replyTo = ToolInputs.field(data, "reply_to")
+                val operation = ToolInputs.field(data, "operation_id")
+                ToolInputs.expect(operation.length <= 100, "details.operation_id 最多100个字符，每条批注独立编号，重试复用")
+                val parent = store.book(bookId()).getJSONArray("notes").objects().firstOrNull { it.getString("id") == replyTo } ?: error("被回复的批注不存在")
                 val saved = store.annotate(bookId(), if (parent.isNull("version")) null else parent.getString("version"),
                     parent.getInt("start"), parent.getInt("end"), parent.getString("quote"), data.optString("text"),
                     data.optString("font", "hand"), data.optString("color", "#486B65"), data.optJSONArray("lines") ?: JSONArray(),
-                    data.optJSONArray("photos") ?: JSONArray(), role, data.getString("operation_id"), parent.getString("id"))
-                receipt(saved, role, data.getString("operation_id"))
+                    data.optJSONArray("photos") ?: JSONArray(), role, operation, replyTo)
+                receipt(saved, role, operation)
             }
             "annotate", "review" -> {
                 val saved = store.annotate(bookId(), if (action == "annotate") data.getString("version") else null,

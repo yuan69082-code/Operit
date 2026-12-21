@@ -103,8 +103,7 @@ internal fun ChatScrollNavigator(
     minVisibleIndex: Int,
     visibleMessageCount: Int,
     loadLocatorEntries: (suspend (String, String) -> List<ChatMessageLocatorPreview>)? = null,
-    onJumpToMessageTimestamp: ((Long) -> Unit)? = null,
-    onJumpToMessage: (Int) -> Unit,
+    onJumpToMessage: (ChatMessageLocatorPreview) -> Unit,
     onToggleFavoriteMessage: ((Long, Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -116,7 +115,7 @@ internal fun ChatScrollNavigator(
     val currentIsDragged by rememberUpdatedState(isDragged)
     var showNavigatorChip by remember { mutableStateOf(false) }
     var userScrollSessionActive by remember { mutableStateOf(false) }
-    var showLocatorDialog by remember { mutableStateOf(false) }
+    var showLocatorDialog by remember(currentChatId) { mutableStateOf(false) }
     var currentMessageIndex by remember(chatHistory) {
         mutableStateOf(chatHistory.lastIndex.takeIf { it >= 0 })
     }
@@ -170,7 +169,7 @@ internal fun ChatScrollNavigator(
         chatHistory.lastOrNull()?.timestamp,
     ) {
         if (currentChatId.isNullOrBlank() || loadLocatorEntries == null) {
-            locatorEntries = chatHistory.map(::toLocatorPreview)
+            locatorEntries = localLocatorPreviews(chatHistory)
             isLoadingLocatorEntries = false
             locatorLoadFailed = false
             return@LaunchedEffect
@@ -296,14 +295,9 @@ internal fun ChatScrollNavigator(
             loadLocatorEntries = loadLocatorEntries,
             onDismiss = { showLocatorDialog = false },
             onToggleFavoriteMessage = onToggleFavoriteMessage,
-            onJumpToMessage = { targetTimestamp ->
+            onJumpToMessage = { preview ->
                 showLocatorDialog = false
-                val targetIndex = chatHistory.indexOfFirst { it.timestamp == targetTimestamp }
-                if (targetIndex >= 0) {
-                    onJumpToMessage(targetIndex)
-                } else {
-                    onJumpToMessageTimestamp?.invoke(targetTimestamp)
-                }
+                onJumpToMessage(preview)
             },
         )
     }
@@ -320,8 +314,7 @@ internal fun ChatScrollNavigator(
     loadLocatorEntries: (suspend (String, String) -> List<ChatMessageLocatorPreview>)? = null,
     onRequestLatestMessages: (() -> Unit)? = null,
     onAutoScrollToBottomChange: ((Boolean) -> Unit)? = null,
-    onJumpToMessageTimestamp: ((Long) -> Unit)? = null,
-    onJumpToMessage: (Int) -> Unit,
+    onJumpToMessage: (ChatMessageLocatorPreview) -> Unit,
     onToggleFavoriteMessage: ((Long, Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -334,7 +327,7 @@ internal fun ChatScrollNavigator(
     val coroutineScope = rememberCoroutineScope()
     var showNavigatorChip by remember { mutableStateOf(false) }
     var userScrollSessionActive by remember { mutableStateOf(false) }
-    var showLocatorDialog by remember { mutableStateOf(false) }
+    var showLocatorDialog by remember(currentChatId) { mutableStateOf(false) }
     var currentMessageIndex by remember(chatHistory) {
         mutableStateOf(chatHistory.lastIndex.takeIf { it >= 0 })
     }
@@ -422,7 +415,7 @@ internal fun ChatScrollNavigator(
         chatHistory.lastOrNull()?.timestamp,
     ) {
         if (currentChatId.isNullOrBlank() || loadLocatorEntries == null) {
-            locatorEntries = chatHistory.map(::toLocatorPreview)
+            locatorEntries = localLocatorPreviews(chatHistory)
             isLoadingLocatorEntries = false
             locatorLoadFailed = false
             return@LaunchedEffect
@@ -586,14 +579,9 @@ internal fun ChatScrollNavigator(
             loadLocatorEntries = loadLocatorEntries,
             onDismiss = { showLocatorDialog = false },
             onToggleFavoriteMessage = onToggleFavoriteMessage,
-            onJumpToMessage = { targetTimestamp ->
+            onJumpToMessage = { preview ->
                 showLocatorDialog = false
-                val targetIndex = chatHistory.indexOfFirst { it.timestamp == targetTimestamp }
-                if (targetIndex >= 0) {
-                    onJumpToMessage(targetIndex)
-                } else {
-                    onJumpToMessageTimestamp?.invoke(targetTimestamp)
-                }
+                onJumpToMessage(preview)
             },
         )
     }
@@ -609,7 +597,7 @@ private fun ChatMessageLocatorDialog(
     loadLocatorEntries: (suspend (String, String) -> List<ChatMessageLocatorPreview>)?,
     onDismiss: () -> Unit,
     onToggleFavoriteMessage: ((Long, Boolean) -> Unit)?,
-    onJumpToMessage: (Long) -> Unit,
+    onJumpToMessage: (ChatMessageLocatorPreview) -> Unit,
 ) {
     val currentMessageIndex = locatorEntries.indexOfFirst { it.timestamp == currentMessageTimestamp }
     val initialIndex =
@@ -618,14 +606,18 @@ private fun ChatMessageLocatorDialog(
             ?.let { (it - 2).coerceAtLeast(0) }
             ?: 0
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
-    var searchQuery by remember { mutableStateOf("") }
-    var searchEntries by remember { mutableStateOf<List<ChatMessageLocatorPreview>>(emptyList()) }
-    var isLoadingSearchEntries by remember { mutableStateOf(false) }
-    var searchLoadFailed by remember { mutableStateOf(false) }
+    var searchQuery by remember(currentChatId) { mutableStateOf("") }
+    val normalizedSearchQuery = normalizeMessageSearchText(searchQuery)
+    var searchEntries by remember(currentChatId, normalizedSearchQuery) {
+        mutableStateOf<List<ChatMessageLocatorPreview>>(emptyList())
+    }
+    var isLoadingSearchEntries by remember(currentChatId, normalizedSearchQuery) {
+        mutableStateOf(normalizedSearchQuery.isNotEmpty())
+    }
+    var searchLoadFailed by remember(currentChatId, normalizedSearchQuery) { mutableStateOf(false) }
     var favoritesOnly by remember { mutableStateOf(false) }
     var favoriteOverrides by remember(locatorEntries) { mutableStateOf<Map<Long, Boolean>>(emptyMap()) }
     val hiddenPlaceholderText = stringResource(R.string.chat_hidden_user_message_placeholder)
-    val normalizedSearchQuery = normalizeMessageSearchText(searchQuery)
     val activeLocatorEntries =
         if (normalizedSearchQuery.isBlank()) {
             locatorEntries
@@ -660,7 +652,7 @@ private fun ChatMessageLocatorDialog(
                 ?.coerceAtLeast(1) ?: 1
         }
 
-    LaunchedEffect(normalizedSearchQuery, currentChatId, loadLocatorEntries) {
+    LaunchedEffect(normalizedSearchQuery, currentChatId) {
         if (normalizedSearchQuery.isBlank()) {
             searchEntries = emptyList()
             isLoadingSearchEntries = false
@@ -901,7 +893,7 @@ private fun ChatMessageLocatorDialog(
                                         }
                                     onToggleFavoriteMessage?.invoke(entry.preview.timestamp, nextFavorite)
                                 },
-                                onClick = { onJumpToMessage(entry.preview.timestamp) },
+                                onClick = { onJumpToMessage(entry.preview) },
                             )
                         }
                     }
@@ -1168,6 +1160,19 @@ private fun senderLabelRes(sender: String): Int =
         else -> R.string.chat_sender_other
     }
 
+private fun localLocatorPreviews(messages: List<ChatMessage>): List<ChatMessageLocatorPreview> {
+    val counts = messages.groupingBy { it.timestamp }.eachCount()
+    val seen = mutableMapOf<Long, Int>()
+    return messages.map { message ->
+        val occurrence = seen.getOrDefault(message.timestamp, 0)
+        seen[message.timestamp] = occurrence + 1
+        toLocatorPreview(message).copy(
+            timestampOccurrence = occurrence,
+            timestampCount = counts.getValue(message.timestamp),
+        )
+    }
+}
+
 private fun toLocatorPreview(message: ChatMessage): ChatMessageLocatorPreview {
     val previewContent =
         if (
@@ -1194,6 +1199,7 @@ private fun toLocatorPreview(message: ChatMessage): ChatMessageLocatorPreview {
         contentLength = contentLength,
         displayMode = message.displayMode.name,
         isFavorite = message.isFavorite,
+        selectedVariantIndex = message.selectedVariantIndex,
     )
 }
 

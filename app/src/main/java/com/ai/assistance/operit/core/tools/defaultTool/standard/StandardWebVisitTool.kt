@@ -78,7 +78,10 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 import kotlinx.coroutines.Dispatchers
@@ -226,6 +229,8 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
         return try {
             val pageContent = visitWebPage(targetUrl, headers, resolvedUserAgent, includeImageLinks)
             ToolResult(toolName = tool.name, success = true, result = pageContent, error = null)
+        } catch (e: WebVisitStopped) {
+            ToolResult(tool.name, false, StringResultData(""), e.message)
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error visiting web page", e)
 
@@ -380,10 +385,7 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
         // Use WebView to visit the page and extract content
         val extractedJson = runBlocking { loadWebPageAndExtractContent(url, headers, userAgent, includeImageLinks) }
 
-        return try {
-            val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-            val result = json.decodeFromString<ExtractedWebData>(extractedJson)
-
+        return ExtractedWebData.decode(extractedJson).let { result ->
             // 将内容解析为结构化数据
             val lines = result.content.split("\n")
             var title = result.title
@@ -453,12 +455,6 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
             val compactResultData = persistVisitContentIfNeeded(resultData)
             visitCache[visitKey] = compactResultData
             compactResultData
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Error parsing extracted web content", e)
-            // Fallback for old format or error
-            persistVisitContentIfNeeded(
-                    VisitWebResultData(url = url, title = "Error", content = extractedJson)
-            )
         }
     }
 
@@ -600,8 +596,8 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
                                     // 存储WebView引用以便清理
                                     webViewReference = webView
                                 },
-                                onContentExtracted = { content ->
-                                    AppLogger.d(TAG, "Content extracted, length: ${content.length}")
+                                onContentExtracted = { result ->
+                                    result.onSuccess { AppLogger.d(TAG, "Content extracted, length: ${it.length}") }
 
                                     // 在完成内容提取后进行资源清理
                                     try {
@@ -644,15 +640,13 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
 
                                             // 恢复协程
                                             if (continuation.isActive) {
-                                                continuation.resume(content)
+                                                continuation.resumeWith(result)
                                             }
                                         }
                                     } catch (e: Exception) {
                                         AppLogger.e(TAG, "Error cleaning up resources: ${e.message}")
                                         if (continuation.isActive) {
-                                            continuation.resume(
-                                                    "Error extracting content: ${e.message}"
-                                            )
+                                            continuation.resumeWithException(e)
                                         }
                                     }
                                 },
@@ -701,11 +695,11 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
                         }
                     } catch (e: Exception) {
                         AppLogger.e(TAG, "Error showing web browser: ${e.message}")
-                        continuation.resume("Error displaying web browser: ${e.message}")
+                        if (continuation.isActive) continuation.resumeWithException(e)
                     }
                 } catch (e: Exception) {
                     AppLogger.e(TAG, "Error in loadWebPageAndExtractContent: ${e.message}")
-                    continuation.resume("General error: ${e.message}")
+                    if (continuation.isActive) continuation.resumeWithException(e)
                 }
             }
         }
@@ -954,7 +948,7 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
             userAgent: String,
             includeImageLinks: Boolean,
             onWebViewCreated: (WebView) -> Unit,
-            onContentExtracted: (String) -> Unit,
+            onContentExtracted: (Result<String>) -> Unit,
             isExpanded: State<Boolean>,
             onMinimizeRequested: () -> Unit
     ) {
@@ -966,7 +960,8 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
         val hasSslError = remember { mutableStateOf(false) }
 
         // 内容状态
-        val pageContent = remember { mutableStateOf("") } // 提取的页面内容
+        // Keep failures separate from the JSON payload through both manual and automatic completion.
+        val pageContent = remember { mutableStateOf<Result<String>?>(null) }
         val hasExtractedContent = remember { mutableStateOf(false) } // 是否已提取内容
 
         val extractionRequested = remember { mutableStateOf(false) }
@@ -994,9 +989,7 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
 
                 if (autoCountdownActive.value) {
                     autoCountdownActive.value = false
-                    if (pageContent.value.isNotEmpty()) {
-                        onContentExtracted(pageContent.value)
-                    }
+                    pageContent.value?.let(onContentExtracted)
                 }
             }
         }
@@ -1009,7 +1002,7 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
                             !extractionRequested.value
             ) {
                 AppLogger.w(TAG, "Page load timeout (10s): ${currentUrl.value}")
-                onContentExtracted(context.getString(R.string.webvisit_load_timeout))
+                onContentExtracted(Result.failure(WebVisitStopped(context.getString(R.string.webvisit_load_timeout))))
             }
         }
 
@@ -1166,7 +1159,7 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
                                                             isLoading.value = true
                                                             hasExtractedContent.value = false
                                                             extractionRequested.value = false
-                                                            pageContent.value = ""
+                                                            pageContent.value = null
                                                             autoCountdownActive.value = false
                                                             autoModeEnabled.value = true
                                                         }
@@ -1294,7 +1287,7 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
                                             autoModeEnabled.value = false
                                         } else {
                                             // 其他情况为取消操作
-                                            onContentExtracted(context.getString(R.string.webvisit_cancelled))
+                                            onContentExtracted(Result.failure(WebVisitStopped(context.getString(R.string.webvisit_cancelled))))
                                         }
                                     }
                             ,
@@ -1331,12 +1324,10 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
                                         if (autoCountdownActive.value) {
                                             // 如果正在倒计时，立即继续
                                             autoCountdownActive.value = false
-                                            if (pageContent.value.isNotEmpty()) {
-                                                onContentExtracted(pageContent.value)
-                                            }
+                                            pageContent.value?.let(onContentExtracted)
                                         } else if (hasExtractedContent.value) {
                                             // 如果已提取内容，直接继续
-                                            onContentExtracted(pageContent.value)
+                                            pageContent.value?.let(onContentExtracted)
                                         } else {
                                             // 否则提取内容
                                             webViewReference?.let { webView ->
@@ -1357,7 +1348,7 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
                                                     }
                                                 }
                                             }
-                                                    ?: onContentExtracted(context.getString(R.string.webvisit_webview_unavailable))
+                                                    ?: onContentExtracted(Result.failure(WebVisitStopped(context.getString(R.string.webvisit_webview_unavailable))))
                                         }
                                     },
                                     enabled = pageLoaded.value,
@@ -1498,11 +1489,11 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
     }
 
     /** 从加载的WebView提取页面内容 */
-    private fun extractPageContent(webView: WebView, includeImageLinks: Boolean, callback: (String) -> Unit) {
+    private fun extractPageContent(webView: WebView, includeImageLinks: Boolean, callback: (Result<String>) -> Unit) {
         // 检查WebView是否有效
         if (!webView.isAttachedToWindow) {
             AppLogger.e(TAG, "WebView is not attached to window, cannot extract content")
-            callback("Error: WebView is not attached to window")
+            callback(Result.failure(WebVisitStopped(context.getString(R.string.webvisit_webview_unavailable))))
             return
         }
 
@@ -1522,6 +1513,7 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
                     for (var i = 0; i < linkNodes.length; i++) {
                         var node = linkNodes[i];
                         var href = node.href;
+                        if (typeof href !== 'string' || typeof node.innerText !== 'string') continue;
                         var text = node.innerText.trim();
                         if (href && text) {
                             links.push({url: href, text: text});
@@ -1616,34 +1608,15 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
 
         try {
             webView.evaluateJavascript(extractionScript) { resultContent ->
-                try {
-                    AppLogger.d(
-                            TAG,
-                            "Content extraction result received. Length: ${resultContent.length}"
-                    )
-
-                    // 处理JavaScript结果，去掉引号包装
-                    val processedContent =
-                            if (resultContent.startsWith("\"") && resultContent.endsWith("\"")) {
-                                // 解码JavaScript字符串到Kotlin字符串
-                                resultContent
-                                        .substring(1, resultContent.length - 1)
-                                        .replace("\\\"", "\"")
-                                        .replace("\\\\", "\\")
-                                        .replace("\\n", "\n")
-                            } else {
-                                resultContent
-                            }
-
-                    callback(processedContent)
-                } catch (e: Exception) {
-                    AppLogger.e(TAG, "Error processing extracted content", e)
-                    callback("Error processing content: ${e.message}")
+                if (resultContent.isNullOrBlank() || resultContent == "null") {
+                    callback(Result.failure(IllegalStateException("WebView returned no extraction result")))
+                } else {
+                    callback(Result.success(resultContent))
                 }
             }
         } catch (e: Exception) {
             AppLogger.e(TAG, "Exception during JavaScript evaluation", e)
-            callback("Error evaluating JavaScript: ${e.message}")
+            callback(Result.failure(e))
         }
     }
 
@@ -1776,15 +1749,28 @@ class StandardWebVisitTool(private val context: Context) : ToolExecutor {
     }
 }
 
+private class WebVisitStopped(reason: String) : Exception(reason)
+
 @kotlinx.serialization.Serializable
-private data class ExtractedWebData(
+internal data class ExtractedWebData(
     val title: String,
     val url: String,
     val content: String,
     val links: List<LinkInfo> = emptyList(),
     val imageLinks: List<String> = emptyList(),
-    val error: String? = null
 ) {
+    companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+
+        fun decode(raw: String): ExtractedWebData {
+            // evaluateJavascript encodes the string returned by JSON.stringify a second time.
+            // Unescape it once with a JSON decoder so literal backslashes and newlines stay distinct.
+            val payload = json.parseToJsonElement(json.decodeFromString<String>(raw)).jsonObject
+            payload["error"]?.let { error(it.jsonPrimitive.content) }
+            return json.decodeFromJsonElement(ExtractedWebData.serializer(), payload)
+        }
+    }
+
     @kotlinx.serialization.Serializable
     data class LinkInfo(val url: String, val text: String)
 }

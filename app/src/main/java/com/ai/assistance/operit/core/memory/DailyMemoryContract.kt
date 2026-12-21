@@ -115,6 +115,7 @@ internal object DailyMemoryContract {
     val writingGuide = """
         当轮用户唯一原话可直接 save，details 只填 {"quote":"逐字复制本轮用户原话"}，不把例句、提示或你的回复当用户原话。其他情况取 action=form，operation=save 新建，或 operation=update 并指定顶层 id 为已核对的 uuid。表格只供填写，提交用 action=save，details 放填好的 template，勿把外层说明一并提交。
         operation_id 保留表中值。memory.title 最多160字符，text 最多2400，tags 最多8个、每个最多40。kind 选 event/fact/interpretation/commitment/account/self_experience/topic/person/object/place。importance 填0到1的数字，layer 填整数1到3，protected 填布尔值，账目和未解决约定须为 true，state 选 active/resolved/uncertain。reason 写依据。新建省略 expected_version、target_uuid，修订用刚读到的版本与原 uuid。
+        修订表预填的原引文须核对，仍支持改后内容才沿用。查原依据用 get，顶层 id 填记忆 uuid，从 evidence 取 source。新依据用 capture_current 或 sources 取 items[].id，再用 action=source 读原文。消息号、材料号、回执和记忆 uuid 都不能填入 source。
         evidence 要有1到12段，每段只放 source、quote，原话在该片段重复才加 UTF-16 的 start。复制实际原话，每段最多1000字符。不要复制 point_id、author、at。不同经历各自入库，沿用核实过的对象 id。links 放在 details 顶层，每条写 target_uuid、type、description。省略保留原关系，空数组会清除出向关系。不要靠同名合并。
         收到 saved=true 才算保存正文，index_ready=false 仅待索引。重复请求先查 receipt，顶层 id 用 operation_id。明确未提交才改错字段，prepared 或结果不明时不能换内容或换新编号重写。换机或同步冲突先核对当前版本及回执，失去写入资格就停在原进度，不能靠重做动作或改身份来补同步。
     """.trimIndent()

@@ -2,10 +2,13 @@ package com.ai.assistance.operit.core.memory
 
 import android.app.Application
 import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
+import com.ai.assistance.operit.core.companion.SubjectSubmissionForms
 import com.ai.assistance.operit.data.db.AppDatabase
 import com.ai.assistance.operit.data.db.ObjectBoxManager
+import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.MemoryProperty
 import com.ai.assistance.operit.data.model.MemoryProperty_
+import com.ai.assistance.operit.data.model.ToolParameter
 import com.ai.assistance.operit.data.repository.MemoryHistory
 import com.ai.assistance.operit.data.repository.MemoryRepository
 import io.objectbox.query.QueryBuilder
@@ -44,6 +47,39 @@ class DailyMemoryPublisherTest {
         .put("evidence", JSONArray().put(JSONObject().put("source", "source-$actor").put("start", 0).put("quote", "今天喝了牛奶，味道很好。")))
         .put("reason", "保存当日事件").put("change", "development")
     private fun repo() = MemoryRepository(context, store.profile(actor))
+
+    private fun updateForm(id: String, owner: String = actor) = SubjectSubmissionForms.prepare(
+        context, owner, "chat-$owner", AITool("companion_memory", listOf(
+            ToolParameter("action", "form"), ToolParameter("operation", "update"), ToolParameter("id", id)
+        ))
+    ).getJSONObject("template")
+
+    @Test fun updateFormCarriesOnlyWritableFieldsOfTheVerifiedQuote(): Unit = runBlocking {
+        val saved = publisher.save(actor, request())
+        val id = saved.getString("uuid")
+        val form = updateForm(id)
+        val point = form.getJSONArray("evidence").getJSONObject(0)
+        assertEquals(setOf("source", "start", "quote"), point.keys().asSequence().toSet())
+        assertEquals("source-$actor", point.getString("source"))
+        assertEquals(0, point.getInt("start"))
+        assertEquals("今天喝了牛奶，味道很好。", point.getString("quote"))
+        form.getJSONObject("memory").put("protected", true)
+        val changed = publisher.save(actor, form.put("reason", "保护这条记忆"))
+        assertEquals(id, changed.getString("uuid"))
+        assertEquals(2, changed.getInt("version"))
+        assertThrows(IllegalArgumentException::class.java) { updateForm(id, "other-$actor") }
+    }
+
+    @Test fun ambiguousEvidenceIsNotSelectedAndInvalidSourcesStayRejected(): Unit = runBlocking {
+        val data = request()
+        data.getJSONArray("evidence").put(quote(2, "是今天喝的牛奶。"))
+        val id = publisher.save(actor, data).getString("uuid")
+        assertTrue(updateForm(id).getJSONArray("evidence").getJSONObject(0).isNull("source"))
+        val invalid = assertThrows(DailyMemoryContract.Issue::class.java) { store.source(actor, id) }
+        val foreign = assertThrows(DailyMemoryContract.Issue::class.java) { store.source("other-$actor", "source-$actor") }
+        assertEquals("source", DailyMemoryContract.error(invalid).getString("field"))
+        assertEquals(invalid.message, foreign.message)
+    }
 
     private fun quote(message: Long, text: String, start: Int = 0, author: String = "assistant"): JSONObject {
         val id = "source-$actor-$message-$start"

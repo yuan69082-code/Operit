@@ -102,6 +102,7 @@ object PhoneAwareness {
         if (!store.enabled || expectedApp !in store.contentApps) return
         val clearRevision = store.preferences.getLong("phone_clear_revision", 0)
         if ((context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) return
+        if (!UIHierarchyManager.isBound.value && !UIHierarchyManager.isProviderAppInstalled(context)) return
         val xml = UIHierarchyManager.getUIHierarchy(context)
         if (xml.isBlank()) return
         if (store.preferences.getLong("phone_clear_revision", 0) != clearRevision ||

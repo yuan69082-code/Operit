@@ -11,6 +11,7 @@ import com.ai.assistance.operit.R
 import com.ai.assistance.operit.data.backup.OperitBackupDirs
 import com.ai.assistance.operit.data.db.AppDatabase
 import com.ai.assistance.operit.data.model.ChatEntity
+import com.ai.assistance.operit.data.model.ChatContentMatch
 import com.ai.assistance.operit.data.model.ChatHistory
 import com.ai.assistance.operit.data.model.ActivePrompt
 import com.ai.assistance.operit.data.model.ChatOwnership
@@ -115,6 +116,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
     private val database = AppDatabase.getDatabase(context)
     private val chatDao = database.chatDao()
     private val messageDao = database.messageDao()
+    private val contentSearch = ChatContentSearch(messageDao)
     private val messageVariantDao = database.messageVariantDao()
     private val chatContentDao = database.chatContentDao()
     private val operitArchiveJson =
@@ -1907,28 +1909,10 @@ class ChatHistoryManager private constructor(private val context: Context) {
         }
     }
 
-    /** 搜索包含特定关键词的聊天ID列表 */
-    suspend fun searchChatIdsByContent(query: String): Set<String> {
-        return kotlinx.coroutines.withContext(Dispatchers.IO) {
-            try {
-                if (query.isBlank()) {
-                    return@withContext emptySet()
-                }
-                val escapedQuery =
-                    query
-                        .trim()
-                        .replace("\\", "\\\\")
-                        .replace("%", "\\%")
-                        .replace("_", "\\_")
+    suspend fun searchChatContent(query: String): Map<String, ChatContentMatch> =
+        withContext(Dispatchers.IO) { contentSearch.acrossChats(query) }
 
-                val chatIds = messageDao.searchChatIdsByContent(escapedQuery)
-                chatIds.toSet()
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "搜索聊天内容失败: $query", e)
-                emptySet()
-            }
-        }
-    }
+    suspend fun searchChatIdsByContent(query: String): Set<String> = searchChatContent(query).keys
 
     /**
      * 创建对话分支
@@ -2683,17 +2667,12 @@ class ChatHistoryManager private constructor(private val context: Context) {
         query: String = "",
     ): List<ChatMessageLocatorPreview> {
         return withContext(Dispatchers.IO) {
+            if (query.isNotBlank()) return@withContext contentSearch.inChat(chatId, query)
+            // Paging uses every row, including summaries and hidden placeholders.
             try {
-                val normalizedQuery = query.trim()
-                if (normalizedQuery.isBlank()) {
-                    messageDao.getLocatorPreviewsForChat(chatId, LOCATOR_PREVIEW_CHAR_COUNT)
-                } else {
-                    messageDao.searchLocatorPreviewsForChat(
-                        chatId = chatId,
-                        query = normalizedQuery,
-                        previewCharCount = LOCATOR_PREVIEW_CHAR_COUNT,
-                    )
-                }
+                messageDao.getLocatorPreviewsForChat(chatId, LOCATOR_PREVIEW_CHAR_COUNT)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 AppLogger.e(TAG, "加载聊天定位轻量预览失败", e)
                 emptyList()

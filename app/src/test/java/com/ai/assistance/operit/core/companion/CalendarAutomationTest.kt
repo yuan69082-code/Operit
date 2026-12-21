@@ -198,6 +198,25 @@ class CalendarAutomationTest {
         assertEquals(1, time.status(role, LocalDate.parse(date).plusDays(4).toString(), false).getJSONObject("plan").getJSONArray("items").length())
     }
 
+    @Test fun missingMessageDecisionDoesNotMislabelCompletedCalendarProgress() {
+        save(item("reading"))
+        val work = requireNotNull(next(at))
+        val admitted = requireNotNull(time.slot(role, work.id))
+        fun failure() = AutonomousResponseException("没有明确的主动消息或安静决定").apply {
+            checkProgress(time, role, admitted)
+        }
+        assertNull(failure().completedSlotNotice)
+        progress("reading", "completed")
+        val error = failure()
+        assertTrue(requireNotNull(error.completedSlotNotice).contains("进度已完成"))
+        assertEquals("没有明确的主动消息或安静决定", error.message)
+        time.finishAttempt(role, work.id, "failed", error.message.orEmpty(), at + minute)
+        val row = requireNotNull(time.planItem(role, date, "reading"))
+        assertEquals("completed", row.getString("status"))
+        assertFalse(row.getBoolean("failure_pending"))
+        assertNull(next(at + 2 * minute))
+    }
+
     @Test fun delayedRecoveryCannotExecuteAt1030OrDisplaceThe1031Task() {
         save(item("A"), item("B", at + 16 * minute, at + 30 * minute))
         val original = requireNotNull(next(at))

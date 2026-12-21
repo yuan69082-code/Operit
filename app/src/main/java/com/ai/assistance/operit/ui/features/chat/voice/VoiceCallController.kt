@@ -3,6 +3,7 @@ package com.ai.assistance.operit.ui.features.chat.voice
 import com.ai.assistance.operit.data.preferences.observedSharedPreferences
 
 import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -107,7 +108,7 @@ class VoiceCallController(
     var cameraDelivery by mutableStateOf("")
         private set
     private var cameraGeneration = 0
-    private data class Visual(val file: java.io.File, val video: Boolean)
+    private data class Visual(val file: java.io.File, val video: Boolean, val generation: Int)
     private var pendingVisual: Visual? = null
     // Standalone camera turns are transient; subsequent speech still needs the latest frame.
     private var latestVisual: Visual? = null
@@ -386,7 +387,7 @@ class VoiceCallController(
                                 typedReady.onReceive { }
                             } } finally { unmuted.cancel() }
                         }
-                        if (muted.value && pendingVisual == null && pendingTyped.isEmpty()) continue
+                        if (muted.value && pendingTyped.isEmpty() && !canSendFrameAlone()) continue
                     }
                     coroutineScope {
                         turnJob = launch {
@@ -431,6 +432,7 @@ class VoiceCallController(
                                 sentTurn = true
                                 visual = pendingVisual ?: if (!visualOnly) latestVisual else null
                                 pendingVisual = null
+                                if (visual != null) visualReady.tryReceive()
                                 if (visualOnly && visual == null) return@launch
                                 activeVisual = visual
                                 if (visual != null) cameraDelivery = "正在向模型发送画面"
@@ -494,7 +496,7 @@ class VoiceCallController(
                                     val completed = ChatUtils.stripOpenAiResponsesProtocolMarkup(
                                         ChatUtils.removeThinkingContent(generation.await())
                                     ).trim()
-                                    if (visual != null) cameraDelivery = "模型请求已完成（${if (visual?.video == true) "视频" else "图片"}）"
+                                    if (visual?.generation == cameraGeneration) cameraDelivery = "模型请求已完成（${if (visual?.video == true) "视频" else "图片"}）"
                                     openingDelivered = true
                                     if (completed.endsWith("<voice_call_end/>")) finish(EndBy.AI)
                                 }
@@ -513,7 +515,7 @@ class VoiceCallController(
                             } catch (e: Exception) {
                                 AppLogger.e("VoiceCall", "Call turn failed", e)
                                 errorMessage = e.message.orEmpty()
-                                if (visual != null) cameraDelivery = "画面请求失败：${e.message.orEmpty()}"
+                                if (visual?.generation == cameraGeneration) cameraDelivery = "画面请求失败：${e.message.orEmpty()}"
                                 phase = Phase.ERROR
                             } finally {
                                 // Cancellation may arrive during synthesis or an STT network request.
@@ -647,6 +649,15 @@ class VoiceCallController(
             recordings = clips.flatMap { it.recordings })
     }
 
+    private fun canSendFrameAlone() = VoiceCallVideoPolicy.canSendFrameAlone(
+        phase = phase,
+        hasFrame = cameraEnabled && pendingVisual != null,
+        hasText = typedDraft.isNotBlank() || pendingTyped.isNotEmpty(),
+        manualRecording = manualRecording,
+        hasSpeech = if (continuousCapture) speechTurnActive.get() || pendingHeard.isNotEmpty()
+            else soundDetected || transcript.isNotBlank(),
+    )
+
     private suspend fun awaitCallInput(recognizer: SpeechService?): CallInput = coroutineScope {
         if (continuousCapture) {
             while (true) {
@@ -654,7 +665,7 @@ class VoiceCallController(
                     heardReady.onReceive { takeHeardInput() }
                     typedReady.onReceive { takeTypedInput() }
                     silenceReady.onReceive { takeSilenceInput() }
-                    visualReady.onReceive { CallInput(visualOnly = true) }
+                    visualReady.onReceive { if (canSendFrameAlone()) CallInput(visualOnly = true) else null }
                 }
                 if (input != null) return@coroutineScope input
                 // Null means the speaker is still talking or a stale wake-up was consumed.
@@ -683,11 +694,11 @@ class VoiceCallController(
                     checkNotNull(takeTypedInput())
                 }
                 visualReady.onReceive {
-                    // Never discard a phrase already being spoken just to send a scheduled frame.
-                    if (manualRecording || soundDetected || pendingVisual == null || !cameraEnabled) recorded.await()
+                    // Keep selecting text and audio together. Waiting on recorded alone strands typed input.
+                    if (!canSendFrameAlone()) null
                     else {
                         recorded.cancelAndJoin()
-                        CallInput(visualOnly = true)
+                        takeTypedInput() ?: CallInput(visualOnly = true)
                     }
                 }
             }
@@ -695,7 +706,17 @@ class VoiceCallController(
         input
     }
 
-    fun enableCamera(video: Boolean, intervalSeconds: Int) {
+    fun enableCamera(video: Boolean, intervalSeconds: Int) =
+        startCamera(video, intervalSeconds, CameraCharacteristics.LENS_FACING_FRONT, null)
+
+    fun switchCamera() {
+        val current = camera ?: return
+        val target = current.switchTarget ?: return
+        if (!cameraEnabled || !isConnected || phase == Phase.ERROR || phase == Phase.ENDED) return
+        startCamera(cameraVideoMode, cameraIntervalSeconds, target, current.closedSignal)
+    }
+
+    private fun startCamera(video: Boolean, intervalSeconds: Int, facing: Int, previousClosed: Deferred<Unit>?) {
         if (!isRunning) return
         check(isConnected) { "请先等待对方接听" }
         check(if (video) supportsCameraVideo else supportsCameraImages) { "当前聊天模型没有启用对应的视觉能力" }
@@ -707,11 +728,11 @@ class VoiceCallController(
         cameraVideoMode = video
         cameraIntervalSeconds = intervalSeconds
         val generation = cameraGeneration
-        val capture = VoiceCallCamera(context, scope, video, intervalSeconds,
+        val capture = VoiceCallCamera(context, scope, video, intervalSeconds, facing = facing,
             onMedia = { file, isVideo ->
                 if (!cameraEnabled || generation != cameraGeneration) file.delete() else {
                     if (latestVisual !== activeVisual) latestVisual?.file?.delete()
-                    val captured = Visual(file, isVideo)
+                    val captured = Visual(file, isVideo, generation)
                     latestVisual = captured
                     pendingVisual = captured
                     cameraDelivery = "新画面已采集，等待发送"
@@ -721,7 +742,7 @@ class VoiceCallController(
             },
             onError = { if (generation == cameraGeneration) { cameraWarning = it; disableCamera() } })
         camera = capture
-        capture.start()
+        capture.start(previousClosed)
     }
 
     fun disableCamera() {

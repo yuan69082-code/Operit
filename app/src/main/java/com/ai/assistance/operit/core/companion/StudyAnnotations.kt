@@ -13,16 +13,38 @@ internal object StudyAnnotations {
     fun awaitingReminder(book: JSONObject, noteId: String): Boolean = rows(book.optJSONArray("events"))
         .any { it.optString("note") == noteId && it.optString("state") == "held" }
 
-    fun deliverable(event: JSONObject, auto: Boolean, now: Long): Boolean =
-        event.optString("state") == "pending" && event.getLong("at") <= now &&
-            (!isAnnotation(event) || auto || event.optString("delivery") == "batch")
+    fun answered(book: JSONObject): Set<String> = rows(book.optJSONArray("notes"))
+        .filter { it.optString("author") != "user" && !it.isNull("reply_to") }
+        .mapTo(mutableSetOf()) { it.getString("reply_to") }
+
+    fun needsRecovery(event: JSONObject): Boolean =
+        event.optString("state") in setOf("failed", "unknown") && !event.has("recovery_requested")
+
+    fun reminders(book: JSONObject): List<JSONObject> {
+        val answered = answered(book)
+        return rows(book.optJSONArray("events")).filter {
+            isAnnotation(it) && it.getString("note") !in answered &&
+                (it.optString("state") in setOf("held", "pending", "deferred") || needsRecovery(it))
+        }
+    }
+
+    fun deliverable(event: JSONObject, auto: Boolean, now: Long): Boolean {
+        if (isAnnotation(event) && !auto && event.optString("delivery") != "batch") return false
+        return when (event.optString("state")) {
+            "pending" -> event.getLong("at") <= now
+            "deferred" -> isAnnotation(event) && event.has("retry_at") && event.getLong("retry_at") <= now
+            else -> false
+        }
+    }
 
     fun next(events: List<JSONObject>, auto: Boolean, now: Long): List<JSONObject> {
         val pending = events.filter { deliverable(it, auto, now) }
         val first = pending.firstOrNull() ?: return emptyList()
-        // Automatic mode gives each annotation its own turn; a manual reminder batches work.
-        if (isAnnotation(first) && first.optString("delivery") != "batch") return listOf(first)
-        return pending.takeWhile { !isAnnotation(it) || it.optString("delivery") == "batch" }.take(20)
+        if (!isAnnotation(first)) return pending.takeWhile { !isAnnotation(it) }.take(20)
+        // Each target needs its own read, reply and possibly a chapter lookup. Keep within
+        // one tool budget and leave the rest pending. A missed target gets a turn by itself.
+        if (first.optString("delivery") != "batch" || first.has("retry_at")) return listOf(first)
+        return pending.takeWhile { isAnnotation(it) && it.optString("delivery") == "batch" && !it.has("retry_at") }.take(3)
     }
 
     fun unread(book: JSONObject, note: JSONObject): Boolean {

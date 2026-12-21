@@ -2,6 +2,8 @@ package com.ai.assistance.operit.util
 
 import org.junit.Assert.*
 import org.junit.Test
+import com.ai.assistance.operit.core.chat.SummaryWindows
+import com.ai.assistance.operit.data.model.ChatMessage
 import com.ai.assistance.operit.data.model.VoiceCallUserOutcome
 
 class VoiceMessageDisplayTest {
@@ -31,7 +33,7 @@ class VoiceMessageDisplayTest {
         val note = "[语音条转写] 【原话】我到了\n【声源判断】matched\n【旁人声音】还没到\n【语音文件】$recording"
         assertEquals("我到了", VoiceCallMessageText.recording(note)?.transcript)
         assertEquals("[用户语音条]\n我到了", VoiceCallMessageText.forSummary("user", note))
-        assertEquals("【我发送的语音条】\n好的", VoiceCallMessageText.forSummary("ai", "【我发送的语音条】好的"))
+        assertEquals("[助手语音条文字记录]\n好的", VoiceCallMessageText.forSummary("ai", "【我发送的语音条】好的"))
         assertNull(VoiceCallMessageText.recording("文件 $recording"))
         assertEquals("文件 $recording", VoiceCallMessageText.forSummary("user", "文件 $recording"))
     }
@@ -48,6 +50,44 @@ class VoiceMessageDisplayTest {
         assertNull(VoiceCallMessageText.assistantSpeech("举例：【我发送的语音条】我到了。"))
         assertNull(VoiceCallMessageText.assistantSpeech("【我发送的语音条】"))
         assertNull(VoiceCallMessageText.assistantSpeech("【我发送的语音条】<tool>内部动作</tool>"))
+    }
+
+    @Test fun aToolExchangeAndFinalVoiceShareOneTurnWithoutReadingTheReceipt() {
+        val tools = """<tool_a name="companion_todo"><param name="action">feel</param></tool_a>
+<tool_result_b name="companion_todo" status="success"><content>操作回执 id=123</content></tool_result_b>"""
+        val raw = "<think>仅内部</think>$tools\n<think>内部</think>【我发送的语音条】[softly]我到了。" +
+            """<status type="complete"/><operit_state_report>{"updates":[]}</operit_state_report>"""
+        val note = requireNotNull(VoiceCallMessageText.assistantNote(raw))
+        assertEquals(tools, note.tools)
+        assertEquals("[softly]我到了。", note.speech)
+        val transcript = "[助手语音条文字记录]\n我到了。"
+        assertEquals("$tools\n$transcript", VoiceCallMessageText.assistantHistory(raw))
+        val saved = ChatMessage("ai", raw, timestamp = 100L, completedAt = 101L)
+        val summary = SummaryWindows.source(saved, "chat", false).content
+        assertTrue(summary.contains("操作回执 id=123"))
+        assertTrue(summary.endsWith(transcript))
+        assertFalse(summary.contains(VoiceCallMessageText.ASSISTANT_NOTE))
+        assertEquals(raw, saved.content)
+        assertNull(VoiceCallMessageText.assistantSpeech(transcript))
+    }
+
+    @Test fun quotesToolsAndPrivateTextCannotCreateVoiceMessages() {
+        val command = "【我发送的语音条】你好"
+        val receipt = "<tool_result><content>$command</content></tool_result>"
+        for (text in listOf(
+            receipt, "$receipt\n普通文字", "$receipt\n“$command”", "「$command」", "> $command",
+            "普通文字$receipt\n$command", "<think>$command</think>", "<status>$command</status>",
+            "$command<tool>动作</tool>", "$command<operit_state_report>未完成",
+            "<think>$receipt$command", "<tool_result>$command", "<metadata>引用</metadata>$command",
+            "【我发送的语音条】[pause]", "$command\n$command", "[助手语音条文字记录]\n你好"
+        )) {
+            assertNull(text, VoiceCallMessageText.assistantSpeech(text))
+            assertEquals(text, VoiceCallMessageText.assistantHistory(text))
+        }
+        assertEquals("你好", VoiceCallMessageText.assistantSpeech("$receipt\n$command"))
+        val meta = ChatMarkupRegex.geminiThoughtSignatureMetaTag("ABC=")
+        assertEquals("你好", VoiceCallMessageText.assistantSpeech("$meta$receipt$command<status>完成</status>"))
+        assertEquals(command, VoiceCallMessageText.forSummary("user", command))
     }
 
     @Test fun directVoiceShowsOnePlayableAttachmentAndNoTranscript() {

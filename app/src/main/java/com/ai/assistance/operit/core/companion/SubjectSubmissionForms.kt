@@ -167,9 +167,21 @@ internal object SubjectSubmissionForms {
                 "先review_batch用compact=true核对，draft_ids填1到100个原版草稿ID或包含draft_id和expected_version的对象。")
             "save","update" -> {
                 val data=if(op=="update") com.ai.assistance.operit.core.memory.DailyMemoryIndex(context).detail(actor,requireNotNull(target),0) else null
+                val evidence=obj("source","start","quote")
+                // Only carry forward an unambiguous citation from this version. Never
+                // pick among several, or copy read-only point_id/saved_version into save.
+                if (data != null && data.isNull("next_offset")) {
+                    val points=data.getJSONArray("evidence")
+                    if (points.length()==1) {
+                        val point=points.getJSONObject(0)
+                        if (point.getInt("saved_version")==data.getInt("version")) {
+                            for (key in listOf("source","start","quote")) evidence.put(key,point.get(key))
+                        }
+                    }
+                }
                 JSONObject().put("operation_id",id()).put("memory",obj("title","text","kind","importance","layer","protected","state").put("tags",JSONArray()).also { m ->
                     if(data!=null) for(k in listOf("title","text","kind","importance","layer","protected","state","tags")) m.put(k,data.get(k))
-                }).put("evidence",JSONArray().put(obj("source","start","quote"))).put("reason",JSONObject.NULL)
+                }).put("evidence",JSONArray().put(evidence)).put("reason",JSONObject.NULL)
                     .put("change",if(op=="update") "correction" else "development").also { r ->
                         if(data!=null) r.put("target_uuid",target).put("expected_version",data.getInt("version"))
                     }

@@ -438,12 +438,13 @@ object CompanionRuntime {
                                     outcome = "interrupted"
                                     throw cancelled
                                 } catch (failure: Exception) {
-                                    control.fail("后台活动未完成", failure)
+                                    val notice = (failure as? AutonomousResponseException)?.completedSlotNotice
+                                    control.fail(notice ?: "后台活动未完成", failure)
                                     attemptError = "${failure.javaClass.simpleName}: ${failure.message.orEmpty()}"
                                     // AutonomousJournal already owns the dream-specific feedback. A
                                     // second role-wide failure has no episode ID to retire on success.
-                                    if (!work.dream) SubjectLife.recordFailure(app, work.role, "生活活动未完成", failure)
-                                    store.log(work.chat, "生活续接失败", failure.javaClass.simpleName)
+                                    if (!work.dream) SubjectLife.recordFailure(app, work.role, notice ?: "生活活动未完成", failure)
+                                    store.log(work.chat, notice ?: "生活续接失败", failure.javaClass.simpleName)
                                 } finally {
                                     withContext(NonCancellable) {
                                         try {
@@ -921,7 +922,8 @@ object CompanionRuntime {
         val internalState = InternalStateStore(context)
         val internalEnabled = internalState.enabled(roleId)
         val calendar = PrivateTime(context)
-        val slot = calendar.slot(roleId, triggerId)?.second
+        val admittedSlot = calendar.slot(roleId, triggerId)
+        val slot = admittedSlot?.second
         val wander = if (slot?.optString("activity") == "wander") WanderSettings.read(context, roleId) else null
         if (wander != null && !wander.enabled) throw CancellationException("漫游已关闭")
         val calendarExploration = slot?.optString("activity") == "explore"
@@ -1244,6 +1246,8 @@ object CompanionRuntime {
             }
             throw cancelled
         } catch (failure: Exception) {
+            if (failure is AutonomousResponseException && admittedSlot != null)
+                failure.checkProgress(calendar, roleId, admittedSlot)
             interruption = "failure:${failure.javaClass.simpleName}"
             throw failure
         } finally {

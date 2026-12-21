@@ -221,7 +221,13 @@ internal object SubjectToolMaterials {
             sources[ref] = source.toString()
             actionIds.add(ref)
         }
-        val supplied = sources.entries.toList().takeLast(24).associate { it.key to it.value }
+        // Tool results rotate independently of the budgeted request. Otherwise a
+        // long tool chain evicts even a standing concern still shown in the prompt.
+        // A full read can shadow its compact card only while that read is retained.
+        val initial = frame.initialMaterialSources
+        val recent = sources.entries.filter { initial[it.key] != it.value }
+            .takeLast(24).associate { it.key to it.value }
+        val supplied = (initial - recent.keys) + recent
         val bound = CurrentRequestContext.bindInternalStateFrame(turns, frame.copy(
             memoryReads = (frame.memoryReads + reads).takeLast(48),
             innerVersions = innerVersions, innerPending = pendingBindings, innerReadParts = readParts,
@@ -229,7 +235,7 @@ internal object SubjectToolMaterials {
             materialSources = supplied, interactionMembers = members))
         return bound.mapIndexed { i, row ->
             if (i != index) row else row.copy(content = row.content +
-                "\n[宿主来源ID:$id；实际操作来源:${actionIds.filter { it in supplied }.joinToString(",")}；仅指上述实际工具返回，成功或失败以上述结果为准，不表示新亲历。]",
+                "\n[宿主来源ID:$id；实际操作来源:${actionIds.filter { it in recent }.joinToString(",")}；仅指上述实际工具返回，成功或失败以上述结果为准，不表示新亲历。]",
                 metadata = row.metadata + ("subject_material_id" to id))
         }
     }
