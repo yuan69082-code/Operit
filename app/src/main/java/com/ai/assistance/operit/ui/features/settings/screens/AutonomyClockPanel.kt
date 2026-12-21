@@ -2,7 +2,6 @@ package com.ai.assistance.operit.ui.features.settings.screens
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,8 +19,9 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -62,10 +62,8 @@ private fun rememberClockInstant(): State<Instant> {
     }
 }
 
-private data class ClockDay(val zone: ZoneId, val date: LocalDate, val items: List<JSONObject>)
-
 @Composable
-private fun rememberClockDay(role: String, selected: LocalDate?, revision: Int = 0): Pair<ClockDay?, String> {
+private fun rememberClockDay(role: String, selected: LocalDate?, revision: Int = 0, interactive: Boolean = false): Pair<ClockDay?, String> {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var day by remember(role, selected) { mutableStateOf<ClockDay?>(null) }
@@ -86,7 +84,11 @@ private fun rememberClockDay(role: String, selected: LocalDate?, revision: Int =
                         jsonRows(plan?.optJSONArray("items")).map { item -> JSONObject(item.toString())
                             .put("_calendar_date", d.toString()).put("_calendar_version", requireNotNull(plan).getInt("version")) }
                     }.filter { it.getLong("start") < end && it.getLong("end") > start }.sortedBy { it.getLong("start") }
-                    ClockDay(zone, date, items)
+                    val projected = if (interactive && items.isNotEmpty()) {
+                        val rules = jsonRows(CalendarRepeats(context).read(role).getJSONArray("rules"))
+                        WanderCalendarPolicy.project(date, rules, items)
+                    } else emptyList()
+                    ClockDay(zone, date, items, projected)
                 }
                 error = ""
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -132,7 +134,7 @@ internal fun AutonomyDayPanel(role: String) {
     val now by rememberClockInstant()
     var selected by remember(role) { mutableStateOf<LocalDate?>(null) }
     var revision by remember(role) { mutableIntStateOf(0) }
-    val (day, error) = rememberClockDay(role, selected, revision)
+    val (day, error) = rememberClockDay(role, selected, revision, interactive = true)
     var calendar by remember(role) { mutableStateOf(false) }
     var cell by remember(role, selected) { mutableStateOf<Int?>(null) }
     var picked by remember(role, selected) { mutableStateOf<String?>(null) }
@@ -157,9 +159,28 @@ internal fun AutonomyDayPanel(role: String) {
         }
         LedgerCalendarCard(date = shown.date, zone = shown.zone)
         val displayed = if (showCancelled) shown.items else shown.items.filter { it.optString("status") != "cancelled" }
-        AutonomyClock(shown.copy(items = displayed), now, Modifier.fillMaxWidth()) { minute -> cell = minute / 15; picked = null }
-        Text("一圈24小时 · 点一下色块，看看他的安排", style = MaterialTheme.typography.bodySmall,
+        var pending by remember(role, shown.date, shown.zone) { mutableStateOf<ClockPreview?>(null) }
+        var conflict by remember(role, shown.date, shown.zone) { mutableStateOf<String?>(null) }
+        key(role) {
+            AutonomyClock(shown.copy(items = displayed), now, Modifier.fillMaxWidth(), enabled = pending == null,
+                onTap = { minute, event ->
+                    picked = event
+                    cell = if (event == null) minute / 15 else null
+                    conflict = null
+                },
+                onDrop = { preview ->
+                    conflict = preview.error
+                    if (preview.canSubmit) pending = preview
+                })
+        }
+        pending?.let { draft ->
+            ClockDragActions(role, draft, shown.zone, onClose = { pending = null }, onSaved = { pending = null; revision++ })
+        }
+        conflict?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        Text("轻点看安排，长按拖动。拖中间平移，拖两端改时长，每格15分钟。短色块可先长按再松手，拉开两端的圆点。",
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+        WanderControls(role, shown.date, shown.zone) { revision++ }
         if (displayed.isEmpty()) Text("这一天没有待显示的安排，可以留白。", style = MaterialTheme.typography.bodyLarge)
         if (shown.items.any { it.optString("status") == "cancelled" }) TextButton(onClick = { showCancelled = !showCancelled }) {
             Text(if (showCancelled) "收起已取消安排" else "查看已取消安排")
@@ -193,6 +214,7 @@ internal fun AutonomyDayPanel(role: String) {
     if (day == null) TextButton(onClick = { settings = true }) { Text("自主运行设置") }
     if (settings) AutonomySheet("自主运行 · 设置", onClose = { settings = false; revision++ }) {
         ReplyPredictionPanel(CompanionStore(LocalContext.current), role)
+        WanderSettingsPanel(role)
         PrivateTimePanel(role, day?.date?.toString())
         PrivateFold("后台运行与空闲设置") { AutonomousRuntimePanel(role) }
         PrivateFold("通话中的主动接话") { CompanionCallSilencePanel() }
@@ -204,33 +226,30 @@ internal fun AutonomyDayPanel(role: String) {
 private fun eventRange(item: JSONObject, zone: ZoneId): String =
     Instant.ofEpochMilli(item.getLong("start")).atZone(zone).format(clockTime) + "—" + Instant.ofEpochMilli(item.getLong("end")).atZone(zone).format(clockTime)
 
-private fun wallMinute(at: Long, date: LocalDate, zone: ZoneId): Float {
-    val local = Instant.ofEpochMilli(at).atZone(zone)
-    return when { local.toLocalDate() < date -> 0f; local.toLocalDate() > date -> 1440f
-        else -> local.hour * 60f + local.minute + local.second / 60f }
-}
-
 @Composable
-private fun AutonomyClock(day: ClockDay, now: Instant, modifier: Modifier, compact: Boolean = false, onMinute: ((Int) -> Unit)? = null) {
+private fun AutonomyClock(
+    day: ClockDay, now: Instant, modifier: Modifier, compact: Boolean = false, enabled: Boolean = true,
+    onTap: ((Int, String?) -> Unit)? = null, onDrop: ((ClockPreview) -> Unit)? = null,
+) {
     val ink = MaterialTheme.colorScheme.onSurface
     val quiet = MaterialTheme.colorScheme.outlineVariant
     val accent = MaterialTheme.colorScheme.primary
     val face = MaterialTheme.colorScheme.surface
     val shade = MaterialTheme.colorScheme.surfaceContainerHighest
+    val danger = MaterialTheme.colorScheme.error
+    val haptic = LocalHapticFeedback.current
+    // A clock tick or a poll returning the same versions must not interrupt a drag.
+    val snapshot = remember(day.date, day.zone, day.items.map { clockItemKey(it) to it.getInt("_calendar_version") },
+        day.projected.map { it.getString("id") }) { day }
+    val arcs = remember(snapshot) { snapshot.arcs() }
+    val selection = remember(snapshot) { mutableStateOf<ClockPreview?>(null) }
+    val preview = selection.value
     val current = now.atZone(day.zone)
     val today = current.toLocalDate() == day.date
     val faceLabel = if (today) current.format(clockTime) else day.date.format(clockDate)
     BoxWithConstraints(modifier.aspectRatio(1f).semantics { contentDescription = "24小时时钟，${day.date}，${day.items.size}件安排，$faceLabel" }, contentAlignment = Alignment.Center) {
-        val touch = if (onMinute == null) Modifier else Modifier.pointerInput(day.date, day.items.toString()) {
-            detectTapGestures { point ->
-                val dx = point.x - size.width / 2f; val dy = point.y - size.height / 2f
-                val radius = min(size.width, size.height) * .46f
-                if (hypot(dx, dy) in radius * .48f..radius) {
-                    val angle = (Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())) + 450) % 360
-                    onMinute((angle * 4).toInt().coerceIn(0, 1439))
-                }
-            }
-        }
+        val touch = if (!enabled || onTap == null || onDrop == null) Modifier else
+            Modifier.clockGestures(snapshot, arcs, selection, { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }, onTap, onDrop)
         Canvas(Modifier.fillMaxSize().then(touch)) {
             val center = Offset(size.width / 2, size.height / 2)
             val radius = size.minDimension * .46f
@@ -257,17 +276,13 @@ private fun AutonomyClock(day: ClockDay, now: Instant, modifier: Modifier, compa
                 val p = point(hour * 60f, radius * .82f)
                 drawContext.canvas.nativeCanvas.drawText("%02d".format(hour), p.x, p.y - (paint.ascent() + paint.descent()) / 2, paint)
             }
-            val ends = floatArrayOf(-1f, -1f)
-            day.items.forEach { item ->
-                val start = wallMinute(item.getLong("start"), day.date, day.zone)
-                val end = wallMinute(item.getLong("end"), day.date, day.zone)
+            arcs.forEach { arc ->
+                val (item, start, end) = arc
                 if (end > start) {
-                    val lane = if (start >= ends[0]) 0 else 1
-                    ends[lane] = end
-                    val r = radius * (.67f - lane * .12f)
+                    val r = radius * arc.radius
                     val faded = item.optString("status") in setOf("cancelled", "declined")
                     val stroke = radius * .075f
-                    val alpha = if (faded) .3f else .85f
+                    val alpha = if (faded || preview?.arc == arc) .3f else .85f
                     // Round ceramic blocks, with a shallow lower shadow and light along the top.
                     drawArc(ink.copy(alpha = .12f * alpha), start / 4 - 90, (end - start) / 4,
                         false, Offset(center.x - r, center.y - r + 2.dp.toPx()), Size(r * 2, r * 2), style = Stroke(stroke, cap = StrokeCap.Round))
@@ -277,7 +292,28 @@ private fun AutonomyClock(day: ClockDay, now: Instant, modifier: Modifier, compa
                         false, Offset(center.x - r, center.y - r - .8.dp.toPx()), Size(r * 2, r * 2), style = Stroke(stroke * .24f, cap = StrokeCap.Round))
                 }
             }
-            if (today) {
+            if (preview != null) {
+                val arc = preview.arc
+                val r = radius * arc.radius
+                val start = wallMinute(preview.start, day.date, day.zone)
+                val end = wallMinute(preview.end, day.date, day.zone)
+                val color = if (preview.error != null) danger else eventColor(arc.item)
+                val selectedArc = arc.copy(start = min(start, end), end = max(start, end))
+                val (left, right) = selectedArc.handles(clockHandleGap(r))
+                fun segment(from: Float, to: Float, width: Float, tint: Color) {
+                    drawArc(tint, from / 4 - 90, (to - from) / 4, false,
+                        Offset(center.x - r, center.y - r), Size(r * 2, r * 2), style = Stroke(width, cap = StrokeCap.Round))
+                }
+                segment(left, right, 2.dp.toPx(), color.copy(alpha = .65f))
+                segment(selectedArc.start, selectedArc.end, radius * .11f, color)
+                fun handle(minute: Float) {
+                    val p = point(minute, r)
+                    drawCircle(color, 10.dp.toPx(), p)
+                    drawCircle(face, 6.dp.toPx(), p)
+                }
+                if (preview.access != ClockAccess.END_ONLY) handle(left)
+                handle(right)
+            } else if (today) {
                 val minute = current.hour * 60f + current.minute + current.second / 60f
                 drawLine(ink, center, point(minute, radius * .38f), if (compact) 2.dp.toPx() else 3.dp.toPx(), StrokeCap.Round)
                 drawLine(ink.copy(alpha = .8f), center, point((current.minute + current.second / 60f) * 24, radius * .57f), 1.5.dp.toPx(), StrokeCap.Round)
@@ -286,7 +322,18 @@ private fun AutonomyClock(day: ClockDay, now: Instant, modifier: Modifier, compa
                 drawCircle(accent, if (compact) 2.dp.toPx() else 3.5.dp.toPx(), center)
             }
         }
-        Column(Modifier.offset(y = maxWidth * .16f), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (preview != null) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val color = if (preview.error == null) ink else danger
+            Text(when {
+                preview.error != null -> "无法调整"
+                preview.access == ClockAccess.SUGGEST -> "建议时间 · 松手留言"
+                preview.access == ClockAccess.END_ONLY -> "调整漫游结束时间"
+                preview.part == ClockPart.BODY -> "平移时间"
+                preview.part == ClockPart.START -> "调整开始时间"
+                else -> "调整结束时间"
+            }, style = MaterialTheme.typography.labelSmall, color = color)
+            Text(preview.range(day.zone), style = MaterialTheme.typography.titleMedium, color = color)
+        } else Column(Modifier.offset(y = maxWidth * .16f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(faceLabel, style = MaterialTheme.typography.headlineMedium, fontSize = if (compact) 14.sp else 28.sp, fontWeight = FontWeight.Light)
             if (!compact) Text(if (today) "今天" else if (day.date < current.toLocalDate()) "当天记录" else "未来安排", style = MaterialTheme.typography.labelMedium)
         }

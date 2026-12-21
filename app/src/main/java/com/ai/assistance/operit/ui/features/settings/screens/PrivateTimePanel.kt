@@ -6,6 +6,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.ai.assistance.operit.core.companion.WanderSettings
+import com.ai.assistance.operit.core.companion.WanderCalendarPolicy
 import com.ai.assistance.operit.core.companion.CalendarRepeats
 import com.ai.assistance.operit.core.companion.CalendarRecovery
 import com.ai.assistance.operit.core.companion.PrivateTimePolicy.objects
@@ -45,6 +47,7 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
     var eventStart by remember(role) { mutableStateOf("13:00") }
     var eventEnd by remember(role) { mutableStateOf("13:15") }
     var wakeMessage by remember(role) { mutableStateOf("") }
+    var wander by remember(role) { mutableStateOf(false) }
     var frequency by remember(role) { mutableStateOf("once") }
     var every by remember(role) { mutableStateOf("2") }
     var weekDays by remember(role) { mutableStateOf(setOf(1)) }
@@ -83,12 +86,21 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
     LaunchedEffect(role) { try { load() } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message.orEmpty() } }
     Text("留言安排", style = MaterialTheme.typography.titleLarge)
-    Text("告诉他为什么在这个时间叫醒他，他可以拒绝或保持安静。")
+    if (editingRule == null) {
+        FilterChip(selected = wander, onClick = {
+            wander = !wander
+            val minutes = if (wander) WanderSettings.read(context, role).minutes else 15
+            if (eventStart.matches(Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]")))
+                eventEnd = LocalTime.parse(eventStart).plusMinutes(minutes.toLong()).toString()
+        }, label = { Text("安排自由漫游") })
+    }
+    if (wander) Text("到点使用统一漫游背景，可以提前结束。")
+    else Text("告诉他为什么在这个时间叫醒他，他可以拒绝或保持安静。")
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     OutlinedTextField(selectedDate, { selectedDate = it }, label = { Text("安排日期 YYYY-MM-DD") }, enabled = !busy)
     OutlinedTextField(eventStart, { eventStart = it }, label = { Text("唤醒时间 HH:mm") }, enabled = !busy)
-    OutlinedTextField(eventEnd, { eventEnd = it }, label = { Text("结束时间 HH:mm，默认一刻钟，可调整") }, enabled = !busy)
-    OutlinedTextField(wakeMessage, { wakeMessage = it }, label = { Text("留言：为什么这时叫醒他（必填）") }, enabled = !busy)
+    OutlinedTextField(eventEnd, { eventEnd = it }, label = { Text(if (wander) "漫游结束时间 HH:mm，可调整" else "结束时间 HH:mm，默认一刻钟，可调整") }, enabled = !busy)
+    if (!wander) OutlinedTextField(wakeMessage, { wakeMessage = it }, label = { Text("留言：为什么这时叫醒他（必填）") }, enabled = !busy)
     Text(if (editingRule == null) "重复" else "正在修改后续重复安排", style = MaterialTheme.typography.titleMedium)
     listOf("once" to "仅这一次", "daily" to "每天", "weekly" to "每周", "interval" to "每隔几天",
         "monthly" to "每月", "yearly" to "每年", "dates" to "指定日期").chunked(2).forEach { pair ->
@@ -110,35 +122,37 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
     if (frequency in setOf("monthly", "yearly")) Text("按开始日期的日/月重复；当月没有这一天时取当月最后一天，之后仍按原日期。", style = MaterialTheme.typography.bodySmall)
     if (frequency != "once") {
         OutlinedTextField(repeatUntil, { repeatUntil = it }, enabled = !busy, label = { Text("结束日期 YYYY-MM-DD，留空为持续重复") })
-        Text("恢复后补最近漏掉的一次，更早的遗漏合并。已开始的活动保留；新安排逐次显示在钟表上。", style = MaterialTheme.typography.bodySmall)
+        if (wander) Text("错过的漫游不补做。") else Text("恢复后补最近漏掉的一次，更早的遗漏合并。已开始的活动保留；新安排逐次显示在钟表上。", style = MaterialTheme.typography.bodySmall)
     }
-    Button(enabled = !busy && enabled && wakeMessage.isNotBlank(), onClick = { run {
+    Button(enabled = !busy && enabled && (wander || wakeMessage.isNotBlank()), onClick = { run {
+        val message = if (wander) WanderCalendarPolicy.TITLE else wakeMessage
+        val activity = if (wander) "wander" else "other"
         val date = LocalDate.parse(selectedDate)
         val tz = ZoneId.of(zone)
         val at = date.atTime(LocalTime.parse(eventStart)).atZone(tz).toInstant().toEpochMilli()
         val until = date.atTime(LocalTime.parse(eventEnd)).atZone(tz).toInstant().toEpochMilli()
         require((frequency != "once" || at > System.currentTimeMillis()) && until > at) { "请选择未来的开始时间，结束须晚于开始" }
         val item = JSONObject().put("id", java.util.UUID.randomUUID().toString()).put("start", at).put("end", until)
-            .put("activity", "other").put("goal", wakeMessage).put("message", wakeMessage)
+            .put("activity", activity).put("goal", message).put("message", message)
             .put("checks", JSONArray()).put("targets", JSONArray())
         withContext(Dispatchers.IO) {
             val calendar = PrivateTime(context)
             val latest = calendar.status(role, selectedDate, menu = false)
             if (frequency == "once") calendar.savePlan(role, JSONObject().put("date", selectedDate)
                 .put("expected_version", latest.optJSONObject("plan")?.optInt("version") ?: 0)
-                .put("items", JSONArray().put(item)), manual = true)
+                .put("items", JSONArray().put(item)), manual = true, source = if (wander) "wander" else "calendar")
             else CalendarRepeats(context).save(role, rules.getInt("version"), JSONObject()
                 .apply { editingRule?.let { put("id", it) } }.put("from", selectedDate).put("until", repeatUntil)
                 .put("start", eventStart).put("end", eventEnd).put("zone", zone).put("frequency", frequency)
                 .put("every", if (frequency == "interval") every.toInt() else 1).put("days", JSONArray(weekDays.sorted()))
                 .put("dates", JSONArray(if (frequency == "dates") repeatDates.split(Regex("[,，\\s]+"))
                     .filter { it.isNotBlank() }.map { LocalDate.parse(it).toString() } else emptyList<String>()))
-                .put("message", wakeMessage))
+                .put("activity", activity).put("message", message))
         }
-        wakeMessage = ""; editingRule = null; frequency = "once"
+        wakeMessage = ""; wander = false; editingRule = null; frequency = "once"
         load()
     } }) { Text(if (editingRule != null) "保存后续重复安排" else "添加唤醒安排") }
-    if (editingRule != null) TextButton(enabled = !busy, onClick = { editingRule = null; frequency = "once"; wakeMessage = "" }) { Text("取消修改") }
+    if (editingRule != null) TextButton(enabled = !busy, onClick = { editingRule = null; frequency = "once"; wander = false; wakeMessage = "" }) { Text("取消修改") }
     PrivateFold("重复安排与待补做") {
         Text("便签里改时间会询问仅当次还是同步后续。这里修改或删除整条规则，只影响尚未开始的后续安排。", style = MaterialTheme.typography.bodySmall)
         for (rule in rules.getJSONArray("rules").objects()) {
@@ -154,6 +168,7 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
             Text(repeatLabel + " · " + rule.getString("start") + "—" + rule.getString("end"), style = MaterialTheme.typography.bodySmall)
             Row {
                 TextButton(enabled = !busy, onClick = {
+                    wander = rule.optString("activity") == "wander"
                     editingRule = rule.getString("id"); selectedDate = rule.getString("from")
                     eventStart = rule.getString("start"); eventEnd = rule.getString("end"); zone = rule.getString("zone")
                     frequency = rule.getString("frequency"); every = rule.optInt("every", 1).toString()
