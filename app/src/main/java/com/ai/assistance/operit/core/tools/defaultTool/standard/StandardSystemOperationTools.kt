@@ -15,6 +15,7 @@ import android.widget.Toast
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
+import android.location.LocationRequest
 import androidx.core.app.NotificationCompat
 import com.ai.assistance.operit.BuildConfig
 import com.ai.assistance.operit.util.AppLogger
@@ -35,8 +36,6 @@ import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolResult
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.content.pm.PackageManager
 import android.content.pm.ApplicationInfo
@@ -672,6 +671,73 @@ open class StandardSystemOperationTools(private val context: Context) {
         }
     }
 
+    /** 按事件之间的时间段累计，每个包即使有多个前台 Activity 也只计一次。 */
+    internal class ForegroundUsageWindow(private val start: Long, private val end: Long) {
+        data class Usage(val durationMs: Long, val lastTimeUsed: Long)
+
+        private val active = mutableMapOf<String, MutableSet<String?>>()
+        private val totals = mutableMapOf<String, Usage>()
+        private val observed = mutableSetOf<String>()
+        private var screenChanged = false
+        private var cursor = start
+        private var interactive = true
+
+        private fun advance(time: Long) {
+            val until = minOf(time, end)
+            if (until <= cursor) return
+            val elapsed = until - cursor
+            for (pkg in active.keys) {
+                totals[pkg] = Usage((totals[pkg]?.durationMs ?: 0L) + elapsed, until)
+            }
+            cursor = until
+        }
+
+        // RESUMED/PAUSED 与旧版 MOVE_TO_FOREGROUND/BACKGROUND 的事件编号相同。
+        @android.annotation.SuppressLint("InlinedApi")
+        fun accept(time: Long, type: Int, pkg: String?, activity: String?) {
+            if (time < start || time >= end) return
+            when (type) {
+                android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (!interactive || pkg.isNullOrBlank()) return
+                    advance(time)
+                    observed.add(pkg)
+                    active.getOrPut(pkg) { mutableSetOf() }.add(activity)
+                }
+                android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED,
+                android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    if (pkg.isNullOrBlank()) return
+                    // 首次看到的暂停可以结束跨起点的会话。STOPPED 可能晚于暂停，不能反推。
+                    if (observed.add(pkg) && !screenChanged && time > start &&
+                        type == android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED
+                    ) {
+                        totals[pkg] = Usage(time - start, time)
+                    }
+                    val activities = active[pkg] ?: return
+                    advance(time)
+                    activities.remove(activity)
+                    if (activities.isEmpty()) active.remove(pkg)
+                }
+                android.app.usage.UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                android.app.usage.UsageEvents.Event.DEVICE_SHUTDOWN,
+                android.app.usage.UsageEvents.Event.DEVICE_STARTUP -> {
+                    advance(time)
+                    active.clear()
+                    screenChanged = true
+                    interactive = type == android.app.usage.UsageEvents.Event.DEVICE_STARTUP
+                }
+                android.app.usage.UsageEvents.Event.SCREEN_INTERACTIVE -> {
+                    screenChanged = true
+                    interactive = true
+                }
+            }
+        }
+
+        fun finish(): Map<String, Usage> {
+            advance(end)
+            return totals
+        }
+    }
+
     /** 获取应用使用时长（前台使用时间） */
     open suspend fun getAppUsageTime(tool: AITool): ToolResult {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
@@ -733,27 +799,46 @@ open class StandardSystemOperationTools(private val context: Context) {
             val startTime = endTime - sinceHours * 60L * 60L * 1000L
             val usageStatsManager =
                 context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-            val rawStats =
-                usageStatsManager.queryUsageStats(
-                    UsageStatsManager.INTERVAL_DAILY,
-                    startTime,
-                    endTime
-                ) ?: emptyList()
+            val usageByPackage =
+                if (sinceHours <= 24) {
+                    // 日统计包含窗口外的使用时间，短窗口只读取这段时间内的事件。
+                    val events = checkNotNull(usageStatsManager.queryEvents(startTime, endTime)) {
+                        "使用记录暂不可用，请先解锁设备"
+                    }
+                    val window = ForegroundUsageWindow(startTime, endTime)
+                    val event = android.app.usage.UsageEvents.Event()
+                    while (events.getNextEvent(event)) {
+                        window.accept(event.timeStamp, event.eventType, event.packageName, event.className)
+                    }
+                    window.finish()
+                } else {
+                    val rawStats =
+                        usageStatsManager.queryUsageStats(
+                            UsageStatsManager.INTERVAL_DAILY,
+                            startTime,
+                            endTime
+                        ) ?: emptyList()
+                    rawStats.groupBy { it.packageName.orEmpty() }.mapValues { (_, stats) ->
+                        ForegroundUsageWindow.Usage(
+                            stats.sumOf { it.totalTimeInForeground },
+                            stats.maxOfOrNull { it.lastTimeUsed } ?: 0L
+                        )
+                    }
+                }
 
             val aggregatedStats =
-                rawStats
-                    .groupBy { it.packageName.orEmpty() }
+                usageByPackage
                     .mapNotNull { (packageName, stats) ->
                         if (packageName.isBlank()) {
                             return@mapNotNull null
                         }
 
-                        val totalForegroundTimeMs = stats.sumOf { it.totalTimeInForeground }
+                        val totalForegroundTimeMs = stats.durationMs
                         if (totalForegroundTimeMs <= 0L) {
                             return@mapNotNull null
                         }
 
-                        val lastTimeUsed = stats.maxOfOrNull { it.lastTimeUsed } ?: 0L
+                        val lastTimeUsed = stats.lastTimeUsed
                         val applicationInfo =
                             try {
                                 context.packageManager.getApplicationInfo(packageName, 0)
@@ -1467,6 +1552,9 @@ open class StandardSystemOperationTools(private val context: Context) {
                                                 locationManager.isProviderEnabled(
                                                         LocationManager.GPS_PROVIDER
                                                 ) -> LocationManager.GPS_PROVIDER
+                                        !actualHighAccuracy && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                                locationManager.isProviderEnabled(LocationManager.FUSED_PROVIDER) ->
+                                                    LocationManager.FUSED_PROVIDER
                                         locationManager.isProviderEnabled(
                                                 LocationManager.NETWORK_PROVIDER
                                         ) -> LocationManager.NETWORK_PROVIDER
@@ -1491,6 +1579,11 @@ open class StandardSystemOperationTools(private val context: Context) {
                                                     ?: locationManager.getLastKnownLocation(
                                                             LocationManager.NETWORK_PROVIDER
                                                     )
+                                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                                provider == LocationManager.FUSED_PROVIDER) {
+                                            listOf(provider, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+                                                    .mapNotNull { locationManager.getLastKnownLocation(it) }
+                                                    .maxByOrNull { it.elapsedRealtimeNanos }
                                         } else if (hasCoarseLocationPermission) {
                                             locationManager.getLastKnownLocation(
                                                     LocationManager.NETWORK_PROVIDER
@@ -1515,30 +1608,28 @@ open class StandardSystemOperationTools(private val context: Context) {
                                 return@suspendCancellableCoroutine
                             }
 
-                            // 否则请求位置更新
+                            // All three completion paths run on main. Never block main waiting for itself on cancellation.
+                            val handler = Handler(Looper.getMainLooper())
+                            lateinit var timeoutTask: Runnable
                             val locationListener =
                                     object : android.location.LocationListener {
-                                        override fun onLocationChanged(location: Location) {
-                                            locationManager.removeUpdates(this)
-                                            continuation.resume(location) {
-                                                AppLogger.e(TAG, "位置请求取消", it)
+                                        fun stop() {
+                                            handler.removeCallbacks(timeoutTask)
+                                            try {
+                                                locationManager.removeUpdates(this)
+                                            } catch (e: SecurityException) {
+                                                AppLogger.e(TAG, "移除位置更新失败", e)
                                             }
                                         }
 
-                                        override fun onProviderDisabled(provider: String) {
-                                            // 如果提供者被禁用，尝试使用最后已知位置
-                                            if (!continuation.isCompleted) {
-                                                if (lastKnownLocation != null) {
-                                                    continuation.resume(lastKnownLocation) {
-                                                        AppLogger.e(TAG, "位置请求取消", it)
-                                                    }
-                                                } else {
-                                                    continuation.resume(null) {
-                                                        AppLogger.e(TAG, "位置请求取消", it)
-                                                    }
-                                                }
-                                            }
+                                        fun finish(value: Location?) {
+                                            if (!continuation.isActive) return
+                                            stop()
+                                            continuation.resume(value) { AppLogger.e(TAG, "位置请求取消", it) }
                                         }
+
+                                        override fun onLocationChanged(location: Location) = finish(location)
+                                        override fun onProviderDisabled(provider: String) = finish(lastKnownLocation)
 
                                         override fun onProviderEnabled(provider: String) {
                                             // 不需要处理
@@ -1554,45 +1645,25 @@ open class StandardSystemOperationTools(private val context: Context) {
                                         }
                                     }
 
+                            timeoutTask = Runnable { locationListener.finish(lastKnownLocation) }
                             try {
-                                // 设置位置请求参数
-                                locationManager.requestLocationUpdates(
-                                        provider,
-                                        0, // 最小时间间隔
-                                        0f, // 最小距离变化
-                                        locationListener
-                                )
-
-                                // 设置超时
-                                kotlinx.coroutines.GlobalScope.launch {
-                                    delay(timeout * 1000L)
-                                    // 在主线程上移除更新和恢复协程
-                                    kotlinx.coroutines.withContext(
-                                            kotlinx.coroutines.Dispatchers.Main
-                                    ) {
-                                        if (!continuation.isCompleted) {
-                                            locationManager.removeUpdates(locationListener)
-                                            // 如果超时，尝试使用最后已知位置
-                                            continuation.resume(lastKnownLocation) {
-                                                AppLogger.e(TAG, "位置请求取消", it)
-                                            }
-                                        }
-                                    }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                        provider == LocationManager.FUSED_PROVIDER) {
+                                    // Weather requests are low-power. A passive listener alone cannot initiate a fix.
+                                    val request = LocationRequest.Builder(0L)
+                                            .setQuality(LocationRequest.QUALITY_LOW_POWER)
+                                            .setMaxUpdates(1)
+                                            .build()
+                                    locationManager.requestLocationUpdates(provider, request, context.mainExecutor, locationListener)
+                                } else {
+                                    locationManager.requestLocationUpdates(provider, 0L, 0f, locationListener)
                                 }
-
-                                // 如果协程被取消，移除位置更新
+                                handler.postDelayed(timeoutTask, timeout * 1000L)
                                 continuation.invokeOnCancellation {
-                                    try {
-                                        // 确保在主线程上移除位置更新
-                                        kotlinx.coroutines.runBlocking(
-                                                kotlinx.coroutines.Dispatchers.Main
-                                        ) { locationManager.removeUpdates(locationListener) }
-                                    } catch (e: Exception) {
-                                        AppLogger.e(TAG, "移除位置更新失败", e)
-                                    }
+                                    handler.post { locationListener.stop() }
                                 }
                             } catch (e: SecurityException) {
-                                continuation.resume(lastKnownLocation) { AppLogger.e(TAG, "位置请求取消", it) }
+                                locationListener.finish(lastKnownLocation)
                                 AppLogger.e(TAG, "请求位置更新失败", e)
                             }
                         }
@@ -1641,6 +1712,8 @@ open class StandardSystemOperationTools(private val context: Context) {
                     }
 
             return ToolResult(toolName = tool.name, success = true, result = resultData, error = "")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLogger.e(TAG, "获取位置信息时出错", e)
             return ToolResult(

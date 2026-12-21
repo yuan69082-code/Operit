@@ -833,7 +833,7 @@ open class DebuggerUITools(context: Context) : AccessibilityUITools(context) {
             AppLogger.d(TAG, "Window info for extraction: ${windowInfo.take(200)}")
 
             // The notification shade can overlay a still-focused app.
-            if (Regex("""mCurrentFocus=Window\{[^}]*\sNotificationShade}""").containsMatchIn(windowInfo)) {
+            if (Regex("""mCurrentFocus=Window\{[^}]*\sNotificationShade\}""").containsMatchIn(windowInfo)) {
                 return FocusInfoShell("com.android.systemui", "NotificationShade")
             }
             // 尝试不同的提取方法，按照特异性顺序
@@ -892,7 +892,7 @@ open class DebuggerUITools(context: Context) : AccessibilityUITools(context) {
                         // 有时会看到的替代格式
                         "(?:mCurrentFocus|mFocusedWindow)=.*?\\s+([a-zA-Z0-9_.]+)/([^\\s}]+)\\}".toRegex(),
                         // 只有包名的格式（活动将单独处理）
-                        "(?:mCurrentFocus|mFocusedWindow)=.*?\\{.*?\\s+([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z0-9_]+)+)(?:/|\\s|})".toRegex()
+                        "(?:mCurrentFocus|mFocusedWindow)=.*?\\{.*?\\s+([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z0-9_]+)+)(?:/|\\s|\\})".toRegex()
                 )
 
         for (pattern in currentFocusPatterns) {
@@ -931,7 +931,7 @@ open class DebuggerUITools(context: Context) : AccessibilityUITools(context) {
                         // 有时会看到的替代格式
                         "mFocusedApp=.*?\\s+([a-zA-Z0-9_.]+)/\\.?([^\\s}]+)\\s".toRegex(),
                         // 只有包名的格式
-                        "mFocusedApp=.*?\\s+([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z0-9_]+)+)(?:/|\\s|})".toRegex()
+                        "mFocusedApp=.*?\\s+([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z0-9_]+)+)(?:/|\\s|\\})".toRegex()
                 )
 
         for (pattern in focusedAppPatterns) {

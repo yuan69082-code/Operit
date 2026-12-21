@@ -125,9 +125,9 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
     fun routesChat(chat: String) = one("SELECT c.actor FROM dm_config c JOIN chats h ON h.characterCardId=c.actor WHERE h.id=? AND h.characterGroupId IS NULL", chat)?.getString("actor")
     fun legacyRetired(profile: String) = count("SELECT COUNT(*) FROM dm_config WHERE legacy_profile=? OR profile=?", profile, profile) > 0
 
-    fun source(actor: String, id: String): JSONObject = requireNotNull(one("SELECT * FROM dm_source WHERE actor=? AND id=?", actor, id)) {
-        "来源不属于当前助手或不存在；不能推测原话"
-    }.put("parent_offset_unit", "unicode_code_points").put("evidence_offset_unit", "utf16")
+    fun source(actor: String, id: String): JSONObject = (one("SELECT * FROM dm_source WHERE actor=? AND id=?", actor, id)
+        ?: throw DailyMemoryContract.Issue("source", "来源不属于当前助手或不存在。用 get 查记忆 uuid 取 evidence[].source，或从 capture_current / sources 取 items[].id。不要猜原话或用消息号、材料号、point_id、回执代替。"))
+        .put("parent_offset_unit", "unicode_code_points").put("evidence_offset_unit", "utf16")
         .put("already_saved", JSONArray(rows("SELECT point,start,end,substr(quote,1,160) AS quote_excerpt,uuid,version,receipt FROM dm_point WHERE actor=? AND source=? ORDER BY point LIMIT 24", actor, id)))
 
     fun pointMarkers(actor: String, point: String) = JSONArray(rows(

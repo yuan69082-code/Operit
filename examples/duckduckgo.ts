@@ -127,7 +127,7 @@ const duckduckgo = (function () {
         const resultRegex = /<h2 class="result__title">[\s\S]*?<a.*?href="([^"]+)".*?>([\s\S]+?)<\/a>[\s\S]*?<\/h2>[\s\S]*?<a class="result__snippet".*?>([\s\S]+?)<\/a>/g;
 
         let match;
-        while ((match = resultRegex.exec(html)) !== undefined) {
+        while ((match = resultRegex.exec(html)) !== null) {
             if (results.length >= max_results) {
                 break;
             }

@@ -11,6 +11,9 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.Build
 import android.os.PowerManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +30,7 @@ object VoiceCallIncoming {
         private set
     private var timeout: Job? = null
     private var ringtone: MediaPlayer? = null
+    private var systemRingtone: Ringtone? = null
     var ringtoneError by mutableStateOf("")
         private set
     private const val CHANNEL = "voice_call_incoming_v2"
@@ -103,8 +107,7 @@ object VoiceCallIncoming {
     }
 
     fun clear(context: Context) {
-        ringtone?.release()
-        ringtone = null
+        stopRingtone()
         ringtoneError = ""
         timeout?.cancel()
         timeout = null
@@ -140,18 +143,37 @@ object VoiceCallIncoming {
             if (sender == "ai") request.callerName else context.getString(com.ai.assistance.operit.R.string.message_role_user), text)
     }
 
-    private fun startRingtone(context: Context, request: Request) {
+    private fun stopRingtone() {
         ringtone?.release()
         ringtone = null
+        val tone = systemRingtone
+        systemRingtone = null
+        try {
+            tone?.stop()
+        } catch (error: RuntimeException) {
+            // A playback error must not prevent answering or declining the call.
+            com.ai.assistance.operit.util.AppLogger.e("VoiceCall", "Could not stop system ringtone", error)
+        }
+    }
+
+    private fun startRingtone(context: Context, request: Request) {
+        stopRingtone()
         ringtoneError = ""
         // Respect silent/vibrate mode rather than forcing audible playback.
         if (context.getSystemService(AudioManager::class.java).ringerMode != AudioManager.RINGER_MODE_NORMAL) return
-        val player = MediaPlayer()
-        ringtone = player
         try {
+            val uri = com.ai.assistance.operit.data.preferences.VoiceCallRingtonePreferences(context).playbackUri
+            // The default settings URI may point to media only the system ringtone service can open.
+            // Ringtone supports looping from Android 9. Keep document playback on the app's own grant.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && RingtoneManager.isDefault(uri)) {
+                startSystemRingtone(context.applicationContext, request, uri)
+                return
+            }
+            val player = MediaPlayer()
+            ringtone = player
             player.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-            player.setDataSource(context, com.ai.assistance.operit.data.preferences.VoiceCallRingtonePreferences(context).playbackUri)
+            player.setDataSource(context, uri)
             player.setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
             player.setOnPreparedListener {
                 if (pending?.id == request.id && ringtone === it) {
@@ -178,9 +200,37 @@ object VoiceCallIncoming {
             player.prepareAsync()
         } catch (error: Exception) {
             com.ai.assistance.operit.util.AppLogger.e("VoiceCall", "Could not play call ringtone", error)
-            player.release()
-            ringtone = null
+            stopRingtone()
             ringtoneError = context.getString(com.ai.assistance.operit.R.string.voice_call_ringtone_play_error)
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.P)
+    private fun startSystemRingtone(app: Context, request: Request, uri: android.net.Uri) {
+        scope.launch {
+            try {
+                val tone = withContext(Dispatchers.IO) {
+                    // A default set to "None" is an intentional silent call.
+                    if (RingtoneManager.getActualDefaultRingtoneUri(app, RingtoneManager.TYPE_RINGTONE) == null)
+                        return@withContext null
+                    checkNotNull(RingtoneManager.getRingtone(app, uri))
+                } ?: return@launch
+                if (pending?.id != request.id) {
+                    tone.stop()
+                    return@launch
+                }
+                systemRingtone = tone
+                tone.isLooping = true
+                tone.play()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                com.ai.assistance.operit.util.AppLogger.e("VoiceCall", "Could not play system ringtone", error)
+                if (pending?.id == request.id) {
+                    stopRingtone()
+                    ringtoneError = app.getString(com.ai.assistance.operit.R.string.voice_call_ringtone_play_error)
+                }
+            }
         }
     }
 }

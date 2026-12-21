@@ -124,6 +124,36 @@ class SubjectConcernsEntryPointsTest {
         assertEquals(1, InternalStateStore(context).concernStatus(role).getJSONArray("items").length())
     }
 
+    @Test fun toolRotationPreservesDeliveredConcernButNotAnExpiredFullRead(): Unit = runBlocking {
+        val first = requireNotNull(sections().internalStateFrame)
+        submit(first, JSONObject().put("life", JSONArray().put(life(first))))
+        val s = sections()
+        val f = requireNotNull(s.internalStateFrame)
+        assertEquals("STANDING_CONCERN", material(f).getString("selection_reason"))
+        val results = execute(f, listOf(invocation("companion_internal_state", mapOf(
+            "action" to "get", "section" to "concerns", "id" to "direction:interest")))).results
+        val read = delivered(s, results)
+        assertTrue(material(read).getBoolean("full_concern_read"))
+        var turns = CurrentRequestContext.stage(listOf(PromptTurn(PromptTurnKind.USER, "继续")),
+            s.copy(internalStateFrame = read))
+        repeat(25) { index ->
+            turns = SubjectToolMaterials.attach(turns + PromptTurn(PromptTurnKind.TOOL_RESULT,
+                "结果$index", toolName = "read_file"), System.currentTimeMillis())
+        }
+        val continued = requireNotNull(CurrentRequestContext.internalStateFrame(turns))
+        assertEquals(f.materialSources, continued.materialSources.filterKeys { it in f.materialSources })
+        assertEquals(24, continued.materialSources.size - f.materialSources.size)
+        assertFalse(material(continued).getBoolean("full_concern_read"))
+        try {
+            submit(continued, JSONObject().put("life", JSONArray().put(patch(continued)
+                .put("status", "ended").put("attention_change", "核对结果后决定结束"))))
+            fail("expired full read")
+        } catch (e: InternalStateReportIssue) { assertEquals("CONCERN_DETAIL_REQUIRED", e.rule) }
+        submit(continued, JSONObject().put("life", JSONArray().put(patch(continued)
+            .put("attention", JSONObject().put("progress", "多轮工具核对完成")))))
+        assertEquals("多轮工具核对完成", saved().getJSONObject("content").getJSONObject("attention").getString("progress"))
+    }
+
     @Test fun misplacedProgressGetsAnExactCorrectionAndTheMinimalPatchPreservesMeaning(): Unit = runBlocking {
         val first = requireNotNull(sections().internalStateFrame)
         submit(first, JSONObject().put("life", JSONArray().put(life(first).put("purpose", "原本的目的"))))

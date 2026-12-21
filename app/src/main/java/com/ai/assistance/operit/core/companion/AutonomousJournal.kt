@@ -78,9 +78,10 @@ class AutonomousJournal(private val context: Context) {
                 if (interrupted) "用户交互、设置变更或服务停止；保留进展" else "活动超时；保留回执，继续其他活动", cancelled)
             throw cancelled
         } catch (failure: Exception) {
-            com.ai.assistance.operit.util.BugNotebook.capture(context, source, "活动失败，已跳过", failure,
+            val notice = (failure as? AutonomousResponseException)?.completedSlotNotice
+            com.ai.assistance.operit.util.BugNotebook.capture(context, source, notice ?: "活动失败，已跳过", failure,
                 role = role, chat = chat, event = activity)
-            update(run, "skipped", "已记录Bug；保留已完成步骤与回执，不自动重试，继续其他独立事件", failure)
+            update(run, "skipped", notice ?: "已记录Bug；保留已完成步骤与回执，不自动重试，继续其他独立事件", failure)
             throw failure
         } finally {
             active.remove(chat, run)
@@ -129,4 +130,17 @@ class AutonomousJournal(private val context: Context) {
 }
 
 /** The report may already be adopted before envelope validation; never replay this round. */
-internal class AutonomousResponseException(message: String) : IllegalStateException(message)
+internal class AutonomousResponseException(message: String) : IllegalStateException(message) {
+    var completedSlotNotice: String? = null
+        private set
+
+    // Progress may have been saved during this turn. Only the original slot can confirm it.
+    fun checkProgress(calendar: PrivateTime, role: String, slot: Pair<String, JSONObject>) {
+        try {
+            if (calendar.planItem(role, slot.first, slot.second.getString("id"))?.optString("status") == "completed")
+                completedSlotNotice = "时间表进度已完成，主动消息收尾未通过校验"
+        } catch (lookup: Exception) {
+            addSuppressed(lookup) // Keep the original response failure if the receipt is unavailable.
+        }
+    }
+}

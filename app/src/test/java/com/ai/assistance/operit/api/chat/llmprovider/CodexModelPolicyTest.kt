@@ -40,12 +40,27 @@ class CodexModelPolicyTest {
     }
 
     @Test
+    fun solOmitsTemperatureOnTheWireForBothVariants() {
+        for (model in listOf("gpt-5.6-sol", "gpt-5.6-sol-fast")) {
+            val request = JSONObject().put("model", model).put("temperature", 1.1).put("stream", true)
+
+            CodexModelVariant.applyRequestParameters(request, model)
+
+            assertFalse(request.has("temperature"))
+            assertEquals("gpt-5.6-sol", request.getString("model"))
+            assertTrue(request.getBoolean("stream"))
+            assertEquals(model.endsWith("-fast"), request.has("service_tier"))
+        }
+    }
+
+    @Test
     fun baseModelDoesNotAddVariantParameters() {
-        val request = JSONObject().put("model", "gpt-5.6-luna")
+        val request = JSONObject().put("model", "gpt-5.6-luna").put("temperature", 1.1)
 
         CodexModelVariant.applyRequestParameters(request, "gpt-5.6-luna")
 
         assertEquals("gpt-5.6-luna", request.getString("model"))
+        assertEquals(1.1, request.getDouble("temperature"), 0.0)
         assertFalse(request.has("service_tier"))
     }
 

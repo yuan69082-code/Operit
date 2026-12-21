@@ -129,7 +129,10 @@ internal class SubjectLife(private val context: Context) {
 
     fun chooseActivity(role: String, id: String, choice: String, note: String,
                        details: JSONObject = JSONObject(), chat: String? = null): JSONObject {
-        val row = requireNotNull(store.activityRead(role, "life_activity", id)) { "活动不存在" }
+        fun existing(record: JSONObject?) = requireNotNull(record) {
+            "原活动不存在，未保存本次决定。请用 companion_life activities 按原活动 ID 核对记录。"
+        }
+        val row = existing(store.activityRead(role, "life_activity", id))
         if (chat != null) ActivityCheckpoint.requireWindow(row, role, chat)
         val version = row.getInt("version")
         if (details.has("expected_version")) require(
@@ -138,7 +141,7 @@ internal class SubjectLife(private val context: Context) {
         ActivityCheckpoint.decide(row, choice, note, details, System.currentTimeMillis())
         if (choice == "continue") PrivateTime(context).continueActivity(role, id, note)
         return store.activityWrite(role, "life_activity", id, row.getString("parent")) { old ->
-            check(requireNotNull(old).getInt("version") == version) { "活动进度已变化，请读取后再决定" }
+            check(existing(old).getInt("version") == version) { "活动进度已变化，请读取后再决定" }
             row
         }
     }
@@ -380,20 +383,28 @@ internal class SubjectLife(private val context: Context) {
     fun recover(role: String) {
         var processOffset = 0
         while (true) {
-            val rows = store.activityPage(role, "dream_process", "pending", processOffset)
-            rows.take(8).filter { it.optString("status") in setOf("running", "resume_claimed") }.forEach { row ->
-                store.activityWrite(role, "dream_process", row.getString("id"), "pending") {
-                    requireNotNull(it).put("status", "interrupted").put("interruption", "process_recreated")
-                        .put("end_reason", "process_recreated").apply {
-                            put("stopped_at", System.currentTimeMillis())
-                            if (optInt("retry_count") < DreamContinuation.MAX_RETRIES &&
-                                DreamContinuation.canResume(this, rest(role)?.getJSONObject("content"), System.currentTimeMillis()))
-                                put("next_retry_at", System.currentTimeMillis() + DreamContinuation.RETRY_DELAY)
-                            else remove("next_retry_at")
-                        }
+            val more = store.syncLocked(SubjectStateBoundary.scope(role, "internal-state")) {
+                val rows = store.activityPage(role, "dream_process", "pending", processOffset)
+                val pending = rows.take(8).filter { it.optString("status") in setOf("running", "resume_claimed") }
+                // rest() replays the journal via a separate handle to the same SQLite file.
+                // Read it under the role lock, before activityWrite starts its transaction.
+                val sleep = if (pending.any { it.optInt("retry_count") < DreamContinuation.MAX_RETRIES })
+                    rest(role)?.getJSONObject("content") else null
+                pending.forEach { row ->
+                    store.activityWrite(role, "dream_process", row.getString("id"), "pending") {
+                        requireNotNull(it).put("status", "interrupted").put("interruption", "process_recreated")
+                            .put("end_reason", "process_recreated").apply {
+                                put("stopped_at", System.currentTimeMillis())
+                                if (optInt("retry_count") < DreamContinuation.MAX_RETRIES &&
+                                    DreamContinuation.canResume(this, sleep, System.currentTimeMillis()))
+                                    put("next_retry_at", System.currentTimeMillis() + DreamContinuation.RETRY_DELAY)
+                                else remove("next_retry_at")
+                            }
+                    }
                 }
+                rows.size > 8
             }
-            if (rows.size <= 8) break
+            if (!more) break
             processOffset += 8
         }
         while (true) {

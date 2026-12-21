@@ -981,7 +981,7 @@ class InternalStateStore(private val context: Context) {
                     }
                 }
                 frame = frame.copy(innerVersions = versions, innerPending = pendingBindings, innerReadParts = readParts,
-                    materialSources = sources)
+                    materialSources = sources, initialMaterialSources = sources)
             }
             if (frame != null) {
                 val changes = payload.getJSONArray("important_changes")

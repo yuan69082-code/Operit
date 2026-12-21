@@ -72,6 +72,12 @@ import com.ai.assistance.operit.terminal.utils.SSHFileConnectionManager
 import com.ai.assistance.operit.core.tools.defaultTool.PathValidator
 import com.ai.assistance.operit.util.LocaleUtils
 import com.ai.assistance.operit.util.ripgrep.NativeRipgrep
+import org.apache.poi.openxml4j.exceptions.InvalidFormatException
+import org.apache.poi.openxml4j.exceptions.NotOfficeXmlFileException
+import org.apache.poi.openxml4j.opc.OPCPackage
+import org.apache.poi.openxml4j.opc.PackageAccess
+import org.apache.poi.poifs.filesystem.FileMagic
+import org.apache.poi.xwpf.usermodel.XWPFRelation
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -818,6 +824,27 @@ open class StandardFileSystemTools(protected val context: Context) {
         return fileExtension.lowercase() in SPECIAL_FILE_EXTENSIONS
     }
 
+    private fun readExtension(file: File): String {
+        val ext = file.extension.lowercase()
+        // 云同步用摘要作为文件名。只在该目录内核验 Word 主文档，不能仅凭 ZIP 文件头判断。
+        if (ext.isNotEmpty() || !file.name.matches(Regex("[a-f0-9]{64}")) ||
+            file.canonicalFile.parentFile != File(context.filesDir, "cloud_sync_assets").canonicalFile ||
+            file.length() < 4 || FileMagic.valueOf(file) != FileMagic.OOXML
+        ) return ext
+
+        return try {
+            OPCPackage.open(file, PackageAccess.READ).use { pkg ->
+                val word = XWPFRelation.DOCUMENT
+                val isDocx = pkg.getPartsByRelationshipType(word.relation).any { it.contentType == word.contentType }
+                if (isDocx) "docx" else ext
+            }
+        } catch (_: NotOfficeXmlFileException) {
+            ext
+        } catch (_: InvalidFormatException) {
+            ext
+        }
+    }
+
     /** 统计文件总行数 */
     protected fun countFileLines(file: File): Int {
         var totalLines = 0
@@ -1447,7 +1474,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 )
             }
 
-            val fileExt = file.extension.lowercase()
+            val fileExt = readExtension(file)
             
             // 如果启用了 text_only 模式，检查文件是否为文本
             if (textOnly) {
@@ -1604,7 +1631,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 )
             }
 
-            val fileExt = file.extension.lowercase()
+            val fileExt = readExtension(file)
 
             // For special types, full read then truncate text is the only way.
             if (isSpecialFileType(fileExt)) {
@@ -1728,8 +1755,9 @@ open class StandardFileSystemTools(protected val context: Context) {
                 val inMemoryLines: List<String>?
                 val totalLines: Int
 
-                if (isSpecialFileType(file.extension)) {
-                    val specialResult = handleSpecialFileRead(tool, path, file.extension.lowercase())
+                val fileExt = readExtension(file)
+                if (isSpecialFileType(fileExt)) {
+                    val specialResult = handleSpecialFileRead(tool, path, fileExt)
                     if (specialResult != null && !specialResult.success) return@withContext specialResult
 
                     if (specialResult != null) {

@@ -1742,6 +1742,8 @@ class ChatViewModel(private val context: Context) : ViewModel() {
             // Finish UI persistence before sending again, while the call may already capture speech.
             kotlinx.coroutines.withTimeout(180_000) {
                 activeStreamingChatIds.first { !it.contains(chatId) }
+                // The previous stream can end while this chat is still checking its summary.
+                chatRuntimeHolder.awaitChatSummary(chatId)
             }
             val response = kotlinx.coroutines.CompletableDeferred<String>()
             val completeCall: (String) -> Unit = { response.complete(it) }

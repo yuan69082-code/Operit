@@ -228,6 +228,8 @@ internal object CodexModelVariant {
 
     fun applyRequestParameters(requestObject: JSONObject, modelName: String) {
         val apiModelId = apiModelId(modelName)
+        // The Codex endpoint rejects temperature for this model. Keep the saved setting intact.
+        if (apiModelId == "gpt-5.6-sol") requestObject.remove("temperature")
         if (apiModelId == modelName) return
 
         requestObject.put("model", apiModelId)

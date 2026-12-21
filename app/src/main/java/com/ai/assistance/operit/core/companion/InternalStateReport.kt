@@ -32,7 +32,10 @@ data class InternalStateFrame(
     val memoryWake: Boolean = false,
     val memoryReads: List<String> = emptyList(),
     val predictionTicket: String? = null,
-    val priorFailureId: String? = null
+    val priorFailureId: String? = null,
+    // Only the original, budgeted request. Tool continuations can temporarily
+    // supply a more detailed receipt for the same version of an item.
+    internal val initialMaterialSources: Map<String, String> = materialSources
 )
 
 /** Applies one subjective report atomically. This does not replay the source event or choose actions. */
