@@ -17,6 +17,7 @@ internal object CalendarRepeatPolicy {
         require(until == null || until >= from) { "结束日期不能早于开始日期" }
         require(LocalTime.parse(r.getString("end")) > LocalTime.parse(r.getString("start"))) { "结束时间须晚于开始时间；跨日请分开安排" }
         ZoneId.of(r.getString("zone"))
+        require(r.optString("activity", "other") in setOf("other", "wander")) { "重复日程可安排普通事项或漫游" }
         require(r.getString("message").isNotBlank()) { "请填写叫醒留言" }
         require(r.getString("frequency") in setOf("daily", "weekly", "interval", "monthly", "yearly", "dates")) { "请选择每天、每周、每隔几天、每月、每年或指定日期" }
         if (r.getString("frequency") == "dates") {
@@ -73,7 +74,7 @@ internal object CalendarRepeatPolicy {
 
     fun item(r: JSONObject, date: LocalDate): JSONObject = JSONObject()
         .put("id", "r-${r.getString("id")}-${r.getInt("revision")}-$date")
-        .put("start", start(r, date)).put("end", end(r, date)).put("activity", "other")
+        .put("start", start(r, date)).put("end", end(r, date)).put("activity", r.optString("activity", "other"))
         .put("goal", r.getString("message")).put("message", r.getString("message"))
         .put("checks", JSONArray()).put("targets", JSONArray())
 

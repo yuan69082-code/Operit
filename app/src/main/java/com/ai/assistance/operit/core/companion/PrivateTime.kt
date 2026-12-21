@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.core.companion
 
 import android.content.Context
+import com.ai.assistance.operit.data.preferences.AssistantScope
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -71,7 +72,12 @@ internal class PrivateTime(private val context: Context) {
             .put("plan", selected?.let { plan(role, it) } ?: JSONObject.NULL)
             .put("grid_minutes", 15).put("grid_count", 96).put("grid_capacity", 2)
             .put("now", System.currentTimeMillis()).apply {
-                if (menu) put("menu", PrivateTimePolicy.menu).put("operations", PrivateTimePolicy.help + "\n" + CalendarAppointmentChanges.instructions + "\n" + CalendarEventEdits.instructions)
+                if (menu) {
+                    val options = WanderSettings.read(context, role)
+                    put("wander", JSONObject().put("enabled", options.enabled).put("self_schedule", options.selfSchedule)
+                        .put("minutes", options.minutes).put("allow_extend", options.allowExtend))
+                    put("menu", PrivateTimePolicy.menu).put("operations", PrivateTimePolicy.help + "\n" + CalendarAppointmentChanges.instructions + "\n" + CalendarEventEdits.instructions)
+                }
             }
     }
     fun history(role: String, offset: Int): JSONObject {
@@ -85,49 +91,94 @@ internal class PrivateTime(private val context: Context) {
     }
     fun savePlan(role: String, a: JSONObject, manual: Boolean = false, source: String = "calendar", hostMetadata: Map<String, JSONObject> = emptyMap()): JSONObject = synchronized(PrivateTime::class.java) {
         val request = JSONObject(a.toString())
-        val items = request.getJSONArray("items")
-        for (i in 0 until items.length()) {
-            val item = items.getJSONObject(i)
-            require(!item.has("reservation_source")) { "预约来源由宿主保存" }
-            item.put("reservation_source", source)
-            if (manual) {
-                require(item.optString("message").isNotBlank()) { "请留言说明为什么在这个时间叫醒他" }
-                item.put("author", "user")
-            } else {
-                require(!item.has("author") && !item.has("message")) { "安排者与用户留言由宿主记录，不可冒写" }
-                item.put("author", "assistant")
-            }
-        }
-        val c = requireNotNull(config(role)) { "先free_config定义自己的自由时间" }
         val date = a.getString("date")
-        val existingItems = plan(role, date)?.getJSONArray("items")?.objects().orEmpty()
-        items.objects().forEach { incoming ->
-            existingItems.firstOrNull { it.getString("id") == incoming.getString("id") }?.let { previous ->
-                require(!previous.optString("reservation_source").startsWith("repeat:") ||
-                    previous.getLong("start") == incoming.getLong("start") && previous.getLong("end") == incoming.getLong("end")) {
-                    "重复安排改时间请用free_edit，并明确scope=occurrence或following"
+        val day = LocalDate.parse(date)
+        val quick = request.has("wander")
+        val id = if (quick) "w-" + java.util.UUID.randomUUID() else null
+        val row = store.activityTransaction(role) { archive ->
+            val c = requireNotNull(archive.categoryRow("private_time_config", "current")) { "先free_config定义自己的自由时间" }
+                .put("start", "00:00").put("end", "00:00")
+            val now = System.currentTimeMillis()
+            val neighbors = archive.neighbors(day)
+            val old = archive.categoryRow("private_time_plan", date)
+            val existing = old?.getJSONArray("items")?.objects().orEmpty()
+            val rules = archive.categoryRow("calendar_repeats", "current")?.getJSONArray("rules")?.objects().orEmpty()
+            val projected = WanderCalendarPolicy.project(day, rules, existing)
+            val options by lazy { WanderSettings.read(context, role) }
+            if (quick) {
+                SubjectContracts.fields(request, setOf("date", "expected_version", "wander", "minutes"))
+                val mode = SubjectContracts.choice(request, "wander", setOf("now", "random"))
+                val minutes = if (request.has("minutes")) SubjectContracts.integer(request, "minutes") else options.minutes
+                val taken = existing + neighbors + projected
+                val start = WanderCalendarPolicy.choose(PrivateTimePolicy.window(c, day), now, minutes, mode == "now", taken)
+                val item = JSONObject().put("id", id).put("start", start).put("end", start + minutes * 60_000L)
+                    .put("activity", "wander").put("goal", WanderCalendarPolicy.TITLE)
+                if (manual) item.put("message", WanderCalendarPolicy.TITLE)
+                request.put("items", JSONArray().put(item))
+            }
+            val items = request.getJSONArray("items").objects()
+            for (item in items) {
+                require(!item.has("reservation_source")) { "预约来源由宿主保存" }
+                val selfWander = !manual && source == "calendar" && item.optString("activity") == "wander"
+                item.put("reservation_source", if (quick || selfWander) "wander" else source)
+                if (!source.startsWith("repeat:")) {
+                    require(projected.none { it.getString("id") == item.getString("id") }) { "此 id 已由重复安排占用，请另选" }
+                }
+                if (manual) {
+                    require(item.optString("message").isNotBlank()) { "请留言说明为什么在这个时间叫醒他" }
+                    item.put("author", "user")
+                } else {
+                    require(!item.has("author") && !item.has("message")) { "安排者与用户留言由宿主记录，不可冒写" }
+                    item.put("author", "assistant")
+                }
+                val previous = existing.firstOrNull { it.getString("id") == item.getString("id") }
+                if (previous != null && previous.optString("reservation_source").startsWith("repeat:")) {
+                    require(previous.getLong("start") == item.getLong("start") && previous.getLong("end") == item.getLong("end")) {
+                        "重复安排改时间请用free_edit，并明确scope=occurrence或following"
+                    }
+                }
+                if (item.getString("activity") == "wander") {
+                    require(c.getBoolean("enabled")) { "请先启用时间表" }
+                    val repeated = source.startsWith("repeat:")
+                    WanderCalendar.requireScheduling(options, !manual && !repeated && previous == null)
+                    require(repeated || item.getLong("start") >= now) { "请选择未来时间，立即漫游请用 wander=now" }
+                    WanderCalendar.checkLength(options, item.getLong("end") - item.getLong("start"),
+                        previous?.let { it.getLong("end") - it.getLong("start") }, !manual)
                 }
             }
-        }
-        val day = LocalDate.parse(date)
-        val neighbors = listOf(day.minusDays(1), day.plusDays(1)).flatMap {
-            plan(role, it.toString())?.getJSONArray("items")?.objects().orEmpty()
-        }
-        val row = store.activityWrite(role, "private_time_plan", date, "calendar") { old ->
-            val updated = PrivateTimePolicy.plan(JSONObject(c.toString()).put("start", "00:00").put("end", "00:00"), request, old, System.currentTimeMillis())
-                .put("calendar_mode", "daily").put("owner", role)
-            PrivateTimePolicy.validateCapacity(updated.getJSONArray("items").objects() + neighbors)
-            for (item in updated.getJSONArray("items").objects()) hostMetadata[item.getString("id")]?.let { metadata ->
+            val updated = PrivateTimePolicy.plan(c, request, old, now).put("calendar_mode", "daily").put("owner", role)
+            val saved = updated.getJSONArray("items").objects()
+            // Two rules can first intersect far in the future. An unexpanded wander must
+            // yield to the ordinary occurrence, not leave both waiting on one another.
+            val outstanding = if (source.startsWith("repeat:")) projected.filterNot { occurrence ->
+                items.any { it.getString("id") == occurrence.getString("id") } ||
+                    occurrence.optString("activity") == "wander" && items.none { it.optString("activity") == "wander" }
+            } else projected
+            WanderCalendarPolicy.validate(saved + neighbors, outstanding)
+            for (item in saved) hostMetadata[item.getString("id")]?.let { metadata ->
                 for (key in metadata.keys()) item.put(key, metadata.get(key))
             }
-            updated
+            archive.activityWrite("private_time_plan", date, "calendar") { updated }
         }
         invalidate(role, date)
         CalendarRecovery(context).track(role, date)
         try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
         catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "安排已保存，后台服务刷新失败", failure, role = role) }
+        if (quick) row.put("wander_slot_id", id)
         row
     }
+
+    private fun InternalStateArchive.neighbors(day: LocalDate): List<JSONObject> =
+        listOf(day.minusDays(1), day.plusDays(1)).flatMap {
+            categoryRow("private_time_plan", it.toString())?.getJSONArray("items")?.objects().orEmpty()
+        }
+
+    private fun InternalStateArchive.validateDay(day: LocalDate, plan: JSONObject, changedId: String, neighbors: List<JSONObject> = neighbors(day)) {
+        val rules = categoryRow("calendar_repeats", "current")?.getJSONArray("rules")?.objects().orEmpty()
+        val items = plan.getJSONArray("items").objects()
+        WanderCalendarPolicy.validate(items + neighbors, WanderCalendarPolicy.project(day, rules, items), items.first { it.getString("id") == changedId })
+    }
+
     fun progress(role: String, a: JSONObject): JSONObject = synchronized(PrivateTime::class.java) {
         val date = a.getString("date")
         // Read receipts before the plan write transaction, avoiding a second SQLite transaction
@@ -144,8 +195,18 @@ internal class PrivateTime(private val context: Context) {
                     else store.activityRead(role, kind, id)
             }
         }
-        val row = store.activityWrite(role, "private_time_plan", date, "calendar") {
-            PrivateTimePolicy.progress(requireNotNull(it) { "当天没有计划" }, a, { ref -> records["${ref.getString("kind")}:${ref.getString("id")}"] }) { id -> receipts[id] }
+        val row = store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
+            requireNotNull(current) { "当天没有计划" }
+            val slot = current.getJSONArray("items").objects().firstOrNull { it.getString("id") == a.getString("slot_id") }
+            if (slot?.optString("activity") == "wander") {
+                val now = System.currentTimeMillis()
+                require(now < slot.getLong("end")) { "漫游已到期，请另排时间" }
+                if (a.optString("status") == "working")
+                    require(WanderSettings.read(context, role).enabled && (slot.optBoolean("started") || now >= slot.getLong("start"))) {
+                        "漫游未开启或尚未到点"
+                    }
+            }
+            PrivateTimePolicy.progress(current, a, { ref -> records["${ref.getString("kind")}:${ref.getString("id")}"] }) { id -> receipts[id] }
                 .put("updated_at", System.currentTimeMillis())
         }
         invalidate(role, date)
@@ -167,14 +228,33 @@ internal class PrivateTime(private val context: Context) {
 
     /** User-facing edits reuse the plan reducer and the same archive transaction/version check. */
     fun moveAppointment(role: String, date: String, id: String, expected: Int, start: Long, end: Long): JSONObject = synchronized(PrivateTime::class.java) {
-        val c = JSONObject(requireNotNull(config(role)).toString()).put("start", "00:00").put("end", "00:00")
-        val destination = Instant.ofEpochMilli(start).atZone(ZoneId.of(c.getString("zone"))).toLocalDate().toString()
-        val now = System.currentTimeMillis()
         val result = store.activityTransaction(role) { archive ->
+            val c = requireNotNull(archive.categoryRow("private_time_config", "current")) { "请先设置时间表" }
+                .put("start", "00:00").put("end", "00:00")
+            val destination = Instant.ofEpochMilli(start).atZone(ZoneId.of(c.getString("zone"))).toLocalDate().toString()
+            val now = System.currentTimeMillis()
             val old = requireNotNull(archive.categoryRow("private_time_plan", date)) { "当天没有安排" }
             require(old.getInt("version") == expected) { "安排已变化，请重新读取" }
             val item = old.getJSONArray("items").objects().firstOrNull { it.getString("id") == id } ?: error("安排不存在")
-            require(PrivateTimePolicy.editableAppointment(item, now)) { "安排已启动，不能修改预约" }
+            val assistant = AssistantScope.callerId() != null
+            require(assistant || PrivateTimePolicy.userMayEdit(item)) { "助手安排的内容请划线留言，由助手决定如何修改" }
+            if (item.getString("activity") == "wander") {
+                val options = WanderSettings.read(context, role)
+                WanderCalendar.requireScheduling(options, false)
+                WanderCalendar.checkLength(options, end - start, item.getLong("end") - item.getLong("start"), assistant)
+                if (PrivateTimePolicy.runningWander(item, now)) {
+                    val day = LocalDate.parse(date)
+                    require(start == item.getLong("start") && destination == date && end > now && end <= PrivateTimePolicy.window(c, day).end) {
+                        "进行中的漫游只能调整今天的结束时间，停止请取消"
+                    }
+                    item.put("end", end).put("checks", JSONArray(item.getJSONArray("checks").let { checks ->
+                        (0 until checks.length()).map { checks.getLong(it) }.filter { it < end }
+                    }))
+                    archive.validateDay(day, old, id)
+                    return@activityTransaction archive.activityWrite("private_time_plan", date, "calendar") { old.put("updated_at", now) }
+                }
+            }
+            require(PrivateTimePolicy.editableAppointment(item, now) && start > now) { "安排已启动，不能修改预约" }
             val moved = JSONObject(item.toString())
             if (destination != date) moved.put("id", "m-${java.util.UUID.randomUUID()}")
             val shift = start - item.getLong("start")
@@ -201,7 +281,7 @@ internal class PrivateTime(private val context: Context) {
                 archive.categoryRow("private_time_plan", neighbor.toString())?.getJSONArray("items")?.objects().orEmpty()
                     .filterNot { neighbor.toString() == date && it.getString("id") == id }
             }
-            PrivateTimePolicy.validateCapacity(changed.getJSONArray("items").objects() + neighbors)
+            archive.validateDay(day, changed, moved.getString("id"), neighbors)
             if (destination != date) archive.activityWrite("private_time_plan", date, "calendar") {
                 old.apply { item.put("status", "cancelled").put("progress", "已改期至$destination").put("moved_to", destination) }
             }
@@ -216,6 +296,7 @@ internal class PrivateTime(private val context: Context) {
             }
             saved
         }
+        val destination = result.getString("date")
         invalidate(role, date); invalidate(role, destination)
         CalendarRecovery(context).track(role, date)
         CalendarRecovery(context).track(role, destination)
@@ -228,39 +309,39 @@ internal class PrivateTime(private val context: Context) {
         }
 
     fun deleteAppointment(role: String, date: String, id: String, expectedVersion: Int): JSONObject =
-        changeAppointment(role, date, id, expectedVersion) { _, current, now ->
-            require(current.getJSONArray("items").objects().first { it.getString("id") == id }.optString("author") == "user") {
-                "助手安排的内容请划线留言，由助手决定是否取消"
-            }
-            // Removal means cancelling the reservation, not erasing its history or receipts.
+        changeAppointment(role, date, id, expectedVersion, stopping = true) { _, current, now ->
+            val item = current.getJSONArray("items").objects().first { it.getString("id") == id }
+            val note = if (PrivateTimePolicy.runningWander(item, now)) "用户停止了本次漫游" else "用户删除了这条尚未开始的安排，不再按此预约唤醒"
             PrivateTimePolicy.progress(current, JSONObject().put("date", date).put("slot_id", id)
                 .put("expected_version", expectedVersion).put("status", "cancelled")
-                .put("note", "用户删除了这条尚未开始的安排，不再按此预约唤醒")) { null }
+                .put("note", listOf(item.optString("progress"), note).filter { it.isNotBlank() }.joinToString("\n"))) { null }
                 .put("updated_at", now)
         }
 
-    private fun changeAppointment(role: String, date: String, id: String, expectedVersion: Int,
+    private fun changeAppointment(role: String, date: String, id: String, expectedVersion: Int, stopping: Boolean = false,
         change: (JSONObject, JSONObject, Long) -> JSONObject): JSONObject = synchronized(PrivateTime::class.java) {
-        check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null) { "此入口仅供用户修改预约" }
+        check(AssistantScope.callerId() == null) { "此入口仅供用户修改预约" }
         val day = LocalDate.parse(date)
-        val c = requireNotNull(config(role)) { "自由时间配置不存在，请刷新" }
-        val neighbors = listOf(day.minusDays(1), day.plusDays(1)).flatMap {
-            plan(role, it.toString())?.getJSONArray("items")?.objects().orEmpty()
-        }
-        val row = store.activityWrite(role, "private_time_plan", date, "calendar") { old ->
-            val current = requireNotNull(old) { "当天安排已不存在，请刷新" }
+        val row = store.activityTransaction(role) { archive ->
+            val c = requireNotNull(archive.categoryRow("private_time_config", "current")) { "自由时间配置不存在，请刷新" }
+            val current = requireNotNull(archive.categoryRow("private_time_plan", date)) { "当天安排已不存在，请刷新" }
             require(current.getInt("version") == expectedVersion) { "安排已发生变化，请重新打开便签后再修改" }
             val item = current.getJSONArray("items").objects().firstOrNull { it.getString("id") == id }
                 ?: error("这条安排已不存在，请刷新")
-            require(item.optString("author") == "user") { "助手安排的内容请划线留言，由助手决定如何修改" }
+            require(PrivateTimePolicy.userMayEdit(item)) { "助手安排的内容请划线留言，由助手决定如何修改" }
             val now = System.currentTimeMillis()
-            // Check under the archive lock: a due notice may have started since the dialog opened.
-            require(PrivateTimePolicy.editableAppointment(item, now)) { "这条安排已启动或结束，不能再当作未开始的预约修改" }
-            val changed = change(JSONObject(c.toString()).put("start", "00:00").put("end", "00:00"), current, now)
-            PrivateTimePolicy.validateCapacity(changed.getJSONArray("items").objects() + neighbors)
-            changed
+            require(PrivateTimePolicy.editableAppointment(item, now) || stopping && PrivateTimePolicy.runningWander(item, now)) {
+                "这条安排已启动或结束，不能再当作未开始的预约修改"
+            }
+            val changed = change(c.put("start", "00:00").put("end", "00:00"), current, now)
+            if (!stopping) archive.validateDay(day, changed, id)
+            archive.activityWrite("private_time_plan", date, "calendar") { changed }
         }
         invalidate(role, date)
+        if (stopping) {
+            val stopped = row.getJSONArray("items").objects().first { it.getString("id") == id }
+            if (stopped.getString("activity") == "wander") CalendarRecovery(context).finished(role, date, stopped, System.currentTimeMillis())
+        }
         try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
         catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "预约修改已保存，后台服务刷新失败", failure, role = role) }
         row
@@ -314,8 +395,10 @@ internal class PrivateTime(private val context: Context) {
         val c = config(role) ?: return emptyList()
         if (!c.optBoolean("enabled")) return emptyList()
         val date = Instant.ofEpochMilli(now).atZone(ZoneId.of(c.getString("zone"))).toLocalDate()
+        val wanderEnabled by lazy { WanderSettings.read(context, role).enabled }
         return listOf(date.minusDays(1), date).flatMap { plan(role, it.toString())?.getJSONArray("items")?.objects().orEmpty() }
             .filter { now >= it.getLong("start") && now < it.getLong("end") &&
+                (it.optString("activity") != "wander" || wanderEnabled) &&
                 it.optString("status") !in PrivateTimePolicy.terminal + setOf("paused", "failed") }
     }
 
@@ -346,7 +429,9 @@ internal class PrivateTime(private val context: Context) {
         val saved = store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
             requireNotNull(current)
             val item = current.getJSONArray("items").objects().first { it.getString("id") == selected.getString("id") }
-            if (item.optString("status") !in PrivateTimePolicy.terminal && item.optString("pause_reason") != "explicit" &&
+            if (item.optString("activity") == "wander") {
+                WanderCalendarPolicy.finish(item, now, outcome, error)
+            } else if (item.optString("status") !in PrivateTimePolicy.terminal && item.optString("pause_reason") != "explicit" &&
                 (outcome != "completed" || now >= item.getLong("end"))) {
                 item.put("status", if (outcome == "failed") "failed" else "paused")
                     .put("pause_reason", if (now >= item.getLong("end")) "time_expired" else outcome)
@@ -447,6 +532,7 @@ internal class PrivateTime(private val context: Context) {
             CalendarRepeats(context).prepare(role, now)
             CalendarRecovery(context).sweep(role, now)
         }
+        val wanderEnabled = WanderSettings.read(context, role).enabled
         val pendingKey = if (invitationsOnly) "pending_invitation" else "pending_notice"
         // Include the just-ended window so the last slot gets one wrap-up opportunity.
         val zone = ZoneId.of(c.getString("zone"))
@@ -456,15 +542,16 @@ internal class PrivateTime(private val context: Context) {
             if (now > p.getLong("window_end") + 3_600_000) continue // no stale replay storm
             var pending = p.optJSONObject(pendingKey)
             if (pending == null) {
-                if (PrivateTimePolicy.due(JSONObject(p.toString()), now, invitationsOnly) == null) continue
+                if (PrivateTimePolicy.due(JSONObject(p.toString()), now, invitationsOnly, wanderEnabled) == null) continue
                 val saved = store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
                     requireNotNull(current)
                     // Recompute from the locked current version; never overwrite a new choice
                     // with the dispatcher snapshot. The notice is a durable outbox.
-                    if (!current.has(pendingKey)) PrivateTimePolicy.due(current, now, invitationsOnly)?.let { notice ->
+                    if (!current.has(pendingKey)) PrivateTimePolicy.due(current, now, invitationsOnly, wanderEnabled)?.let { notice ->
                         val slot = current.getJSONArray("items").objects().first { it.getString("id") == notice.slotId }
                         val priorActivities = slot.optJSONArray("activity_ids") ?: JSONArray()
-                        val text = notice.text + " 本时段之前的活动索引：$priorActivities。先companion_life activities按id核对原进度，再读activity_part/action真实回执；索引不代表已经执行。"
+                        val text = if (slot.getString("activity") == "wander" && priorActivities.length() == 0) notice.text
+                            else notice.text + " 本时段之前的活动索引：$priorActivities。先companion_life activities按id核对原进度，再读activity_part/action真实回执；索引不代表已经执行。"
                         current.put(pendingKey, JSONObject().put("key", notice.key).put("text", text).put("slot_id", notice.slotId))
                         priorActivities.put(ActivityNotes.scheduledId(role, "wake:free:${notice.key}"))
                         slot.put("activity_ids", priorActivities)
@@ -475,7 +562,9 @@ internal class PrivateTime(private val context: Context) {
                 pending = saved.optJSONObject(pendingKey) ?: continue
             }
             val pendingItem = planItem(role, date, pending.getString("slot_id"))
-            if (pendingItem == null || pendingItem.getLong("end") <= now || pendingItem.optString("status") in PrivateTimePolicy.terminal + setOf("paused", "failed")) {
+            if (pendingItem == null || pendingItem.getLong("end") <= now ||
+                pendingItem.optString("activity") == "wander" && !wanderEnabled ||
+                pendingItem.optString("status") in PrivateTimePolicy.terminal + setOf("paused", "failed")) {
                 store.activityWrite(role, "private_time_plan", date, "calendar") { current -> requireNotNull(current).apply { remove(pendingKey) } }
                 invalidate(role, date)
                 continue
