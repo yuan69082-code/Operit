@@ -29,7 +29,7 @@ internal object ExperienceSituation {
         val change = action.optJSONObject("development")
         val previous = prior?.optJSONObject(KEY)
         if (previous == null && !action.has("situation") && !action.has("expectation") &&
-            change?.has("bearing") != true) return
+            !action.has("cues") && change?.has("bearing") != true) return
 
         SubjectContracts.expect(action.getString("kind") == "experience", "situation",
             "EXPERIENCE_REQUIRED", "具体情境与预期写到experience；方向用related关联。")
@@ -107,9 +107,22 @@ internal object ExperienceSituation {
                 change?.optString("bearing") == "contrast")) {
             summary.put("review_needed", true)
         }
+        // The existing local index searches this summary. Cues have no independent
+        // lifetime, emotion, or authority to classify a new event.
+        val confirmed = counted.any { summary.getInt(it) > 0 }
+        if (!confirmed) summary.remove("cues")
+        if (action.has("cues")) {
+            val cues = SubjectContracts.strings(SubjectContracts.array(action, "cues"), 6, "cues")
+            SubjectContracts.expect(cues.all { it.length <= 32 }, "cues", "TEXT_LENGTH", "每个情境线索最多32字符。")
+            SubjectContracts.expect(cues.isEmpty() || confirmed && kind != "uncertain" &&
+                content.optString("reality") == "SOURCE_BOUND_INTERPRETATION", "cues", "CONFIRMED_SITUATION_REQUIRED",
+                "先核实具体情境中的同类或反例。称呼、猜测或梦不能单独建立线索。")
+            if (cues.isEmpty()) summary.remove("cues") else summary.put("cues", JSONArray(cues))
+        }
         // Store one validated host view. Never re-accept a model-supplied count or old digest.
         content.remove("situation")
         content.remove("expectation")
+        content.remove("cues")
         content.put(KEY, summary)
     }
 
@@ -119,6 +132,9 @@ internal object ExperienceSituation {
             append("情境 ").append(summary.getString("situation").take(100))
             append("；已归类同类 ").append(summary.getInt("similar")).append(" 次，反例 ")
                 .append(summary.getInt("contrast")).append(" 次。")
+            summary.optJSONArray("cues")?.let {
+                append("线索仅供联想，须核对语境 ").append(it.join("、")).append("。")
+            }
             if (summary.has("expectation")) {
                 append(if (summary.optBoolean("review_needed")) "旧预期待复核" else "可能的预期")
                 append("（非事实）").append(summary.getString("expectation").take(120))

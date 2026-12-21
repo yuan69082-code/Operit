@@ -50,7 +50,8 @@ internal object ExperienceTrajectory {
         }, all.lastOrNull()).distinctBy { it.getInt("version") }
         return "subject: ${subject.getString("label").take(80)} (${subject.getString("identity").take(120)})\n" +
             selected.joinToString("\n") { point ->
-                "v${point.getInt("version")} ${point.getString("kind")} event_at=${point.opt("event_at")} recorded_at=${point.getLong("recorded_at")}: ${point.getString("understanding").take(90)}"
+                val perspective = if (point === all.last()) "当前理解" else "当时理解"
+                "v${point.getInt("version")} ${point.getString("kind")} event_at=${point.opt("event_at")} recorded_at=${point.getLong("recorded_at")} $perspective ${point.getString("understanding").take(90)}"
             } + "\n历程为版本指针和节选；recorded_at不是发生时间，完整历史用category_versions。\n"
     }
 }

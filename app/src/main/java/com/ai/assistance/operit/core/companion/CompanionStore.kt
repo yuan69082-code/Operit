@@ -381,6 +381,14 @@ class CompanionStore(context: Context) {
         return synchronized(lock(scope)) { history(scope).use { it.categoryPage(kind, offset, 9, parent) } }
     }
 
+    internal fun recentRecall(role: String, chat: String, offset: Int): List<JSONObject> {
+        val caller = com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
+        check(caller == null)
+        SubjectStateBoundary.authorize(role, caller)
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) { history(scope).use { it.recentRecall(chat, offset) } }
+    }
+
     internal fun recallPage(role: String, chat: String, key: String, offset: Int): List<JSONObject> {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val scope = SubjectStateBoundary.scope(role, "internal-state")

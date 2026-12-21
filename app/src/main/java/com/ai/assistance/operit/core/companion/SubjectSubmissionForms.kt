@@ -14,7 +14,7 @@ import java.util.UUID
 internal object SubjectSubmissionForms {
     val tools = setOf("companion_internal_state", "companion_memory", "companion_life", "companion_diary",
         "companion_library", "companion_todo", "companion_schedule", "companion_explore")
-    const val instructions = "填写前可用原工具action=form、operation=具体操作取得小表；id可指定原记录，details可给family/date，life.experience可给situation=true。系统提供身份、编号和已读版本；填写template里的内容和真实依据，再按submit说明提交。空白/null是待填，不是默认事实；不要为了通过校验删除本意。表过期须重读，不能擅自抬高版本。"
+    const val instructions = "填写前可用原工具action=form、operation=具体操作取得小表；id指定原记录，details可给family/date，life.experience可给situation=true、cues=true或follow_up=waiting/received/released。系统提供身份、编号和已读版本；填写template和真实依据，按submit提交。空白/null是待填；不要为通过校验删除本意。表过期须重读，不能擅自抬高版本。"
 
     fun decorate(prompts: List<ToolPrompt>): List<ToolPrompt> = prompts.map { p ->
         if (p.name !in tools) p else p.copy(
@@ -114,11 +114,9 @@ internal object SubjectSubmissionForms {
             "dream_understanding" -> obj("dream_source","meaning","feeling").put("id",key).put("expected_version",version("dream_understanding")).put("objects",JSONArray()).put("evidence",JSONArray())
             else -> error("未知状态表操作")
         }
-        if (op == "life.experience" && options.optBoolean("situation")) {
+        if (op == "life.experience" && (options.optBoolean("situation") || options.optBoolean("cues") || options.has("follow_up"))) {
             val original = target?.let { CategoryEvents.row(InternalStateStore(context).read(actor), "experience", it) }
-            val tracked = original?.getJSONObject("content")?.has("situation_summary") == true
-            if (!tracked) row.put("situation", JSONObject.NULL)
-            row.put("development", obj("kind", "event_id", "observation", "bearing"))
+            experienceFields(row, options, original?.getJSONObject("content"))
         }
         val report=JSONObject().put("frame_id",frame.id).put("updates",JSONArray()).put("create",JSONArray())
             .put(section,if(section in setOf("rest","dream","attention_config")) row else JSONArray().put(row))
@@ -127,6 +125,32 @@ internal object SubjectSubmissionForms {
             SubjectContracts.query(topic).getString("contract"),JSONObject().put("frame_id",frame.id).put("generated_id",key)
                 .put("source_choices", sourceChoices(frame))
                 .put("evidence_guide", "按事实选events中的事件ID或materials的键。事件查原文用get section=source id=事件ID。材料不是事件，不猜编号。"))
+    }
+    internal fun experienceFields(row: JSONObject, options: JSONObject, original: JSONObject?) {
+        if (options.optBoolean("situation") || options.optBoolean("cues")) {
+            val summary = original?.optJSONObject("situation_summary")
+            if (summary == null) row.put("situation", JSONObject.NULL)
+            if (options.optBoolean("situation") || summary == null || summary.getInt("similar") == 0 && summary.getInt("contrast") == 0)
+                row.put("development", obj("kind", "event_id", "observation", "bearing"))
+            if (options.optBoolean("cues")) row.put("cues", JSONArray().put(JSONObject.NULL))
+        }
+        if (!options.has("follow_up")) return
+        val state = SubjectContracts.choice(options, "follow_up", ExperienceFollowUp.states, "details.follow_up")
+        val prior = original?.optJSONObject("follow_up")
+        val patch = JSONObject().put("state", state)
+        row.put("follow_up", patch)
+        if (prior == null) {
+            SubjectContracts.expect(state != "received", "id", "FOLLOW_UP_ORIGIN", "先读取这次承诺或分享的原跟进记录。")
+            patch.put("kind", JSONObject.NULL)
+            if (original?.has("purpose") != true) row.put("purpose", JSONObject.NULL)
+            if (!row.has("development") && original?.optJSONObject("development")?.optString("kind") != "occurrence")
+                row.put("development", obj("kind", "event_id", "observation"))
+        } else if (state == "received") {
+            row.put("development", obj("kind", "observation").put("event_id", prior.getString("event_id"))
+                .put("source_anchor", obj("evidence", "quote")))
+        } else if (prior.has("feedback_version")) {
+            row.put("development", obj("kind", "observation").put("event_id", prior.getString("event_id")))
+        }
     }
     private fun memory(context: Context, actor: String, op: String?, target: String?): JSONObject {
         if(op==null) return JSONObject().put("operations",JSONArray(listOf("save","quick_save","update","review_decision","discard_batch","thread_save")))

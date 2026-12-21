@@ -37,6 +37,12 @@ class RecallLifecycleTest {
         assertEquals(saved.first().getString("id"), after.recallPage("self", "private",
             "thought:" + thought.getString("id"), 0).single().getString("id"))
         assertFalse(saved.toString().contains("原文留在梦中"))
+        val recent = after.recentRecall("self", "private", 0)
+        assertEquals(saved.map { it.getString("id") }, recent.map { it.getString("id") })
+        assertEquals(listOf("surfaced"), after.recentRecall("self", "private", 1).map { it.getString("kind") })
+        assertTrue(after.recentRecall("self", "priv", 0).isEmpty())
+        assertTrue(after.recentRecall("other", "private", 0).isEmpty())
+        assertFalse(recent.toString().contains("原文留在梦中"))
         assertTrue(after.recallPage("self", "elsewhere", key, 0).isEmpty())
         assertTrue(after.recallPage("other", "private", key, 0).isEmpty())
     }

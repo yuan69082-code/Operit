@@ -489,6 +489,18 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         }
     }
 
+    /** Each association is indexed at both ends. Collapse by receipt before paging.
+     * The JSON array delimiter prevents a short chat ID matching a longer window ID. */
+    fun recentRecall(chat: String, offset: Int): List<JSONObject> {
+        require(chat.isNotBlank() && offset >= 0)
+        if (!file.exists()) return emptyList()
+        val prefix = JSONArray(listOf(chat)).toString().dropLast(1) + ","
+        return payloadPage("history", """WHERE scope=? AND kind='recall_history'
+            AND substr(lookup,1,length(?))=? GROUP BY substr(hash,1,instr(hash, ':')-1)
+            ORDER BY max(rowid) DESC LIMIT 9 OFFSET ?""",
+            arrayOf(scope, prefix, prefix, offset.toString()))
+    }
+
     fun recallPage(chat: String, key: String, offset: Int): List<JSONObject> {
         require(chat.isNotBlank() && key.substringBefore(':').isNotBlank() && key.substringAfter(':', "").isNotBlank() && offset >= 0)
         if (!file.exists()) return emptyList()
