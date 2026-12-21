@@ -46,7 +46,7 @@ internal class CalendarRepeats(private val context: Context) {
                 require(config.getBoolean("enabled")) { "请先启用时间表" }
                 val options = WanderSettings.read(context, role)
                 val assistant = AssistantScope.callerId() != null
-                WanderCalendar.requireScheduling(options, assistant && prior == null)
+                WanderCalendar.requireScheduling(options, assistant)
                 fun length(r: JSONObject) = CalendarRepeatPolicy.end(r, next) - CalendarRepeatPolicy.start(r, next)
                 WanderCalendar.checkLength(options, length(rule), prior?.let(::length), assistant)
             }

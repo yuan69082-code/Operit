@@ -2,6 +2,7 @@ package com.ai.assistance.operit.api.chat.llmprovider
 
 import android.content.Context
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
+import com.ai.assistance.operit.core.companion.WanderMeter
 import com.ai.assistance.operit.data.model.ModelOption
 import com.ai.assistance.operit.data.model.ModelParameter
 import com.ai.assistance.operit.data.model.TokenUsageRecordEntity
@@ -75,8 +76,11 @@ class TokenTrackingAIService(
         recordTokenUsage: Boolean,
         onUsageFinalized: (suspend (attempt: Int?) -> Unit)?,
     ): Stream<String> {
-        val request = RequestTracker(configId = configId, providerModel = providerModel)
         val requestEpoch = synchronized(cancellationLock) { cancellationEpoch }
+        // This is the selected provider, after routing and rate limiting. Each routed attempt
+        // spends a call. A provider must not silently retry inside a metered attempt.
+        val charge = if (recordTokenUsage) currentCoroutineContext()[WanderMeter]?.reserve(providerModel, configId) else null
+        val request = RequestTracker(configId = configId, providerModel = providerModel, charge = charge)
         val onStarted: () -> Unit = {
             synchronized(cancellationLock) {
                 if (cancellationEpoch != requestEpoch) {
@@ -124,7 +128,7 @@ class TokenTrackingAIService(
                         forwardUsageObserver(onUsageReported, usage, attempt)
                     },
                     onNonFatalError = onNonFatalError,
-                    enableRetry = enableRetry,
+                    enableRetry = enableRetry && charge == null,
                     recordTokenUsage = true,
                     onUsageFinalized = { attempt ->
                         request.onSuccess(attempt)
@@ -240,6 +244,7 @@ class TokenTrackingAIService(
     private class RequestTracker(
         private val configId: String,
         private val providerModel: String,
+        val charge: WanderMeter.Charge?,
     ) {
         private val startedAtMs = System.currentTimeMillis()
         private val lock = Any()
@@ -340,7 +345,10 @@ class TokenTrackingAIService(
             request: RequestTracker,
             record: TokenUsageRecordEntity?,
         ) {
-            if (record != null && request.markPersisted()) persist(repository, record)
+            if ((record != null || request.charge != null) && request.markPersisted()) {
+                if (record != null) persist(repository, record)
+                request.charge?.record(record)
+            }
         }
 
         private suspend fun persist(

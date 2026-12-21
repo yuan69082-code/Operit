@@ -709,11 +709,15 @@ object ToolExecutionManager {
 
         // 3. Hook 拦截与权限检查
         val permittedInvocations = mutableListOf<IndexedValue<ToolInvocation>>()
+        val wakeRuntime = com.ai.assistance.operit.core.companion.CompanionRuntime
+        val roam = wakeRuntime.wanderSlot(context, callerChatId)
+        var quotaReached = false
         for ((index, invocation) in roleCardPermittedInvocations) {
           try {
             val target = resolveToolTarget(invocation.tool).tool
             val wakeDenial = com.ai.assistance.operit.core.companion.CompanionRuntime.beforeTool(
-                context, callerChatId, target.name, target.parameters.firstOrNull { it.name == "action" }?.value?.trim()
+                context, callerChatId, target.name, target.parameters.firstOrNull { it.name == "action" }?.value?.trim(),
+                target.parameters.firstOrNull { it.name == "section" }?.value?.trim()
             )
             if (wakeDenial != null) {
                 val deniedResult = ToolResult(toolName = resolveDisplayToolName(invocation.tool),
@@ -730,7 +734,14 @@ object ToolExecutionManager {
                     val (hasPermission, errorResult) =
                         checkToolPermission(context, toolHandler, invocation, toolExposureMode)
                     if (hasPermission) {
-                        permittedInvocations.add(IndexedValue(index, invocation))
+                        if (roam != null && !wakeRuntime.reserveWanderTool(context, roam.first, roam.second)) {
+                            quotaReached = true
+                            val denied = ToolResult(toolName = resolveDisplayToolName(invocation.tool), success = false,
+                                result = StringResultData(""), error = "本次漫游的工具次数已用完", executionStatus = "denied")
+                            toolHandler.notifyToolExecutionResult(invocation.tool, denied)
+                            toolHandler.notifyToolExecutionFinished(invocation.tool)
+                            complete(index, denied, true)
+                        } else permittedInvocations.add(IndexedValue(index, invocation))
                     } else {
                         complete(index, checkNotNull(errorResult), true)
                     }
@@ -830,6 +841,8 @@ object ToolExecutionManager {
 
         // 等待所有并行任务完成
         parallelJobs.awaitAll()
+        // Finish the already admitted part of the batch before stopping the wake.
+        if (quotaReached && callerChatId != null) wakeRuntime.stopWander(context, callerChatId, "本次漫游的工具次数已用完")
 
         val batch = orderedResults.finish()
         trace.append(traceKey, "工具结果已返回对话循环", "已按原始调用顺序组装返回；是否继续请求模型，以后续请求事件为准。")
@@ -874,7 +887,9 @@ object ToolExecutionManager {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 val target = resolveToolTarget(invocation.tool).tool
                 val lateDenial = com.ai.assistance.operit.core.companion.CompanionRuntime.toolTimeDenial(
-                    context, runtimeContext.callerChatId, target.name)
+                    context, runtimeContext.callerChatId, target.name,
+                    action = target.parameters.firstOrNull { it.name == "action" }?.value?.trim(),
+                    section = target.parameters.firstOrNull { it.name == "section" }?.value?.trim())
                 if (lateDenial != null) return@withContext ToolResult(displayToolName, false, StringResultData(""),
                     lateDenial, executionStatus = "denied")
                 toolHandler.notifyToolExecutionStarted(invocation.tool)

@@ -6,6 +6,7 @@ import com.ai.assistance.operit.core.companion.PrivateTimePolicy.objects
 import com.ai.assistance.operit.data.model.CharacterCard
 import com.ai.assistance.operit.data.preferences.AssistantScope
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
+import com.ai.assistance.operit.data.repository.ChatHistoryManager
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -33,6 +34,8 @@ class WanderCalendarTest {
 
     @Before fun setup(): Unit = runBlocking {
         context = RuntimeEnvironment.getApplication()
+        CharacterCardManager::class.java.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
+        ChatHistoryManager::class.java.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
         role = CharacterCardManager.getInstance(context).createCharacterCard(CharacterCard("", "漫游日程测试"))
         InternalStateStore(context).configure(role, true)
         time = PrivateTime(context)
@@ -149,6 +152,22 @@ class WanderCalendarTest {
             assertThrows(IllegalArgumentException::class.java) { CalendarRepeats(context).save(role, 0, rule().put("activity", "wander")) }
         }
         assertEquals("user", WanderCalendar(context).schedule(role, date).getString("author"))
+    }
+
+    @Test fun disablingSelfSchedulingAlsoGuardsRewritingExistingUserSeries(): Unit = runBlocking {
+        val repeats = CalendarRepeats(context)
+        val saved = repeats.save(role, 0, rule().put("activity", "wander").put("frequency", "yearly"))
+        val original = saved.getJSONArray("rules").getJSONObject(0)
+        val changed = rule().put("activity", "wander").put("id", original.getString("id"))
+        WanderSettings.save(context, role, WanderOptions(selfSchedule = false))
+        withContext(AssistantScope.executionContext(role)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                repeats.save(role, saved.getInt("version"), changed)
+            }
+        }
+        assertEquals("yearly", repeats.read(role).getJSONArray("rules").getJSONObject(0).getString("frequency"))
+        assertEquals("daily", repeats.save(role, saved.getInt("version"), changed)
+            .getJSONArray("rules").getJSONObject(0).getString("frequency"))
     }
 
     @Test fun whenTwoRulesFirstIntersectTheOrdinaryOccurrenceStillRuns() {

@@ -26,8 +26,8 @@ internal data class WanderOptions(
      * Restricted browsing runs through ReadingRoom, including every redirect. */
     fun denial(tool: String, action: String?, section: String? = null): String? {
         if (!enabled) return "漫游已关闭"
-        if (!share && ((tool == "companion_play" && action in setOf("game_action", "gift_item", "request", "coupon")) ||
-                tool == "companion_study" && action in setOf("annotate", "review", "reply")))
+        if (!share && ((tool == "companion_play" && action in setOf("game_action", "gift_item", "request")) ||
+                tool == "companion_study" && action in setOf("annotate", "review", "reply", "write", "create")))
             return "漫游主动分享已关闭"
         if (tool in local) return null
         if (tool == "companion_internal_state") {
@@ -43,6 +43,11 @@ internal data class WanderOptions(
         }
         return "此工具不在漫游授权范围内"
     }
+
+    fun allowSection(section: String, id: String?) = thoughts ||
+        (section != "thought" && !(section in setOf("category_versions", "recall_history") && id.orEmpty().startsWith("thought:")))
+
+    fun allowItemVisibility(visibility: String) = enabled && (share || visibility == "private")
 
     val background get() = if (thoughts) BACKGROUND else BACKGROUND.replace("待办和念头池", "待办")
 

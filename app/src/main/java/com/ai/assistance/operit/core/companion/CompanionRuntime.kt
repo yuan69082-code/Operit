@@ -27,6 +27,7 @@ object CompanionRuntime {
     @Volatile private var decision: Job? = null
     @Volatile private var cancellationBarrier: Job? = null
     private class OwnedTurn(val core: ChatServiceCore, val chatId: String, val epoch: Long, val role: String, val wakeId: String, val triggerId: String) {
+        var wander = false
         val result = CompletableDeferred<String>()
         @Volatile var messageInterrupt = false
         val options = ChatTurnOptions(proactiveWake = true, persistTurn = false, hideUserMessage = true,
@@ -96,10 +97,68 @@ object CompanionRuntime {
         cancellationBarrier
     }
 
+    internal fun wanderSlot(context: Context, chatId: String?): Pair<String, org.json.JSONObject>? {
+        val active = owned.get()?.takeIf { it.chatId == chatId && it.wander } ?: return null
+        val (date, slot) = PrivateTime(context).slot(active.role, active.triggerId) ?: return null
+        if (slot.optString("activity") != "wander") return null
+        return active.role to slot.put("wander_date", date)
+    }
+
+    private fun mayShareWander(context: Context, role: String, trigger: String): Boolean {
+        val time = PrivateTime(context)
+        val slot = time.slot(role, trigger)?.second ?: return false
+        val options = WanderSettings.read(context, role)
+        return options.enabled && options.share && time.unified(role) && AutonomousRuntimeControl(context).allowed() &&
+            slot.optString("activity") == "wander" && slot.optString("status") in setOf("planned", "working", "completed") &&
+            System.currentTimeMillis() in slot.getLong("start") until slot.getLong("end")
+    }
+
+    internal fun stopWander(context: Context, chatId: String, reason: String) {
+        val (role, slot) = wanderSlot(context, chatId) ?: return
+        PrivateTime(context).updateItem(role, slot.getString("wander_date"), slot.getString("id")) { live ->
+            if (live.optString("status") in setOf("planned", "working") && live.optString("activity") == "wander") {
+                live.put("status", "cancelled").put("wander_stop", reason)
+            }
+        }
+        CompanionStore(context).log(chatId, "漫游停止", reason)
+    }
+
+    // Observe the current reservation, not the end time captured before a user edited the clock.
+    private suspend fun runWander(context: Context, role: String, trigger: String, block: suspend () -> Unit) = coroutineScope {
+        val calendar = PrivateTime(context)
+        fun remaining(): Long {
+            val current = calendar.slot(role, trigger)?.second ?: throw CancellationException("漫游已撤销")
+            if (current.optString("activity") != "wander" || current.getLong("start") > System.currentTimeMillis() ||
+                !calendar.unified(role) || !WanderSettings.read(context, role).enabled || !AutonomousRuntimeControl(context).allowed() ||
+                current.optString("status") !in setOf("planned", "working"))
+                throw CancellationException("漫游授权或时段已变更")
+            return current.getLong("end") - System.currentTimeMillis()
+        }
+        if (remaining() <= 0L) return@coroutineScope
+        val work = async { block() }
+        while (!work.isCompleted) {
+            val left = remaining()
+            if (left <= 0L) {
+                work.cancelAndJoin()
+                return@coroutineScope
+            }
+            withTimeoutOrNull(minOf(1_500L, left)) { work.join() }
+        }
+        work.await()
+    }
+
     /** Rechecked after permission/package waits, without spending the tool budget twice. */
-    fun toolTimeDenial(context: Context, chatId: String?, tool: String, now: Long = System.currentTimeMillis()): String? {
+    fun toolTimeDenial(context: Context, chatId: String?, tool: String, now: Long = System.currentTimeMillis(), action: String? = null, section: String? = null): String? {
         val active = owned.get()?.takeIf { it.chatId == chatId } ?: return null
-        val slot = PrivateTime(context).slot(active.role, active.triggerId)?.second ?: return null
+        val current = PrivateTime(context).slot(active.role, active.triggerId)?.second
+        if (active.wander && current?.optString("activity") != "wander") return "漫游已撤销"
+        val slot = current ?: return null
+        if (active.wander) {
+            if (now !in slot.getLong("start") until slot.getLong("end") ||
+                slot.optString("status") !in setOf("planned", "working") ||
+                !PrivateTime(context).unified(active.role) || !AutonomousRuntimeControl(context).allowed()) return "漫游已停止"
+            return WanderSettings.read(context, active.role).denial(tool, action, section)
+        }
         if ((now >= slot.getLong("end") ||
                 slot.optString("status") in PrivateTimePolicy.terminal + setOf("paused", "failed")) &&
             tool !in setOf("companion_life", "companion_internal_state", "companion_bug"))
@@ -107,7 +166,17 @@ object CompanionRuntime {
         return null
     }
 
-    fun beforeTool(context: Context, chatId: String?, tool: String, action: String? = null): String? {
+    internal fun reserveWanderTool(context: Context, role: String, slot: org.json.JSONObject): Boolean {
+        val limit = WanderSettings.read(context, role).toolLimit
+        var admitted = false
+        CompanionStore(context).update("wander-meter:$role") { book ->
+            admitted = WanderMeterPolicy.reserveTool(book, slot, limit)
+        }
+        if (admitted) toolBudget.countWander()
+        return admitted
+    }
+
+    fun beforeTool(context: Context, chatId: String?, tool: String, action: String? = null, section: String? = null): String? {
         if (chatId == null || owned.get()?.chatId != chatId) return null
         val active = owned.get()
         val failedActivity = active != null && calendarFailures.containsKey(active.triggerId)
@@ -128,7 +197,12 @@ object CompanionRuntime {
         }
         // Return an ordinary tool denial. Throwing here escapes the execution coroutine
         // before its tool error handling and reaches Android's application crash handler.
-        if (!failedActivity && !toolBudget.admit(tool, action)) return "本次主动活动已用完12次普通工具调用，此工具未执行。不要重试普通工具，请用最后的正文结束本轮。" + when {
+        val wander = wanderSlot(context, chatId)
+        if (active?.wander == true && wander == null) return "漫游已撤销"
+        if (wander != null) {
+            toolTimeDenial(context, chatId, tool, action = action, section = section)?.let { return it }
+        }
+        if (wander == null && !failedActivity && !toolBudget.admit(tool, action)) return "本次主动活动已用完12次普通工具调用，此工具未执行。不要重试普通工具，请用最后的正文结束本轮。" + when {
             explorationDecision != null -> "如需继续，可用 companion_explore schedule 安排下次探索，或用 pause 暂缓。"
             phoneDecision || softwareDecision -> "本次是事件唤醒，无需修改下一次主动联系安排。"
             else -> "遵循本轮原有的安排要求；companion_schedule 的收尾入口仍可用，不要为绕过额度新建任务。"
@@ -346,6 +420,8 @@ object CompanionRuntime {
                                     // Dreams own their sleep deadline and step retry receipts.
                                     // Do not apply the ordinary activity's ten-minute cap to them.
                                     if (work.dream) executeLifeWork()
+                                    else if (slot?.optString("activity") == "wander")
+                                        runWander(app, work.role, work.id) { executeLifeWork() }
                                     else withTimeout(budget) { executeLifeWork() }
                                     outcome = "completed"
                                     SubjectLife.clearFailure(app, work.role)
@@ -846,6 +922,8 @@ object CompanionRuntime {
         val internalEnabled = internalState.enabled(roleId)
         val calendar = PrivateTime(context)
         val slot = calendar.slot(roleId, triggerId)?.second
+        val wander = if (slot?.optString("activity") == "wander") WanderSettings.read(context, roleId) else null
+        if (wander != null && !wander.enabled) throw CancellationException("漫游已关闭")
         val calendarExploration = slot?.optString("activity") == "explore"
         val resumingExploration = calendarExploration || SubjectLife(context).isExploration(roleId, resumeActivity)
         if (resumingExploration) {
@@ -934,9 +1012,10 @@ object CompanionRuntime {
                     slot == null || it.getString("id") != slot.getString("id") || it.getLong("start") != slot.getLong("start")
                 }, now = now)
         } else null
-        val choiceInstruction = if (opportunity == null) "" else
+        val choiceInstruction = if (opportunity == null || wander != null) "" else
             "若有 AUTONOMOUS_CHOICE，只供本轮在原安排内考虑。可以从经历、待阅标题或意外结果生出新问题，也可以休息。线索不代表已有决定，标题不等于正文。先核对进度、等待条件和真实回执，结果不明不重做。区分做了什么、自己怎么看、下回为何继续或换办法。若有进展更新原待办或阅读进度，理解可用 action_feedback 保留。无需新增约定、偏好或消息。"
         val focusInstruction = when {
+            wander != null -> wander.background
             dailyPlanning -> "本轮只考虑今天的时间安排，无需当场执行活动。"
             triggerId.startsWith("idle:") -> AutonomousRuntimeControl.idlePrompt
             calendarExploration -> "只考虑这个探索时段的目标。先读同格安排和实际进度，一次只做一件，已结束的时段不再执行。可暂停、改期、拒绝或安静结束。在允许的活动（$activities）内按需取材，公开搜索须去除私人信息。"
@@ -957,6 +1036,8 @@ object CompanionRuntime {
                 "本轮只做主动联系判断，不自行启动取材或学习。先问自己此刻是否真的想跟她说话：想就按真实理由联系，不必替她预先决定忙不忙或会不会烦；不想就安静。不要为了完成一次主动联系而制造理由，也不要原样重复上次的话；同一件事仍在意可以换个说法继续。即使旧计划提到学习，也交给独立的自主探索。"
         }
         val scheduleInstruction = when {
+            wander != null -> "想继续可用 companion_life free_progress 选 working 留进度，也可暂停或结束。可以安静收尾，无需写总结。"
+
             dailyPlanning -> "新增安排以时间表的保存回执为准，不重复预约。"
             calendarExploration -> "本次探索来自统一时间表，进度用companion_life free_progress保存，后续用free_plan增量安排；到点保存进度，不自动延长。无需另开探索或联系开关，不受旧探索轮次限制；工具和设备仍遵守现有权限。"
             triggerId.startsWith("idle:") -> "下一次空闲机会用companion_life runtime_wait选择；无需更改主动联系安排。"
@@ -987,13 +1068,13 @@ object CompanionRuntime {
             ${PrivateTime(context).failureReminder(roleId)}
             [后台唤醒时钟]是本轮已提供的时间事实，完整时钟仍可用companion_life runtime_status查询。间隔不代表心情或关系变化。
             可用聊天历史已随本轮提供。$sprout
-            你拥有正常聊天中已授权的工具，可以查询当前应用、屏幕或其他内容，以实际工具结果为准。
+            ${if (wander == null) "你拥有正常聊天中已授权的工具，可以查询当前应用、屏幕或其他内容，以实际工具结果为准。" else ""}
             $focusInstruction$choiceInstruction
-            未授权的操作仍需按正常权限执行。通话可使用正常的 request_voice_call 工具，拒接或无人应答后可自行决定是否再次拨打、发文字或不回复，已有来电或通话时须等其结束。
-            本轮最多12次工具调用。${if (calendarExploration) "探索按安排的时段结束，不另设分钟上限。" else if (!lifeAdmission) "限时"+(if (phoneRole != null || softwareRole != null) 3 else 5)+"分钟。" else ""}$scheduleInstruction
-            先使用真正需要的工具；最后的公开表达决定：若发消息，用 <companion_message>这里仅写给她的新消息</companion_message>；若不发，用 <companion_quiet/>。安静不省略另行要求的内部状态报告或私人随记。
+            ${if (wander == null) "未授权的操作仍需按正常权限执行。通话可使用正常的 request_voice_call 工具，拒接或无人应答后可自行决定是否再次拨打、发文字或不回复，已有来电或通话时须等其结束。" else ""}
+            ${wander?.description() ?: "本轮最多12次工具调用。"}${if (calendarExploration) "探索按安排的时段结束，不另设分钟上限。" else if (!lifeAdmission) "限时"+(if (phoneRole != null || softwareRole != null) 3 else 5)+"分钟。" else ""}$scheduleInstruction
+            ${if (wander?.share == false) "本轮不发送消息，用 <companion_quiet/> 收尾。" else "先使用真正需要的工具；最后的公开表达决定：若发消息，用 <companion_message>这里仅写给她的新消息</companion_message>；若不发，用 <companion_quiet/>。" + if (wander == null) "安静不省略另行要求的内部状态报告或私人随记。" else ""}
             ${if (phoneRole != null || softwareRole != null) "关注档位由你自己定：觉得现在要更紧或可以松一点，就用 phone_awareness action=gear 调（level/hours/reason）；不想改就不用调用。底线在的时候往下降要写理由。\n            " else ""}$openInstruction
-            无论发不发消息，都另用 <companion_note>…</companion_note> 写给下次的自己：这次醒来注意到了什么、此刻什么心情、真正想继续、转向或放下什么，以及为什么这样决定。若本轮涉及联系她，再写想不想开口及真实原因；不要为了给软件一个理由而编造动机。它会藏在你们的聊天里，只有你能看到，她看不到；用你自己的话写，不写流水账。
+            ${if (wander != null) "" else "无论发不发消息，都另用 <companion_note>…</companion_note> 写给下次的自己：这次醒来注意到了什么、此刻什么心情、真正想继续、转向或放下什么，以及为什么这样决定。若本轮涉及联系她，再写想不想开口及真实原因；不要为了给软件一个理由而编造动机。它会藏在你们的聊天里，只有你能看到，她看不到；用你自己的话写，不写流水账。"}
             ${ActivityNotes.instructions}
             学习过程写入实际资料，不把计划、工具日志和控制标记直接发送给用户。${if (internalEnabled) "内部状态通过最终模型子响应中独立的 operit_state_report 回报，可在公开表达或安静决定之前或之后，不嵌套在随记、消息或工具参数中；安静时也可以报告状态变化，不需要另调用工具写当前值。宿主记录真实回复、工具和探索结果，不自行编造宿主事件。" else ""}
         """.trimIndent()
@@ -1032,7 +1113,7 @@ object CompanionRuntime {
             recordedExperience = recordedExperience || recording.isSuccess
         }
         val control = AutonomousRuntimeControl(context)
-        val turn = OwnedTurn(core, chatId, epoch, roleId, wakeId, triggerId)
+        val turn = OwnedTurn(core, chatId, epoch, roleId, wakeId, triggerId).also { it.wander = wander != null }
         val result = turn.result
         if (explorationWork != null) check(ExplorationStore(context).valid(explorationWork) && epoch == generation.get()) { "自主探索已撤销" }
         val started = async(start = CoroutineStart.UNDISPATCHED) { core.activeStreamingChatIds.first { chatId in it } }
@@ -1119,6 +1200,11 @@ object CompanionRuntime {
                 .replace(Regex("<companion_note>[\\s\\S]*?</companion_note>"), "")
                 .replace(Regex("<companion_open>[\\s\\S]*?</companion_open>"), "")
             val messages = Regex("<companion_message>([\\s\\S]*?)</companion_message>").findAll(cleaned).toList()
+            if (wander != null && !mayShareWander(context, roleId, triggerId)) {
+                store.log(chatId, "漫游", "漫游未开放分享或时段已经结束")
+                activityOutcome = "quiet"
+                return@coroutineScope
+            }
             if (messages.isEmpty()) {
                 if (!cleaned.contains("<companion_quiet/>")) throw AutonomousResponseException("没有明确的主动消息或安静决定")
                 store.log(chatId, "安静", "本次未发送消息；使用工具${toolBudget.used}次")
