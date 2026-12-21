@@ -2,6 +2,7 @@ package com.ai.assistance.operit.core.chat
 
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
+import com.ai.assistance.operit.core.companion.StudyAuthorNotes
 import com.ai.assistance.operit.util.ChatMarkupRegex as Markup
 import com.ai.assistance.operit.util.ChatUtils
 
@@ -33,6 +34,7 @@ internal object ToolHistoryView {
         val error = Markup.errorTag.find(content)?.groupValues?.get(1)
         // Don't embed the result of a previous history read into a new history read.
         val outcome = when {
+            StudyAuthorNotes.privateResult(name, content) -> "创作手记已收起"
             error != null -> excerpt(error)
             isHistory(name, content) -> "已回查聊天记录，省略历史副本"
             else -> excerpt(content.trim())

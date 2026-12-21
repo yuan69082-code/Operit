@@ -73,6 +73,23 @@ class StudyStore(private val context: Context, val role: String) {
     }
     fun books(): List<JSONObject> = store.read(indexKey).optJSONArray("books").objects().map { book(it.getString("id")) }
     fun book(id: String): JSONObject = store.read(bookKey(id)).also { check(it.has("id")) { "书目不存在或不属于当前助手" } }
+    internal fun authorNotes(id: String, action: String, data: JSONObject, offset: Int): JSONObject {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val desk = StudyAuthorNotes(role, book(id)) { version -> chapter(id, version) }
+        // The study sync manifest publishes whole book and chapter documents. Keep
+        // this local file outside both, including annotations and activity events.
+        val key = "author-notes:$role:$id"
+        return when (action) {
+            "author_note" -> {
+                lateinit var receipt: JSONObject
+                store.update(key) { receipt = desk.append(it, data, System.currentTimeMillis()) }
+                receipt
+            }
+            "author_notes" -> desk.history(store.read(key), data, offset)
+            "continue" -> desk.continuation(store.read(key), data)
+            else -> error("未知手记操作")
+        }
+    }
     fun create(title: String, section: String, category: String, author: String, source: String = ""): JSONObject {
         require(title.isNotBlank() && title.length <= 200)
         require(section in setOf("reading", "writing") && category in setOf("sex", "daily"))

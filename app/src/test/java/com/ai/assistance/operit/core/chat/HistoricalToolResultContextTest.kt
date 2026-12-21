@@ -100,4 +100,21 @@ class HistoricalToolResultContextTest {
         val projected = HistoricalToolResultContext.compact(listOf(old), "chat-123").single()
         assertTrue(projected.content.length <= old.content.length)
     }
+
+    @Test fun onlyTheLiveAuthorRequestGetsWritingNotes() {
+        val text = """{"writer_only":true,"notes":[{"intent":"只留给作家的伏笔"}]}"""
+        val reply = result(text).let { it.copy(content = it.content.replace("memory_read", "companion_study"), toolName = "companion_study") }
+        val call = PromptTurn(PromptTurnKind.TOOL_CALL,
+            """<tool_x name="companion_study"><param name="action">author_note</param><param name="details">{"intent":"创作原稿"}</param></tool_x>""",
+            "companion_study", savedMetadata)
+        val live = listOf(call, reply).map { it.copy(metadata = emptyMap()) }
+        assertEquals(live, HistoricalToolResultContext.compact(live, "chat-123"))
+        val old = HistoricalToolResultContext.compact(listOf(call, reply), "chat-123")
+        assertFalse(old.first().content.contains("创作原稿"))
+        assertFalse(old.last().content.contains("只留给作家"))
+        assertFalse(ToolHistoryView.dialogue(reply.content, 500L).contains("只留给作家"))
+        assertEquals(reply.metadata, old.last().metadata)
+        val ordinary = reply.copy(content = reply.content.replace(text, """{"notes":["读者的留言"]}"""))
+        assertEquals(ordinary, HistoricalToolResultContext.compact(listOf(ordinary), "chat-123").single())
+    }
 }

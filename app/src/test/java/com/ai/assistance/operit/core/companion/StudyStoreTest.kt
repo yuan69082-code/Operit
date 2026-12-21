@@ -3,6 +3,7 @@ package com.ai.assistance.operit.core.companion
 import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -24,6 +25,29 @@ class StudyStoreTest {
         return context
     }
     private fun store() = StudyStore(context(), "assistant")
+    @Test fun writingNotesPersistOutsideTheBookAndItsSyncManifest() {
+        val context = context()
+        val store = StudyStore(context, "assistant")
+        val book = store.create("新书", "writing", "daily", "assistant").getString("id")
+        val chapter = store.write(book, null, null, "开篇", "正文", JSONArray(), "assistant", false)
+            .getJSONArray("chapters").getJSONObject(0)
+        val version = chapter.getString("version")
+        val entry = JSONObject().put("operation_id", "op").put("chapter", chapter.getString("id"))
+            .put("version", version).put("next", "未公开的结局")
+        val sync = com.ai.assistance.operit.data.sync.StudySource(context, "assistant")
+        fun published() = sync.keys().associateWith { sync.read(it).toString() }
+        val before = published()
+        repeat(2) { StudyTool.execute(context, "assistant", "author_note", book, entry, 0) }
+        val stored = StudyTool.execute(context, "assistant", "author_notes", book, JSONObject(), 0)
+        assertEquals(1, stored.getInt("total"))
+        assertEquals("未公开的结局", stored.getJSONArray("items").getJSONObject(0).getString("next"))
+        assertEquals(before, published())
+        assertFalse(store.recentActivity().toString().contains("未公开的结局"))
+        assertFalse(store.readForAI(book, version, 0).toString().contains("未公开的结局"))
+        assertThrows(IllegalStateException::class.java) {
+            StudyTool.execute(context, "another", "author_notes", book, JSONObject(), 0)
+        }
+    }
     @Test fun editsKeepOldTextAndItsAnchoredNotesAndRejectConcurrentOverwrite() {
         val store = store(); val id = store.create("故事", "writing", "daily", "user").getString("id")
         val first = store.write(id, null, null, "第一章", "原文", JSONArray(), "user", false).getJSONArray("chapters").getJSONObject(0)
