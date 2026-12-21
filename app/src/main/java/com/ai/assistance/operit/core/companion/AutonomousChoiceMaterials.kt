@@ -37,9 +37,11 @@ internal object AutonomousChoiceMaterials {
                     occupiedByOther: Boolean, now: Long): Opportunity? {
         if (resume || occupiedByOther) return null
         if (slot != null) {
-            if (!trigger.startsWith("free:") || !trigger.endsWith(":start") || slot.optString("author") == "user" ||
+            if (!trigger.startsWith("free:") || !trigger.endsWith(":start") ||
                 now !in slot.getLong("start") until slot.getLong("end") ||
                 slot.optString("status") !in setOf("planned", "working")) return null
+            if (slot.optString("activity") == "wander") return Opportunity(null)
+            if (slot.optString("author") == "user") return null
             if (slot.optString("reservation_source") == "idle" && slot.optString("activity") == "other") {
                 // A subject-specified runtime_wait has a purpose of its own.
                 return Opportunity(if (slot.getString("id").startsWith("idle:")) null else slot.getString("goal"))

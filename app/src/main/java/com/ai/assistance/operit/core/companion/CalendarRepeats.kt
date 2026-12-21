@@ -22,6 +22,10 @@ internal class CalendarRepeats(private val context: Context) {
         val old = read(role)
         require(old.getInt("version") == expected) { "重复安排已变化，请刷新" }
         val prior = old.getJSONArray("rules").objects().firstOrNull { it.getString("id") == id }
+        if (prior != null) {
+            if (!rule.has("activity") && prior.has("activity")) rule.put("activity", prior.getString("activity"))
+            require(prior.optString("activity", "other") == rule.optString("activity", "other")) { "不能通过修改重复安排更换活动类型" }
+        }
         if (!rule.has("anchor") && prior?.has("anchor") == true && prior.getString("from") == rule.getString("from"))
             rule.put("anchor", prior.getString("anchor"))
         // Caller identity is host-owned. An assistant's plan is never a user message.
@@ -34,31 +38,43 @@ internal class CalendarRepeats(private val context: Context) {
             if (CalendarRepeatPolicy.end(rule, it) > now) it else CalendarRepeatPolicy.occurrence(rule, it.plusDays(1), true)
         }
         requireNotNull(next) { "规则没有未来的安排" }
-        val time = PrivateTime(context)
-        val config = requireNotNull(time.config(role)) { "先设置时间表" }
-        require(rule.getString("zone") == config.getString("zone")) { "重复安排时区须与时间表相同" }
-        if (prior != null) {
-            // A rejected edit must not cancel the existing generation. New rules keep the
-            // established behavior: retain the rule and report a blocked occurrence in prepare().
-            val oldSource = "repeat:${prior.getString("id")}:${prior.getInt("revision")}"
-            fun retained(item: JSONObject) = item.optString("reservation_source") != oldSource || !PrivateTimePolicy.editableAppointment(item, now)
-            val current = time.status(role, next.toString(), false).optJSONObject("plan")?.let { p ->
-                JSONObject(p.toString()).put("items", JSONArray(p.getJSONArray("items").objects().filter(::retained)))
+        val result = store.activityTransaction(role) { archive ->
+            val config = requireNotNull(archive.categoryRow("private_time_config", "current")) { "先设置时间表" }
+            require(rule.getString("zone") == config.getString("zone")) { "重复安排时区须与时间表相同" }
+            val wander = rule.optString("activity") == "wander"
+            if (wander) {
+                require(config.getBoolean("enabled")) { "请先启用时间表" }
+                val options = WanderSettings.read(context, role)
+                val assistant = AssistantScope.callerId() != null
+                WanderCalendar.requireScheduling(options, assistant)
+                fun length(r: JSONObject) = CalendarRepeatPolicy.end(r, next) - CalendarRepeatPolicy.start(r, next)
+                WanderCalendar.checkLength(options, length(rule), prior?.let(::length), assistant)
             }
-            val candidate = CalendarRepeatPolicy.item(rule, next).put("author", rule.getString("author"))
-            if (rule.getString("author") != "user") candidate.remove("message")
-            val preview = PrivateTimePolicy.plan(JSONObject(config.toString()).put("start", "00:00").put("end", "00:00"),
-                JSONObject().put("date", next.toString()).put("expected_version", current?.getInt("version") ?: 0)
-                    .put("items", JSONArray().put(candidate)), current, now)
-            val neighbors = listOf(next.minusDays(1), next.plusDays(1)).flatMap { date ->
-                time.status(role, date.toString(), false).optJSONObject("plan")?.getJSONArray("items")?.objects().orEmpty().filter(::retained)
+            if (prior != null || wander) {
+                // A rejected edit must not cancel the existing generation. Validate a new wander
+                // before saving too, since it needs an empty gap, not a second place in a cell.
+                val oldSource = prior?.let { "repeat:${it.getString("id")}:${it.getInt("revision")}" }
+                fun retained(item: JSONObject) = item.optString("reservation_source") != oldSource || !PrivateTimePolicy.editableAppointment(item, now)
+                val current = archive.categoryRow("private_time_plan", next.toString())?.let { p ->
+                    JSONObject(p.toString()).put("items", JSONArray(p.getJSONArray("items").objects().filter(::retained)))
+                }
+                val candidate = CalendarRepeatPolicy.item(rule, next).put("author", rule.getString("author"))
+                if (rule.getString("author") != "user") candidate.remove("message")
+                val preview = PrivateTimePolicy.plan(JSONObject(config.toString()).put("start", "00:00").put("end", "00:00"),
+                    JSONObject().put("date", next.toString()).put("expected_version", current?.getInt("version") ?: 0)
+                        .put("items", JSONArray().put(candidate)), current, now)
+                val neighbors = listOf(next.minusDays(1), next.plusDays(1)).flatMap { date ->
+                    archive.categoryRow("private_time_plan", date.toString())?.getJSONArray("items")?.objects().orEmpty().filter(::retained)
+                }
+                val items = preview.getJSONArray("items").objects()
+                val otherRules = old.getJSONArray("rules").objects().filter { it.getString("id") != id }
+                WanderCalendarPolicy.validate(items + neighbors, WanderCalendarPolicy.project(next, otherRules, items))
             }
-            PrivateTimePolicy.validateCapacity(preview.getJSONArray("items").objects() + neighbors)
-        }
-        val result = store.activityWrite(role, "calendar_repeats", "current", "settings") { current ->
-            require((current?.getInt("version") ?: 0) == expected) { "重复安排已变化，请刷新" }
-            JSONObject().put("id", "current").put("parent", "settings")
-                .put("rules", JSONArray(old.getJSONArray("rules").objects().filter { it.getString("id") != id } + rule))
+            archive.activityWrite("calendar_repeats", "current", "settings") { current ->
+                require((current?.getInt("version") ?: 0) == expected) { "重复安排已变化，请刷新" }
+                JSONObject().put("id", "current").put("parent", "settings")
+                    .put("rules", JSONArray(old.getJSONArray("rules").objects().filter { it.getString("id") != id } + rule))
+            }
         }
         // Generation changes are durable first. Reconciliation cancels only future, unstarted
         // old occurrences, also after a process death between these writes.
@@ -98,7 +114,9 @@ internal class CalendarRepeats(private val context: Context) {
                 requireNotNull(it).put("parent", "closed")
             }
         }
+        val wanderEnabled by lazy { WanderSettings.read(context, role).enabled }
         for (rule in rules) {
+            if (rule.optString("activity") == "wander" && !wanderEnabled) continue
             val source = "repeat:${rule.getString("id")}:${rule.getInt("revision")}"
             val cursor = store.activityRead(role, "calendar_repeat_cursor", source)
                 ?: JSONObject().put("id", source).put("parent", "active")
@@ -113,7 +131,7 @@ internal class CalendarRepeats(private val context: Context) {
             val latest = CalendarRepeatPolicy.occurrence(rule, today, false)?.let {
                 if (CalendarRepeatPolicy.end(rule, it) <= now) it else CalendarRepeatPolicy.occurrence(rule, it.minusDays(1), false)
             }
-            if (latest != null && CalendarRepeatPolicy.start(rule, latest) >= rule.getLong("created_at") &&
+            if (rule.optString("activity") != "wander" && latest != null && CalendarRepeatPolicy.start(rule, latest) >= rule.getLong("created_at") &&
                 cursor.optString("missed_through") < latest.toString()) {
                 val item = CalendarRepeatPolicy.item(rule, latest).put("author", rule.optString("author", "user"))
                 if (item.getString("author") != "user") item.remove("message")

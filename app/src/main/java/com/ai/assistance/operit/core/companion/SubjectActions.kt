@@ -160,6 +160,9 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
     private fun receipt(result: ToolResult) = JSONObject().put("success", result.success).put("text", result.result.toString())
         .put("error", result.error ?: JSONObject.NULL).put("tool", result.toolName)
         .put("data", result.result.toJson()).put("scope", "single_tool_request_not_downstream_goal")
+        // The history head shortens text to 600 characters. Record the audience before
+        // that projection, independent of JSON field order.
+        .apply { if (StudyAuthorNotes.privateResult(result.toolName, getString("text"))) put("writer_only", true) }
 
     private fun replay(row: JSONObject): ToolResult {
         val receipt = row.optJSONObject("receipt")
@@ -264,7 +267,8 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
                 .put("not_new_occurrence", true).put("understanding", "not_inferred")
                 .put("text", JSONObject().put("tool", row.getJSONObject("request").getString("tool"))
                     .put("execution", if (receipt == null) "unknown_or_in_progress" else row.getString("status"))
-                    .put("result_excerpt", receipt?.getString("text")?.take(600) ?: JSONObject.NULL)
+                    .put("result_excerpt", if (receipt?.optBoolean("writer_only") == true)
+                        "创作手记仅在本人续写时按书目查询" else receipt?.getString("text")?.take(600) ?: JSONObject.NULL)
                     .put("error", receipt?.opt("error") ?: JSONObject.NULL)
                     .put("declared", row.opt("declaration") ?: JSONObject.NULL).toString())
                 .put("locator", JSONObject().put("tool", "companion_internal_state get section=action")

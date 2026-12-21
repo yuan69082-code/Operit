@@ -40,7 +40,10 @@ internal fun InternalStatePanel(role: String, onOpenModelSettings: () -> Unit) {
     OutlinedButton(onClick = { editor = true }) { Text("已有内容承接 · 候选全文与修订") }
     key(role, section) {
         when (section) {
-            "挂心的事" -> SubjectConcernsPanel(role)
+            "挂心的事" -> {
+                PrivateFold("回想与后续变化") { RecentRecallPanel(role) }
+                SubjectConcernsPanel(role)
+            }
             "当前" -> {
                 Text("基础机制已安装，但不等于每种感受已经发生。已承接的原规则继续使用同一份状态；未确认含义的保留原值和窗口范围。")
                 InnerFamilyPanel(role, listOf("drive", "need", "desire", "emotion", "sentiment", "feeling"))

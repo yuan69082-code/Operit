@@ -37,6 +37,7 @@ import com.ai.assistance.operit.core.companion.InternalStateStore
 import com.ai.assistance.operit.core.companion.InnerStructureContext
 import com.ai.assistance.operit.core.companion.StateReportRepair
 import com.ai.assistance.operit.core.companion.SubjectContracts
+import com.ai.assistance.operit.core.companion.WanderMeter
 import com.ai.assistance.operit.core.chat.SegmentedSummary
 import com.ai.assistance.operit.core.chat.hooks.appendUserTurnIfMissing
 import com.ai.assistance.operit.core.chat.hooks.buildActivePromptHookMetadata
@@ -76,6 +77,7 @@ import com.ai.assistance.operit.R
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.EmptyCoroutineContext
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -1175,7 +1177,8 @@ class EnhancedAIService private constructor(private val context: Context) {
         val eventChannel = MutableSharedStream<TextStreamEvent>(replay = Int.MAX_VALUE)
         val wrappedStream = stream {
             val requestCollector = this
-            withContext(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId)) {
+            withContext(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(roleCardId) +
+                WanderMeter.bind(context, chatId)) {
             val execContext =
                 MessageExecutionContext(
                     memoryWork = com.ai.assistance.operit.core.companion.CompanionRuntime.isMemoryWork(chatId),
@@ -2714,7 +2717,8 @@ class EnhancedAIService private constructor(private val context: Context) {
             }
         }
 
-        val processToolJob = toolProcessingScope.async {
+        // This separate scope owns cancellation, but tool continuations still spend the same slot.
+        val processToolJob = toolProcessingScope.async(currentCoroutineContext()[WanderMeter] ?: EmptyCoroutineContext) {
             val modelSnapshot = getModelExecutionSnapshot(
                 context,
                 functionType,

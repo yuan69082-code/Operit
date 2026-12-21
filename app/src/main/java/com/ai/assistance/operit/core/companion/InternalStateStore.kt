@@ -801,7 +801,8 @@ class InternalStateStore(private val context: Context) {
             memoryCheckpoint("selection_start", data)
             val selected = InternalStateSelection.select(data, chat, now, selectionInput,
                 candidates(data, actor, chat, wake, capabilities, selectionInput),
-                if (groupInput) emptyList() else ThoughtPool.selected(context, actor, data.optLong("material_query_cursor"), selectionInput, chat, now), inputEventId)
+                if (groupInput || (wake && CompanionRuntime.wanderSlot(context, chat)?.first == actor &&
+                        !WanderSettings.read(context, actor).thoughts)) emptyList() else ThoughtPool.selected(context, actor, data.optLong("material_query_cursor"), selectionInput, chat, now), inputEventId)
             memoryCheckpoint("selection_end", data)
             var frame = requestId?.let {
                 InternalStateFrame(id = "state-frame:$it", roleId = actor, chatId = chat,

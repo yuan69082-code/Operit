@@ -104,6 +104,8 @@ internal object SubjectConcerns {
             .put("review_at", c.opt("review_at")).put("tags", a.optJSONArray("tags")?.let { tags ->
                 JSONArray((0 until minOf(tags.length(), 8)).map { tags.getString(it).take(30) })
             })
+            // Rotating short concerns use RecentRecall instead of the regular life selector.
+            .apply { if (parent == "short_term:rotating") put("cues", c.optJSONObject("situation_summary")?.optJSONArray("cues")) }
             .apply { if (episodeIds.isNotEmpty()) put("episode_ids", JSONArray(episodeIds)) }
             .put("progress", a.optString("progress").take(120)).put("importance", a.getString("importance").take(120)) )
     }
@@ -177,6 +179,7 @@ internal object SubjectConcerns {
             .put("horizon", a.getString("horizon")).put("pinned", a.getBoolean("pinned")).put("protected", a.getBoolean("protected"))
         for (key in listOf("importance", "focus", "progress", "waiting")) if (a.has(key)) view.put(key, a.getString(key).take(120))
         ExperienceContinuity.brief(c).takeIf { it.isNotEmpty() }?.let { view.put("development", JSONObject(it)) }
+        if (c.has("follow_up")) view.put("follow_up", ExperienceFollowUp.brief(c))
         if (c.has("situation_summary")) view.put("situation", ExperienceSituation.brief(c).take(320))
         val kind = row.getString("storage_kind"); val id = row.getString("id")
         return JSONObject().put("id", "material:$kind:$id:${row.getInt("version")}")

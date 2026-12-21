@@ -19,10 +19,12 @@ internal class CalendarAppointmentChanges(private val context: Context) {
         require(plan.getInt("version") == a.getInt("expected_version")) { "安排已变化，请先free_status读取" }
         val item = plan.getJSONArray("items").objects().firstOrNull { it.getString("id") == id }
             ?: error("安排不存在")
-        require(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() != null || item.optString("author") == "user") {
+        require(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() != null || PrivateTimePolicy.userMayEdit(item)) {
             "助手安排的内容请划线留言，由助手决定如何修改"
         }
-        require(PrivateTimePolicy.editableAppointment(item, System.currentTimeMillis())) { "只能修改尚未开始的安排" }
+        val now = System.currentTimeMillis()
+        val running = PrivateTimePolicy.runningWander(item, now)
+        require(running || PrivateTimePolicy.editableAppointment(item, now)) { "只能修改尚未开始的安排或进行中的漫游" }
         val source = item.optString("reservation_source")
         val repeated = source.startsWith("repeat:")
         val scope = a.optString("scope")
@@ -33,6 +35,10 @@ internal class CalendarAppointmentChanges(private val context: Context) {
         require(scope in setOf("", "occurrence", "following") && (repeated || scope != "following")) { "scope须为occurrence或following" }
         val start = a.getLong("start")
         val end = a.getLong("end")
+        if (running) {
+            require(scope != "following" && start == item.getLong("start")) { "漫游开始后只能调整当次结束时间或停止" }
+            return@synchronized time.moveAppointment(role, date, id, a.getInt("expected_version"), start, end)
+        }
         val zone = ZoneId.of(requireNotNull(time.config(role)).getString("zone"))
         val target = Instant.ofEpochMilli(start).atZone(zone).toLocalDate()
         require(start > System.currentTimeMillis() && end > start && end <= target.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()) {
@@ -65,6 +71,6 @@ internal class CalendarAppointmentChanges(private val context: Context) {
     }
 
     companion object {
-        const val instructions = "free_repeat_status读取重复规则及version；free_repeat_save用details:{expected_version,rule:{id:修改时填,from:YYYY-MM-DD,until:可空,start:HH:mm,end:HH:mm,zone:时区,frequency:daily|weekly|interval|monthly|yearly|dates,every:间隔天数,days:[1至7的星期],dates:[YYYY-MM-DD],message:安排内容}}。monthly/yearly以from为基准，月底不足取当月末日，闰日取2月末日；下一次仍按原基准。dates仅在列出的具体日期执行。free_repeat_delete用details:{expected_version,id}删除后续规则。助手安排保存为助手意图，不冒充用户留言。free_edit用details:{date:原日期,slot_id,expected_version:原日计划版本,start:新开始毫秒,end:新结束毫秒,scope:occurrence|following}改期或改时间。重复项未选scope时系统返回scope_required且不会保存，须明确选择仅当次或当次及后续；替用户修改且未说明范围时先问用户，自主安排由你明确决定范围。已执行历史不改写。"
+        const val instructions = "free_repeat_status读取重复规则及version；free_repeat_save用details:{expected_version,rule:{id:修改时填,from:YYYY-MM-DD,until:可空,start:HH:mm,end:HH:mm,zone:时区,activity:漫游填wander或普通事项省略,frequency:daily|weekly|interval|monthly|yearly|dates,every:间隔天数,days:[1至7的星期],dates:[YYYY-MM-DD],message:安排内容}}。monthly/yearly以from为基准，月底不足取当月末日，闰日取2月末日；下一次仍按原基准。dates仅在列出的具体日期执行。free_repeat_delete用details:{expected_version,id}删除后续规则。助手安排保存为助手意图，不冒充用户留言。free_edit用details:{date:原日期,slot_id,expected_version:原日计划版本,start:新开始毫秒,end:新结束毫秒,scope:occurrence|following}改期或改时间。重复项未选scope时系统返回scope_required且不会保存，须明确选择仅当次或当次及后续；替用户修改且未说明范围时先问用户，自主安排由你明确决定范围。进行中的漫游保留start，仅调整当次end或取消。已执行历史不改写。"
     }
 }

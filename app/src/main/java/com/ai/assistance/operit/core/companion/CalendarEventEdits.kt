@@ -22,8 +22,11 @@ internal class CalendarEventEdits(private val context: Context) {
             require(plan.getInt("version") == request.getInt("expected_version")) { "安排已变化，请刷新后编辑" }
             val item = StudyAnnotations.rows(plan.getJSONArray("items")).firstOrNull { it.getString("id") == request.getString("slot_id") }
                 ?: error("安排不存在")
-            require(actor == "assistant" || item.optString("author") == "user") { "助手安排的内容请划线留言，由助手决定如何修改" }
+            require(actor == "assistant" || PrivateTimePolicy.userMayEdit(item)) { "助手安排的内容请划线留言，由助手决定如何修改" }
             require(item.optString("status") !in PrivateTimePolicy.terminal) { "已结束的活动保留历史；新的安排请另建" }
+            require(item.optString("activity") != "wander" || PrivateTimePolicy.editableAppointment(item, System.currentTimeMillis())) {
+                "漫游开始后只能调整结束时间或停止"
+            }
             val goal = SubjectContracts.text(request, "goal")
             if (request.has("message")) {
                 require(actor == "user" && item.optString("author") == "user") { "不能代写或覆盖用户署名留言" }

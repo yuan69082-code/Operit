@@ -45,11 +45,11 @@ internal object SubjectReportInstructions {
     private val life = """
         [经验、方向与便签]
         life新建或改全文时用kind=experience或direction，填id、expected_version（新建数字0，修订用已读版本）、text、scope、uncertainty、status、非空evidence。修订先get section=对应kind id=原ID。
-        反复遇到具体情境时，life.experience表可带details={situation:true}，用situation、development.bearing分清同类和反例，expectation保留可修正的预期。回看上次和上上次先核实来源与发生时间，别把对一个人的全部经历算成同一种事。担心、回避和回忆不证明事情又发生。residuals为同类感受余波，sample列各自的事件ID和当前强度，partial表示局部，overlap是重叠参考，不是总强度或新发生。感受、理解和表达可以不同，不必立即想通或归因给最后一件事。
+        life.experience表可带details={situation:true}，用situation、development.bearing区分同类和反例，expectation可修正。已核实的情境可自选cues，昵称仅提示候选，先核对人、场合与时间，不绑定情绪。担心、回避和回忆不算发生。residuals为同类感受余波，sample列事件ID和当前强度，partial表示局部，overlap不是总强度。感受、理解和表达可以不同，不必归因给最后一件事。换话题、说笑或强度减弱不等于事情已解决。
         取材按本次需要提供细节、人物概况、跨时变化或进度；recall_need是宿主选择提示，不是对用户意图的裁决。excerpt是节选，title_index_only没读正文。来源不清时不要补猜；需核实时沿locator读原消息或版本。人物/偏好/长期事情可用life的subject身份及trajectory承接变化；具体格式查contract id=life。确认occurrence时以实际消息为依据，一条消息多件事用source_anchor逐字定位；旧事再次提到仍是recall。
         ${SubjectConcerns.PROGRESS_REPORT_INSTRUCTIONS}
         新建理解或正式修订原文的完整格式用get section=contract id=life查看。experience/direction保留形成的理解与原文，复查时间不产生预约。可用当前版本关联联合、决定与真实回执，反过来更新理解。稳定人格仍走inner。
-        同一事情沿用experience的稳定ID：text写当前理解，development写实际观察和事件ID，区分occurrence/recall/continuation/explanation/correction/repair/uncertain，详细格式见contract id=life。一次重要经历即可建立；聊五轮不算发生五次，拿不准保留不确定。新的解释、履约、快乐、信任和兴趣也要写回；发生次数不自动决定情绪。unions说明相互影响，成员变化仍通过其原更新字段采用；原话和历程用来源及category_versions按需查看。
+        同一件事沿用experience稳定ID。development写实际观察和事件ID，自己的感受用第一人称，text写现在的理解，原话和当时感受查来源及category_versions。区分occurrence/recall/continuation/explanation/correction/repair/uncertain。日常、开心和履约也值得记。明确承诺或分享可用follow_up保留初衷及等待选择，读到实际回应才记收到，不必追问。详见contract id=life。unions说明相互影响，成员变化仍用原字段。
         ${SubjectConcerns.briefInstructions}
     """.trimIndent()
 

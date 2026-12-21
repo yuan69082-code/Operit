@@ -59,7 +59,7 @@ internal object RecentRecall {
             // Throttle only the same revision. A newly due review can still arrive
             // after an early topical reminder. Never lower a feeling or close the record.
             if (!due && last > 0 && now - last < 15 * 60_000L) return@forEachIndexed
-            val text = if (thought) row.optString("text") else listOf("brief", "focus", "tags", "progress", "waiting")
+            val text = if (thought) row.optString("text") else listOf("brief", "focus", "tags", "progress", "waiting", "cues")
                 .joinToString(" ") { row.optString(it) }
             val hits = if (query.isEmpty()) 0 else terms(text, query).size
             val episode = row.optJSONArray("episode_ids")?.let { refs ->

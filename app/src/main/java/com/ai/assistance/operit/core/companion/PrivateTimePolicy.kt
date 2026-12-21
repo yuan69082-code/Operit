@@ -24,6 +24,12 @@ internal object PrivateTimePolicy {
             (item.optJSONArray("notice_keys")?.length() ?: 0) == 0 &&
             (item.optJSONArray("activity_ids")?.length() ?: 0) == 0
 
+    fun runningWander(item: JSONObject, now: Long): Boolean =
+        item.optString("activity") == "wander" && item.optString("status") in setOf("planned", "working") &&
+            now in item.getLong("start") until item.getLong("end")
+
+    fun userMayEdit(item: JSONObject): Boolean = item.optString("author") == "user" || item.optString("activity") == "wander"
+
     fun editAppointment(c: JSONObject, old: JSONObject, id: String, expectedVersion: Int,
         start: Long, end: Long, now: Long): JSONObject {
         val previous = old.getJSONArray("items").objects().firstOrNull { it.getString("id") == id }
@@ -95,6 +101,10 @@ internal object PrivateTimePolicy {
             val start = a.getLong("start")
             val end = a.getLong("end")
             val previous = old?.optJSONArray("items")?.objects()?.firstOrNull { it.getString("id") == id }
+            if (previous != null && (previous.getString("activity") == "wander" || a.getString("activity") == "wander")) {
+                require(previous.getString("activity") == a.getString("activity")) { "不能把其他安排改成漫游或替换漫游，请另建活动" }
+                require(editableAppointment(previous, now) && start > now) { "漫游已启动或结束，进行中只能用 free_edit 调整结束时间或停止" }
+            }
             val unchangedLegacyTime = previous != null && start == previous.getLong("start") && end == previous.getLong("end")
             require(start < end && ((start >= w.start && end <= w.end) || unchangedLegacyTime)) { "items[$i]必须在所选日期内，start/end为毫秒时间戳；跨日的新安排请分日提交" }
             require(end > now || previous != null) { "不能新建已经过期的时段" }
@@ -133,7 +143,7 @@ internal object PrivateTimePolicy {
             .put("items", JSONArray(ordered)).put("updated_at", now)
     }
 
-    fun validateCapacity(items: List<JSONObject>) {
+    fun validateCapacity(items: List<JSONObject>, changed: JSONObject? = null) {
         val active = items.filter { it.getString("status") !in setOf("cancelled", "declined") }
         for (a in active) require(active.none { b -> a !== b &&
             (a.getString("activity") == "sleep" || b.getString("activity") == "sleep") &&
@@ -150,6 +160,13 @@ internal object PrivateTimePolicy {
                 require(count <= GRID_CAPACITY) { "15分钟格子已满，最多两件事；已有安排未覆盖，请另选时间" }
                 cells[cell] = count
             }
+        }
+        // Older hand-entered slots shared the ordinary two-place grid. Never reject their
+        // previously valid overlap when saving an unrelated change.
+        for (wander in active.filter { it.getString("activity") == "wander" }) {
+            if (wander !== changed && wander.optString("reservation_source") == "calendar") continue
+            require(active.none { other -> other !== wander && other.getLong("start") < wander.getLong("end") &&
+                wander.getLong("start") < other.getLong("end") }) { "漫游需要连续空档，不能和其他安排重叠" }
         }
     }
 
@@ -210,8 +227,9 @@ internal object PrivateTimePolicy {
         return plan
     }
 
-    fun due(plan: JSONObject, now: Long, invitationsOnly: Boolean = false): Notice? {
+    fun due(plan: JSONObject, now: Long, invitationsOnly: Boolean = false, wanderEnabled: Boolean = true): Notice? {
         for (item in plan.getJSONArray("items").objects().sortedBy { it.getLong("start") }) {
+            if (item.optString("activity") == "wander" && (!wanderEnabled || now >= item.getLong("end"))) continue
             if (invitationsOnly && (item.optString("author") != "user" || now >= item.getLong("end"))) continue
             if (item.getString("status") in terminal || item.getString("status") in setOf("paused", "failed")) continue
             val start = item.getLong("start"); val end = item.getLong("end")
@@ -242,8 +260,11 @@ internal object PrivateTimePolicy {
             return Notice("${plan.getString("date")}:${item.getString("id")}:$key", phase +
                 " 安排者=${item.optString("author", "assistant")}，叫醒留言=${item.optString("message")}。活动=${item.getString("activity")}，slot_id=${item.getString("id")}，目标=${item.getString("goal")}；" +
                 "用 companion_life action=free_status details={\"date\":\"${plan.getString("date")}\"} 取得最新计划版本和进度。" +
-                if (item.getString("activity") == "sleep") "睡不睡仍由你决定。若现在睡，正常报告采用rest mode=sleep，按当前触发方式使用dream_plan；只安排睡眠，无须预写梦。" else
-                "可以改变安排，也可以在过程中给园园留言。开始/阶段进度/完成请free_progress保存；一次模型回复结束不表示整个活动完成。", item.getString("id"))
+                when (item.getString("activity")) {
+                    "wander" -> "可以安静结束，不需要成果或总结。想在时段内接着逛，用 free_progress working 留下新的念头。"
+                    "sleep" -> "睡不睡仍由你决定。若现在睡，正常报告采用rest mode=sleep，按当前触发方式使用dream_plan；只安排睡眠，无须预写梦。"
+                    else -> "可以改变安排，也可以在过程中给园园留言。开始/阶段进度/完成请free_progress保存；一次模型回复结束不表示整个活动完成。"
+                }, item.getString("id"))
         }
         return null
     }
@@ -256,7 +277,7 @@ internal object PrivateTimePolicy {
         review 回顾→整理→可能提炼：必须再选targets，可多选。memory本地/外置记忆（先看人工设置的OB位置，未设置先请园园指定，不能猜）；diary日记；reading书房阅读/写作；files资料；context实际上下文；summary摘要；todos待办；personality人格/自我/价值/偏好；relationships关系；directions目的/目标/决心/野心；internal_state驱力/需要/情绪/情感/感受及关联；dreams梦与醒后余韵；essence精华角。
         上下文/摘要只回看本轮实际提供或工具成功取回的部分，未提供不能声称已读；要看原文就按现有入口取回。
         回顾是实际查看选中材料；整理是归类、补索引、建立关联、核对版本、合并确实重复的内容、调整待办或改稿，不要求压缩或删除原文。不能只看过就说整理完。已整理好、无需改动、想保留原样，可以organization=not_needed并写具体理由；否则须有实际整理操作及成功回执。新理解保留来源；过去原话不能被后来理解改写。提炼是说明从中学到什么，没有值得提炼的可refinement=none，不凑精华。人格等仍走原候选/采用流程，不能绕过已有权威状态。
-        diary 写自己的日记；write 在书房写作、续写、改稿、批注；sleep 睡觉，采用rest mode=sleep后按当前触发方式决定梦境；wander 看看世界或玩：天文、人文、历史、随兴趣逛网站，也可用已连接HY工具去玩，不要求产出学习成果；other 其他自己想做的事，说明目标。
+        diary 写自己的日记；write 在书房写作、续写、改稿、批注；sleep 睡觉，采用rest mode=sleep后按当前触发方式决定梦境；wander 无目的漫游与未解念头，随兴趣走，不要求成果。想接着逛可以用 free_progress working 留下新进度，结束用 completed 或 cancelled；到期不补做。other 其他自己想做的事，说明目标。
         安排与内在状态双向承接：白天新经历、情绪、驱力、需要、关系或新认识可以让你重新考虑计划，保持/修改/暂停/结束都由你决定。用free_status读取真实现版本，free_plan或free_progress落实变化；可用既有__operit_action关联实际已读的决定、经验或状态来源，不只在回复里说改了。执行后核对真实工具回执，用已有action_feedback、life、episodes、inner、unions承接感触、方法、兴趣和状态变化；技术成功不等于满意，也不强制成长。新的理解随后可参与另一次计划与自主活动，未取得的结果不能编造。正常请求会获得一条有界相关计划索引，不带整晚历史；原状态与反馈仍使用同一个材料预算。你不必为了计划硬改情绪，也不必因情绪变化就改计划。
         所有活动都可以给园园留言/发消息，你不是只能埋头做这一项。使用实际可用的工具与权限；工具未连接就如实记录限制，不能编造完成。
         每个时段可自选 checks。超过90分钟的原活动如要继续，每轮结束前用 free_progress 保存 status=working 和 note，写清新增进度、回执编号与下一步。进度有变化才分轮继续，有自定检查点按检查点，无检查点约3分钟后等空闲。没有新进展不要改写旧话刷次数。完成填 completed，主动暂停填 paused。异常或无进展时限量补做，同一错误再次发生停止自动补做。明确暂停、拒绝或取消不会自动恢复。临近结束不再发新续接请求；过期任务只在空档补做，不挤占后续安排。free_status计划中的activity_ids关联实际活动过程；先用companion_life activities按id核对，再按activity_part/action取真实回执；有索引不代表执行成功。计划与进度可靠保存后才算已预约；按需分页读取材料，不把全部记忆或菜单堆进每轮上下文。
@@ -266,6 +287,7 @@ internal object PrivateTimePolicy {
         free_status: {date?:YYYY-MM-DD}读取配置、本日/下一窗口计划及菜单；free_history用offset分页计划索引。
         free_config: {expected_version,enabled,start:"HH:mm",end:"HH:mm",zone:"Asia/Shanghai",sleep_time?:"HH:mm或空",fatigue_episode?:"实际疲劳事件ID或空",fatigue_threshold?:非负强度}。仅设置自己的安排；OB位置由园园在页面人工设定，不可替填。默认全天可安排，start=end=00:00表示全天；旧自选时段保留，可明确改成全天。
         free_plan: {date,expected_version:无计划用0,items:[{id,start:毫秒,end:毫秒,activity:"explore|review|diary|write|sleep|wander|other",goal,targets:[],checks:[毫秒]}]}。增量添加或按id修改，省略的旧活动完整保留，每15分钟格最多两件。取消先free_progress。睡眠与清醒整理不能重叠，可先整理后睡。
+        漫游权限见 wander。free_plan 也可单独传 {date,expected_version,wander:"random"或"now",minutes?:1到1440}，在所选日随机排连续空档或今天立即开始，省略时长沿用用户设置。指定时段用 items 的 activity="wander"，重复用 free_repeat_save 的 rule.activity="wander"。双方均可调整或取消漫游，开始后只可 free_edit 保持 start 调整 end（重复用 occurrence），或 free_progress 停止；不能挤占其他安排。
         free_progress: {date,expected_version,slot_id,status:"working|paused|completed|cancelled|declined",note,review_results?:[{target,reviewed:"实际看了什么",organization:"changed|not_needed",reason,action_ids:[实际整理操作ID],record_refs?:[{kind:"inner|episode|experience|direction|union",id,version}],refinement:"none|formed",insight?:提炼}]}。暂停/取消后不自动恢复，继续须free_progress working；时段外继续另排。changed须成功的写入/整理回执或实际已采用的内部变更，纯读取不算；本轮未采用的报告不能提前冒充已保存，等采用后再续接登记。not_needed说明理由即可，不由程序评判理由是否重要。
         sleep_choice: {choice:"decline|defer|sleep",note,until?:延迟到的毫秒}。不想睡可拒绝，defer只约这一次；sleep仍须正常报告采用rest，不伪造睡眠。
         essence_get用offset按1200字符读草稿/当前精华；essence_save: {expected_version,text,source_actions?:[实际读过来源的操作ID],source_records?:[{kind:"inner|episode|experience|direction|union|dream_understanding",id,version}]}保存可修改草稿（两种来源至少一种，可引用已经形成的理解，不能冒称本轮尚未采用的记录已存在）；essence_confirm:{expected_version,confirmed:true}明确确认精华，进入下一轮统一材料预算。精华全文总预算384 token，过长时保留草稿并提示重新提炼，不能静默截断；空草稿确认可停用当前精华，旧版用companion_internal_state get section=category_versions id=private_time_essence:current分页查。精华不是人格改写入口。

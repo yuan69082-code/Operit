@@ -12,6 +12,7 @@ internal object StudyTool {
         fun page(rows: List<JSONObject>, size: Int = 20) = JSONObject().put("total", rows.size).put("items", JSONArray(rows.drop(offset).take(size)))
             .put("next_offset", if (offset + size < rows.size) offset + size else JSONObject.NULL)
         return when (action) {
+            in StudyAuthorNotes.actions -> store.authorNotes(bookId(), action, data, offset)
             "activity" -> store.recentActivity()
             "note" -> {
                 val book = store.book(bookId())
@@ -42,6 +43,7 @@ internal object StudyTool {
                 val chapters = saved.getJSONArray("chapters").objects()
                 val chapter = if (data.has("chapter")) chapters.first { it.getString("id") == data.getString("chapter") } else chapters.last()
                 JSONObject().put("saved", true).put("book", bookId()).put("chapter", chapter.getString("id")).put("version", chapter.getString("version"))
+                    .apply { if (StudyAuthorNotes.owns(role, book)) put("author_note", "可凭本次 chapter 和 version 单独留手记，不重复写入正文。") }
             }
             "reply" -> {
                 val parent = store.book(bookId()).getJSONArray("notes").objects().firstOrNull { it.getString("id") == data.getString("reply_to") } ?: error("被回复的批注不存在")

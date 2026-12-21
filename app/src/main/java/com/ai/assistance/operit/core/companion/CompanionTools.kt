@@ -122,6 +122,11 @@ object CompanionTools {
                             kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) {
                                 privateStateRead = !internal.requireRecipient(actor, chatId)
                                 val section = value(tool, "section")
+                                if (section != null && CompanionRuntime.wanderSlot(context, chatId) != null) {
+                                    check(WanderSettings.read(context, actor).allowSection(section, value(tool, "id"))) {
+                                        "漫游时的念头探索已关闭"
+                                    }
+                                }
                                 check(privateStateRead || (section != "union" &&
                                     !(section == "category_versions" && value(tool, "id").orEmpty().startsWith("union:")))) {
                                     "私人联合须在该助手自己的私聊读取"

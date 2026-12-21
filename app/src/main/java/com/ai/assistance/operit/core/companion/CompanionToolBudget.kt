@@ -7,6 +7,9 @@ internal class CompanionToolBudget(private val limit: Int = 12) {
     private val count = AtomicInteger()
     val used: Int get() = count.get()
 
+    // Already admitted against the persistent slot counter, retain the normal activity log.
+    fun countWander() { count.incrementAndGet() }
+
     fun reset(alreadyUsed: Int = 0) { require(alreadyUsed >= 0); count.set(alreadyUsed) }
 
     fun admit(tool: String, action: String?): Boolean {

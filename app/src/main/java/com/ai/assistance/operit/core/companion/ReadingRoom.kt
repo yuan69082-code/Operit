@@ -225,7 +225,7 @@ class ReadingRoom(private val context: Context, private val role: String) {
         authorizeNetwork(ai, chat)
         val source = source(id)
         check(source.optBoolean("enabled") && source.getString("kind") == "rss") { "此来源已暂停或是需要通过搜索工具探索的话题" }
-        val (url, xml) = download(source.getString("address"))
+        val (url, xml) = download(source.getString("address"), if (ai) chat else null)
         currentCoroutineContext().ensureActive()
         authorizeNetwork(ai, chat)
         val feed = Jsoup.parse(xml, url, Parser.xmlParser())
@@ -247,7 +247,7 @@ class ReadingRoom(private val context: Context, private val role: String) {
         authorizeNetwork(ai, chat)
         val entry = entry(id)
         check(!entry.getString("url").startsWith("hy:")) { "hy 帖子没有网页，用 hy:get_thread 读正文" }
-        val (url, html) = download(entry.getString("url"))
+        val (url, html) = download(entry.getString("url"), if (ai) chat else null)
         currentCoroutineContext().ensureActive()
         authorizeNetwork(ai, chat)
         val blocks = ReadingPage.extract(html, url)
@@ -261,10 +261,18 @@ class ReadingRoom(private val context: Context, private val role: String) {
             open(id, "body", ai)
         }
     }
-    internal fun download(address: String): Pair<String, String> {
+    internal fun download(address: String, chat: String? = null): Pair<String, String> {
+        val roam = chat?.let { CompanionRuntime.wanderSlot(context, it) }
         var url = address.toHttpUrl()
         repeat(5) {
             require(url.username.isEmpty() && url.password.isEmpty()) { "来源地址不能带账号密码" }
+            if (roam != null) {
+                val current = CompanionRuntime.wanderSlot(context, chat)
+                check(current?.first == role && current.second.getString("id") == roam.second.getString("id") &&
+                    WanderSettings.read(context, role).acceptsHost(url.host) &&
+                    CompanionRuntime.toolTimeDenial(context, chat, "companion_reading", action = "fetch") == null)
+                    { "该地址或跳转不在本次漫游允许的来源中" }
+            }
             client.newCall(Request.Builder().url(url).header("User-Agent", "VioLife/Reading").build()).execute().use { response ->
                 if (response.code in 300..399) {
                     url = url.resolve(requireNotNull(response.header("Location"))) ?: error("无效的跳转地址")

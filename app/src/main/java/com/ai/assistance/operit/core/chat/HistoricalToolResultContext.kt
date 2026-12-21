@@ -2,6 +2,7 @@ package com.ai.assistance.operit.core.chat
 
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
+import com.ai.assistance.operit.core.companion.StudyAuthorNotes
 import com.ai.assistance.operit.util.ChatMarkupRegex
 
 /** Request-only excerpts of completed, saved results; the stored conversation stays verbatim. */
@@ -14,8 +15,9 @@ internal object HistoricalToolResultContext {
     fun hasCandidates(turns: List<PromptTurn>): Boolean = turns.any(::isSavedResult)
 
     private fun isSavedResult(turn: PromptTurn): Boolean =
-        turn.kind == PromptTurnKind.TOOL_RESULT &&
-            turn.content.length > LARGE_RESULT_CHARACTERS &&
+        (turn.kind == PromptTurnKind.TOOL_RESULT && (turn.content.length > LARGE_RESULT_CHARACTERS ||
+            turn.content.contains("\"writer_only\":true")) ||
+            turn.kind == PromptTurnKind.TOOL_CALL && turn.content.contains("author_note")) &&
             (turn.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY] as? Long ?: 0L) > 0L &&
             (turn.metadata[PromptTurn.SOURCE_COMPLETED_AT_METADATA_KEY] as? Long ?: 0L) > 0L
 
@@ -27,6 +29,20 @@ internal object HistoricalToolResultContext {
                 (turn.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY] as? Long ?: 0L) > 0L &&
                 (turn.metadata[PromptTurn.SOURCE_COMPLETED_AT_METADATA_KEY] as? Long ?: 0L) > 0L
             if (!memoryResult && !isSavedResult(turn)) return@map turn
+            // Handwritten plot notes belong only in the live author request. Strip the
+            // saved call arguments too, without losing the matching native call ID.
+            if (turn.kind == PromptTurnKind.TOOL_CALL) {
+                val compacted = ChatMarkupRegex.toolCallPattern.replace(turn.content) { call ->
+                    if (call.groupValues[2] != "companion_study" ||
+                        ChatMarkupRegex.toolParamPattern.findAll(call.groupValues[3]).none {
+                            it.groupValues[1] == "action" && it.groupValues[2].trim() == "author_note"
+                        }) return@replace call.value
+                    ChatMarkupRegex.toolParamPattern.replace(call.value) { param ->
+                        if (param.groupValues[1] == "details") """<param name="details">{}</param>""" else param.value
+                    }
+                }
+                return@map if (compacted == turn.content) turn else turn.copy(content = compacted)
+            }
             val at = turn.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY] as Long
             val compacted = ChatMarkupRegex.toolResultTagWithAttrs.replace(turn.content) { result ->
                 val attrs = result.groupValues[2]
@@ -34,10 +50,14 @@ internal object HistoricalToolResultContext {
                 // Errors carry the diagnostic needed for the next attempt and stay complete.
                 if (status != "success") return@replace result.value
                 val body = requireNotNull(result.groups[3])
+                val name = ChatMarkupRegex.nameAttr.find(attrs)?.groupValues?.get(1)
+                if (StudyAuthorNotes.privateResult(name, body.value)) {
+                    return@replace result.value.replaceRange(body.range.shift(-result.range.first),
+                        "<content>创作手记已收起，续写时按书目查阅。</content>")
+                }
                 if (ChatMarkupRegex.errorTag.containsMatchIn(body.value)) return@replace result.value
                 val envelope = ChatMarkupRegex.contentTag.find(body.value)
                 val content = envelope?.groups?.get(1)?.value ?: body.value
-                val name = ChatMarkupRegex.nameAttr.find(attrs)?.groupValues?.get(1)
                 if (memoryResult && name in setOf("companion_memory", "query_memory", "get_memory_by_title", "query_memory_links") &&
                     content.length > 240 && !content.startsWith(MARKER)) {
                     val notice = "$MARKER\n已完成的记忆操作，原返回按 group_chat history_message chat_id=\"${escapeXml(chatId)}\" message_at=$at part=tools 查询，勿重复提交。"

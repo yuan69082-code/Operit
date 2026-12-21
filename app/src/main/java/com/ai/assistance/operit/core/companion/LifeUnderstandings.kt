@@ -16,7 +16,7 @@ internal object LifeUnderstandings {
             val a = SubjectConcerns.prepare(old, submitted, frame)
             SubjectContracts.fields(a, setOf("kind", "id", "expected_version", "text", "scope", "uncertainty",
                 "evidence", "status", "retention", "review_at", "purpose", "goal", "resolve", "ambition", "related", "attention", "attention_change", "development", "subject",
-                "situation", "expectation"))
+                "situation", "expectation", "cues", "follow_up"))
             val kind = SubjectContracts.choice(a, "kind", kinds)
             val id = SubjectContracts.text(a, "id", 100)
             SubjectContracts.expect(touched.add("$kind:$id"), "id", "DUPLICATE_WRITE", "同一报告不能重复写入同一条记录。")
@@ -54,6 +54,7 @@ internal object LifeUnderstandings {
                 if (!a.has(key) && previous.has(key)) c.put(key, previous.get(key))
             }
             ExperienceContinuity.apply(data, old, a, c, bindings, now)
+            ExperienceFollowUp.apply(data, old, a, c, frame.eventIds)
             ExperienceSituation.apply(data, old, a, c)
             ExperienceTrajectory.apply(old, a, c, now)
             if (c.has("attention")) c.put("original_source", if (old != null && old.getJSONObject("content").optString("text") == c.getString("text"))
@@ -95,7 +96,7 @@ internal object LifeUnderstandings {
         // allowance on the interpretation, not on nested copies of old evidence.
         val fields = listOf("text", "scope", "uncertainty", "status", "retention", "review_at",
             "purpose", "goal", "resolve", "ambition", "related", "reality")
-            .filter(c::has).joinToString("\n") { "$it: ${c.get(it)}" }
+            .filter { c.has(it) && !(it == "purpose" && c.has("follow_up")) }.joinToString("\n") { "$it: ${c.get(it)}" }
         // Reserve space for both today's view and the trajectory; otherwise a long current
         // text consumes the entire projection and the stored changes never reach the model.
         val text = if (c.has("situation_summary")) "text: ${c.getString("text").take(140)}\n" +
@@ -107,10 +108,11 @@ internal object LifeUnderstandings {
             "uncertainty: ${c.optString("uncertainty").take(100)}\n" + ExperienceTrajectory.brief(c) +
             "development: ${ExperienceContinuity.brief(c)}\n" + fields
         else (ExperienceContinuity.brief(c).takeIf { it.isNotEmpty() }?.let { "development: $it\n" } ?: "") + fields
+        val view = if (c.has("follow_up")) ExperienceFollowUp.brief(c) + "\n" + text else text
         return JSONObject().put("id", "material:${row.getString("storage_kind")}:${row.getString("id")}:${row.getInt("version")}")
             .put("type", "subject_" + row.getString("storage_kind")).put("owner", row.getString("owner"))
             .put("author", row.getString("owner")).put("at", row.getLong("at"))
-            .put("text", text.take(1400)).put("excerpt", c.has("situation_summary") || text.length > 1400).put("status", "retrieved")
+            .put("text", view.take(1400)).put("excerpt", c.has("situation_summary") || view.length > 1400).put("status", "retrieved")
             .put("not_new_occurrence", true).put("subject_private_material", true)
             .put("selection_reason", row.optString("selection_reason", "ROTATION"))
             .put("full_text_tool", "companion_internal_state get section=${row.getString("storage_kind")} id=${row.getString("id")}")

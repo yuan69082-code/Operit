@@ -18,7 +18,11 @@ internal object SubjectRecall {
             "text", "scope", "uncertainty", "purpose", "goal", "resolve", "ambition", "related",
             "understanding", "category_ref", "goals", "importance", "long_term_impact", "supporting", "opposing",
             "title", "feeling", "keywords", "index_text", "design", "development", "subject", "trajectory", "situation_summary")
-            .filter { content.has(it) }.joinToString(" ") { content.get(it).toString() } +
+            .filter { content.has(it) }.joinToString(" ") { field ->
+                val change = if (field == "development") content.optJSONObject(field) else null
+                if (change == null) content.get(field).toString()
+                else change.optString("event_id") + " " + change.optString("observation")
+            } +
             " " + row.optJSONObject("dream_review")?.toString().orEmpty() +
             if (row.getString("storage_kind") in setOf("dream", "dream_process", "dream_understanding"))
                 " " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date(row.getLong("at"))) else ""
