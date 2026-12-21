@@ -28,6 +28,7 @@ import com.ai.assistance.operit.ui.features.chat.components.CallPortrait
 import com.ai.assistance.operit.ui.features.chat.components.CallMicrophoneWave
 import com.ai.assistance.operit.ui.features.chat.components.VoiceCallCameraControls
 import com.ai.assistance.operit.ui.features.chat.components.VoiceCallCameraPreview
+import com.ai.assistance.operit.ui.features.chat.components.VoiceCallCameraSwitch
 import com.ai.assistance.operit.ui.floating.FloatingWindowTheme
 import kotlin.math.roundToInt
 
@@ -80,6 +81,7 @@ class VoiceCallOverlay(private val context: Context, private val call: VoiceCall
                                 }
                             }, verticalAlignment = Alignment.CenterVertically) {
                                 Text(if (compact) "通话" else call.participantName, modifier = Modifier.weight(1f), maxLines = 1)
+                                if (!compact) VoiceCallCameraSwitch(call)
                                 IconButton(onClick = {
                                     compact = false
                                     fullscreen = !fullscreen
@@ -116,7 +118,7 @@ class VoiceCallOverlay(private val context: Context, private val call: VoiceCall
                                     if (call.continuousWarning.isNotBlank()) Text(call.continuousWarning, style = MaterialTheme.typography.bodySmall)
                                     if (call.reply.isNotBlank()) Text(call.reply, maxLines = 3)
                                     else if (call.transcript.isNotBlank()) Text(call.transcript, maxLines = 3)
-                                    if (call.continuousListening || (call.nativeAudio && call.phase == VoiceCallController.Phase.LISTENING)) {
+                                    if (!call.cameraEnabled && (call.continuousListening || (call.nativeAudio && call.phase == VoiceCallController.Phase.LISTENING))) {
                                         TextButton(onClick = call::sendRecordingNow) { Text("发送录音") }
                                     }
                                     VoiceCallCameraControls(call, showPreview = false)

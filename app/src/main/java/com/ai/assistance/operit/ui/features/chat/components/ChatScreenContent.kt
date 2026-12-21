@@ -167,6 +167,7 @@ fun ChatScreenContent(
             if (message.sender == "user" || message.sender == "ai") index else null
         }.toSet()
     }
+    val locatorTarget by actualViewModel.locatorTarget.collectAsState()
     var isGeneratingImage by remember { mutableStateOf(false) }
     var showSharePreviewDialog by remember { mutableStateOf(false) }
     var showDeleteSelectedConfirmDialog by remember { mutableStateOf(false) }
@@ -306,9 +307,10 @@ fun ChatScreenContent(
                         loadMessageLocatorEntries = { chatId, query ->
                             actualViewModel.loadChatMessageLocatorPreviews(chatId, query)
                         },
-                        onRevealMessageForLocator = { targetTimestamp ->
-                            actualViewModel.revealMessageForCurrentChat(targetTimestamp)
-                        },
+                        locatorTarget = locatorTarget?.takeIf { it.chatId == currentChatId },
+                        onSelectLocator = { actualViewModel.locateInCurrentChat(currentChatId, it) },
+                        onFinishLocator = actualViewModel::finishLocator,
+                        onRevealMessageForLocator = actualViewModel::revealMessageForCurrentChat,
                         topPadding = headerHeight,
                         bottomPadding = bottomInset,
                         chatStyle = chatStyle,
@@ -428,9 +430,10 @@ fun ChatScreenContent(
                         loadMessageLocatorEntries = { chatId, query ->
                             actualViewModel.loadChatMessageLocatorPreviews(chatId, query)
                         },
-                        onRevealMessageForLocator = { targetTimestamp ->
-                            actualViewModel.revealMessageForCurrentChat(targetTimestamp)
-                        },
+                        locatorTarget = locatorTarget?.takeIf { it.chatId == currentChatId },
+                        onSelectLocator = { actualViewModel.locateInCurrentChat(currentChatId, it) },
+                        onFinishLocator = actualViewModel::finishLocator,
+                        onRevealMessageForLocator = actualViewModel::revealMessageForCurrentChat,
                         bottomPadding = bottomInset,
                         chatStyle = chatStyle,
                         cursorUserBubbleLiquidGlass = cursorUserBubbleLiquidGlass,
@@ -1229,8 +1232,8 @@ fun ChatHistorySelectorPanel(
                     // 创建新对话后自动收起侧边框
                     actualViewModel.showChatHistorySelector(false)
                 },
-                onSelectChat = { chatId ->
-                    actualViewModel.switchChat(chatId)
+                onSelectChat = { chatId, preview ->
+                    actualViewModel.openHistoryChat(chatId, preview)
                     // 切换聊天后也自动收起侧边框
                     actualViewModel.showChatHistorySelector(false)
                 },

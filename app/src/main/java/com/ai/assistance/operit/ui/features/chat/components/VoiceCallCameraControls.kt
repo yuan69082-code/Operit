@@ -2,6 +2,8 @@ package com.ai.assistance.operit.ui.features.chat.components
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FlipCameraAndroid
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -10,6 +12,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.ui.features.chat.voice.VoiceCallController
 import com.ai.assistance.operit.ui.features.chat.voice.VoiceCallRuntime
+
+@Composable
+internal fun VoiceCallCameraSwitch(call: VoiceCallController) {
+    if (!call.cameraEnabled) return
+    IconButton(onClick = call::switchCamera, enabled = call.camera?.switchTarget != null, modifier = Modifier.size(40.dp)) {
+        Icon(Icons.Default.FlipCameraAndroid, contentDescription = "切换前后摄像头")
+    }
+}
 
 @Composable
 fun VoiceCallCameraControls(call: VoiceCallController, showPreview: Boolean = true, requestCamera: ((Boolean, Int) -> Unit)? = null) {

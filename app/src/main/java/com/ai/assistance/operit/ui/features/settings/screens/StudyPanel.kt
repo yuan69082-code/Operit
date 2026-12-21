@@ -99,9 +99,7 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
 private fun StudyReplyControls(store: StudyStore, books: List<JSONObject>, busy: Boolean,
                                run: (suspend () -> Unit) -> Unit, bookId: String? = null) {
     val auto = store.autoAnnotationReplies()
-    val waiting = books.sumOf { book -> studyObjects(book.getJSONArray("events")).count {
-        StudyAnnotations.isAnnotation(it) && it.optString("state") in setOf("held", "pending", "deferred")
-    } }
+    val waiting = books.sumOf { StudyAnnotations.reminders(it).size }
     Column(Modifier.padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("批注自动回复", Modifier.weight(1f))
@@ -264,7 +262,10 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                 if (book.getString("section") == "writing") Button(enabled = !busy, onClick = { newChapter = true; editing = true }) { Text("写新章节／短篇") }
                 TextButton(enabled = !busy, onClick = { annotation = StudyAnchor(null) }) { Text("写读后感") }
                 TextButton(enabled = !busy, onClick = { run { store.userEvent(id, "用户邀请你继续共读或写作") } }) { Text("请 $name 来读／写") }
-                val failures = studyObjects(book.getJSONArray("events")).filter { it.optString("state") in setOf("failed", "unknown") }
+                val answered = StudyAnnotations.answered(book)
+                val failures = studyObjects(book.getJSONArray("events")).filter {
+                    StudyAnnotations.needsRecovery(it) && it.optString("note") !in answered
+                }
                 if (failures.isNotEmpty()) {
                     Text("助手尚未处理完：${failures.last().optString("error")}", color = MaterialTheme.colorScheme.error)
                     TextButton(enabled = !busy, onClick = { run { store.retry(id) } }) { Text("重新提醒助手") }

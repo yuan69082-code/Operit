@@ -5,6 +5,8 @@ object VoiceCallMessageText {
     const val DIRECT = "[用户语音条 · 原声直传]"
     const val DIRECT_CALL = "[语音通话 · 原声直传]"
     const val ASSISTANT_NOTE = "【我发送的语音条】"
+    const val ASSISTANT_TRANSCRIPT = "[助手语音条文字记录]"
+    private val stateReport = Regex("""<operit_state_report>[\s\S]*?</operit_state_report>""")
     private const val WORDS = "【原话】"
     private const val NOTE = "[语音条转写]"
     private val recordingName = Regex("""voice-\d+\.wav""")
@@ -42,7 +44,7 @@ object VoiceCallMessageText {
     }
 
     fun forSummary(sender: String, content: String): String {
-        if (sender == "ai") return assistantSpeech(content)?.let { ASSISTANT_NOTE + "\n" + SpeechCueText.clean(it) } ?: content
+        if (sender == "ai") return assistantHistory(content)
         if (sender != "user") return content
         val text = content.trimStart()
         return when {
@@ -53,14 +55,55 @@ object VoiceCallMessageText {
         }
     }
 
-    /** The assistant's own words stay in its turn, including across sync and summaries. */
-    fun assistantSpeech(content: String): String? {
+    internal data class AssistantNote(val tools: String, val speech: String)
+
+    private val toolBlocks = listOf(ChatMarkupRegex.toolSelfClosingTag,
+        ChatMarkupRegex.toolResultSelfClosingTag, ChatMarkupRegex.toolOrToolResultBlock)
+    private val privateBlocks = listOf(ChatMarkupRegex.thinkSelfClosingTag, ChatMarkupRegex.thinkTag,
+        ChatMarkupRegex.searchSelfClosingTag, ChatMarkupRegex.searchTag,
+        ChatMarkupRegex.statusSelfClosingTag, ChatMarkupRegex.statusTag, stateReport)
+
+    /** Consume whole blocks only. A command quoted inside a tool, report or thought is never a note. */
+    internal fun assistantNote(content: String): AssistantNote? {
         if (!content.contains(ASSISTANT_NOTE)) return null
-        val body = ChatUtils.removeThinkingContent(content)
-            .replace(ChatMarkupRegex.statusTag, "").replace(ChatMarkupRegex.statusSelfClosingTag, "").trim()
-        if (!body.startsWith(ASSISTANT_NOTE)) return null
-        val words = body.removePrefix(ASSISTANT_NOTE).trim()
-        return words.takeIf { it.isNotBlank() && !it.contains('<') && !it.contains(ASSISTANT_NOTE) }
+        var start = 0
+        val prefix = StringBuilder()
+        var hasTools = false
+        while (start < content.length) {
+            if (content[start].isWhitespace()) {
+                start++
+                continue
+            }
+            if (content[start] != '<') break
+            val tool = toolBlocks.firstNotNullOfOrNull { it.matchAt(content, start) }
+            val block = tool ?: ChatMarkupRegex.metaTag.matchAt(content, start)
+            if (block != null) {
+                if (tool != null) hasTools = true
+                if (prefix.isNotEmpty()) prefix.append('\n')
+                prefix.append(block.value)
+                start = block.range.last + 1
+            } else {
+                val hidden = privateBlocks.firstNotNullOfOrNull { it.matchAt(content, start) } ?: return null
+                start = hidden.range.last + 1
+            }
+        }
+        if (!content.startsWith(ASSISTANT_NOTE, start)) return null
+        val words = ChatMarkupRegex.structuredReply(content.substring(start + ASSISTANT_NOTE.length))
+            .replace(ChatMarkupRegex.statusSelfClosingTag, "")
+            .replace(ChatMarkupRegex.statusTag, "")
+            .replace(stateReport, "").trim()
+        if ('<' in words || ASSISTANT_NOTE in words || ASSISTANT_TRANSCRIPT in words ||
+            SpeechCueText.clean(words).isBlank()) return null
+        return AssistantNote(if (hasTools) prefix.toString() else "", words)
+    }
+
+    fun assistantSpeech(content: String): String? = assistantNote(content)?.speech
+
+    /** A transcript is read-only context. Keep the actual tool calls and receipts in this turn. */
+    fun assistantHistory(content: String): String {
+        val note = assistantNote(content) ?: return content
+        val prefix = if (note.tools.isEmpty()) "" else note.tools + "\n"
+        return prefix + ASSISTANT_TRANSCRIPT + "\n" + SpeechCueText.clean(note.speech).trim()
     }
 
     const val LOCAL_ANALYSIS_FAILED_NOTICE = "\n[本地声学分析失败：用户选择直接发送，仅提供原模型转写及原有声音分析。]"

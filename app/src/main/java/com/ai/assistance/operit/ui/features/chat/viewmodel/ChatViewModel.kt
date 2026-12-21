@@ -31,6 +31,7 @@ import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ChatHistory
 import com.ai.assistance.operit.data.model.ChatMessage
 import com.ai.assistance.operit.data.model.ChatMessageLocatorPreview
+import com.ai.assistance.operit.data.model.ChatLocatorTarget
 import com.ai.assistance.operit.data.model.FunctionType
 import com.ai.assistance.operit.data.model.PromptFunctionType
 import com.ai.assistance.operit.data.model.ToolParameter
@@ -639,8 +640,23 @@ class ChatViewModel(private val context: Context) : ViewModel() {
         }
     }
 
-    fun switchChat(chatId: String) {
-        chatHistoryDelegate.switchChat(chatId)
+    private val _locatorTarget = MutableStateFlow<ChatLocatorTarget?>(null)
+    val locatorTarget = _locatorTarget.asStateFlow()
+
+    fun finishLocator(target: ChatLocatorTarget) {
+        _locatorTarget.compareAndSet(target, null)
+    }
+
+    fun locateInCurrentChat(chatId: String, preview: ChatMessageLocatorPreview) {
+        if (currentChatId.value == chatId) _locatorTarget.value = ChatLocatorTarget(chatId, preview)
+    }
+
+    fun switchChat(chatId: String) = openHistoryChat(chatId, null)
+
+    fun openHistoryChat(chatId: String, preview: ChatMessageLocatorPreview?) {
+        _locatorTarget.value = preview?.let { ChatLocatorTarget(chatId, it) }
+        if (preview != null && currentChatId.value == chatId) return
+        chatHistoryDelegate.switchChat(chatId, scrollToBottom = preview == null)
         chatRuntimeHolder.syncMainChatSelectionToFloating(chatId)
 
         // 如果当前WebView正在显示，则更新工作区并触发刷新
@@ -685,8 +701,8 @@ class ChatViewModel(private val context: Context) : ViewModel() {
     ): List<ChatMessageLocatorPreview> =
         chatHistoryDelegate.loadChatMessageLocatorPreviews(chatId, query)
 
-    suspend fun revealMessageForCurrentChat(targetTimestamp: Long): Boolean =
-        chatHistoryDelegate.revealMessageForCurrentChat(targetTimestamp)
+    suspend fun revealMessageForCurrentChat(targetTimestamp: Long, target: ChatLocatorTarget? = null): Boolean =
+        chatHistoryDelegate.revealMessageForCurrentChat(targetTimestamp, target)
 
     fun deleteChatHistory(chatId: String) {
         chatHistoryDelegate.deleteChatHistory(chatId) { deleted ->

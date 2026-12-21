@@ -7,6 +7,7 @@ import com.ai.assistance.operit.api.chat.EnhancedAIService
 import com.ai.assistance.operit.data.model.ChatHistory
 import com.ai.assistance.operit.data.model.ChatMessage
 import com.ai.assistance.operit.data.model.ChatMessageLocatorPreview
+import com.ai.assistance.operit.data.model.ChatLocatorTarget
 import com.ai.assistance.operit.data.model.WorkspaceRenameResult
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
 import java.time.LocalDateTime
@@ -85,6 +86,8 @@ class ChatHistoryDelegate(
     private val _chatHistory = MutableStateFlow<List<ChatMessage>>(emptyList())
     val chatHistory: StateFlow<List<ChatMessage>> = _chatHistory.asStateFlow()
     private val currentChatWindow = CurrentChatWindowController()
+    // The selected id is published before the initial message window finishes loading.
+    private val loadedChatId = MutableStateFlow<String?>(null)
     val hasOlderDisplayHistory: StateFlow<Boolean> = currentChatWindow.hasOlderDisplayHistory
     val hasNewerDisplayHistory: StateFlow<Boolean> = currentChatWindow.hasNewerDisplayHistory
     val isLoadingDisplayWindow: StateFlow<Boolean> = currentChatWindow.isLoadingDisplayWindow
@@ -107,6 +110,7 @@ class ChatHistoryDelegate(
     }
 
     private fun clearCurrentChatHistoryInMemory() {
+        loadedChatId.value = null
         _chatHistory.value = emptyList()
         currentChatWindow.reset()
     }
@@ -401,17 +405,27 @@ class ChatHistoryDelegate(
 
     suspend fun hasUserMessage(chatId: String): Boolean = chatHistoryManager.hasUserMessage(chatId)
 
-    suspend fun revealMessageForCurrentChat(targetTimestamp: Long): Boolean {
-        if (_chatHistory.value.any { it.timestamp == targetTimestamp }) {
-            return true
-        }
-
+    suspend fun revealMessageForCurrentChat(
+        targetTimestamp: Long,
+        target: ChatLocatorTarget? = null,
+    ): Boolean {
         val chatId = _currentChatId.value ?: return false
+        if (target != null) {
+            if (target.chatId != chatId) return false
+            loadedChatId.first { it == chatId || _currentChatId.value != chatId }
+            isLoadingDisplayWindow.first { !it }
+            if (_currentChatId.value != chatId) return false
+        }
+        fun isVisible(): Boolean = _currentChatId.value == chatId &&
+            if (target != null) target.indexIn(chatId, _chatHistory.value) >= 0
+            else _chatHistory.value.any { it.timestamp == targetTimestamp }
+        if (isVisible()) return true
         if (!currentChatWindow.beginLoadingDisplayWindow()) {
             return false
         }
         return try {
             val locatorEntries = chatHistoryManager.loadChatMessageLocatorPreviews(chatId)
+            if (_currentChatId.value != chatId) return false
             val pageRanges = resolveDisplayPageRanges(locatorEntries)
             val targetPageIndex =
                 pageRanges.indexOfFirst { range ->
@@ -436,10 +450,19 @@ class ChatHistoryDelegate(
                     startTimestampInclusive = pageRanges[windowStartPageIndex].startTimestampInclusive,
                     endTimestampInclusive = pageRanges[windowEndPageIndex].endTimestampInclusive,
                 )
+            if (_currentChatId.value != chatId) return false
+            // A deleted target must not replace the current screen with an empty or unrelated page.
+            if (target != null && target.indexIn(chatId, revealedMessages) < 0) {
+                currentChatWindow.finishLoadingDisplayWindowFailure()
+                return false
+            }
             applyCurrentChatDisplayWindow(chatId, revealedMessages)
-            _chatHistory.value.any { it.timestamp == targetTimestamp }
+            isVisible()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            if (_currentChatId.value == chatId) currentChatWindow.finishLoadingDisplayWindowFailure()
+            throw cancelled
         } catch (e: Exception) {
-            currentChatWindow.finishLoadingDisplayWindowFailure()
+            if (_currentChatId.value == chatId) currentChatWindow.finishLoadingDisplayWindowFailure()
             AppLogger.e(TAG, "定位当前聊天消息失败", e)
             false
         }
@@ -671,6 +694,7 @@ class ChatHistoryDelegate(
     }
 
     private suspend fun loadChatMessages(chatId: String) {
+        loadedChatId.value = null
         try {
             val initialPageCount = latestDisplayPageCountByChatId[chatId] ?: 1
             val messages = loadLatestCurrentChatDisplayWindow(chatId, pageCount = initialPageCount)
@@ -690,6 +714,7 @@ class ChatHistoryDelegate(
         } catch (e: Exception) {
             AppLogger.e(TAG, "加载聊天消息失败", e)
         } finally {
+            if (_currentChatId.value == chatId) loadedChatId.value = chatId
             allowAddMessage.set(true)
             AppLogger.d(TAG, "聊天 $chatId 加载流程结束，已允许添加消息")
         }
@@ -919,7 +944,7 @@ class ChatHistoryDelegate(
     }
 
     /** 切换聊天 */
-    fun switchChat(chatId: String, syncToGlobal: Boolean = true) {
+    fun switchChat(chatId: String, syncToGlobal: Boolean = true, scrollToBottom: Boolean = true) {
         coroutineScope.launch {
             // 切换对话时，禁止添加消息
             allowAddMessage.set(false)
@@ -949,7 +974,7 @@ class ChatHistoryDelegate(
                     loadChatMessages(chatId)
                 }
 
-                onScrollToBottom()
+                if (scrollToBottom) onScrollToBottom()
             } finally {
                 if (!allowAddMessage.get()) {
                     allowAddMessage.set(true)

@@ -93,6 +93,9 @@ import com.ai.assistance.operit.data.model.AiReference
 import com.ai.assistance.operit.data.model.ChatMessage
 import com.ai.assistance.operit.data.model.ChatMessageDisplayMode
 import com.ai.assistance.operit.data.model.ChatMessageLocatorPreview
+import com.ai.assistance.operit.data.model.ChatLocatorTarget
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.flow.first
 
 import androidx.compose.ui.window.PopupProperties
 
@@ -242,7 +245,10 @@ fun ChatArea(
     onLoadNewerDisplayWindow: (() -> Unit)? = null,
     onShowLatestDisplayWindow: (() -> Unit)? = null,
     loadMessageLocatorEntries: (suspend (String, String) -> List<ChatMessageLocatorPreview>)? = null,
-    onRevealMessageForLocator: (suspend (Long) -> Boolean)? = null,
+    locatorTarget: ChatLocatorTarget?,
+    onSelectLocator: (ChatMessageLocatorPreview) -> Unit,
+    onFinishLocator: (ChatLocatorTarget) -> Unit,
+    onRevealMessageForLocator: suspend (Long, ChatLocatorTarget?) -> Boolean,
     topPadding: Dp = 0.dp,
     bottomPadding: Dp = 0.dp,
     chatStyle: ChatStyle = ChatStyle.CURSOR, // 新增参数，默认为CURSOR风格
@@ -271,7 +277,6 @@ fun ChatArea(
     val context = LocalContext.current
     val voicePlayer = rememberVoiceNotePlayer(currentChatId)
     val density = LocalDensity.current
-    val coroutineScope = rememberCoroutineScope()
     val themeSnapshot = LocalThemePreferenceSnapshot.current
     val showMessageTokenStats = themeSnapshot.showMessageTokenStats
     val showMessageTimingStats = themeSnapshot.showMessageTimingStats
@@ -280,12 +285,46 @@ fun ChatArea(
     var viewportHeightPx by remember { mutableStateOf(0) }
 
     var pendingJumpToMessageTimestamp by remember(currentChatId) { mutableStateOf<Long?>(null) }
+    val displayedMessages by rememberUpdatedState(chatHistory)
+    var located by remember(currentChatId) { mutableStateOf<ChatLocatorTarget?>(null) }
+    val locatedIndex = remember(currentChatId, located, chatHistory) {
+        located?.indexIn(currentChatId, chatHistory)
+    }
+    LaunchedEffect(located) {
+        if (located != null) {
+            kotlinx.coroutines.delay(2200)
+            located = null
+        }
+    }
+    LaunchedEffect(currentChatId, locatorTarget) {
+        val target = locatorTarget ?: return@LaunchedEffect
+        pendingJumpToMessageTimestamp = null
+        onAutoScrollToBottomChange?.invoke(false)
+        try {
+            if (!onRevealMessageForLocator(target.preview.timestamp, target)) {
+                Toast.makeText(context, "该消息已变更或无法定位，请重新搜索", Toast.LENGTH_SHORT).show()
+                return@LaunchedEffect
+            }
+            // The delegate's flow is updated before Compose receives the new page.
+            val index = kotlinx.coroutines.withTimeoutOrNull(3000L) {
+                snapshotFlow { target.indexIn(currentChatId, displayedMessages) }.first { it >= 0 }
+            }
+            if (index == null) {
+                Toast.makeText(context, "该消息已不在当前页面，请重新搜索", Toast.LENGTH_SHORT).show()
+                return@LaunchedEffect
+            }
+            scrollState.scrollToItem(index + 1) // Header; even a long final message starts at its top.
+            located = target
+        } finally {
+            onFinishLocator(target)
+        }
+    }
     val collectionJump by com.ai.assistance.operit.ui.features.settings.screens.CollectionNavigation.pending.collectAsState()
     LaunchedEffect(currentChatId, collectionJump) {
         val jump = collectionJump ?: return@LaunchedEffect
         if (jump.first == currentChatId) {
             onAutoScrollToBottomChange?.invoke(false)
-            onRevealMessageForLocator?.invoke(jump.second)
+            onRevealMessageForLocator(jump.second, null)
             pendingJumpToMessageTimestamp = jump.second
             com.ai.assistance.operit.ui.features.settings.screens.CollectionNavigation.pending.value = null
         }
@@ -310,7 +349,9 @@ fun ChatArea(
         hasNewerDisplayHistory,
         isLoadingDisplayWindow,
         lastMessageContentLength,
+        locatorTarget,
     ) {
+        if (locatorTarget != null) return@LaunchedEffect
         if (
             autoScrollToBottom &&
                 hasNewerDisplayHistory &&
@@ -328,8 +369,9 @@ fun ChatArea(
         messagesCount,
         chatHistory.firstOrNull()?.timestamp,
         chatHistory.lastOrNull()?.timestamp,
-
+        locatorTarget,
     ) {
+        if (locatorTarget != null) return@LaunchedEffect
         val targetTimestamp = pendingJumpToMessageTimestamp ?: return@LaunchedEffect
         val targetIndex = chatHistory.indexOfFirst { it.timestamp == targetTimestamp }
         if (targetIndex < 0) {
@@ -365,8 +407,8 @@ fun ChatArea(
 
     // Image decoding and streamed Markdown can change height without replacing the message list.
     // Follow only while the user has opted into the tail; an old-message jump disables this effect.
-    LaunchedEffect(scrollState, autoScrollToBottom, hasNewerDisplayHistory, isLoadingDisplayWindow) {
-        if (autoScrollToBottom && !hasNewerDisplayHistory && !isLoadingDisplayWindow) {
+    LaunchedEffect(scrollState, autoScrollToBottom, hasNewerDisplayHistory, isLoadingDisplayWindow, locatorTarget) {
+        if (locatorTarget == null && autoScrollToBottom && !hasNewerDisplayHistory && !isLoadingDisplayWindow) {
             snapshotFlow {
                 scrollState.layoutInfo.let { info ->
                     Triple(info.totalItemsCount, info.viewportEndOffset,
@@ -438,7 +480,11 @@ fun ChatArea(
                 if (!isHiddenPlaceholder(message)) {
                 val isLastAiMessage = actualIndex == messagesCount - 1 && message.sender == "ai"
                 val shouldHide = shouldHideLastAiMessage && isLastAiMessage
-                Column {
+                Column(
+                    modifier = if (locatedIndex == actualIndex) {
+                        Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                    } else Modifier
+                ) {
                         MessageItem(
                             index = actualIndex,
                             voicePlayer = voicePlayer,
@@ -568,37 +614,7 @@ fun ChatArea(
             onRequestLatestMessages = onShowLatestDisplayWindow,
             onAutoScrollToBottomChange = onAutoScrollToBottomChange,
             onToggleFavoriteMessage = onToggleFavoriteMessage,
-            onJumpToMessageTimestamp = { targetTimestamp ->
-                pendingJumpToMessageTimestamp = targetTimestamp
-                val targetIndex = chatHistory.indexOfFirst { it.timestamp == targetTimestamp }
-                if (targetIndex >= 0) {
-                    val isActualLatestMessage =
-                        targetIndex == messagesCount - 1 && !hasNewerDisplayHistory
-                    onAutoScrollToBottomChange?.invoke(isActualLatestMessage)
-                } else if (onRevealMessageForLocator != null) {
-                    onAutoScrollToBottomChange?.invoke(false)
-                    coroutineScope.launch {
-                        val didReveal = onRevealMessageForLocator.invoke(targetTimestamp)
-                        if (
-                            !didReveal &&
-                            pendingJumpToMessageTimestamp == targetTimestamp &&
-                            chatHistory.none { it.timestamp == targetTimestamp }
-                        ) {
-                            pendingJumpToMessageTimestamp = null
-                        }
-                    }
-                } else {
-                    pendingJumpToMessageTimestamp = null
-                }
-            },
-            onJumpToMessage = { targetIndex ->
-                chatHistory.getOrNull(targetIndex)?.let { targetMessage ->
-                    val isActualLatestMessage =
-                        targetIndex == messagesCount - 1 && !hasNewerDisplayHistory
-                    onAutoScrollToBottomChange?.invoke(isActualLatestMessage)
-                    pendingJumpToMessageTimestamp = targetMessage.timestamp
-                }
-            },
+            onJumpToMessage = onSelectLocator,
             modifier =
                 Modifier
                     .align(Alignment.CenterEnd)
@@ -735,30 +751,20 @@ private fun MessageItem(
             ),
     ) {
         Column {
-            val speech = remember(message.sender, message.content, message.contentStream) {
+            val voiceNote = remember(message.sender, message.content, message.contentStream) {
                 if (message.sender == "ai" && message.contentStream == null)
-                    VoiceCallMessageText.assistantSpeech(message.content) else null
+                    VoiceCallMessageText.assistantNote(message.content) else null
             }
             val recording = remember(message.sender, message.content) {
                 if (message.sender == "user") VoiceCallMessageText.recording(message.content) else null
             }
-            if ((speech != null || recording != null) && !isHiddenUserMessage) {
-                VoiceNoteBubble(voicePlayer, message.timestamp, recording, speech,
-                    if (recording != null) userMessageColor else aiMessageColor,
-                    if (recording != null) userTextColor else aiTextColor,
-                    enabled = !isMultiSelectMode,
-                    analysisFailed = message.content.contains(VoiceCallMessageText.LOCAL_ANALYSIS_FAILED_NOTICE))
-                if (onTranscribeVoice != null && recording?.transcript == "" &&
-                    message.content.startsWith(VoiceCallMessageText.DIRECT)) {
-                    TextButton(onClick = { onTranscribeVoice(currentChatId, message) },
-                        modifier = Modifier.align(Alignment.End), enabled = !isMultiSelectMode) {
-                        Text("补转文字（调用一次原声模型）")
-                    }
-                }
-            } else when (chatStyle) {
+            val showVoice = (voiceNote != null || recording != null) && !isHiddenUserMessage
+            val tools = voiceNote?.tools.orEmpty()
+            val displayMessage = if (showVoice && tools.isNotEmpty()) message.copy(content = tools) else message
+            if (!showVoice || tools.isNotEmpty()) when (chatStyle) {
                 ChatStyle.CURSOR -> {
                     CursorStyleChatMessage(
-                        message = message,
+                        message = displayMessage,
                         userMessageColor = userMessageColor,
                         userMessageLiquidGlassEnabled = cursorUserBubbleLiquidGlass,
                         userMessageWaterGlassEnabled = cursorUserBubbleWaterGlass,
@@ -782,7 +788,7 @@ private fun MessageItem(
 
                 ChatStyle.BUBBLE -> {
                     BubbleStyleChatMessage(
-                        message = message,
+                        message = displayMessage,
                         userMessageColor = userMessageColor,
                         aiMessageColor = aiMessageColor,
                         userTextColor = userTextColor,
@@ -810,6 +816,21 @@ private fun MessageItem(
                             onSelectMessageToEdit?.invoke(index, summaryMessage, "summary")
                         }
                     )
+                }
+            }
+
+            if (showVoice) {
+                VoiceNoteBubble(voicePlayer, message.timestamp, recording, voiceNote?.speech,
+                    if (recording != null) userMessageColor else aiMessageColor,
+                    if (recording != null) userTextColor else aiTextColor,
+                    enabled = !isMultiSelectMode,
+                    analysisFailed = message.content.contains(VoiceCallMessageText.LOCAL_ANALYSIS_FAILED_NOTICE))
+                if (onTranscribeVoice != null && recording?.transcript == "" &&
+                    message.content.startsWith(VoiceCallMessageText.DIRECT)) {
+                    TextButton(onClick = { onTranscribeVoice(currentChatId, message) },
+                        modifier = Modifier.align(Alignment.End), enabled = !isMultiSelectMode) {
+                        Text("补转文字（调用一次原声模型）")
+                    }
                 }
             }
 

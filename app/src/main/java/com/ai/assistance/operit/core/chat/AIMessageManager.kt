@@ -1508,13 +1508,7 @@ object AIMessageManager {
         targetRoleName: String,
         removeStatusTags: (String) -> String
     ): PromptTurn? {
-        // 清理思考内容
-        val cleanedContent = ChatUtils.removeThinkingContent(message.content).trim()
-        val contentWithoutStatus = removeStatusTags(cleanedContent)
-        val voiceText = com.ai.assistance.operit.util.VoiceCallMessageText.assistantSpeech(contentWithoutStatus)
-        val assistantContent = if (voiceText != null) {
-            com.ai.assistance.operit.util.VoiceCallMessageText.ASSISTANT_NOTE + "\n" + voiceText
-        } else message.content
+        val assistantContent = com.ai.assistance.operit.util.VoiceCallMessageText.assistantHistory(message.content)
         // Existing messages already store their provider/model. Keep that provenance through
         // request preparation so switching Gemini backends cannot replay the old backend's state.
         val sourceMetadata = mapOf(
@@ -1546,7 +1540,7 @@ object AIMessageManager {
         } else {
             // 其他角色的消息：转换为 user 消息，添加角色标签
             val roleLabel = if (messageRoleName.isNotBlank()) messageRoleName else "unknown"
-            val bridgedContent = removeStatusTags(cleanedContent)
+            val bridgedContent = removeStatusTags(ChatUtils.removeThinkingContent(assistantContent))
             if (bridgedContent.isBlank()) {
                 null
             } else {

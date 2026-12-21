@@ -105,6 +105,7 @@ fun VoiceCallDialog(controller: VoiceCallController, onDismiss: () -> Unit) {
             ) {
                 Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.voice_call_title), color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    VoiceCallCameraSwitch(controller)
                     IconButton(onClick = {
                         if (Settings.canDrawOverlays(context)) { VoiceCallRuntime.showWindow(context); onDismiss() }
                         else overlayPermission.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
@@ -156,22 +157,10 @@ fun VoiceCallDialog(controller: VoiceCallController, onDismiss: () -> Unit) {
                         if (controller.recordingNotice.isNotBlank()) {
                             Text(controller.recordingNotice, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = !controller.manualMode, onClick = { controller.setManualInput(false) }, label = { Text("实时收音") },
-                                enabled = !controller.manualRecording && phase in setOf(VoiceCallController.Phase.LISTENING, VoiceCallController.Phase.MUTED))
-                            FilterChip(selected = controller.manualMode, onClick = { controller.setManualInput(true) }, label = { Text("分段发送") },
-                                enabled = !controller.manualRecording && phase in setOf(VoiceCallController.Phase.LISTENING, VoiceCallController.Phase.MUTED))
-                        }
+                        if (!video) VoiceCallInputModes(controller)
                         if (controller.nativeAudio) Text("原声直传 · 每段转写后同步到聊天", style = MaterialTheme.typography.labelMedium)
                         if (controller.manualMode) Text("点开始录音，说完点发送。等待回复时暂停收音。", style = MaterialTheme.typography.bodySmall)
-                        if (controller.manualMode && !controller.manualRecording && phase == VoiceCallController.Phase.LISTENING && !muted) {
-                            Button(onClick = controller::startManualRecording) { Text("开始录音") }
-                        }
-                        if ((controller.nativeAudio || controller.audioAnalysis || controller.manualMode) && listening && (!controller.manualMode || controller.manualRecording)) {
-                            TextButton(onClick = controller::sendRecordingNow, enabled = controller.recordingMillis > 0) {
-                                Text("发送这段录音 · ${controller.recordingMillis / 1000} 秒")
-                            }
-                        }
+                        if (!video) VoiceCallRecordingAction(controller)
                         if (controller.audioAnalysis && !controller.isConfirmingVoice &&
                             (listening || phase == VoiceCallController.Phase.MUTED)) {
                             TextButton(onClick = controller::reconfirmVoice) { Text("重新确认我的声音") }
