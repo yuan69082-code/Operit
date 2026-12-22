@@ -36,6 +36,7 @@ import androidx.lifecycle.lifecycleScope
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.api.chat.AIForegroundService
 import com.ai.assistance.operit.core.application.OperitApplication
+import com.ai.assistance.operit.core.companion.AppRestart
 import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.data.preferences.AgreementPreferences
 import com.ai.assistance.operit.data.preferences.DisplayPreferencesManager
@@ -466,7 +467,8 @@ class MainActivity : ComponentActivity() {
                             backPressedTime = currentTime
                             Toast.makeText(this@MainActivity, getString(R.string.press_back_again_to_exit), Toast.LENGTH_SHORT).show()
                         } else {
-                            // 第二次点击，退出应用
+                            // A confirmed back exit may close only the UI, leaving the service alive.
+                            AppRestart.record(this@MainActivity, AppRestart.BACK)
                             finish()
                         }
                     }

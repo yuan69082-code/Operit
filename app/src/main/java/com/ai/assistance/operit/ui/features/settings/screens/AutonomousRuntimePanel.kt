@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.ai.assistance.operit.core.companion.AppRestart
 import com.ai.assistance.operit.core.companion.AutonomousRuntimeControl
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -57,7 +58,14 @@ internal fun AutonomousRuntimePanel(role: String) {
         OutlinedButton(enabled = !busy, onClick = { change { control.pause(System.currentTimeMillis() + 3600000) } }) { Text("暂停1小时") }
         OutlinedButton(enabled = !busy, onClick = { change { control.resume() } }) { Text("恢复") }
     }
-    Text("恢复只允许后续判断，不重放未知操作。断电、强制停止或系统杀进程期间无法运行；重新打开后核对中断记录。", style = MaterialTheme.typography.bodySmall)
+    RoomSwitch("退出或闪退后自动恢复并唤醒此助手", snapshot.optBoolean("restart_enabled")) { enabled ->
+        change { AppRestart.configure(context.applicationContext, role, enabled) }
+    }
+    Text("本机只唤醒选中的一位助手。双击返回、划掉主界面、通知栏退出或闪退后，约 3 秒尝试恢复后台，告诉他退出原因和上次进度。会使用模型额度。", style = MaterialTheme.typography.bodySmall)
+    Text("保留睡眠、通话和已排时段，空闲时交接。系统可能延迟恢复，强行停止后需重新打开。要彻底退出，请先关掉此开关。", style = MaterialTheme.typography.bodySmall)
+    if (snapshot.optBoolean("restart_blocked")) {
+        Text("短时间内连续崩溃，已停止自动恢复。排查后关闭再开启此开关即可恢复。", color = MaterialTheme.colorScheme.error)
+    }
     RoomSwitch("为此助手提供空闲判断机会", idle) { idle = it }
     OutlinedTextField(minutes, { minutes = it }, label = { Text("间隔分钟（1–1440）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     OutlinedTextField(daily, { daily = it }, label = { Text("每日最多空闲轮次（1–96）") }, singleLine = true, modifier = Modifier.fillMaxWidth())

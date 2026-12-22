@@ -228,6 +228,7 @@ internal class SubjectLife(private val context: Context) {
         PrivateTime(context).next(role, chat, now) { id, text -> claim(role, chat, id, text) }?.let { return it }
         ReplyPrediction(context).next(role, chat, now)?.let { return it }
         if (PrivateTime(context).occupied(role, now)) return null
+        AppRestart.pending(context, role, chat, now)?.let { return it }
         // A freed slot can still have deferred events. Leave today's invitation unclaimed
         // until those events have been offered, without waiting behind the memory backlog.
         val events = store.activityQueuePage(role, "life_event", listOf("interrupt", "pending", "user_request")).take(8)
@@ -344,6 +345,11 @@ internal class SubjectLife(private val context: Context) {
     }
     fun finish(work: Work, outcome: String) {
         if (work.input != null || work.question != null) return
+        if (work.id.startsWith(AppRestart.PREFIX)) {
+            // Only cancellation before submission leaves this event available for dispatch.
+            if (outcome != "interrupted") AppRestart.consume(context, work.id)
+            return
+        }
         if (work.activity != null && outcome != "completed" &&
             store.activityRead(work.role, "life_activity", work.activity)?.optString("phase") == "executing") {
             checkpoint(ActivityNotes.Ref(work.role, work.chat, work.activity), work.text, "paused",

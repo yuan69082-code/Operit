@@ -13,24 +13,34 @@ import java.io.File
 internal object ProcessExitDiagnostics {
     private const val PREFS = "previous_process_exit"
 
-    fun recordLastMainExit(context: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+    internal data class Exit(val at: Long, val pid: Int, val reason: Int, val label: String)
+
+    // A service can start before the asynchronous diagnostic writer. Return the system
+    // record itself so that a restart never reuses a cached exit from another process.
+    @Synchronized
+    fun recordLastMainExit(context: Context): Exit? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val manager = context.getSystemService(ActivityManager::class.java)
         val exit = manager.getHistoricalProcessExitReasons(context.packageName, 0, 10)
-            .firstOrNull { it.processName == context.packageName } ?: return
+            .firstOrNull { it.processName == context.packageName } ?: return null
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (exit.timestamp <= prefs.getLong("at", 0)) return
         val label = when {
             exit.reason == ApplicationExitInfo.REASON_PACKAGE_UPDATED &&
                 exit.description.orEmpty().contains("webview", ignoreCase = true) -> "Android 更新 WebView 时结束了应用"
             exit.reason == ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "系统安装更新时结束了应用"
             exit.reason == ApplicationExitInfo.REASON_LOW_MEMORY -> "系统因内存压力结束了应用"
             exit.reason == ApplicationExitInfo.REASON_ANR -> "系统因应用无响应结束了应用"
-            exit.reason == ApplicationExitInfo.REASON_CRASH || exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE -> "应用发生崩溃"
+            exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE -> "应用发生原生崩溃"
+            exit.reason == ApplicationExitInfo.REASON_CRASH -> "应用发生崩溃"
+            exit.reason == ApplicationExitInfo.REASON_USER_REQUESTED && Build.VERSION.SDK_INT >= 34 ->
+                "安卓记录为用户手动结束应用，具体操作未知"
             else -> "上次进程退出（Android 原因 ${exit.reason}）"
         }
+        val record = Exit(exit.timestamp, exit.pid, exit.reason, label)
+        if (exit.timestamp <= prefs.getLong("at", 0)) return record
         check(prefs.edit().putLong("at", exit.timestamp).putString("label", label).commit())
         AppLogger.i("ProcessExit", "Previous process exit at=${exit.timestamp} reason=${exit.reason}: $label")
+        return record
     }
 
     fun lastMainExit(context: Context): org.json.JSONObject {
