@@ -107,4 +107,23 @@ class SurpriseStoreTest {
         mailbox.execute("artist", USER, "cancel", JSONObject().put("id", a))
         assertFalse(newFile.exists())
     }
+
+    @Test fun deliveryAcknowledgementAndOpenAreSeparateAcrossRestarts() {
+        val context = RuntimeEnvironment.getApplication()
+        val role = "mail-" + java.util.UUID.randomUUID()
+        val row = store().execute(role, USER, "create", JSONObject().put("body", "PRIVATE").put("kind", "letter"))
+        val now = System.currentTimeMillis()
+        val work = requireNotNull(SurpriseNotices.next(context, role, "chat", now))
+        assertTrue(work.id.startsWith(SurpriseNotices.PREFIX))
+        assertFalse(work.text.contains("PRIVATE"))
+        assertNull(SurpriseNotices.next(context, role, "chat", now))
+        assertNull(SurpriseNotices.prepare(context, role + "-other", now, true))
+        val batch = requireNotNull(SurpriseNotices.prepare(context, role, now, true))
+        assertFalse(batch.text.contains("PRIVATE"))
+        SurpriseNotices.delivered(context, batch)
+        assertNull(SurpriseNotices.prepare(context, role, now, true))
+        val request = JSONObject().put("id", row.getString("id"))
+        assertTrue(store().execute(role, ASSISTANT, "get", request).getBoolean("can_open"))
+        assertEquals("PRIVATE", store().execute(role, ASSISTANT, "open", request).getString("body"))
+    }
 }

@@ -717,7 +717,8 @@ class ConversationService(
                     instructions = replacePromptPlaceholders(sections.instructions, aiName),
                     state = replacePromptPlaceholders(sections.state, aiName),
                     internalStateFrame = sections.internalStateFrame,
-                    failureFeedback = sections.failureFeedback
+                    failureFeedback = sections.failureFeedback,
+                    noticeDelivery = sections.noticeDelivery
                 )
             }
 
@@ -801,7 +802,8 @@ class ConversationService(
                 state = runtimeSections.state + if (includeConversationIdentity && chatId != null &&
                     com.ai.assistance.operit.core.companion.InternalStateStore(context).enabled(roleCardId)) "" else roleContext.state,
                 internalStateFrame = runtimeSections.internalStateFrame,
-                failureFeedback = runtimeSections.failureFeedback
+                failureFeedback = runtimeSections.failureFeedback,
+                noticeDelivery = runtimeSections.noticeDelivery
             )
         }
         val historyWithRuntimeContext =
@@ -820,7 +822,8 @@ class ConversationService(
             )
         return CurrentRequestContext.bindInternalStateFrame(visibleHistory(afterContext.preparedHistory),
             CurrentRequestContext.internalStateFrame(historyWithRuntimeContext),
-            CurrentRequestContext.failureFeedback(historyWithRuntimeContext))
+            CurrentRequestContext.failureFeedback(historyWithRuntimeContext),
+            CurrentRequestContext.noticeDelivery(historyWithRuntimeContext))
     }
 
     /**

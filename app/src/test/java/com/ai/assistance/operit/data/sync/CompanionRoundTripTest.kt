@@ -24,6 +24,23 @@ import org.robolectric.annotation.Config
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class CompanionRoundTripTest {
+    @Test fun handshakeFailureEndsThePassBeforeOtherModulesRetryTheSameEndpoint(): Unit = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val saved = JSONObject().put("role", "runner").put("device", "a").put("first", true).put("subject", "pair")
+        var attempts = 0
+        val client = object : CompanionWire by Wire() {
+            override suspend fun post(path: String, data: JSONObject): JSONObject {
+                attempts++
+                throw javax.net.ssl.SSLHandshakeException("handshake failed")
+            }
+        }
+        CompanionSync(app, saved, client).use { sync ->
+            val failure = runCatching { sync.tick { _, _ -> } }.exceptionOrNull()
+            assertTrue(failure is javax.net.ssl.SSLHandshakeException)
+        }
+        assertEquals(1, attempts)
+    }
+
     /** Simulate lost network replies while running both Android file stores, actual client
      * exchange loops, local SQLite ledgers, image transport and the role mapper. */
     private class Wire : CompanionWire {

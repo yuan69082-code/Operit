@@ -66,4 +66,14 @@ class CompanionToolBudgetTest {
         assertTrue(budget.admit("read_file", null))
         assertEquals(1, budget.used)
     }
+
+    @Test fun aScheduleLookupCannotBypassTheWakeLimit() {
+        val budget = CompanionToolBudget(1)
+        assertTrue(budget.admit("companion_schedule", "get"))
+        assertFalse(budget.admit("companion_schedule", "form"))
+        assertFalse(budget.admit("companion_schedule", "get"))
+        assertTrue(budget.admit("companion_schedule", "set"))
+        assertTrue(budget.admit("companion_schedule", "wake"))
+        assertEquals(1, budget.used)
+    }
 }

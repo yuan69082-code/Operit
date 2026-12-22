@@ -268,9 +268,9 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         }
         return page(items, offset)
     }
-    fun draft(actor: String, id: String): JSONObject = requireNotNull(one("SELECT * FROM dm_draft WHERE actor=? AND id=?", actor, id)) {
-        "池条目不存在或不属于当前助手"
-    }.apply { put("payload", JSONObject(getString("payload"))) }
+    fun draft(actor: String, id: String): JSONObject = (one("SELECT * FROM dm_draft WHERE actor=? AND id=?", actor, id)
+        ?: throw DailyMemoryContract.Issue("id", "池条目不存在或不属于当前助手，先用 review_batch 或 pool 核对"))
+        .apply { put("payload", JSONObject(getString("payload"))) }
 
     /** Persist intent before crossing into ObjectBox. Retrying a saved operation returns its receipt. */
     fun prepare(actor: String, id: String, request: JSONObject): JSONObject = transaction {

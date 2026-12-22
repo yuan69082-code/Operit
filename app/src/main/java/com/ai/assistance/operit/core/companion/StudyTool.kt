@@ -10,7 +10,7 @@ internal object StudyTool {
         val store = StudyStore(context, role)
         fun bookId() = id ?: throw ToolInputs.Invalid("缺少书目 id，先用 list 查询")
         fun page(rows: List<JSONObject>, size: Int = 20) = JSONObject().put("total", rows.size).put("items", JSONArray(rows.drop(offset).take(size)))
-            .put("next_offset", if (offset + size < rows.size) offset + size else JSONObject.NULL)
+            .put("next_offset", if (rows.size - offset > size) offset + size else JSONObject.NULL)
         return when (action) {
             in StudyAuthorNotes.actions -> store.authorNotes(bookId(), action, data, offset)
             "activity" -> store.recentActivity()
@@ -42,10 +42,17 @@ internal object StudyTool {
             }, 3) }
             "write" -> {
                 val book = store.book(bookId()); check(book.getString("section") == "writing") { "共读原文不可被助手改写，请在写作区创作" }
-                val saved = store.write(bookId(), data.optString("chapter").ifEmpty { null }, data.optString("expected_version").ifEmpty { null },
-                    data.getString("title"), data.getString("text"), data.optJSONArray("photos") ?: JSONArray(), role, true)
+                // A blank chapter used to append a new chapter and then fail while
+                // looking up its receipt by the blank ID. Validate both before saving.
+                ToolInputs.expect(data.has("chapter") == data.has("expected_version"),
+                    "改稿须同时填 details.chapter 和 details.expected_version，新增章节请省略两项")
+                val target = if (data.has("chapter")) ToolInputs.field(data, "chapter") else null
+                val expected = if (target != null) ToolInputs.field(data, "expected_version") else null
+                val text = data.opt("text") as? String ?: throw ToolInputs.Invalid("details.text 须为正文字符串")
+                val saved = store.write(bookId(), target, expected,
+                    ToolInputs.field(data, "title"), text, data.optJSONArray("photos") ?: JSONArray(), role, true)
                 val chapters = saved.getJSONArray("chapters").objects()
-                val chapter = if (data.has("chapter")) chapters.first { it.getString("id") == data.getString("chapter") } else chapters.last()
+                val chapter = if (target != null) chapters.first { it.getString("id") == target } else chapters.last()
                 JSONObject().put("saved", true).put("book", bookId()).put("chapter", chapter.getString("id")).put("version", chapter.getString("version"))
                     .apply { if (StudyAuthorNotes.owns(role, book)) put("author_note", "可凭本次 chapter 和 version 单独留手记，不重复写入正文。") }
             }
@@ -63,19 +70,26 @@ internal object StudyTool {
                 receipt(saved, role, operation)
             }
             "annotate", "review" -> {
-                val saved = store.annotate(bookId(), if (action == "annotate") data.getString("version") else null,
-                    data.optInt("start"), data.optInt("end"), data.optString("quote"), data.optString("text"),
+                val operation = ToolInputs.field(data, "operation_id")
+                ToolInputs.expect(operation.length <= 100, "details.operation_id 最多100个字符，每条批注独立编号，重试复用")
+                val anchored = action == "annotate"
+                val saved = store.annotate(bookId(), if (anchored) ToolInputs.field(data, "version") else null,
+                    if (anchored) ToolInputs.integer("details.start", ToolInputs.field(data,"start")) else 0,
+                    if (anchored) ToolInputs.integer("details.end", ToolInputs.field(data,"end")) else 0,
+                    if (anchored) data.opt("quote") as? String ?: throw ToolInputs.Invalid("details.quote 须为逐字引文") else "",
+                    data.optString("text"),
                     data.optString("font", "hand"), data.optString("color", "#486B65"), data.optJSONArray("lines") ?: JSONArray(),
-                    data.optJSONArray("photos") ?: JSONArray(), role, data.getString("operation_id"))
-                receipt(saved, role, data.getString("operation_id"))
+                    data.optJSONArray("photos") ?: JSONArray(), role, operation)
+                receipt(saved, role, operation)
             }
             "schedule" -> {
-                val minutes = data.getInt("minutes"); require(minutes in 1..10080)
-                val purpose = data.getString("purpose"); require(purpose.isNotBlank() && purpose.length <= 1000)
+                val minutes = ToolInputs.integer("details.minutes", ToolInputs.field(data,"minutes"), 1..10080)
+                val purpose = ToolInputs.field(data,"purpose")
+                ToolInputs.expect(purpose.length <= 1000, "details.purpose 最多1000字")
                 store.schedule(bookId(), minutes, purpose)
                 JSONObject().put("scheduled", true)
             }
-            else -> error("未知共读/写作操作")
+            else -> throw ToolInputs.Invalid("未知共读/写作操作，可用 action=help 查看书房操作")
         }
     }
 

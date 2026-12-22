@@ -20,6 +20,9 @@ internal interface CompanionSource {
     suspend fun apply(key: String, expected: String?, row: JSONObject?)
     suspend fun pack(key: String, row: JSONObject): JSONObject = row
     suspend fun unpack(key: String, row: JSONObject): JSONObject = row
+    // Resolve conflicts before installing attachments. Only a surviving envelope needs its files.
+    suspend fun applyIncoming(key: String, expected: String?, row: JSONObject?, packet: JSONObject?) =
+        apply(key, expected, row)
     fun merge(key: String, base: JSONObject?, local: JSONObject?, remote: JSONObject?): CompanionMerge.Result =
         CompanionMerge.merge(key, base, local, remote)
     fun rescan() {}
@@ -135,6 +138,7 @@ internal class SubjectSource(private val context: Context, private val role: Str
     private val documents = if (calendar) emptyList() else listOf("internal-state", "thoughts", "attention")
     private val localFields = setOf(SubjectStateBoundary.FIELD, "category_commit", "archived_event_sequence",
         "archived_contacts", "material_query_cursor")
+    private val deliveryFields = listOf("pending_notice", "pending_invitation")
 
     private var since = -1L
     private var documentRevision = -1L
@@ -160,6 +164,15 @@ internal class SubjectSource(private val context: Context, private val role: Str
         return data.takeIf { it.length() != 0 }
     }
 
+    // These fields hold executable prompts, not the shared appointment or its
+    // manual resume request. Never echo a queue imported from an older peer.
+    private fun projectRow(key: String, row: JSONObject): JSONObject {
+        if (key.startsWith("private_time_plan:")) for (field in deliveryFields) row.remove(field)
+        return row
+    }
+
+    override suspend fun unpack(key: String, row: JSONObject): JSONObject = projectRow(key, row)
+
     override fun read(key: String): JSONObject? {
         if (key in documents) {
             val data = store.read(SubjectStateBoundary.scope(role, key))
@@ -168,7 +181,7 @@ internal class SubjectSource(private val context: Context, private val role: Str
         }
         val kind = key.substringBefore(':')
         require(kind in kinds && ':' in key)
-        return archive.categoryRow(kind, key.substringAfter(':'))
+        return archive.categoryRow(kind, key.substringAfter(':'))?.let { projectRow(key, it) }
     }
 
     override suspend fun apply(key: String, expected: String?, row: JSONObject?) {
@@ -188,12 +201,26 @@ internal class SubjectSource(private val context: Context, private val role: Str
                 val id = key.substringAfter(':')
                 if (kind == "private_time_plan") {
                     require(row.getString("date") == id)
-                    val items = row.getJSONArray("items")
-                    PrivateTimePolicy.validateCapacity((0 until items.length()).map { items.getJSONObject(it) })
-                }
-                archive.receiveCurrent(kind, id, expected, row) {
-                    if (runner == true && kind == "private_time_plan") CalendarRecovery(context).receivePlan(archive, row)
-                }
+                    val saved = projectRow(key, JSONObject(row.toString()))
+                    val items = saved.getJSONArray("items").let { rows ->
+                        (0 until rows.length()).map { rows.getJSONObject(it) }
+                    }
+                    PrivateTimePolicy.validateCapacity(items)
+                    // Compare the same projection that was read before the network
+                    // round trip, but CAS the complete row including local delivery.
+                    val previous = archive.categoryRow(kind, id)
+                    val original = previous?.toString()
+                    for (field in deliveryFields) {
+                        val pending = previous?.optJSONObject(field) ?: continue
+                        val slot = items.firstOrNull { it.optString("id") == pending.optString("slot_id") } ?: continue
+                        if (!slot.optBoolean("locked") && slot.optString("status") in setOf("planned", "working"))
+                            saved.put(field, pending)
+                    }
+                    check(previous?.let { projectRow(key, it).toString() } == expected) { "companion_changed_locally" }
+                    archive.receiveCurrent(kind, id, original, saved) {
+                        if (runner == true) CalendarRecovery(context).receivePlan(archive, saved)
+                    }
+                } else archive.receiveCurrent(kind, id, expected, row)
                 if (kind == "private_time_config") PrivateTime(context).invalidate(role)
                 if (kind == "private_time_plan") PrivateTime(context).invalidate(role, id)
             }

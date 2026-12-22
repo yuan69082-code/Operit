@@ -200,11 +200,14 @@ internal class DailyMemoryIndex(private val db: SupportSQLiteDatabase) {
             .put("layer", c.getInt(7)).put("importance", c.getDouble(8)).put("protected", c.getInt(9) == 1).put("state", c.getString(10))
             .put("tags", JSONArray(c.getString(11))).put("retention", c.getString(12))
     }
-    fun detail(actor: String, uuid: String, offset: Int): JSONObject {
+    fun detail(actor: String, uuid: String, offset: Int, currentEvidenceOnly: Boolean = false): JSONObject {
         require(offset >= 0)
-        val result = requireNotNull(row(actor, uuid)) { "没有本助手已确认发布的此条记忆；先核对operations/index状态" }
-        val evidence = db.query("SELECT source,point,start,quote,version FROM dm_point WHERE actor=? AND uuid=? ORDER BY point LIMIT 13 OFFSET ?",
-            arrayOf<Any>(actor, uuid, offset)).use { c -> buildList {
+        val result = row(actor, uuid) ?: throw DailyMemoryContract.Issue("id", "没有本助手已确认发布的此条记忆；先核对 operations 和索引状态")
+        // History retains old quotes. A maintenance write must not promote those quotes
+        // into citations for this revision merely because they sort onto the first page.
+        val version = if (currentEvidenceOnly) result.getInt("version") else 0
+        val evidence = db.query("SELECT source,point,start,quote,version FROM dm_point WHERE actor=? AND uuid=? AND (?=0 OR version=?) ORDER BY point LIMIT 13 OFFSET ?",
+            arrayOf<Any>(actor, uuid, version, version, offset)).use { c -> buildList {
                 while (c.moveToNext()) add(JSONObject().put("source", c.getString(0)).put("point_id", c.getString(1)).put("start", c.getInt(2))
                     .put("quote", c.getString(3)).put("saved_version", c.getInt(4)))
             } }

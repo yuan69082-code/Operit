@@ -2,6 +2,12 @@ package com.ai.assistance.operit.core.companion
 
 import android.content.Context
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
+import com.ai.assistance.operit.core.memory.DailyMemoryContract
+import com.ai.assistance.operit.core.memory.DailyMemoryIndex
+import com.ai.assistance.operit.core.memory.DailyMemoryMaintenance
+import com.ai.assistance.operit.core.memory.DailyMemoryRevisionReview
+import com.ai.assistance.operit.core.memory.DailyMemoryStore
+import com.ai.assistance.operit.core.memory.DailyMemoryThreads
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolParameterSchema
 import com.ai.assistance.operit.data.model.ToolPrompt
@@ -27,6 +33,9 @@ internal object SubjectSubmissionForms {
     }
     private fun obj(vararg keys: String) = JSONObject().apply { keys.forEach { put(it,JSONObject.NULL) } }
     private fun id()=UUID.randomUUID().toString()
+    private fun checkOperation(op: String, names: Collection<String>) =
+        SubjectContracts.expect(op in names, "operation", "ENUM_VALUE",
+            "未知表格。action=form 不填 operation 可查看目录。可选：${names.joinToString("|")}")
     private fun answer(template: JSONObject, submit: String, fields: String, host: JSONObject=JSONObject()) = JSONObject()
         .put("template",template).put("submit",submit).put("fields",fields).put("host",host).put("guide",instructions)
         .put("notice","这是一张待填写的表，不是已提交或已采用。原话、感受和理解由你写；原入口继续检查来源、版本、权限和真实回执。")
@@ -36,14 +45,20 @@ internal object SubjectSubmissionForms {
         fun arg(name: String)=tool.parameters.firstOrNull { it.name==name }?.value?.takeIf { it.isNotBlank() }
         val operation=arg("operation")
         val target=arg("id")
-        val details=arg("details")?.let { SubjectContracts.parseObject(it,"details") } ?: JSONObject()
+        val details=arg("details")?.let {
+            if (tool.name == "companion_memory") DailyMemoryContract.parse(it) else SubjectContracts.parseObject(it,"details")
+        } ?: JSONObject()
         val result=when(tool.name) {
             "companion_internal_state" -> state(context,actor,chat,operation,target,details)
             "companion_memory" -> memory(context,actor,operation,target)
             "companion_life" -> life(context,actor,operation,target,details)
             else -> simple(context,actor,chat,tool.name,operation,target)
         }
-        require(result.toString().length<=SubjectContracts.JSON_CHARS) { "本条表格与当前内容过长，先按原入口分页读取，不能截断原意" }
+        if (tool.name == "companion_memory") {
+            if (result.toString().length > DailyMemoryContract.RESPONSE_CHARS)
+                throw DailyMemoryContract.Issue("details", "记忆表超过单次预算，请用原入口核对内容，不截断原话。")
+        } else SubjectContracts.expect(result.toString().length <= SubjectContracts.JSON_CHARS, "details", "INPUT_SIZE",
+            "本条表格与当前内容过长，先按原入口分页读取，不能截断原意")
         return result.put("identity",JSONObject().put("assistant",actor).put("chat",chat).put("owned_by_host",true))
     }
     // IDs come only from the host frame. Never attach material bodies or choose
@@ -53,16 +68,26 @@ internal object SubjectSubmissionForms {
         .put("materials", JSONObject(frame.materialSources.mapValues { (_, raw) -> JSONObject(raw).optString("type") }))
 
     internal fun deliveredVersion(frame: InternalStateFrame, kind: String, target: String): Int? =
-        frame.interactionMembers["$kind:$target"] ?: frame.materialSources.values.firstNotNullOfOrNull { raw ->
+        frame.interactionMembers["$kind:$target"] ?: frame.materialSources.values.mapNotNull { raw ->
             val loc = JSONObject(raw).optJSONObject("locator")
             if (loc?.optString("kind") == kind && loc.optString("id") == target)
                 loc.optInt("version").takeIf { it > 0 } else null
-        }
+        }.maxOrNull()
+
+    private fun requiredId(target: String?, hint: String): String =
+        target ?: throw InternalStateReportIssue("input", "id", "QUERY_ID_REQUIRED", hint)
+
+    internal fun episodeTemplate(key: String, version: Int) =
+        obj("category_ref","intensity","importance","long_term_impact","understanding","reason")
+            .put("id",key).put("op","appraise").put("expected_version",version)
+            .put("attention",JSONObject.NULL).put("status",JSONObject.NULL).put("basis",JSONObject.NULL).put("evidence",JSONArray())
+            // Empty arrays explicitly remove associations. Omit them on an update.
+            .apply { if (version == 0) put("objects",JSONArray()).put("goals",JSONArray()) }
 
     private fun state(context: Context, actor: String, chat: String, op: String?, target: String?, options: JSONObject): JSONObject {
         val operations=listOf("episodes.appraise","foundation","life.experience","life.direction","inner.propose","inner.adopt","inner.discard","decisions","action_feedback","unions","rest","dream","dream_understanding","attention_config")
         if(op==null) return JSONObject().put("operations",JSONArray(operations)).put("guide",instructions)
-        require(op in operations) { "operation不在状态表目录中" }
+        checkOperation(op, operations)
         val frame=requireNotNull(ToolExecutionManager.currentToolRuntimeContext()?.subjectFrame) { "没有本轮状态帧，不能制作可提交的状态表" }
         require(frame.roleId==actor && frame.chatId==chat)
         val section=when { op.startsWith("life.")->"life"; op.startsWith("inner.")->"inner"; op.startsWith("episodes.")->"episodes"; else->op }
@@ -70,18 +95,21 @@ internal object SubjectSubmissionForms {
         fun version(kind: String): Int {
             if(target==null) return 0
             val readVersion = deliveredVersion(frame, kind, target)
-            return requireNotNull(readVersion) { "先get section=$kind id=${target}完整读取原记录，再取得表格；不能猜版本" }
+            return readVersion ?: throw InternalStateReportIssue("input","id","MEMBER_NOT_DELIVERED",
+                "先 get section=$kind 和原 id 读取记录再取表。新建请省略 id。")
         }
         val row=when(op) {
-            "episodes.appraise" -> obj("category_ref","intensity","importance","long_term_impact","understanding","reason").put("id",key)
-                .put("op","appraise").put("expected_version",version("episode")).put("objects",JSONArray()).put("goals",JSONArray())
-                .put("attention",JSONObject.NULL).put("status",JSONObject.NULL).put("basis",JSONObject.NULL).put("evidence",JSONArray())
-            "foundation" -> obj("value","reason").put("id",requireNotNull(target)).put("expected_version",
-                requireNotNull(frame.foundationVersions[target]) { "先读取foundation实际版本" }).put("evidence",JSONArray())
+            "episodes.appraise" -> episodeTemplate(key, version("episode"))
+            "foundation" -> {
+                val foundation = requiredId(target, "填基础驱力或求生欲的完整 id，用 get section=foundation id=drive 或 need 查目录")
+                val current = frame.foundationVersions[foundation] ?: throw InternalStateReportIssue("input","id","MEMBER_NOT_DELIVERED",
+                    "先 get section=foundation 并用完整 id 读取实际版本，仅驱力和求生欲可更新")
+                obj("value","reason").put("id",foundation).put("expected_version",current).put("evidence",JSONArray())
+            }
             "life.experience", "life.direction" -> obj("text","scope","uncertainty","status","retention").put("kind",op.substringAfter('.'))
                 .put("id",key).put("expected_version",version(op.substringAfter('.'))).put("evidence",JSONArray())
             "inner.propose" -> {
-                val family=SubjectContracts.choice(options,"family",InnerStructure.families)
+                val family=SubjectContracts.choice(options,"family",InnerStructure.families,"details.family")
                 val record=obj("kind","description").put("id",key).put("family",family).put("status","active")
                 val required=when(family) {
                     "drive"->listOf("direction"); "need"->listOf("level"); "desire"->listOf("parent_ref","object_ref")
@@ -96,10 +124,12 @@ internal object SubjectSubmissionForms {
                     .put("expected_version",if(target==null) 0 else requireNotNull(frame.innerVersions[target]) { "先读取原inner记录" }).put("evidence",JSONArray())
             }
             "inner.adopt","inner.discard" -> {
-                requireNotNull(target); require(target in frame.innerPending) { "先读取确切候选及全文；不能在本轮临时取得跨轮采用资格" }
-                val candidate=requireNotNull(InnerStructure.candidate(InternalStateStore(context).read(actor),target))
-                require(InnerStructure.hash(candidate)==frame.innerPending[target]) { "候选已改变，不能采用旧表" }
-                obj("reason").put("op",op.substringAfter('.')).put("id",target).also { a ->
+                val candidateId = requiredId(target, "用 get section=inner_pending 查候选，将候选编号填入 id")
+                SubjectContracts.expect(candidateId in frame.innerPending, "id", "MEMBER_NOT_DELIVERED",
+                    "先读取确切候选及全文，不能在本轮临时取得跨轮采用资格")
+                val candidate=requireNotNull(InnerStructure.candidate(InternalStateStore(context).read(actor),candidateId)) { "候选已不存在，请重新查询 inner_pending" }
+                require(InnerStructure.hash(candidate)==frame.innerPending[candidateId]) { "候选已改变，不能采用旧表" }
+                obj("reason").put("op",op.substringAfter('.')).put("id",candidateId).also { a ->
                     if(op=="inner.adopt" && candidate.getJSONObject("record").getString("family") in setOf("personality","self_knowledge","value","stance"))
                         a.put("development",obj("account").put("candidate_hash",InnerStructure.hash(candidate)).put("before_version",candidate.getInt("expected_version")).put("anchors",JSONArray()))
                 }
@@ -109,7 +139,13 @@ internal object SubjectSubmissionForms {
             "unions" -> obj("interpretation","decision","status").put("id",key).put("expected_version",version("union")).put("members",JSONArray()).put("objects",JSONArray()).put("effects",JSONArray()).put("evidence",JSONArray())
             "attention_config" -> obj("long_term","short_term","old","mode").put("expected_version",
                 SubjectConcerns.config(InternalStateStore(context).read(actor)).getInt("version"))
-            "rest" -> obj("state","meaning").put("expected_version",CategoryEvents.row(InternalStateStore(context).read(actor),"rest","current")?.getInt("version") ?: 0).put("evidence",JSONArray())
+            "rest" -> {
+                val current = CategoryEvents.row(InternalStateStore(context).read(actor),"rest","current")
+                val version = current?.getInt("version") ?: 0
+                SubjectContracts.expect(current == null || deliveredVersion(frame, "rest", "current") == version,
+                    "id", "MEMBER_NOT_DELIVERED", "先 get section=rest id=current 读取当前休息状态，再取表。")
+                obj("state","meaning").put("expected_version",version).put("evidence",JSONArray())
+            }
             "dream" -> obj("title","content").put("sources",JSONArray())
             "dream_understanding" -> obj("dream_source","meaning","feeling").put("id",key).put("expected_version",version("dream_understanding")).put("objects",JSONArray()).put("evidence",JSONArray())
             else -> error("未知状态表操作")
@@ -122,7 +158,20 @@ internal object SubjectSubmissionForms {
             .put(section,if(section in setOf("rest","dream","attention_config")) row else JSONArray().put(row))
         val topic=when(section) { "episodes"->"episodes"; "inner"->"inner"; "life"->"life"; "decisions","action_feedback"->"action"; "rest","dream","dream_understanding"->"rest"; "attention_config"->"concerns"; else->section }
         return answer(report,"最终正常响应只附一份<operit_state_report>完整报告</operit_state_report>，多张表合入同一报告；不在工具中提前采用。",
-            SubjectContracts.query(topic).getString("contract"),JSONObject().put("frame_id",frame.id).put("generated_id",key)
+            SubjectContracts.query(topic).getString("contract"),JSONObject().put("frame_id",frame.id)
+                .apply {
+                    if (row.has("id")) put("generated_id",key)
+                    if (op == "inner.propose") put("candidate_id",row.getString("id"))
+                    if (op == "action_feedback") {
+                        val actions = JSONObject()
+                        frame.materialSources.forEach { (ref, raw) ->
+                            val material = JSONObject(raw)
+                            if (material.optString("type") == "actual_operation")
+                                actions.put(ref, material.getJSONObject("locator").getString("action_id"))
+                        }
+                        put("action_ids_by_result_source", actions)
+                    }
+                }
                 .put("source_choices", sourceChoices(frame))
                 .put("evidence_guide", "按事实选events中的事件ID或materials的键。事件查原文用get section=source id=事件ID。材料不是事件，不猜编号。"))
     }
@@ -153,20 +202,61 @@ internal object SubjectSubmissionForms {
         }
     }
     private fun memory(context: Context, actor: String, op: String?, target: String?): JSONObject {
-        if(op==null) return JSONObject().put("operations",JSONArray(listOf("save","quick_save","update","review_decision","discard_batch","thread_save")))
-        if (op == "update" && target == null)
-            throw com.ai.assistance.operit.core.memory.DailyMemoryContract.Issue("id", "先用 search 核对正式记忆，把 uuid 放在顶层 id")
-        if (op == "review_decision" && target == null)
-            throw com.ai.assistance.operit.core.memory.DailyMemoryContract.Issue("id", "先用 review_batch 核对草稿，把草稿编号放在顶层 id；批量舍弃请取 discard_batch 表")
-        val store=com.ai.assistance.operit.core.memory.DailyMemoryStore(context)
+        if (op == null) return JSONObject().put("operations", JSONArray(DailyMemoryContract.formOperations))
+            .put("guide", DailyMemoryContract.formGuide)
+        fun requiredTarget(hint: String) = target ?: throw DailyMemoryContract.Issue("id", hint)
+        fun sheet(template: JSONObject, fields: String, action: String = op, submitId: String? = null): JSONObject {
+            val submit = "companion_memory action=$action" + (if (submitId != null) " id=$submitId" else "") +
+                "；template 填入 details，提交时不传 operation"
+            val host = JSONObject().put("action", action)
+            if (submitId != null) host.put("id", submitId)
+            return answer(template, submit, fields, host)
+        }
+        if (target != null && op in setOf("save", "quick_save", "discard_batch", "review_resume", "repair_index"))
+            throw DailyMemoryContract.Issue("id", "此表不接收顶层 id。修订正式记忆用 operation=update 加 uuid，单条草稿用 review_decision 加草稿编号。")
         val template=when(op) {
-            "quick_save" -> return answer(obj("quote"), "companion_memory action=save，template填入details",
-                "填当前用户消息中唯一的逐字原话，系统自动定位并保存。歧义时延长引文。")
-            "discard_batch" -> return answer(obj("reason").put("decision","discard").put("draft_ids",JSONArray()),
-                "companion_memory action=review_decision，template填入details",
-                "先review_batch用compact=true核对，draft_ids填1到100个原版草稿ID或包含draft_id和expected_version的对象。")
+            "quick_save" -> return sheet(obj("quote"),
+                "填当前用户消息中唯一的逐字原话，系统自动定位并保存。歧义时延长引文。", "save")
+            "discard_batch" -> return sheet(obj("reason").put("decision","discard").put("draft_ids",JSONArray()),
+                "先review_batch用compact=true核对，draft_ids填1到100个原版草稿ID或包含draft_id和expected_version的对象。", "review_decision")
+            "maintenance_decision" -> {
+                // A lookup without id is a schema request. Never guess which outstanding task was read.
+                val decision = if (target == null) obj("expected_version", "decision", "reason")
+                    else DailyMemoryMaintenance(context).decisionTemplate(actor, target)
+                return sheet(decision, DailyMemoryMaintenance.decisionGuide, submitId = target).apply {
+                    if (target == null) {
+                        getJSONObject("host").put("id", JSONObject.NULL)
+                        put("submit", "companion_memory action=maintenance_decision，顶层 id 填 maintenance_item 返回的任务 id，expected_version 填该任务的 version，填好的 template 放入 details。")
+                    }
+                }
+            }
+            "maintenance_resume" -> {
+                val key = requiredTarget("先查 maintenance_status，顶层 id 用暂停任务的 id")
+                DailyMemoryMaintenance(context).requireBlocked(actor, key)
+                return sheet(obj("reason"), "核实暂停原因后填 reason（1..800 字符），只恢复这项回顾。", submitId = key)
+            }
+            "review_resume" -> return sheet(obj("day", "reason"),
+                "先查 review_status。day 填暂停整理的日期 YYYY-MM-DD，reason 填恢复依据（1..800 字符）。")
+            "repair_index" -> return sheet(obj("reason"),
+                "核对 status 和 receipt，reason 写已排除的问题（1..800 字符）。修复索引时不要重存正文。")
+            "revision_decision" -> {
+                val key = requiredTarget("先查 revision_reviews，再用 revision_review 核对复核任务，顶层 id 用复核任务编号")
+                val review = DailyMemoryRevisionReview(context).get(actor, key)
+                if (review.getString("state") != "pending") throw DailyMemoryContract.Issue("id", "该复核已完成，请查 revision_review 的原回执")
+                val refs = review.getJSONArray("related_state")
+                val results = JSONArray()
+                val seen = mutableSetOf<Pair<String, String>>()
+                for (i in 0 until refs.length()) {
+                    val ref = refs.getJSONObject(i)
+                    val pair = ref.getString("kind") to ref.getString("id")
+                    if (seen.add(pair)) results.put(obj("decision", "version", "reason").put("kind", pair.first).put("id", pair.second))
+                }
+                return sheet(obj("reason").put("memory_version", review.getInt("current_version")).put("results", results),
+                    DailyMemoryRevisionReview.rules, submitId = key)
+            }
             "save","update" -> {
-                val data=if(op=="update") com.ai.assistance.operit.core.memory.DailyMemoryIndex(context).detail(actor,requireNotNull(target),0) else null
+                val data = if (op == "update") DailyMemoryIndex(context).detail(actor,
+                    requiredTarget("先用 search 核对正式记忆，把 uuid 放在顶层 id"), 0) else null
                 val evidence=obj("source","start","quote")
                 // Only carry forward an unambiguous citation from this version. Never
                 // pick among several, or copy read-only point_id/saved_version into save.
@@ -186,29 +276,62 @@ internal object SubjectSubmissionForms {
                         if(data!=null) r.put("target_uuid",target).put("expected_version",data.getInt("version"))
                     }
             }
-            "review_decision" -> obj("decision","reason").put("draft_id",requireNotNull(target))
-                .put("expected_version",store.draft(actor,target).getInt("version")).put("operations",JSONArray())
-            "thread_save" -> obj("title","summary","kind","state","horizon","review_date","carry_today","reason")
-                .put("expected_version",if(target==null) 0 else com.ai.assistance.operit.core.memory.DailyMemoryThreads(context).get(actor,target,0).getInt("version"))
-                .put("state_refs",JSONArray()).put("source_ids",JSONArray()).put("draft_ids",JSONArray())
-            else->error("未知记忆表操作")
+            "review_decision", "edit_draft" -> {
+                val key = requiredTarget("先用 review_batch 核对草稿，把草稿编号放在顶层 id；批量舍弃请取 discard_batch 表")
+                val draft = DailyMemoryStore(context).draft(actor, key)
+                if (draft.getString("state") !in setOf("pending", "deferred"))
+                    throw DailyMemoryContract.Issue("id", "草稿已经处理，请用 pool_item 核对原回执。")
+                val input = obj("reason").put("expected_version", draft.getInt("version"))
+                if (op == "review_decision") return sheet(input.put("decision", JSONObject.NULL).put("draft_id", key).put("operations", JSONArray()),
+                    "decision 选 publish/link/discard/defer。publish/link 的 operations 填已成功且覆盖全部引用点的操作编号，不能仅凭重叠认定整条入库。defer 另填 after_days 为1到30的整数。")
+                val payload = draft.getJSONObject("payload")
+                val points = payload.getJSONArray("evidence")
+                for (i in 0 until points.length()) {
+                    val point = points.getJSONObject(i)
+                    points.put(i, JSONObject().put("source", point.getString("source"))
+                        .put("start", point.getInt("start")).put("quote", point.getString("quote")))
+                }
+                return sheet(input.put("payload", payload),
+                    "先用 pool_item 核对草稿。只改归拢内容，至少保留一条原来源，原话逐字引用。标题最多160字，正文最多1600字，reason 写修正理由。", submitId = key)
+            }
+            "thread_save" -> {
+                val existing = target?.let { DailyMemoryThreads(context).get(actor, it, 0) }
+                val row = obj("title","summary","kind","state","horizon","review_date","carry_today","reason")
+                    .put("expected_version", existing?.getInt("version") ?: 0)
+                    .put("state_refs", existing?.getJSONArray("state_refs") ?: JSONArray())
+                    .put("source_ids", JSONArray()).put("draft_ids", JSONArray())
+                return sheet(row, DailyMemoryThreads.rules + "\n新建须关联实际 source_ids 或 draft_ids；更新时这两组编号只追加。state_refs 填原模块已核对的 kind、id、version。", submitId = target ?: id())
+            }
+            else -> throw DailyMemoryContract.Issue("operation",
+                "没有此记忆表。action=form 不填 operation 查目录，支持 ${DailyMemoryContract.formOperations.joinToString("|")}。查阅和重试直接用原 action。")
         }
-        return answer(template,"companion_memory action=${if(op=="update") "save" else op}；template填入details" + if(op=="thread_save") "，id=${target ?: id()}" else "",
-            when (op) {
-                "save", "update" -> com.ai.assistance.operit.core.memory.DailyMemoryContract.writingGuide
-                "thread_save" -> com.ai.assistance.operit.core.memory.DailyMemoryThreads.rules
-                else -> "decision 选 publish/link/discard/defer。publish/link 的 operations 填已成功且覆盖全部引用点的操作编号，不能仅凭重叠认定整条入库。defer 另填 after_days 为1到30的整数。"
-            })
+        return sheet(template, DailyMemoryContract.writingGuide, "save")
     }
     private fun life(context: Context, actor: String, op: String?, target: String?, options: JSONObject): JSONObject {
         val names=listOf("free_config","free_plan","free_progress","free_edit","free_edit_content","free_resume","free_repeat_save","free_repeat_delete","ack","activity","dream","runtime_wait","sleep_choice","essence_save","essence_confirm")
         if(op==null) return JSONObject().put("operations",JSONArray(names))
-        require(op in names)
+        checkOperation(op, names)
         if (options.has("surprise")) require(op == "free_plan" && options.opt("surprise") == true && target == null) {
             "仅新建单次安排可用 surprise=true，编号由系统生成"
         }
-        val private=PrivateTime(context); val status=private.status(actor,options.optString("date").takeIf(String::isNotBlank),false)
-        val plan=status.optJSONObject("plan")
+        if (op in setOf("free_progress","free_edit","free_edit_content","free_resume","free_repeat_delete","activity","dream")) {
+            requiredId(target, when (op) {
+                "activity" -> "用 activities 查活动，顶层 id 填活动编号"
+                "dream" -> "用 companion_internal_state get section=dream_process 查询，顶层 id 填梦境过程编号"
+                "free_repeat_delete" -> "用 free_repeat_status 核对重复规则，顶层 id 填规则编号"
+                else -> "用 free_status 核对日期和安排，顶层 id 填 slot_id，details.date 填原日期"
+            })
+        }
+        // An activity, dream or idle choice must not depend on a calendar read.
+        val status by lazy {
+            val date = options.optString("date").takeIf(String::isNotBlank)
+            try { date?.let { java.time.LocalDate.parse(it) } }
+            catch (_: java.time.format.DateTimeParseException) {
+                throw InternalStateReportIssue("input","details.date","DATE_FORMAT","日期格式为 YYYY-MM-DD")
+            }
+            PrivateTime(context).status(actor,date,false)
+        }
+        val plan by lazy { status.optJSONObject("plan") }
         val template=when(op) {
             "free_config" -> obj("enabled","start","end","zone").put("expected_version",status.optJSONObject("configuration")?.optInt("version") ?: 0)
             "free_plan" -> JSONObject().put("date",status.opt("date") ?: JSONObject.NULL).put("expected_version",plan?.optInt("version") ?: 0)
@@ -226,8 +349,17 @@ internal object SubjectSubmissionForms {
                 .put("rule",obj("from","start","end","zone","frequency","message").put("id",target ?: id()))
             "free_repeat_delete" -> JSONObject().put("expected_version",CalendarRepeats(context).read(actor).getInt("version")).put("id",requireNotNull(target))
             "ack" -> JSONObject().put("ids",JSONArray())
-            "activity","dream","sleep_choice" -> obj("choice","note")
-            "runtime_wait" -> obj("minutes","note")
+            "activity" -> {
+                val activity = CompanionStore(context).activityRead(actor, "life_activity", requireNotNull(target))
+                    ?: throw InternalStateReportIssue("input","id","ACTIVITY_NOT_FOUND","请用 activities 读取原活动编号")
+                // Every live model request increments the executing row. A version
+                // from the previous tool turn would always reject its checkpoint.
+                obj("choice","note").apply {
+                    if (activity.optString("phase") != "executing") put("expected_version",activity.getInt("version"))
+                }
+            }
+            "dream","sleep_choice" -> obj("choice","note")
+            "runtime_wait" -> obj("note").put("minutes","")
             "essence_save","essence_confirm" -> {
                 val current=CompanionStore(context).activityRead(actor,"private_time_essence","current")
                 JSONObject().put("expected_version",current?.optInt("version") ?: 0).apply {
@@ -237,30 +369,57 @@ internal object SubjectSubmissionForms {
             }
             else->error("未知生活表操作")
         }
-        return answer(template,"companion_life action=$op；template填入details；原记录id=${target.orEmpty()}",PrivateTimePolicy.help+"\n"+CalendarAppointmentChanges.instructions+"\n"+CalendarEventEdits.instructions+
-            "\nactivity.choice=continue|pause|end；dream.choice=resume|retry_step|end；ack.ids只填实际处理过的事件；runtime_wait.minutes=1..10080或null暂停。")
+        val rules = when(op) {
+            "activity" -> "choice=checkpoint|continue|pause|end，note 写本次决定。仅执行中可 checkpoint。可附 motivation、progress、obstacle、next_step 各最多600字。先核对原回执。"
+            "dream" -> "choice=resume|retry_step|end，note 写本次决定。只可在同一次睡眠中续接未完成步骤。"
+            "ack" -> "ids 填本轮实际读取并已处理的1至64个暂存事件编号，不可重复。"
+            "runtime_wait" -> "minutes 必填1至10080的整数。仅明确暂停时填 JSON null，会取消原空闲预约。note 写理由，最多1000字。"
+            "sleep_choice" -> "choice=sleep|decline|defer，note 写本次决定。defer 另填 until 为未来毫秒时间戳。睡眠仍需轮末报告采用 rest。"
+            else -> PrivateTimePolicy.help+"\n"+CalendarAppointmentChanges.instructions+"\n"+CalendarEventEdits.instructions
+        }
+        val needsId = op == "activity" || op == "dream"
+        return answer(template,"companion_life action=$op；template填入details" + if (needsId) "；另填顶层 id=$target" else "",
+            rules, JSONObject().apply { if (needsId) put("id",target) })
     }
     private fun simple(context: Context, actor: String, chat: String, tool: String, op: String?, target: String?): JSONObject {
         val fields=when(tool) {
-            "companion_schedule"->mapOf("set" to "minutes purpose","cancel" to "","wake" to "","request_extension" to "","extend_sleep" to "minutes")
+            "companion_schedule"->mapOf("set" to "minutes purpose","cancel" to "","predict" to "request_id minutes purpose","wake" to "","request_extension" to "","extend_sleep" to "minutes")
             "companion_explore"->mapOf("schedule" to "minutes purpose","pause" to "")
-            "companion_library"->mapOf("save" to "title category kind content tags","category" to "category","theme" to "query tags")
-            "companion_todo"->mapOf("save" to "title content urgency horizon status details","comment" to "content","submit" to "minutes","feel" to "content","thought" to "content choice minutes parent_id")
+            "companion_library"->mapOf("save" to "title category kind content tags source_path","category" to "category","theme" to "query tags")
+            "companion_todo"->mapOf("save" to "title content urgency horizon status details","comment" to "content","submit" to "minutes","feel" to "content","thought" to "content choice minutes parent_id","distill" to "content")
             "companion_diary"->mapOf("save" to "date title text")
             else->emptyMap()
         }
         if(op==null) return JSONObject().put("operations",JSONArray(fields.keys.toList()))
-        require(op in fields) { "operation不在本工具表目录内" }
+        checkOperation(op, fields.keys)
         val template=JSONObject().put("action",op)
         fields.getValue(op).split(' ').filter(String::isNotBlank).forEach { template.put(it,JSONObject.NULL) }
-        if(target!=null) template.put("id",target)
+        if (tool == "companion_todo" && op in setOf("comment","submit","distill"))
+            requiredId(target, "先用 list 核对待办，顶层 id 填目标待办编号")
+        if (target != null && op in setOf("save","comment","submit","thought","distill")) template.put("id",target)
+        if (tool == "companion_todo" && op == "save" && target != null) {
+            val board = com.ai.assistance.operit.core.tasks.TaskBoard(context, CompanionStore(context).scope(chat,actor),false)
+            template.put("details", JSONObject().put("expected_version", board.get(target).getInt("version")))
+        }
         if (tool == "companion_todo" && op == "thought") {
+            if (target != null) template.remove("parent_id")
             val frame = ToolExecutionManager.currentToolRuntimeContext()?.subjectFrame
-            if (frame != null && frame.roleId == actor && frame.chatId == chat) return answer(template.put("evidence", JSONArray()),
-                "companion_todo action=thought；evidence 用实际来源编号的 JSON 数组，可省略。", "带 id 修改原念头；新分支只填已读的 parent_id 和新内容。choice 选 now、sink、pause 或 drop。",
-                JSONObject().put("source_choices", sourceChoices(frame)))
+            if (frame != null && frame.roleId == actor && frame.chatId == chat) {
+                val available = frame.materialSources.filterValues { raw -> SubjectOrigins.origin(JSONObject(raw), actor, chat) != null }
+                return answer(template.put("evidence", JSONArray()),
+                    "companion_todo action=thought；evidence 用实际来源编号的 JSON 数组，可省略。",
+                    "带 id 修改原念头。新分支只填已读的 parent_id 和新内容。choice 选 now、sink、pause 或 drop。",
+                    JSONObject().put("source_choices", sourceChoices(frame.copy(materialSources=available))))
+            }
         }
         if(tool=="companion_diary" && target!=null) template.put("expected_version",AssistantRoom(context,actor).diary(target).getLong("version"))
-        return answer(template,"使用原工具$tool，template的各项作为参数提交，原权限与成功回执继续生效。","按本工具对应字段说明填写；不能把计划、等待或失败改写成已经完成。")
+        val guide = when {
+            op == "predict" -> "request_id 用本轮 prediction.ticket，minutes 填1至30的整数，purpose 最多500字。已预约成功不重复提交。"
+            op == "save" && tool == "companion_library" -> "必填 title、category、kind。新建还需 content 或 source_path。移动分类时，未填正文和标签会保留。"
+            op == "save" && tool == "companion_todo" -> "新建需 title。更新只填要改的项，保留 details.expected_version。details 作为 JSON 对象参数提交。"
+            op == "distill" -> "仅已完成待办可沉淀。content 写实际收获，保存到资料库后移除原待办。"
+            else -> "按本工具对应字段说明填写。请核对实际回执。"
+        }
+        return answer(template,"使用原工具$tool，template的各项作为顶层参数提交，未填的可选参数省略，不传 null。",guide)
     }
 }

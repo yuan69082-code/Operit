@@ -42,10 +42,11 @@ internal object DailyMemoryTool {
         .put("device", "双机整理归用户手动指定。先查status的sync_state与organizer。writer表示本机可整理，reader表示由另一台整理，unassigned为用户尚未指定或已取消。waiting和connecting先等待联网确认，不抢占、不循环提交。暂停或换机后可继续读，接手前的旧一轮不能借新权限。")
         .put("how_to_read", DailyMemoryContract.readingGuide).put("how_to_write", DailyMemoryContract.writingGuide + "\n" + DailyMemoryReflection.rules)
         .put("revision_review",DailyMemoryRevisionReview.rules)
-        .put("actions", "revision_reviews|revision_review|revision_dependencies|revision_decision|thread_list|thread_get|thread_save|imports|import_items|import_original|import_metadata|backup_rows|status|capture_current|sources|source|pool|pool_item|get|history|search|story|links|timeline|batches|retry_collection|operations|receipt|retry|repair_index|save|review_status|review_batch|review_decision|review_resume|edit_draft|maintenance_status|maintenance_item|maintenance_decision|maintenance_resume|contract")
+        .put("actions", "form|revision_reviews|revision_review|revision_dependencies|revision_decision|thread_list|thread_get|thread_save|imports|import_items|import_original|import_metadata|backup_rows|status|capture_current|sources|source|pool|pool_item|get|history|search|story|links|timeline|batches|retry_collection|operations|receipt|retry|repair_index|save|review_status|review_batch|review_decision|review_resume|edit_draft|maintenance_status|maintenance_item|maintenance_decision|maintenance_resume|contract")
+        .put("form", DailyMemoryContract.formGuide).put("form_operations", org.json.JSONArray(DailyMemoryContract.formOperations))
         .put("threads", DailyMemoryThreads.rules + "\nthread_save: id=稳定话题编号，details={expected_version:首次0或当前版本,title,summary,kind:conversation|affair,state:open|waiting|ready|closed,horizon:short|long,review_date:YYYY-MM-DD,carry_today:true或false,state_refs:[],source_ids:[],draft_ids:[],reason}。来源关联追加保留；不覆盖旧日期片段。")
         .put("migration", "imports分页看历史迁移任务；import_items用id=任务ID读进度；import_original用id=条目ID按next_offset读原始字段；import_metadata用同一id、details.category=properties|links|mapping分页读旧字段、旧关系、旧条目到正式UUID的对照。旧关系是历史线索，核对两端映射后再按当前版本save.links，不猜测人格关系。backup_rows用id=已验证备份ID、details.table=dm_source/dm_draft/dm_operation等读历史资料，列表取得row后，加details.row和offset=0逐片读取完整行。迁入不属于今天池，不增加互动次数，不执行旧计划、旧付款或恢复旧权限；缺失原话明确标记摘要。正文已保存时只补关系/索引/进度。")
-        .put("maintenance", "maintenance_status分页查回顾；maintenance_item用id读取；maintenance_decision用id及details:{expected_version,decision:keep|promote|demote|archive,reason}。archive只是沉底不删原话。失败保留原任务，maintenance_resume用id和reason恢复暂停；断联天数不算遗忘。save.memory可选retention:active|cold。长期/短期目标沿用既有concerns便签和生活安排，记忆不创建第二套调度。save可选state_refs:[{kind:direction|experience|decision|life_activity|action,id,version}]关联真实采用的原记录，最多8条；省略保留原关联。")
+        .put("maintenance", "maintenance_status 分页查回顾。" + DailyMemoryMaintenance.decisionGuide + "archive 只是沉底不删原话。失败保留原任务，maintenance_resume 用顶层 id 和 details.reason 恢复暂停；断联天数不算遗忘。save.memory 可选 retention:active|cold。长期/短期目标沿用既有 concerns 便签和生活安排。save 可选 state_refs:[{kind:direction|experience|decision|life_activity|action,id,version}] 关联真实采用的原记录，最多8条；省略保留原关联。")
         .put("story", "用 story id=UUID 查看此事物的独立档案、分支及相关陈述。tags 可写有依据的别名和暗号，人物与主题分开，分支用 part_of。用同一稳定对象 UUID 连起多段经历，名称相同不代表同一对象。按来源时间核对最新进展，uncertain 仍待核实，未结看 thread_list 和原便签。")
         .put("associations", "search用details:{query:关键词或自然语言}检索已发布记忆；links/timeline用id=正式记忆UUID分页读取关系/最新经历。kind另支持topic/person/object/place作为独立节点；不是重造人格或人物关系状态。save可选links:[{target_uuid:另一条已发布UUID,type:about|participant|experience|part_of|updates|contradicts|causes|related,description:联系与依据}]最多8条；省略保留原关系，空数组明确清除本条出向关系。每段经历独立保存并关联主题；重要发展用updates连接旧记录，分歧用contradicts，不用一次新体验盖掉旧史。阿屿自己的理解/体验用interpretation/self_experience，不能写成用户原话或客观事实。")
         .put("read", "sources/pool: details={day?:YYYY-MM-DD}, offset按next_offset续读；source/pool_item/receipt: id指定当前助手记录。get/history: id为正式记忆UUID，get返回当前版本及分页来源，history分页旧版本。列表为节选，原文按ID读取。")
@@ -67,6 +68,19 @@ internal object DailyMemoryTool {
             "write" -> JSONObject().put("guide", DailyMemoryContract.writingGuide + "\n" + DailyMemoryReflection.rules)
             else -> contract()
         }
+        fun requiredId() = id?.takeIf { it.isNotBlank() } ?: throw DailyMemoryContract.Issue("id",
+            if (action.startsWith("maintenance_")) "先查 maintenance_status 和 maintenance_item，顶层 id 用回顾任务编号，不是记忆 uuid。"
+            else "先分页查询取得当前助手的记录ID")
+        // Refuse an ambiguous destination before writer verification or preparing
+        // any operation. An id on save must never silently create a new memory.
+        if (action == "save" && !id.isNullOrBlank() && id != details.optString("target_uuid"))
+            throw DailyMemoryContract.Issue("id", "新建不填顶层 id；修订请取 operation=update 表，按原 uuid 和版本填 details.target_uuid、expected_version。")
+        if (action == "review_decision" && !id.isNullOrBlank() && id != details.optString("draft_id"))
+            throw DailyMemoryContract.Issue("id", "请核对 details.draft_id，批量舍弃用 details.draft_ids，不填顶层 id。")
+        when (action) {
+            "maintenance_decision", "maintenance_resume", "revision_decision", "retry_collection",
+            "edit_draft", "thread_save", "retry" -> requiredId()
+        }
         val store = DailyMemoryStore(context)
         if (action == "status") {
             val sync = DailyMemoryCloud(context).status(actor)
@@ -85,7 +99,6 @@ internal object DailyMemoryTool {
             "review_decision", "edit_draft", "maintenance_decision", "save", "retry", "thread_save" ->
                 DailyMemoryCloud(context).ensureWriter(actor)
         }
-        fun requiredId() = id?.takeIf { it.isNotBlank() } ?: throw DailyMemoryContract.Issue("id", "先分页查询取得当前助手的记录ID")
         return when (action) {
             "revision_reviews" -> DailyMemoryRevisionReview(context).page(actor,offset)
             "revision_dependencies" -> DailyMemoryRevisionReview(context).dependencies(context,actor,requiredId(),offset)
@@ -130,11 +143,12 @@ internal object DailyMemoryTool {
             "maintenance_item" -> DailyMemoryMaintenance(context).item(context, actor, requiredId())
             "maintenance_decision" -> DailyMemoryMaintenance(context).decide(context, actor, requiredId(), details)
             "maintenance_resume" -> {
+                DailyMemoryContract.keys(details, setOf("reason"))
                 DailyMemoryContract.text(details, "reason", 800)
                 DailyMemoryMaintenance(context).resume(actor, requiredId())
                 DailyMemoryMaintenance(context).status(actor, 0)
             }
-            "review_batch" -> DailyMemoryReview(context).batch(actor, DailyMemoryContract.text(details, "day", 10), details.optBoolean("compact"), chat)
+            "review_batch" -> DailyMemoryReview(context).batch(actor, DailyMemoryContract.date(details, "day"), details.optBoolean("compact"), chat)
             "review_decision" -> {
                 val cloud = DailyMemoryCloud(context)
                 DailyMemoryReview(context).submit(actor, details, { key -> cloud.originalPayload(actor, "draft", key) }) { item ->
@@ -142,20 +156,24 @@ internal object DailyMemoryTool {
                 }
             }
             "review_resume" -> {
+                DailyMemoryContract.keys(details, setOf("day", "reason"))
                 DailyMemoryContract.text(details, "reason", 800)
-                DailyMemoryReview(context).resume(actor, DailyMemoryContract.text(details, "day", 10))
+                DailyMemoryReview(context).resume(actor, DailyMemoryContract.date(details, "day"))
                 DailyMemoryReview(context).status(actor, 0)
             }
             "edit_draft" -> {
+                DailyMemoryContract.keys(details, setOf("expected_version", "payload", "reason"))
                 val version = DailyMemoryContract.integer(details, "expected_version", 1, Int.MAX_VALUE.toLong()).toInt()
                 val reason = DailyMemoryContract.text(details, "reason", 800)
-                val checked = store.amendDraft(actor, requiredId(), version, details.getJSONObject("payload"), reason, validateOnly = true)
+                val payload = details.optJSONObject("payload") ?: throw DailyMemoryContract.Issue("payload", "请填 edit_draft 表中的草稿对象")
+                val checked = store.amendDraft(actor, requiredId(), version, payload, reason, validateOnly = true)
                 if (checked.optBoolean("unchanged")) return checked
                 DailyMemoryCloud(context).draft(actor, "edit", requiredId(), details)
-                store.amendDraft(actor, requiredId(), version, details.getJSONObject("payload"), reason)
+                store.amendDraft(actor, requiredId(), version, payload, reason)
             }
             "retry" -> DailyMemoryPublisher(context).save(actor, store.operationRequest(actor, requiredId()))
             "repair_index" -> {
+                DailyMemoryContract.keys(details, setOf("reason"))
                 DailyMemoryContract.text(details, "reason", 800)
                 store.retryIndexes(actor)
                 DailyMemoryIndex(context).resumeVectors(actor)

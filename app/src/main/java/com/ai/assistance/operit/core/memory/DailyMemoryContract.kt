@@ -13,6 +13,9 @@ internal object DailyMemoryContract {
     const val RESPONSE_CHARS = 32000
     const val PAGE = 12
     val kinds = setOf("event", "fact", "interpretation", "commitment", "account", "self_experience", "topic", "person", "object", "place")
+    val formOperations = listOf("save", "quick_save", "update", "review_decision", "discard_batch", "edit_draft",
+        "thread_save", "maintenance_decision", "revision_decision", "maintenance_resume", "review_resume", "repair_index")
+    const val formGuide = "action=form 不填 operation 查表目录。填 operation 只取表，按 submit 用原 action 提交，details 只放填好的 template，顶层 id 按表说明填写。查阅、retry 和 retry_collection 直接按 contract 操作。"
 
     class Issue(val field: String, val rule: String) : IllegalArgumentException("$field: $rule")
     private fun expect(ok: Boolean, field: String, rule: String) { if (!ok) throw Issue(field, rule) }
@@ -46,6 +49,12 @@ internal object DailyMemoryContract {
     fun hash(text: String): String = MessageDigest.getInstance("SHA-256")
         .digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     fun day(at: Long, zone: String): String = Instant.ofEpochMilli(at).atZone(ZoneId.of(zone)).toLocalDate().toString()
+    fun date(input: JSONObject, field: String): String {
+        val raw = text(input, field, 10)
+        try { java.time.LocalDate.parse(raw) }
+        catch (_: java.time.format.DateTimeParseException) { throw Issue(field, "请按 YYYY-MM-DD 填写实际存在的日期") }
+        return raw
+    }
     fun profile(actor: String) = "daily_" + hash(actor).take(32)
 
     data class Point(val source: String, val start: Int, val quote: String) {
@@ -120,10 +129,14 @@ internal object DailyMemoryContract {
         收到 saved=true 才算保存正文，index_ready=false 仅待索引。重复请求先查 receipt，顶层 id 用 operation_id。明确未提交才改错字段，prepared 或结果不明时不能换内容或换新编号重写。换机或同步冲突先核对当前版本及回执，失去写入资格就停在原进度，不能靠重做动作或改身份来补同步。
     """.trimIndent()
 
-    fun error(error: Exception) = JSONObject().put("saved", false).put("status", "needs_correction")
-        .put("field", (error as? Issue)?.field ?: "operation")
-        .put("reason", error.message?.take(1000) ?: error.javaClass.simpleName)
-        .put("next", "先按 field 核对表格与版本。写入先查 receipt，只有未准备或 failed_uncommitted 才可修正后重交。已成功不重放，断网、写入权变化或结果不明时停止并保留进度。")
+    fun error(error: Exception): JSONObject {
+        val stop = error !is IllegalArgumentException && error !is org.json.JSONException
+        return JSONObject().put("saved", false).put("status", if (stop) "stopped" else "needs_correction")
+            .put("stop_repair", stop).put("field", (error as? Issue)?.field ?: "operation")
+            .put("reason", error.message?.take(1000) ?: error.javaClass.simpleName)
+            .put("next", if (stop) "停止自动重试，保留草稿与回执。恢复后先核实上次提交结果。"
+                else "先按 field 核对表格与版本。写入先查 receipt，只有未准备或 failed_uncommitted 才可修正后重交。已成功不重放，断网、写入权变化或结果不明时停止并保留进度。")
+    }
 
     val instructions = """当前私聊自动绑定本助手记忆。直接用 companion_memory，不用指定库或请用户每轮重选。今日池开启时辅助模型从原话收集草稿；草稿不是已确认事实，不自动放进日常上下文。
         上下文按有效摘要和近期原话，跨边界正在继续的话题留简短衔接。话未聊完与事未解决区分，使用thread_list/thread_get/thread_save；需要行动或长期关注仍用既有便签和生活工具。

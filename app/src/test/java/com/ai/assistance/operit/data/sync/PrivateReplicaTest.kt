@@ -29,9 +29,14 @@ class PrivateReplicaTest {
     private class Wire : CompanionWire {
         val contents = mutableMapOf<String, ByteArray>()
         var corrupt = false
+        var downloads = 0
+        var onDownload: () -> Unit = {}
         override suspend fun upload(digest: String, file: File) { contents[digest] = file.readBytes() }
-        override suspend fun download(digest: String, file: File) =
+        override suspend fun download(digest: String, file: File) {
+            downloads++
+            onDownload()
             file.writeBytes(if (corrupt) byteArrayOf(1) else contents.getValue(digest))
+        }
         override suspend fun post(path: String, data: JSONObject): JSONObject = error("unexpected network request")
     }
 
@@ -64,21 +69,101 @@ class PrivateReplicaTest {
         val packed = a.pack(key, letter)
         assertFalse(packed.toString().contains(app.filesDir.path))
         wire.corrupt = true
-        assertTrue(runCatching { b.unpack(key, packed) }.isFailure)
+        assertTrue(runCatching { b.applyIncoming(key, null, b.unpack(key, packed), packed) }.isFailure)
         assertNull(b.read(key))
         assertNull(SurpriseMedia(app, "second").existing(attachment))
         wire.corrupt = false
-        b.apply(key, null, b.unpack(key, packed))
+        b.applyIncoming(key, null, b.unpack(key, packed), packed)
         val args = JSONObject().put("id", id)
         val before = box.execute("second", SurpriseSide.ASSISTANT, "get", args)
         assertFalse(before.has("body") || before.has("media"))
         val opened = box.execute("second", SurpriseSide.ASSISTANT, "open", args)
         assertEquals("private", opened.getString("body"))
         assertArrayEquals(bytes, SurpriseMedia(app, "second").file(opened.getString("media")).readBytes())
-        a.apply(key, letter.toString(), a.unpack(key, b.pack(key, requireNotNull(b.read(key)))))
+        val receipt = b.pack(key, requireNotNull(b.read(key)))
+        a.applyIncoming(key, letter.toString(), a.unpack(key, receipt), receipt)
         assertEquals("opened", box.execute("first", SurpriseSide.USER, "get", args).getString("state"))
         assertTrue(runCatching { a.apply(key, letter.toString(), letter) }.isFailure)
         assertTrue(runCatching { box.execute("first", SurpriseSide.USER, "cancel", args) }.isFailure)
+    }
+
+    @Test fun wakeReceiptsAndOpeningsSurviveOfflineEditsAndStaleCopies() = phones { a, _, _ ->
+        val box = SurpriseStore(RuntimeEnvironment.getApplication())
+        val created = box.execute("first", SurpriseSide.USER, "create",
+            JSONObject().put("kind", "letter").put("body", "confidential"))
+        val key = "mail:" + created.getString("id")
+        val base = requireNotNull(a.read(key))
+        val here = JSONObject(base.toString()).put("notify_receipts", JSONArray().put("a").put("b"))
+        val there = JSONObject(base.toString()).put("notify_receipts", JSONArray().put("c").put("b"))
+            .put("opened_ASSISTANT", true)
+        val merged = a.merge(key, base, here, there)
+        assertFalse(merged.preserve)
+        val result = requireNotNull(merged.value)
+        assertTrue(result.getBoolean("opened_ASSISTANT"))
+        assertEquals("""["a","b","c"]""", result.getJSONArray("notify_receipts").toString())
+        val replay = requireNotNull(a.merge(key, result, result, base).value)
+        assertTrue(replay.getBoolean("opened_ASSISTANT"))
+        assertEquals("""["a","b","c"]""", replay.getJSONArray("notify_receipts").toString())
+        val withdrawn = JSONObject().put("id", created.getString("id")).put("withdrawn", true)
+        assertEquals(withdrawn.toString(), a.merge(key, base, here, withdrawn).value.toString())
+        assertEquals(result.toString(), a.merge(key, base, withdrawn, result).value.toString())
+    }
+
+    @Test fun failedOrCancelledTransferLeavesNoPrivateMediaBehind() = phones { a, b, wire ->
+        val app = RuntimeEnvironment.getApplication()
+        val box = SurpriseStore(app)
+        val local = SurpriseMedia(app, "second")
+        fun attach(bytes: String): String {
+            val id = UUID.randomUUID().toString()
+            val tmp = File.createTempFile("voice", ".tmp", app.cacheDir).apply { writeText(bytes) }
+            SurpriseMedia(app, "first").install(id, "voice.wav", tmp)
+            return id
+        }
+        val first = attach("one")
+        val second = attach("two")
+        val item = box.execute("first", SurpriseSide.USER, "create", JSONObject().put("kind", "capsule")
+            .put("at", System.currentTimeMillis() + 3600000L).put("body", "sealed").put("media", first))
+        val id = item.getString("id")
+        val args = JSONObject().put("id", id)
+        val key = "mail:$id"
+        box.execute("first", SurpriseSide.USER, "contribute",
+            JSONObject().put("id", id).put("body", "addition").put("media", second))
+        val packed = a.pack(key, requireNotNull(a.read(key)))
+        val letter = b.unpack(key, packed)
+        assertEquals(0, wire.downloads)
+        wire.onDownload = { wire.corrupt = wire.downloads == 2 }
+        assertTrue(runCatching { b.applyIncoming(key, null, letter, packed) }.isFailure)
+        assertEquals(2, wire.downloads)
+        assertNull(b.read(key))
+        assertNull(local.existing(first))
+        assertNull(local.existing(second))
+
+        // Both byte streams are valid, but the second filename is not host-produced.
+        // A failure at install time must roll back the first file, too.
+        wire.corrupt = false
+        wire.onDownload = {}
+        val invalid = JSONObject(packed.toString())
+        invalid.getJSONObject("media").getJSONObject(second).put("name", "unrecognized")
+        assertTrue(runCatching { b.applyIncoming(key, null, letter, invalid) }.isFailure)
+        assertEquals(4, wire.downloads)
+        assertNull(b.read(key))
+        assertNull(local.existing(first))
+        assertNull(local.existing(second))
+
+        // A withdrawal committed while the network is in flight must win the final lock check.
+        val initial = JSONObject(letter.toString()).apply { remove("media"); put("parts", JSONArray()) }
+        b.apply(key, null, initial)
+        wire.onDownload = { if (wire.downloads == 5) box.execute("second", SurpriseSide.USER, "cancel", args) }
+        assertTrue(runCatching { b.applyIncoming(key, initial.toString(), letter, packed) }.isFailure)
+        val cancelled = requireNotNull(b.read(key))
+        assertTrue(cancelled.getBoolean("withdrawn"))
+        assertNull(local.existing(first))
+        assertNull(local.existing(second))
+        val stale = b.merge(key, cancelled, cancelled, letter)
+        assertEquals(cancelled.toString(), stale.value.toString())
+        b.applyIncoming(key, cancelled.toString(), stale.value, packed)
+        assertEquals(6, wire.downloads)
+        assertTrue(app.cacheDir.listFiles().orEmpty().none { it.name.startsWith("surprise-") })
     }
 
     @Test fun offlineDraftAndCapsuleEditsSurviveAndCancelledDraftStaysGone() = phones { a, b, _ ->

@@ -206,6 +206,7 @@ class CompanionStore(context: Context) {
             archive.commit()
         }
         write(scope, data)
+        if (scope.startsWith("surprises:")) SurpriseNotices.mailboxChanged(context, scope.substringAfter(':'), data)
         data
     }
 
@@ -601,12 +602,12 @@ class CompanionStore(context: Context) {
     }
 
     fun saveEntry(scope: String, id: String?, title: String, category: String,
-                  kind: String, content: String, source: String?, tags: List<String>? = null): JSONObject {
+                  kind: String, content: String?, source: String?, tags: List<String>? = null): JSONObject {
         require(title.isNotBlank() && title.length <= 160) { "标题须为 1 到 160 字。" }
         require(category.isNotBlank() && category.length <= 120) { "请填写分类。" }
         require(kind in setOf("knowledge", "skill", "file")) { "资料类型必须是 knowledge、skill 或 file。" }
-        require(content.length <= 12000) { "文字资料最多 12000 字，更长的资料请保存为文件。" }
-        require(content.isNotBlank() || !source.isNullOrBlank() || id != null) { "请提供内容或文件。" }
+        require(content == null || content.length <= 12000) { "文字资料最多 12000 字，更长的资料请保存为文件。" }
+        require(!content.isNullOrBlank() || !source.isNullOrBlank() || id != null) { "请提供内容或文件。" }
         var copied: File? = null
         try {
             if (!source.isNullOrBlank()) {
@@ -648,7 +649,9 @@ class CompanionStore(context: Context) {
                 val old = index?.let { entries.getJSONObject(it) }
                 previousFile = old?.optString("file").orEmpty()
                 saved = JSONObject().put("id", entryId).put("title", title).put("category", category)
-                    .put("kind", kind).put("content", content).put("updated", System.currentTimeMillis())
+                    // Keep an omitted body under the same lock as the category move. An
+                    // explicit empty string from the editor still means clear the text.
+                    .put("kind", kind).put("content", content ?: old?.optString("content").orEmpty()).put("updated", System.currentTimeMillis())
                     .put("file", copied?.absolutePath ?: previousFile)
                 // 旧日回声的主题标签：不传就保留原来的
                 val cleanTags = tags?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct()

@@ -1,0 +1,47 @@
+package com.ai.assistance.operit.core.companion
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class CompanionActionContractTest {
+    @Test fun resumingAnActivityDistinguishesLookupsFromWrites() {
+        assertTrue(SubjectActions.isReadOnly("companion_todo","thoughts"))
+        assertFalse(SubjectActions.isReadOnly("companion_todo","thought"))
+        assertTrue(SubjectActions.isReadOnly("companion_study","activity"))
+        assertFalse(SubjectActions.isReadOnly("companion_life","activity"))
+        assertTrue(SubjectActions.isReadOnly("companion_internal_state","form"))
+        assertFalse(SubjectActions.isReadOnly("companion_internal_state","budget"))
+        for (action in listOf("help","get","list","attachment"))
+            assertTrue(action,SubjectActions.isReadOnly(SurpriseTool.NAME, action))
+        for (action in listOf("create","edit","send","open","contribute","milestone","cancel"))
+            assertFalse(action,SubjectActions.isReadOnly(SurpriseTool.NAME, action))
+    }
+
+    @Test fun reviewCannotUseAFormOrLookupToClaimSavedChanges() {
+        val row = JSONObject("""{"id":"slot","status":"planned","activity":"review","targets":["diary"]}""")
+        val plan = JSONObject().put("version",1).put("items",JSONArray().put(row))
+        val result = JSONObject("""{"target":"diary","reviewed":"日记","organization":"changed","reason":"分类","action_ids":["op"],"refinement":"none"}""")
+        val progress = JSONObject("""{"expected_version":1,"slot_id":"slot","status":"completed","note":"整理"}""")
+            .put("review_results",JSONArray().put(result))
+        fun receipt(action: String) = JSONObject("""{"status":"completed","receipt":{"success":true}}""")
+            .put("request",JSONObject().put("tool","companion_diary").put("parameters",
+                JSONArray().put(JSONObject().put("name","action").put("value",action))))
+        for (action in listOf("form","get","list")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                PrivateTimePolicy.progress(JSONObject(plan.toString()),progress) { receipt(action) }
+            }
+        }
+        PrivateTimePolicy.progress(plan,progress) { receipt("save") }
+        assertEquals("completed",row.getString("status"))
+    }
+
+    @Test fun editingAnEpisodeDoesNotRequestClearingExistingAssociations() {
+        val existing = SubjectSubmissionForms.episodeTemplate("one", 2)
+        assertEquals(2,existing.getInt("expected_version"))
+        assertFalse(existing.has("objects"))
+        assertFalse(existing.has("goals"))
+        assertTrue(SubjectSubmissionForms.episodeTemplate("two",0).has("goals"))
+    }
+}

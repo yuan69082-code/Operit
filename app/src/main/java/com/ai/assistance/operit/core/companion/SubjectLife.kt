@@ -85,9 +85,16 @@ internal class SubjectLife(private val context: Context) {
     }
 
     fun acknowledge(role: String, ids: List<String>) {
-        ids.forEach { id -> store.activityWrite(role, "life_event", id, "handled") { old ->
-            requireNotNull(old).put("status", "handled").put("handled_at", System.currentTimeMillis()).put("parent", "handled")
-        } }
+        // One acknowledgement has one receipt. A later invalid ID must not leave
+        // earlier events marked as handled, and a repeat preserves the first time.
+        store.activityTransaction(role) { archive ->
+            val now = System.currentTimeMillis()
+            ids.forEach { id -> archive.activityWrite("life_event", id, "handled") { old ->
+                val row = requireNotNull(old) { "暂存事件不存在，请用 events 核对编号" }
+                if (row.optString("status") == "handled") row
+                else row.put("status", "handled").put("handled_at", now).put("parent", "handled")
+            } }
+        }
     }
 
     fun inputCompleted(role: String, id: String) {
@@ -166,6 +173,14 @@ internal class SubjectLife(private val context: Context) {
             val number = DreamSeries.number(state)
             val activeId = DreamSeries.processId(sleepingId, number)
             val process = store.activityRead(role, "dream_process", activeId)
+            // A mirrored rest may arrive before its dream snapshot. Don't start a new
+            // dream or ask the same wake question on the secondary device in that gap.
+            val localEpisode = (process != null && !process.optBoolean("replica_only")) ||
+                (state != null && !state.optBoolean("replica_only"))
+            val mirrored = process?.optBoolean("replica_only") == true || state?.optBoolean("replica_only") == true
+            if (mirrored || (!localEpisode && !com.ai.assistance.operit.data.sync.CloudChatSync.get(context).runsSharedWork(role))) {
+                return nextInterrupt(role, chat, r, now)
+            }
             val ending = process?.optString("end_reason")
             if (process?.optBoolean("replica_only") != true && sleepingId.isNotBlank() && ending != null && ending in DreamResponse.awakenings) {
                 SleepWakeDecision(context).fromDream(role, chat, sleepingId, ending)
@@ -184,8 +199,6 @@ internal class SubjectLife(private val context: Context) {
                     ?: nextInterrupt(role, chat, r, now)
             }
             nextInterrupt(role, chat, r, now)?.let { return it }
-            // A peer's episode and its choice to continue are read-only, even if rest was also mirrored.
-            if (state?.optBoolean("replica_only") == true || process?.optBoolean("replica_only") == true) return null
             // Look up this sleep directly: an old ready/retrying dream cannot take its slot.
             if (process != null) {
                 claimDreamResume(role, chat, c, now, process)?.let { return it }
@@ -231,6 +244,12 @@ internal class SubjectLife(private val context: Context) {
         ReplyPrediction(context).next(role, chat, now)?.let { return it }
         if (PrivateTime(context).occupied(role, now)) return null
         AppRestart.pending(context, role, chat, now)?.let { return it }
+        try {
+            SurpriseNotices.next(context, role, chat, now)?.let { return it }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            com.ai.assistance.operit.util.AppLogger.w("SubjectLife", "Surprise reminders unavailable: " + e.javaClass.simpleName)
+        }
         // A freed slot can still have deferred events. Leave today's invitation unclaimed
         // until those events have been offered, without waiting behind the memory backlog.
         val events = store.activityQueuePage(role, "life_event", listOf("interrupt", "pending", "user_request")).take(8)
@@ -347,6 +366,8 @@ internal class SubjectLife(private val context: Context) {
     }
     fun finish(work: Work, outcome: String) {
         if (work.input != null || work.question != null) return
+        // The request receipt owns notice delivery. It has no life_run row to close.
+        if (work.id.startsWith(SurpriseNotices.PREFIX)) return
         if (work.id.startsWith(AppRestart.PREFIX)) {
             // Only cancellation before submission leaves this event available for dispatch.
             if (outcome != "interrupted") AppRestart.consume(context, work.id)
@@ -464,6 +485,12 @@ internal class SubjectLife(private val context: Context) {
     }
 
     companion object {
+        fun acknowledgementIds(details: JSONObject): List<String> {
+            val values = SubjectContracts.array(details, "ids", "details.ids")
+            SubjectContracts.expect(values.length() > 0, "details.ids", "EMPTY_BATCH", "请填1至64个本轮实际处理过的事件ID")
+            return SubjectContracts.strings(values, 64, "details.ids")
+        }
+
         fun failure(context: Context, role: String): String? = CompanionStore(context)
             .activityRead(role, "runtime_failure", "latest")?.takeUnless { it.optBoolean("acknowledged") }?.optString("summary")
         fun failureRecord(context: Context, role: String): JSONObject? = CompanionStore(context)

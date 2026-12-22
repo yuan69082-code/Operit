@@ -8,6 +8,7 @@ data class RuntimeContextSections(
     val state: String = "",
     val internalStateFrame: InternalStateFrame? = null,
     val failureFeedback: com.ai.assistance.operit.util.FailureFeedback.Batch? = null,
+    val noticeDelivery: com.ai.assistance.operit.core.companion.NoticeDelivery? = null,
 ) {
     fun asText(): String = instructions + state
 }

@@ -18,7 +18,9 @@ internal class CompanionToolBudget(private val limit: Int = ORDINARY_LIMIT) {
         if (tool == "companion_bug" && action == "report") return true
         // Keep explicit scheduling/closing available after the ordinary tool quota.
         // Contact and exploration adapters both write to the unified calendar.
-        if (tool == "companion_life" && action == "runtime_wait" || tool == "companion_schedule" || tool == "companion_explore" && action in setOf("schedule", "pause")) return true
+        if (tool == "companion_life" && action == "runtime_wait" ||
+            tool == "companion_schedule" && action in setOf("schedule", "set", "cancel", "predict", "wake", "extend_sleep", "request_extension") ||
+            tool == "companion_explore" && action in setOf("schedule", "pause")) return true
         while (true) {
             val current = count.get()
             if (current >= limit) return false

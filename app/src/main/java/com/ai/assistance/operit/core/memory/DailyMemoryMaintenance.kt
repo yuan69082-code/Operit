@@ -14,6 +14,7 @@ internal class DailyMemoryMaintenance(private val db: SupportSQLiteDatabase) {
     private val store = DailyMemoryStore(db)
     companion object {
         const val PREFIX = "memory-maintenance:"
+        const val decisionGuide = "先用 maintenance_item 读取任务。取表用 action=form operation=maintenance_decision，顶层 id 用任务 id（不是记忆 uuid）。提交用 action=maintenance_decision 和同一顶层 id，details 只填 expected_version（任务 version）、decision（keep|promote|demote|archive）、reason（1..800 字）。任务与正文版本不同不能改版本硬交；中断后只续交原决定。"
         fun install(db: SupportSQLiteDatabase) {
             val columns = db.query("PRAGMA table_info(dm_record)").use { c -> buildSet { while (c.moveToNext()) add(c.getString(1)) } }
             if ("retention" !in columns) db.execSQL("ALTER TABLE dm_record ADD COLUMN retention TEXT NOT NULL DEFAULT 'active'")
@@ -25,12 +26,40 @@ internal class DailyMemoryMaintenance(private val db: SupportSQLiteDatabase) {
             L1为近期零碎、L2为持续有用的经历、L3为长期重要记忆。没有新依据可keep；形成持续意义可promote；确实变得不重要可demote；轻微旧事可archive沉底，但原话、版本和索引仍保留。不能按物理时间或重复回想次数机械减重要性。
             重要记忆、未解决的约定账目、仍被关注/目标需要的记忆不许沉底或降层。日期到了只代表需要核对，不证明钱已到账、问题解决或动作完成。
             目标、关系、人格、便签和安排继续走现有内部状态/生活工具；记忆只关联，不替它们存第二份当前值。内在提交与记忆发布各查自身回执；已成功部分不重放。一次只处理一条，字段可持续修正，断网或执行结果不明时保留待核对。
-        """.trimIndent()
+        """.trimIndent() + "\n" + decisionGuide
     }
     private fun job(actor: String, id: String): JSONObject? = db.query("SELECT * FROM dm_maintenance WHERE actor=? AND id=?", arrayOf<Any>(actor, id)).use { c ->
         if (!c.moveToFirst()) null else JSONObject().apply { c.columnNames.forEachIndexed { i, key ->
             put(key, if (c.getType(i) == android.database.Cursor.FIELD_TYPE_INTEGER) c.getLong(i) else c.getString(i))
         } }
+    }
+    private fun task(actor: String, id: String) = job(actor, id)
+        ?: throw DailyMemoryContract.Issue("id", "先查 maintenance_status，顶层 id 用本助手的回顾任务编号，不是正式记忆 uuid")
+
+    internal fun requireBlocked(actor: String, id: String) {
+        if (task(actor, id).getString("state") != "blocked")
+            throw DailyMemoryContract.Issue("id", "maintenance_resume 只能恢复 maintenance_status 中状态为 blocked 的回顾任务")
+    }
+
+    internal fun decisionTemplate(actor: String, id: String): JSONObject {
+        val row = task(actor, id)
+        if (row.getString("state") == "done")
+            throw DailyMemoryContract.Issue("id", "该回顾已结束，请用 maintenance_item 核对结果，不重做。")
+        if (row.getString("state") == "blocked")
+            throw DailyMemoryContract.Issue("id", "回顾已暂停，核对原因后用 maintenance_resume 恢复。")
+        val version = row.getInt("version")
+        val template = JSONObject().put("expected_version", version)
+        val frozen = row.getString("choice")
+        if (frozen.isNotBlank()) {
+            // A publication can already have advanced the memory. Resuming its
+            // original receipt must never upgrade the job to the new version.
+            val parts = frozen.split(':', limit = 3)
+            check(parts.size == 3 && parts.first() == version.toString()) { "原回顾提交记录异常，请核对回执" }
+            return template.put("decision", parts[1]).put("reason", parts[2])
+        }
+        if (store.record(actor, row.getString("uuid"))?.getInt("version") != version)
+            throw DailyMemoryContract.Issue("id", "原回顾任务已过期，先查 maintenance_status 和最新记忆，不覆盖新版本。")
+        return template.put("decision", JSONObject.NULL).put("reason", JSONObject.NULL)
     }
     fun next(actor: String, chat: String, now: Long): SubjectLife.Work? = store.transaction {
         if (!store.enabled(actor) || !DailyMemoryCloud.mayWork(db, actor)) return@transaction null
@@ -62,8 +91,8 @@ internal class DailyMemoryMaintenance(private val db: SupportSQLiteDatabase) {
         SubjectLife.Work(actor, chat, ticket, rules + "\n本次id=$id；companion_memory action=maintenance_item id=$id，随后maintenance_decision用同一id。")
     }
     fun item(context: Context, actor: String, id: String): JSONObject {
-        val result = requireNotNull(job(actor, id)) { "没有本助手的回顾任务" }
-        val detail = DailyMemoryIndex(db).detail(actor, result.getString("uuid"), 0)
+        val result = task(actor, id)
+        val detail = DailyMemoryIndex(db).detail(actor, result.getString("uuid"), 0, currentEvidenceOnly = true)
         return result.put("memory", detail).put("current_bindings", DailyMemoryBindings(context).preview(actor, detail.getJSONArray("state_refs")))
             .put("rules", rules)
     }
@@ -73,9 +102,14 @@ internal class DailyMemoryMaintenance(private val db: SupportSQLiteDatabase) {
         val reason = DailyMemoryContract.text(input, "reason", 800)
         val expected = DailyMemoryContract.integer(input, "expected_version", 1, Int.MAX_VALUE.toLong()).toInt()
         val request = "$expected:$choice:$reason"
-        val original = requireNotNull(job(actor, id))
-        require(original.getString("choice").isBlank() || original.getString("choice") == request) { "已有回顾提交，请核对原回执，不改变中断操作" }
+        val original = task(actor, id)
+        if (original.getString("choice").isNotBlank() && original.getString("choice") != request)
+            throw DailyMemoryContract.Issue("decision", "已有回顾提交，请核对原回执，不改变中断操作")
         if (original.getString("state") == "done") return JSONObject(original.getString("result"))
+        if (original.getString("state") == "blocked")
+            throw DailyMemoryContract.Issue("id", "该任务已暂停，核对原因后用 maintenance_resume 恢复。")
+        if (original.getInt("version") != expected)
+            throw DailyMemoryContract.Issue("expected_version", "先用 maintenance_item 核对任务及正文版本，不改版本硬交。")
         val uuid = original.getString("uuid")
         val operation = "maint:" + DailyMemoryContract.hash("${store.identityScope(actor)}:$id")
         val receipt = store.receipt(actor, operation)
@@ -84,19 +118,22 @@ internal class DailyMemoryMaintenance(private val db: SupportSQLiteDatabase) {
             val result = DailyMemoryPublisher(context).save(actor, store.operationRequest(actor, operation))
             return complete(context, actor, id, request, result)
         }
-        val current = DailyMemoryIndex(db).detail(actor, uuid, 0)
-        require(current.getInt("version") == expected && original.getInt("version") == expected) { "记忆已更新，先重读；过期回顾不能覆盖新进展" }
+        val current = DailyMemoryIndex(db).detail(actor, uuid, 0, currentEvidenceOnly = true)
+        if (current.getInt("version") != expected)
+            throw DailyMemoryContract.Issue("id", "记忆已更新，先重读；过期回顾不能覆盖新进展")
         val refs = current.getJSONArray("state_refs")
         val protected = current.getBoolean("protected") || current.getDouble("importance") >= 0.8 ||
             current.getString("kind") == "account" || current.getString("kind") == "commitment" && current.getString("state") != "resolved" ||
             DailyMemoryBindings(context).needsProtection(actor, refs)
-        require(choice !in setOf("demote", "archive") || !protected) { "这条记忆仍受保护或关联未解决的事；只能保持或升层，不能按时间降掉" }
+        if (choice in setOf("demote", "archive") && protected)
+            throw DailyMemoryContract.Issue("decision", "这条记忆仍受保护或关联未解决的事；只能保持或升层，不能按时间降掉")
         val layer = current.getInt("layer")
-        require(choice != "promote" || layer < 3) { "已在第三层，请keep" }
-        require(choice != "demote" || layer > 1) { "已在第一层；可keep或明确archive" }
+        if (choice == "promote" && layer == 3) throw DailyMemoryContract.Issue("decision", "已在第三层，请核对后决定是否 keep")
+        if (choice == "demote" && layer == 1) throw DailyMemoryContract.Issue("decision", "已在第一层；可 keep 或明确 archive")
         if (choice == "keep") return complete(context, actor, id, request, JSONObject().put("saved", true).put("uuid", uuid).put("version", expected).put("decision", choice))
         val evidence = current.getJSONArray("evidence")
-        require(evidence.length() > 0) { "缺少可核对来源；保持待处理，不凭空造原话" }
+        if (evidence.length() == 0 || !current.isNull("next_offset"))
+            throw DailyMemoryContract.Issue("decision", "当前版本没有完整可核对的来源，不能改层或沉底；请核对原记忆，不凭空造原话。")
         val points = JSONArray((0 until evidence.length()).map { i -> evidence.getJSONObject(i).let {
             JSONObject().put("source", it.getString("source")).put("start", it.getInt("start")).put("quote", it.getString("quote"))
         } })
@@ -117,7 +154,7 @@ internal class DailyMemoryMaintenance(private val db: SupportSQLiteDatabase) {
         val interval = when (record.getInt("layer")) { 1 -> 3; 2 -> 14; else -> 60 }
         val day = old.getInt("effective_day")
         val packet = JSONObject().put("job", old).put("choice", choice).put("result", result)
-            .put("version", record.getInt("version")).put("reviewed_day", day).put("review_after", day + interval)
+            .put("version", result.getInt("version")).put("reviewed_day", day).put("review_after", day + interval)
         val cloud = DailyMemoryCloud(context)
         val frozen = cloud.originalPayload(actor, "maintenance", id) ?: packet
         val accepted = cloud.commit(actor, "maintenance", id, frozen)?.getJSONObject("payload") ?: frozen
@@ -128,8 +165,10 @@ internal class DailyMemoryMaintenance(private val db: SupportSQLiteDatabase) {
         val old = packet.getJSONObject("job")
         val uuid = old.getString("uuid")
         // A historical review never rewrites a more recent memory or executes its actions.
-        db.execSQL("UPDATE dm_record SET reviewed_day=MAX(reviewed_day,?),review_after=MAX(review_after,?) WHERE actor=? AND uuid=? AND version=?",
-            arrayOf<Any>(packet.getInt("reviewed_day"), packet.getInt("review_after"), actor, uuid, packet.getInt("version")))
+        val result = packet.getJSONObject("result")
+        if (result.getString("uuid") == uuid && result.getInt("version") == packet.getInt("version"))
+            db.execSQL("UPDATE dm_record SET reviewed_day=MAX(reviewed_day,?),review_after=MAX(review_after,?) WHERE actor=? AND uuid=? AND version=?",
+                arrayOf<Any>(packet.getInt("reviewed_day"), packet.getInt("review_after"), actor, uuid, packet.getInt("version")))
         db.execSQL("INSERT OR IGNORE INTO dm_maintenance(actor,id,uuid,version,effective_day,state) VALUES(?,?,?,?,?,'done')",
             arrayOf<Any>(actor, old.getString("id"), uuid, old.getInt("version"), old.getInt("effective_day")))
         db.execSQL("UPDATE dm_maintenance SET state='done',choice=?,result=? WHERE actor=? AND id=?",
@@ -139,7 +178,10 @@ internal class DailyMemoryMaintenance(private val db: SupportSQLiteDatabase) {
         "UPDATE dm_maintenance SET state=CASE WHEN attempts>=3 THEN 'blocked' ELSE 'pending' END,retry_at=?,result=? WHERE actor=? AND ticket=? AND state='running'",
         arrayOf<Any>(now + 30 * 60_000L, JSONObject().put("saved", false).put("outcome", outcome).put("next", "未收到成功回执，保留原任务核对").toString(), actor, ticket))
     fun recover(actor: String) = db.execSQL("UPDATE dm_maintenance SET state='pending',ticket='' WHERE actor=? AND state='running'", arrayOf<Any>(actor))
-    fun resume(actor: String, id: String) = db.execSQL("UPDATE dm_maintenance SET state='pending',attempts=0,retry_at=0 WHERE actor=? AND id=? AND state='blocked'", arrayOf<Any>(actor, id))
+    fun resume(actor: String, id: String) = store.transaction {
+        requireBlocked(actor, id)
+        db.execSQL("UPDATE dm_maintenance SET state='pending',attempts=0,retry_at=0 WHERE actor=? AND id=? AND state='blocked'", arrayOf<Any>(actor, id))
+    }
     fun status(actor: String, offset: Int): JSONObject {
         require(offset >= 0)
         val rows = db.query("SELECT id,uuid,version,effective_day,state,attempts FROM dm_maintenance WHERE actor=? ORDER BY effective_day DESC,id LIMIT 13 OFFSET ?", arrayOf<Any>(actor, offset)).use { c -> buildList {
