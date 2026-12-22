@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.ui.features.chat.voice;
 
 import java.util.Locale;
+import com.ai.assistance.operit.api.speech.CallCadence;
 
 /** One sample per 32 ms of local VAD, never based on the volume meter. */
 final class CallInterruption {
@@ -19,15 +20,23 @@ final class CallInterruption {
             playback = playing;
             speech = gap = 0;
         }
-        if (playing == 0 || candidate == playing) return false;
+        if (playing == 0) return false;
         if (!voiced) {
             if (++gap > 3) speech = 0;
             return false;
         }
         gap = 0;
-        if (++speech < 16) return false;
+        if (++speech < 16 || candidate == playing) return false;
         candidate = playing;
         return true;
+    }
+
+    // VAD alone cannot distinguish agreement from taking the floor.
+    boolean takeFloor(long playing, CallCadence.Intent intent) {
+        if (playing == 0 || playing != playback || gap > 10) return false;
+        if (intent == CallCadence.Intent.ACKNOWLEDGE) return false;
+        if (intent == CallCadence.Intent.STOP && speech >= 3) return true;
+        return speech >= (intent == CallCadence.Intent.NONE ? 36 : 16);
     }
 
     long candidate() { return candidate; }
@@ -37,7 +46,7 @@ final class CallInterruption {
     }
 
     static boolean distinctCaller(boolean reference, boolean allCaller, String words, String playback) {
-        if (!reference || !allCaller) return false;
+        if (!reference || !allCaller || CallCadence.classify(words) == CallCadence.Intent.ACKNOWLEDGE) return false;
         String heard = normalize(words);
         String spoken = normalize(playback);
         if (heard.length() < 2 || spoken.isEmpty() ||

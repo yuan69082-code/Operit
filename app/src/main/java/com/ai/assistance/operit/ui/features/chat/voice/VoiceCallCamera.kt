@@ -47,7 +47,7 @@ class VoiceCallCamera(
     val closedSignal: Deferred<Unit> get() = deviceClosed
     var switchTarget by mutableStateOf<Int?>(null)
         private set
-    @Volatile private var latestJpeg: ByteArray? = null
+    private val frames = CallFrameMemory()
     @Volatile private var closed = false
     var rotation by mutableStateOf(0)
         private set
@@ -56,7 +56,7 @@ class VoiceCallCamera(
     private var previewSurface: Surface? = null
     private val previewChanged = Channel<Unit>(Channel.CONFLATED)
     private val retiredPreviews = mutableListOf<Pair<Surface, SurfaceTexture>>()
-    private val firstFrame = CompletableDeferred<ByteArray>()
+    private val firstFrame = CompletableDeferred<Unit>()
     private var clip: File? = null
 
     @SuppressLint("MissingPermission") // Camera permission is checked before promoting the service.
@@ -81,7 +81,6 @@ class VoiceCallCamera(
                 previewSize = size
                 val imageReader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
                 reader = imageReader
-                var lastPreview = 0L
                 imageReader.setOnImageAvailableListener({ source ->
                     if (closed) return@setOnImageAvailableListener
                     val image = try { source.acquireLatestImage() } catch (error: IllegalStateException) {
@@ -89,12 +88,13 @@ class VoiceCallCamera(
                         null
                     } ?: return@setOnImageAvailableListener
                     try {
+                        // MP4 capture uses the recorder surface. Drain the reader but never retain JPEGs in video mode.
                         val now = SystemClock.elapsedRealtime()
-                        if (now - lastPreview >= 1000) {
-                            lastPreview = now
-                            val bytes = jpeg(image)
-                            latestJpeg = bytes
-                            firstFrame.complete(bytes)
+                        if (!video && frames.probe(now)) {
+                            val signature = signature(image)
+                            if (frames.needsJpeg(now, signature) && frames.add(now, jpeg(image), signature)) {
+                                firstFrame.complete(Unit)
+                            }
                         }
                     } catch (error: Exception) {
                         com.ai.assistance.operit.util.AppLogger.e("VoiceCallCamera", "Could not prepare camera frame", error)
@@ -130,11 +130,14 @@ class VoiceCallCamera(
                     while (isActive) recordClip(size, imageReader)
                 } else {
                     configure(listOf(imageReader.surface), CameraDevice.TEMPLATE_PREVIEW)
-                    sendFrame(firstFrame.await())
+                    firstFrame.await()
+                    frames.latest(SystemClock.elapsedRealtime())?.let { sendFrame(it) }
                     while (isActive) {
                         select<Unit> {
                             previewChanged.onReceive { configure(listOf(imageReader.surface), CameraDevice.TEMPLATE_PREVIEW) }
-                            onTimeout(intervalSeconds * 1000L) { latestJpeg?.let { sendFrame(it) } }
+                            onTimeout(intervalSeconds * 1000L) {
+                                frames.latest(SystemClock.elapsedRealtime())?.let { sendFrame(it) }
+                            }
                         }
                     }
                 }
@@ -234,6 +237,84 @@ class VoiceCallCamera(
         previewChanged.trySend(Unit)
     }
 
+    // A 16 x 12 grid detects changes in both color and light with no full-frame conversion.
+    private fun signature(image: Image): ByteArray {
+        val grid = ByteArray(16 * 12 * 3)
+        var index = 0
+        image.planes.forEachIndexed { planeIndex, plane ->
+            val width = image.width shr (if (planeIndex == 0) 0 else 1)
+            val height = image.height shr (if (planeIndex == 0) 0 else 1)
+            val buffer = plane.buffer
+            for (row in 0 until 12) {
+                val y = (2 * row + 1) * height / 24
+                val offset = buffer.position() + y * plane.rowStride
+                for (column in 0 until 16) {
+                    val x = (2 * column + 1) * width / 32
+                    grid[index++] = buffer.get(offset + x * plane.pixelStride)
+                }
+            }
+        }
+        return grid
+    }
+
+    /** The controller owns the returned temporary file. A lens change invalidates work in progress. */
+    suspend fun snapshotForSpeech(startMillis: Long, endMillis: Long): File? {
+        if (closed || video) return null
+        var temporary: File? = null
+        var delivered = false
+        try {
+            val file = withContext(Dispatchers.IO) {
+                val selected = frames.select(startMillis, endMillis, SystemClock.elapsedRealtime())
+                if (selected.isEmpty()) return@withContext null
+                val target = newFile(".jpg")
+                temporary = target
+                if (selected.size == 1) target.writeBytes(selected.single().jpeg)
+                else renderTimeline(selected, target)
+                target
+            }
+            currentCoroutineContext().ensureActive()
+            if (closed) return null
+            delivered = true
+            return file
+        } finally {
+            if (!delivered && temporary != null) withContext(NonCancellable + Dispatchers.IO) {
+                temporary?.delete()
+            }
+        }
+    }
+
+    /** The visual request accepts one attachment. Draw at most three panels, oldest on the left. */
+    private suspend fun renderTimeline(selected: List<CallFrameMemory.Frame>, target: File) {
+        val first = selected.first().jpeg
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(first, 0, first.size, bounds)
+        check(bounds.outWidth > 0 && bounds.outHeight > 0) { "摄像头画面无法解码" }
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize > 640) inSampleSize *= 2
+        }
+        val width = maxOf(1, bounds.outWidth / options.inSampleSize)
+        val height = maxOf(1, bounds.outHeight / options.inSampleSize)
+        val gap = 4
+        val output = Bitmap.createBitmap((width + gap) * selected.size - gap, height, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(output)
+            canvas.drawColor(Color.BLACK)
+            selected.forEachIndexed { index, frame ->
+                currentCoroutineContext().ensureActive()
+                val bitmap = checkNotNull(BitmapFactory.decodeByteArray(frame.jpeg, 0, frame.jpeg.size, options)) {
+                    "摄像头画面无法解码"
+                }
+                try {
+                    val left = index * (width + gap)
+                    canvas.drawBitmap(bitmap, null, Rect(left, 0, left + width, height), null)
+                } finally { bitmap.recycle() }
+            }
+            currentCoroutineContext().ensureActive()
+            target.outputStream().use { check(output.compress(Bitmap.CompressFormat.JPEG, 80, it)) }
+        } finally { output.recycle() }
+    }
+
     private fun jpeg(image: Image): ByteArray {
         val width = image.width
         val height = image.height
@@ -264,6 +345,7 @@ class VoiceCallCamera(
     private fun release() {
         if (closed) return
         closed = true
+        frames.close()
         switchTarget = null
         session?.close(); session = null
         device?.close(); device = null
@@ -273,7 +355,6 @@ class VoiceCallCamera(
         recorder?.reset(); recorder?.release(); recorder = null
         reader?.close(); reader = null
         clip?.delete(); clip = null
-        latestJpeg = null
         thread.quitSafely()
     }
 }

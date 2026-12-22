@@ -38,7 +38,9 @@ data class ChatTurnOptions(
     val queuedMessageId: Long? = null,
     val interject: Boolean = false,
     val voiceCallActive: (() -> Boolean)? = null,
-    val onVoiceCallToolContinuation: (() -> Unit)? = null
+    val onVoiceCallToolContinuation: (() -> Unit)? = null,
+    // Previous output, private to the next call request. Never add this to the user record.
+    val voiceCallUnspoken: String? = null
 ) {
     val detachedText: Boolean get() = notificationReply || queuedMessageId != null
     val voiceCallEnded: Boolean get() = voiceCallOutcome != null

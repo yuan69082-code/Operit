@@ -47,7 +47,7 @@ import org.json.JSONObject
 class VitsVoiceProvider(
     private val context: Context,
     private val config: SpeechServicesPreferences.VitsTtsPackageConfig
-) : VoiceService {
+) : VoiceService, CallProgressSource {
 
     private companion object {
         private const val TAG = "VitsVoiceProvider"
@@ -207,6 +207,10 @@ class VitsVoiceProvider(
 
     override val speakingStateFlow: Flow<Boolean> = _isSpeaking.asStateFlow()
 
+    private val playbackClock = CallPlaybackClock()
+    override val callProgress: CallSpeechProgress?
+        get() = playbackClock.snapshot()
+
     init {
         providerScope.launch {
             for (request in speakQueue) {
@@ -303,6 +307,7 @@ class VitsVoiceProvider(
             clearForInterrupt()
         }
 
+        playbackClock.clearIfIdle()
         val completion = CompletableDeferred<Boolean>()
         val request = SpeakRequest(
             text = text,
@@ -463,6 +468,10 @@ class VitsVoiceProvider(
             if (playbackGeneration == generation) {
                 currentAudioTrack?.release()
                 currentAudioTrack = track
+                playbackClock.started(track) {
+                    val frames = track.playbackHeadPosition.toLong() and 0xffffffffL
+                    if (frames <= pcm.size && sampleRate > 0) frames * 1000L / sampleRate else 0L
+                }
                 paused = false
             } else {
                 shouldReleaseImmediately = true
@@ -507,6 +516,7 @@ class VitsVoiceProvider(
         } finally {
             synchronized(stateLock) {
                 if (currentAudioTrack === track) {
+                    playbackClock.ended(track, false)
                     currentAudioTrack = null
                 }
                 paused = false
@@ -549,6 +559,7 @@ class VitsVoiceProvider(
             playbackGeneration++
             paused = false
             val active = currentAudioTrack
+            playbackClock.ended(active, true)
             currentAudioTrack = null
             active
         }
@@ -620,6 +631,7 @@ class VitsVoiceProvider(
         synchronized(stateLock) {
             playbackGeneration++
             paused = false
+            playbackClock.ended(currentAudioTrack, true)
             currentAudioTrack?.release()
             currentAudioTrack = null
         }

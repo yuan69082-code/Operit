@@ -30,7 +30,7 @@ class SimpleVoiceProvider(
     private val context: Context,
     initialLocaleTag: String = "",
     initialVoiceId: String = ""
-) : VoiceService {
+) : VoiceService, CallProgressSource {
     companion object {
         private const val TAG = "SimpleVoiceProvider"
         private const val SPEECH_PREVIEW_MAX = 48
@@ -67,6 +67,10 @@ class SimpleVoiceProvider(
     private var currentPitch: Float = 1.0f
     private var currentVoiceId: String? = initialVoiceId.takeIf { it.isNotBlank() }
     private var currentLocaleTag: String = initialLocaleTag.trim()
+
+    @Volatile
+    override var callProgress: CallSpeechProgress? = null
+        private set
 
     private val queueLock = Any()
     private val queuedUtterances = ArrayDeque<PendingUtterance>()
@@ -187,6 +191,7 @@ class SimpleVoiceProvider(
                                                 )
                                                 return
                                             }
+                                            callProgress = null
                                             currentUtteranceId = utteranceId
                                             currentUtteranceText = entry.text
                                             currentUtteranceRangeStart = 0
@@ -203,6 +208,7 @@ class SimpleVoiceProvider(
                                             val removed =
                                                 removeQueuedUtteranceLocked(utteranceId)
                                             if (currentUtteranceId == utteranceId) {
+                                                callProgress = null
                                                 currentUtteranceId = null
                                                 currentUtteranceText = ""
                                                 currentUtteranceRangeStart = 0
@@ -268,6 +274,12 @@ class SimpleVoiceProvider(
                                     ) {
                                         synchronized(queueLock) {
                                             if (utteranceId == currentUtteranceId) {
+                                                if (start > (callProgress?.confirmedPrefix?.length ?: 0) &&
+                                                    queuedUtterances.any { it.utteranceId == utteranceId && it.playback != null }
+                                                ) {
+                                                    val prefix = CallPlaybackClock.beforeRange(currentUtteranceText, start, end)
+                                                    if (prefix.isNotEmpty()) callProgress = CallSpeechProgress(0L, prefix)
+                                                }
                                                 currentUtteranceRangeStart =
                                                     start.coerceIn(
                                                         0,
@@ -317,6 +329,9 @@ class SimpleVoiceProvider(
     // Android speak() acknowledges queue admission only. A call needs this
     // particular utterance's completion, not the queue becoming idle.
     internal suspend fun speakForCall(text: String): Deferred<Boolean> {
+        synchronized(queueLock) {
+            if (queuedUtterances.isEmpty()) callProgress = null
+        }
         val playback = CompletableDeferred<Boolean>()
         if (!submit(text, false, null, null, playback)) playback.complete(false)
         return playback

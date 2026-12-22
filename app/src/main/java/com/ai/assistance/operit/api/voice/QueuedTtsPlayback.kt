@@ -24,7 +24,11 @@ import kotlinx.coroutines.withContext
 internal class QueuedTtsPlayback(
     private val tag: String,
     private val prepareAudioFile: suspend (Request) -> File?,
-) {
+) : CallProgressSource {
+    private val playbackClock = CallPlaybackClock()
+    override val callProgress: CallSpeechProgress?
+        get() = playbackClock.snapshot()
+
     data class Request(
         val text: String,
         val rate: Float?,
@@ -104,6 +108,7 @@ internal class QueuedTtsPlayback(
         extraParams: Map<String, String> = emptyMap(),
         onPlaybackStart: (suspend () -> Unit)? = null,
     ): Deferred<Boolean> {
+        playbackClock.clearIfIdle()
         val completion = CompletableDeferred<Boolean>()
         val request = Request(
             text = text,
@@ -180,6 +185,7 @@ internal class QueuedTtsPlayback(
     // Include requests that have already left a channel but are still being synthesized.
     private fun invalidateRequests() {
         val generation = synchronized(playerLock) {
+            playbackClock.ended(mediaPlayer, true)
             stopGeneration.incrementAndGet().also { playbackEnded?.complete(false) }
         }
         pending.forEach { (receipt, original) -> if (original < generation) receipt.complete(false) }
@@ -264,6 +270,7 @@ internal class QueuedTtsPlayback(
                 mediaPlayer = mp
                 isPaused.set(false)
                 mp.start()
+                playbackClock.started(mp) { mp.currentPosition.toLong() }
                 _isSpeaking.value = true
             }
             if (isCurrent(request)) request.onPlaybackStart?.invoke()
@@ -275,6 +282,7 @@ internal class QueuedTtsPlayback(
             synchronized(playerLock) {
                 _isSpeaking.value = false
                 isPaused.set(false)
+                playbackClock.ended(mp, false)
                 mediaPlayer = null
                 playbackEnded = null
                 mp.release()

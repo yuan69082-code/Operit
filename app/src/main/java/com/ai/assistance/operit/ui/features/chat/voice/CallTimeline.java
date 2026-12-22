@@ -49,6 +49,16 @@ final class CallTimeline<T, V> {
         return true;
     }
 
+    boolean speakingFirst(long id) {
+        Turn<T,V> first = turns.peekFirst();
+        return first != null && id > 0 && first.id == id && !first.complete && texts == 0;
+    }
+
+    V frame(long id) {
+        if (id > 0) for (Turn<T,V> entry : turns) if (entry.id == id) return entry.frame;
+        return null;
+    }
+
     boolean full(long id) {
         for (Turn<T,V> turn : turns) if (turn.id == id) return turn.parts.size() >= 8;
         return false;

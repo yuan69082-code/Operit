@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.Flow
 class MimoVoiceProvider(
     private val context: Context,
     private val config: SpeechServicesPreferences.TtsHttpConfig
-) : QueuedVoiceService {
+) : QueuedVoiceService, CallProgressSource {
 
     companion object {
         const val DEFAULT_ENDPOINT_URL = "https://api.xiaomimimo.com/v1/chat/completions"
@@ -49,6 +49,9 @@ class MimoVoiceProvider(
 
     override val isInitialized: Boolean
         get() = delegate.isInitialized
+
+    override val callProgress: CallSpeechProgress?
+        get() = delegate.callProgress
 
     override val isSpeaking: Boolean
         get() = delegate.isSpeaking

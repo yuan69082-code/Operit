@@ -6,6 +6,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VoiceCallPlaybackTest {
+    @Test fun prefixAndDraftStaySeparate() = runBlocking {
+        val turn = VoiceCallPlayback()
+        turn.started(turn.generated("我告诉你一个秘密。"))
+        turn.checkpoint(com.ai.assistance.operit.api.voice.CallSpeechProgress(723,"我告诉你"))
+        turn.generated("下半句。")
+        val record = requireNotNull(turn.finish())
+        assertTrue(record.startsWith("我告诉你\n[通话事件]"))
+        assertTrue(record.contains("723 毫秒"))
+        assertFalse(record.contains("秘密"))
+        assertEquals("一个秘密。下半句。", turn.unspoken)
+    }
+
+    @Test fun noGuessFromClockOrAnotherSentence() = runBlocking {
+        val turn = VoiceCallPlayback()
+        turn.started(turn.generated("这一句。"))
+        turn.checkpoint(com.ai.assistance.operit.api.voice.CallSpeechProgress(2510,"其他句"))
+        assertFalse(requireNotNull(turn.finish()).contains("这一"))
+        assertEquals("这一句。", turn.unspoken)
+    }
+
     @Test fun noSpeechCreatesNoAssistantMessage() = runBlocking {
         assertNull(VoiceCallPlayback().finish())
     }
