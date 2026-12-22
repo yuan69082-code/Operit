@@ -34,14 +34,23 @@ class ArchiveSchemaTest {
     }
 
     @Test fun legacySchemaIsInitializedOnceAndExistingPagesRemainReadable() {
+        verifyUpgrade(0)
+    }
+
+    @Test fun versionTwoAddsSealedSlotsWithoutChangingExistingPages() {
+        verifyUpgrade(2)
+    }
+
+    private fun verifyUpgrade(fromVersion: Int) {
         val file = File(temporary.newFolder(), "history.sqlite")
         InternalStateArchive(file, "owner").use { archive ->
             archive.activityWrite("waking_note", "note", "private") { JSONObject().put("id", "note")
                 .put("parent", "private").put("storage_kind", "waking_note").put("text", "醒后的随记") }
         }
         SQLiteDatabase.openDatabase(file.path, null, 0).use { db ->
-            db.execSQL("DROP INDEX category_recent")
-            db.version = 0 // Published archives before the initialization marker.
+            db.execSQL("DROP TABLE calendar_secrets")
+            if (fromVersion == 0) db.execSQL("DROP INDEX category_recent")
+            db.version = fromVersion
         }
         repeat(3) {
             InternalStateArchive(file, "owner").use { archive ->
@@ -49,7 +58,10 @@ class ArchiveSchemaTest {
             }
         }
         SQLiteDatabase.openDatabase(file.path, null, 0).use { db ->
-            assertEquals(2, db.version) // Memory outcome outbox is installed without rewriting archived pages.
+            assertEquals(3, db.version)
+            db.rawQuery("SELECT scope,id,author,starts_at,body FROM calendar_secrets", null).use {
+                assertEquals(0, it.count)
+            }
             db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='index' AND name='category_recent'", null).use {
                 assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0))
             }
