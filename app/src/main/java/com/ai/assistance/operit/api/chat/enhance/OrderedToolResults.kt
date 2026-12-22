@@ -4,7 +4,7 @@ import com.ai.assistance.operit.data.model.ToolResult
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** The same finalized XML is published to the saved stream and used by the next model request. */
+/** The next model request needs the actual results, including private reads. */
 data class ToolExecutionBatch(val results: List<ToolResult>, val message: String)
 
 /**
@@ -19,16 +19,18 @@ internal class OrderedToolResults(
     private val mutex = Mutex()
     private val results = arrayOfNulls<ToolResult>(count)
     private val markup = arrayOfNulls<String>(count)
+    private val visible = arrayOfNulls<String>(count)
     private var next = 0
 
-    suspend fun complete(index: Int, result: ToolResult) {
+    suspend fun complete(index: Int, result: ToolResult, display: ToolResult = result) {
         mutex.withLock {
             check(results[index] == null) { "Tool result already completed at index $index" }
             results[index] = result
-            // Generate the random XML tag and bound the payload once, for both consumers.
+            // Public results share the exact same XML. Private results stay only in the live model loop.
             markup[index] = ConversationMarkupManager.formatToolResultForMessage(result)
+            visible[index] = if (display === result) markup[index] else ConversationMarkupManager.formatToolResultForMessage(display)
             while (next < results.size && results[next] != null) {
-                publish(checkNotNull(markup[next]))
+                publish(checkNotNull(visible[next]))
                 next++
             }
         }

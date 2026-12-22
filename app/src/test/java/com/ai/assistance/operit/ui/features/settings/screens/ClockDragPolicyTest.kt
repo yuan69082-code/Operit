@@ -118,6 +118,21 @@ class ClockDragPolicyTest {
         assertEquals(ClockAccess.READ, clockAccess(item, at(620)))
     }
 
+    @Test fun surpriseCanOnlyBeDraggedByItsAuthorOnItsDeviceBeforeStart() {
+        val item = slot("gift", 600, 660, "assistant").put("surprise", true).put("locked", true)
+        val day = day(item)
+        val arc = day.arcs().single()
+        assertEquals(ClockAccess.READ, clockAccess(item, at(500)))
+        assertFalse(day.preview(arc, ClockPart.BODY, 15f, at(500)).canSubmit)
+        item.put("author", "user").put("goal", "hidden-content")
+        val move = day.preview(arc, ClockPart.BODY, 15f, at(500))
+        assertEquals(ClockAccess.EDIT, move.access)
+        assertFalse(move.editRequest("occurrence").toString().contains("hidden-content"))
+        assertFalse(day.preview(arc, ClockPart.BODY, 15f, at(600)).canSubmit)
+        item.put("_calendar_remote", true)
+        assertEquals(ClockAccess.READ, clockAccess(item, at(500)))
+    }
+
     @Test fun ongoingWanderChangesOnlyItsEndAndKeepsExactStartMillis() {
         val item = slot("w", 600, 660, "assistant", "wander").put("status", "working")
             .put("start", at(600) + 2156).put("reservation_source", "repeat:w:1")

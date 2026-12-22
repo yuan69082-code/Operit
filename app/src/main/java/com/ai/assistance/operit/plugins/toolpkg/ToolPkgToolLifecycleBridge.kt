@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.plugins.toolpkg
 
 import com.ai.assistance.operit.core.application.OperitApplication
+import com.ai.assistance.operit.core.companion.SurprisePrivacy
 import com.ai.assistance.operit.core.tools.AIToolHook
 import com.ai.assistance.operit.core.tools.AIToolHookDecision
 import com.ai.assistance.operit.core.tools.AIToolHandler
@@ -112,7 +113,7 @@ internal object ToolPkgToolLifecycleBridge : AIToolHook {
             eventName = "tool_permission_checked",
             eventPayload = buildBasePayload(tool) + mapOf(
                 "granted" to granted,
-                "reason" to reason
+                "reason" to if (SurprisePrivacy.privateRequest(tool)) null else reason
             )
         )
     }
@@ -125,13 +126,15 @@ internal object ToolPkgToolLifecycleBridge : AIToolHook {
     }
 
     override fun onToolExecutionResult(tool: AITool, result: ToolResult) {
+        val visible = if (SurprisePrivacy.privateRequest(tool)) SurprisePrivacy.masked(result)
+            else SurprisePrivacy.retained(result)
         enqueue(
             eventName = "tool_execution_result",
             eventPayload = buildBasePayload(tool) + mapOf(
                 "success" to result.success,
-                "errorMessage" to result.error,
-                "resultText" to result.result.toString(),
-                "resultJson" to parseToolResultJson(result)
+                "errorMessage" to visible.error,
+                "resultText" to visible.result.toString(),
+                "resultJson" to parseToolResultJson(visible)
             )
         )
     }
@@ -141,7 +144,7 @@ internal object ToolPkgToolLifecycleBridge : AIToolHook {
             eventName = "tool_execution_error",
             eventPayload = buildBasePayload(tool) + mapOf(
                 "success" to false,
-                "errorMessage" to (throwable.message ?: throwable.javaClass.simpleName)
+                "errorMessage" to if (SurprisePrivacy.privateRequest(tool)) SurprisePrivacy.NOTE else (throwable.message ?: throwable.javaClass.simpleName)
             )
         )
     }
@@ -224,6 +227,11 @@ internal object ToolPkgToolLifecycleBridge : AIToolHook {
     private fun buildBasePayload(tool: AITool): Map<String, Any?> {
         return buildMap {
             put("toolName", tool.name)
+            if (SurprisePrivacy.privateRequest(tool)) {
+                put("parameters", emptyMap<String, String>())
+                put("description", SurprisePrivacy.NOTE)
+                return@buildMap
+            }
             put("parameters", tool.parameters.associate { parameter -> parameter.name to parameter.value })
             put("description", tool.description)
         }

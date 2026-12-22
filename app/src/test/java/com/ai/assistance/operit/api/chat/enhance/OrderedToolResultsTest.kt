@@ -15,6 +15,19 @@ import org.junit.Test
 
 class OrderedToolResultsTest {
     @Test
+    fun privateReceiptKeepsLiveDataOutOfDisplay() = runBlocking {
+        val shown = mutableListOf<String>()
+        val ordered = OrderedToolResults(1) { shown.add(it) }
+        val live = ToolResult("companion_surprise", true, StringResultData("for_recipient_only"))
+        val redacted = com.ai.assistance.operit.core.companion.SurprisePrivacy.retained(live)
+        ordered.complete(0, live, redacted)
+        val batch = ordered.finish()
+        assertFalse(shown.single().contains("for_recipient_only"))
+        assertTrue(batch.message.contains("for_recipient_only"))
+        assertSame(live, batch.results.single())
+    }
+
+    @Test
     fun `same-name calls publish in invocation order despite reversed completion`() = runBlocking {
         val emitted = mutableListOf<String>()
         val ordered = OrderedToolResults(3) { emitted.add(it) }

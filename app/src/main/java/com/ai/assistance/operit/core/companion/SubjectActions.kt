@@ -43,6 +43,13 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
                 "retained", "versions", "notes", "events", "activities", "free_status", "essence_get", "thoughts", "thought",
                 "story", "timeline", "source", "links", "thread_get")
         val digest = InnerStructure.hash(JSONObject().put("request", request).put("declaration", declared ?: JSONObject.NULL))
+        // Retain distinct step identities without keeping the private request in action history.
+        if (SurprisePrivacy.privateRequest(tool)) {
+            declared?.remove("decision")
+            declared?.optJSONObject("capability")?.put("target", SurprisePrivacy.NOTE)
+            request.put("sealed", true).put("parameters", JSONArray()
+                .put(JSONObject().put("name", "private_digest").put("value", digest)))
+        }
         var fresh = false
         val register: (JSONObject?) -> JSONObject = { old ->
             if (old != null) {
@@ -143,9 +150,10 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
             is com.ai.assistance.operit.core.tools.HiddenTerminalCommandResultData -> if (data.timedOut) "unknown" else if (data.exitCode != 0) "failed" else status
             else -> status
         }
-        val receipt = receipt(result)
         store.actionWrite(frame.roleId, id) { old ->
             val row = requireNotNull(old)
+            val receipt = receipt(if (row.getJSONObject("request").optBoolean("sealed")) SurprisePrivacy.masked(result)
+                else SurprisePrivacy.retained(result))
             if (row.has("receipt")) {
                 check(row.getJSONObject("receipt").toString() == receipt.toString() && row.getString("status") == executionStatus) {
                     "已有回执不能被另一结果覆盖"

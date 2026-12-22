@@ -49,7 +49,7 @@ internal fun AutonomyNoteBook(
                     .background(Brush.verticalGradient(listOf(colors.surfaceContainerHighest, colors.surface,
                         colors.surfaceContainerLow, colors.outlineVariant.copy(alpha = .45f))))
                     .padding(horizontal = 20.dp, vertical = 8.dp)) {
-                    Text(pages[index - 1].getString("goal"), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    Text(calendarTitle(pages[index - 1]), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                 }
             }

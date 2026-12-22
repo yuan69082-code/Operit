@@ -139,6 +139,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
                         db.execSQL("CREATE INDEX IF NOT EXISTS history_lookup ON history(scope,kind,lookup)")
                         db.execSQL("CREATE INDEX IF NOT EXISTS history_contact ON history(scope,contact_chat,contact_at)")
                         db.execSQL("CREATE INDEX IF NOT EXISTS history_contact_global ON history(scope,contact_at)")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS calendar_secrets (scope TEXT NOT NULL, id TEXT NOT NULL, author TEXT NOT NULL, starts_at INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(scope,id))")
                         db.execSQL("CREATE TABLE IF NOT EXISTS category_current (scope TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, parent TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,kind,id))")
                         db.execSQL("CREATE INDEX IF NOT EXISTS category_parent ON category_current(scope,kind,parent,id)")
                         // Equal owner/kind/parent ranges are then ordered by SQLite's implicit rowid.
@@ -539,6 +540,37 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         }
     }
 
+    // A separate table keeps unopened gifts out of category reads, revision history, memory
+    // indexing and cross-device exports. Each write shares the reservation's transaction.
+    internal fun saveCalendarSecret(item: JSONObject, body: String) {
+        check(activityBatch && CalendarSurprises.locked(item))
+        db().execSQL("INSERT INTO calendar_secrets(scope,id,author,starts_at,body) VALUES(?,?,?,?,?)",
+            arrayOf(scope, item.getString("id"), item.getString("author"), item.getLong("start"), body))
+    }
+
+    private fun calendarBinding(item: JSONObject) =
+        arrayOf(scope, item.getString("id"), item.getString("author"), item.getLong("start").toString())
+
+    internal fun calendarSecret(item: JSONObject, now: Long = System.currentTimeMillis()): String? {
+        check(activityBatch && CalendarSurprises.locked(item))
+        if (item.getLong("start") > now) {
+            val caller = com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
+            val author = if (caller == null) "user" else "assistant"
+            check(item.getString("author") == author && (caller == null || SubjectStateBoundary.owner(scope) == caller)) {
+                "未到揭晓时间"
+            }
+        }
+        return db().rawQuery("SELECT body FROM calendar_secrets WHERE scope=? AND id=? AND author=? AND starts_at=?",
+            calendarBinding(item)).use { if (it.moveToFirst()) it.getString(0) else null }
+    }
+
+    internal fun removeCalendarSecret(item: JSONObject) {
+        check(activityBatch && CalendarSurprises.locked(item))
+        require(db().delete("calendar_secrets", "scope=? AND id=? AND author=? AND starts_at=?", calendarBinding(item)) == 1) {
+            "请在创建惊喜的设备上修改或取消"
+        }
+    }
+
     /** Activity facts reuse the archive. They are not psychological state changes. */
     fun activityWrite(kind: String, id: String, parent: String, change: (JSONObject?) -> JSONObject): JSONObject {
         require(kind in setOf("activity", "activity_part", "activity_contact", "waking_note", "inner_read", "thought", "thought_meta",
@@ -891,7 +923,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         private val changeLog = java.util.ArrayDeque<Triple<Long,String,String>>()
         private var epoch = 0L
         private const val MAX_CHANGES = 4096
-        private const val SCHEMA_VERSION = 2
+        private const val SCHEMA_VERSION = 3
         private val schemaLock = Any()
         private data class RecallIndex(val revision: Pair<Long, Long>, val entries: List<SubjectRecall.Entry>, val weight: Long)
         private val recallCache = object : LinkedHashMap<Pair<String, String>, LinkedHashMap<String, RecallIndex>>(4, 0.75f, true) {

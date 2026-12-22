@@ -11,6 +11,7 @@ import java.time.temporal.ChronoUnit
 /** Calendar arithmetic only: local dates, never a fixed 24-hour timer. */
 internal object CalendarRepeatPolicy {
     fun validate(r: JSONObject) {
+        require(!r.has("surprise") && !r.has("locked")) { "惊喜只支持一次，不能设为重复安排" }
         val from = LocalDate.parse(r.getString("from"))
         if (r.has("anchor")) LocalDate.parse(r.getString("anchor"))
         val until = r.optString("until").takeIf { it.isNotBlank() }?.let(LocalDate::parse)

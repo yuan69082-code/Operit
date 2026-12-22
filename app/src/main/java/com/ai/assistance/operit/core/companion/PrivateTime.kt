@@ -64,12 +64,28 @@ internal class PrivateTime(private val context: Context) {
         return row
     }
 
-    fun status(role: String, date: String? = null, menu: Boolean = true): JSONObject {
+    fun status(role: String, date: String? = null, menu: Boolean = true) = statusFor(role, date, menu, null)
+
+    fun userStatus(role: String, date: String): JSONObject {
+        check(AssistantScope.callerId() == null) { "用户日历只供本人查看" }
+        return statusFor(role, date, false, "user")
+    }
+
+    fun assistantStatus(role: String, date: String? = null) = statusFor(role, date, true, "assistant")
+
+    private fun visiblePlan(role: String, date: String, viewer: String?, now: Long): JSONObject? {
+        val snapshot = plan(role, date) ?: return null
+        val shown = CalendarSurprises.visiblePlan(store, role, snapshot, viewer, now)
+        if (shown.getInt("version") != snapshot.getInt("version")) invalidate(role, date)
+        return shown
+    }
+
+    private fun statusFor(role: String, date: String?, menu: Boolean, viewer: String?): JSONObject {
         val c = config(role)
         val selected = date?.also(LocalDate::parse) ?: c?.let { PrivateTimePolicy.upcoming(it, System.currentTimeMillis()).date }
         return JSONObject().put("configuration", c ?: JSONObject.NULL)
             .put("setup_required", c == null).put("date", selected ?: JSONObject.NULL)
-            .put("plan", selected?.let { plan(role, it) } ?: JSONObject.NULL)
+            .put("plan", selected?.let { visiblePlan(role, it, viewer, System.currentTimeMillis()) } ?: JSONObject.NULL)
             .put("grid_minutes", 15).put("grid_count", 96).put("grid_capacity", 2)
             .put("now", System.currentTimeMillis()).apply {
                 if (menu) {
@@ -85,12 +101,16 @@ internal class PrivateTime(private val context: Context) {
         return JSONObject().put("items", JSONArray(rows.take(8).map {
             JSONObject().put("date", it.getString("date")).put("version", it.getInt("version"))
                 .put("items", JSONArray(it.getJSONArray("items").objects().map { item ->
-                    JSONObject().put("id", item.getString("id")).put("activity", item.getString("activity")).put("status", item.getString("status"))
+                    JSONObject().put("id", item.getString("id")).put("activity", item.getString("activity")).put("status", item.getString("status")).apply {
+                        if (item.optBoolean("surprise")) for (field in listOf("start", "end", "author", "surprise", "locked"))
+                            put(field, item.get(field))
+                    }
                 }))
         })).put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
     }
     fun savePlan(role: String, a: JSONObject, manual: Boolean = false, source: String = "calendar", hostMetadata: Map<String, JSONObject> = emptyMap()): JSONObject = synchronized(PrivateTime::class.java) {
         val request = JSONObject(a.toString())
+        require(!request.has("surprise")) { "surprise 请放在 items 里的单次安排上" }
         val date = a.getString("date")
         val day = LocalDate.parse(date)
         val quick = request.has("wander")
@@ -116,7 +136,19 @@ internal class PrivateTime(private val context: Context) {
                 if (manual) item.put("message", WanderCalendarPolicy.TITLE)
                 request.put("items", JSONArray().put(item))
             }
-            val items = request.getJSONArray("items").objects()
+            val input = request.getJSONArray("items")
+            val secrets = mutableMapOf<String, String>()
+            for (index in 0 until input.length()) {
+                val item = input.getJSONObject(index)
+                if (!item.has("surprise")) continue
+                require(source == "calendar" && !quick && hostMetadata.isEmpty()) { "惊喜仅支持单次普通安排" }
+                require(manual == (AssistantScope.callerId() == null)) { "惊喜只能由本人设置" }
+                require(c.getBoolean("enabled")) { "请先启用时间表" }
+                val booking = CalendarSurprises.booking(item, manual, now)
+                secrets[booking.getString("id")] = SubjectContracts.text(item, "goal", SubjectContracts.JSON_CHARS)
+                input.put(index, booking)
+            }
+            val items = input.objects()
             for (item in items) {
                 require(!item.has("reservation_source")) { "预约来源由宿主保存" }
                 val selfWander = !manual && source == "calendar" && item.optString("activity") == "wander"
@@ -132,6 +164,7 @@ internal class PrivateTime(private val context: Context) {
                     item.put("author", "assistant")
                 }
                 val previous = existing.firstOrNull { it.getString("id") == item.getString("id") }
+                require(previous?.optBoolean("surprise") != true) { "惊喜不能用 free_plan 覆盖，请用 free_edit 或 free_edit_content" }
                 if (previous != null && previous.optString("reservation_source").startsWith("repeat:")) {
                     require(previous.getLong("start") == item.getLong("start") && previous.getLong("end") == item.getLong("end")) {
                         "重复安排改时间请用free_edit，并明确scope=occurrence或following"
@@ -158,6 +191,10 @@ internal class PrivateTime(private val context: Context) {
             for (item in saved) hostMetadata[item.getString("id")]?.let { metadata ->
                 for (key in metadata.keys()) item.put(key, metadata.get(key))
             }
+            for (item in saved) secrets[item.getString("id")]?.let { body ->
+                item.put("surprise", true).put("locked", true)
+                archive.saveCalendarSecret(item, body)
+            }
             archive.activityWrite("private_time_plan", date, "calendar") { updated }
         }
         invalidate(role, date)
@@ -180,6 +217,7 @@ internal class PrivateTime(private val context: Context) {
     }
 
     fun progress(role: String, a: JSONObject): JSONObject = synchronized(PrivateTime::class.java) {
+        require(!a.has("surprise")) { "请用 free_plan 新建惊喜，不能把进度设为惊喜" }
         val date = a.getString("date")
         // Read receipts before the plan write transaction, avoiding a second SQLite transaction
         // inside the first one. Their completed outcome is immutable.
@@ -195,8 +233,8 @@ internal class PrivateTime(private val context: Context) {
                     else store.activityRead(role, kind, id)
             }
         }
-        val row = store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
-            requireNotNull(current) { "当天没有计划" }
+        val row = store.activityTransaction(role) { archive ->
+            val current = requireNotNull(archive.categoryRow("private_time_plan", date)) { "当天没有计划" }
             val slot = current.getJSONArray("items").objects().firstOrNull { it.getString("id") == a.getString("slot_id") }
             if (slot?.optString("activity") == "wander") {
                 val now = System.currentTimeMillis()
@@ -206,8 +244,19 @@ internal class PrivateTime(private val context: Context) {
                         "漫游未开启或尚未到点"
                     }
             }
-            PrivateTimePolicy.progress(current, a, { ref -> records["${ref.getString("kind")}:${ref.getString("id")}"] }) { id -> receipts[id] }
-                .put("updated_at", System.currentTimeMillis())
+            val input = if (slot != null && CalendarSurprises.locked(slot)) {
+                require(AssistantScope.callerId() == role) { "请使用本人的预约取消入口" }
+                CalendarSurprises.requireAuthor(slot, "assistant", System.currentTimeMillis())
+                require(a.optString("status") == "cancelled") { "揭晓前只能取消自己的惊喜，不能登记进度" }
+                CalendarSurprises.cancel(archive, slot)
+                // No free-form notes or reviews can survive cancellation of an unopened gift.
+                JSONObject().put("slot_id", slot.getString("id")).put("expected_version", a.get("expected_version"))
+                    .put("status", "cancelled").put("note", "已取消")
+            } else a
+            archive.activityWrite("private_time_plan", date, "calendar") {
+                PrivateTimePolicy.progress(current, input, { ref -> records["${ref.getString("kind")}:${ref.getString("id")}"] }) { id -> receipts[id] }
+                    .put("updated_at", System.currentTimeMillis())
+            }
         }
         invalidate(role, date)
         val failureId = "$date:${a.getString("slot_id")}"
@@ -237,6 +286,7 @@ internal class PrivateTime(private val context: Context) {
             require(old.getInt("version") == expected) { "安排已变化，请重新读取" }
             val item = old.getJSONArray("items").objects().firstOrNull { it.getString("id") == id } ?: error("安排不存在")
             val assistant = AssistantScope.callerId() != null
+            if (item.optBoolean("surprise")) CalendarSurprises.requireAuthor(item, if (assistant) "assistant" else "user", now)
             require(assistant || PrivateTimePolicy.userMayEdit(item)) { "助手安排的内容请划线留言，由助手决定如何修改" }
             if (item.getString("activity") == "wander") {
                 val options = WanderSettings.read(context, role)
@@ -276,6 +326,10 @@ internal class PrivateTime(private val context: Context) {
             if (item.optString("reservation_source").startsWith("repeat:"))
                 changed.getJSONArray("items").objects().first { it.getString("id") == moved.getString("id") }
                     .put("repeat_date", item.optString("repeat_date", date))
+            if (CalendarSurprises.locked(item)) {
+                destinationItem.put("surprise", true).put("locked", true)
+                CalendarSurprises.reschedule(archive, item, destinationItem)
+            }
             val day = LocalDate.parse(destination)
             val neighbors = listOf(day.minusDays(1), day.plusDays(1)).flatMap { neighbor ->
                 archive.categoryRow("private_time_plan", neighbor.toString())?.getJSONArray("items")?.objects().orEmpty()
@@ -333,7 +387,12 @@ internal class PrivateTime(private val context: Context) {
             require(PrivateTimePolicy.editableAppointment(item, now) || stopping && PrivateTimePolicy.runningWander(item, now)) {
                 "这条安排已启动或结束，不能再当作未开始的预约修改"
             }
+            if (item.optBoolean("surprise")) CalendarSurprises.requireAuthor(item, "user", now)
             val changed = change(c.put("start", "00:00").put("end", "00:00"), current, now)
+            if (CalendarSurprises.locked(item)) {
+                if (stopping) CalendarSurprises.cancel(archive, item)
+                else CalendarSurprises.reschedule(archive, item, changed.getJSONArray("items").objects().first { it.getString("id") == id })
+            }
             if (!stopping) archive.validateDay(day, changed, id)
             archive.activityWrite("private_time_plan", date, "calendar") { changed }
         }
@@ -538,7 +597,7 @@ internal class PrivateTime(private val context: Context) {
         val zone = ZoneId.of(c.getString("zone"))
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         for (date in listOf(today.minusDays(1).toString(), today.toString()).distinct()) {
-            val p = plan(role, date) ?: continue
+            val p = visiblePlan(role, date, null, now) ?: continue
             if (now > p.getLong("window_end") + 3_600_000) continue // no stale replay storm
             var pending = p.optJSONObject(pendingKey)
             if (pending == null) {
@@ -562,7 +621,7 @@ internal class PrivateTime(private val context: Context) {
                 pending = saved.optJSONObject(pendingKey) ?: continue
             }
             val pendingItem = planItem(role, date, pending.getString("slot_id"))
-            if (pendingItem == null || pendingItem.getLong("end") <= now ||
+            if (pendingItem == null || CalendarSurprises.locked(pendingItem) || pendingItem.getLong("end") <= now ||
                 pendingItem.optString("activity") == "wander" && !wanderEnabled ||
                 pendingItem.optString("status") in PrivateTimePolicy.terminal + setOf("paused", "failed")) {
                 store.activityWrite(role, "private_time_plan", date, "calendar") { current -> requireNotNull(current).apply { remove(pendingKey) } }

@@ -93,6 +93,16 @@ object CompanionContext {
             // No private cross-window material enters a group or another assistant's request.
             if (metadata?.characterCardId == roleId && metadata.characterGroupId.isNullOrBlank()) {
                 privateChat = true
+                if (capabilities.optBoolean("tools_enabled") &&
+                    capabilities.optJSONObject("tool_visibility")?.optBoolean(SurpriseTool.NAME, true) != false) {
+                    try {
+                        val hint = SurpriseStore(context).hint(roleId, SurpriseSide.ASSISTANT)
+                        if (hint.isNotBlank()) state.append("私人信箱 companion_surprise（按意愿查阅，不自动拆信）：").append(hint).append('\n')
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (e: Exception) {
+                        com.ai.assistance.operit.util.AppLogger.w("CompanionContext", "Mailbox unavailable: " + e.javaClass.simpleName)
+                    }
+                }
                 try {
                     val game = com.ai.assistance.operit.core.companion.games.GameHouse(context).hint(roleId)
                     if (game.isNotEmpty()) state.append(game).append("\n")
