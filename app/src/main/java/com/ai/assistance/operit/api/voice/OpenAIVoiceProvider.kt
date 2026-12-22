@@ -34,7 +34,7 @@ class OpenAIVoiceProvider(
     private val apiKey: String,
     private val model: String,
     initialVoiceId: String
-) : VoiceService {
+) : VoiceService, CallProgressSource {
 
     companion object {
         private const val TAG = "OpenAIVoiceProvider"
@@ -78,6 +78,10 @@ class OpenAIVoiceProvider(
         get() = _isSpeaking.value
 
     override val speakingStateFlow: Flow<Boolean> = _isSpeaking.asStateFlow()
+
+    private val playbackClock = CallPlaybackClock()
+    override val callProgress: CallSpeechProgress?
+        get() = playbackClock.snapshot()
 
     private var mediaPlayer: MediaPlayer? = null
 
@@ -125,6 +129,7 @@ class OpenAIVoiceProvider(
         extraParams: Map<String, String>
     ): Boolean = withContext(Dispatchers.IO) {
         playbackMutex.withLock {
+            playbackClock.clearIfIdle()
             if (!isInitialized) {
                 val initOk = initialize()
                 if (!initOk) return@withLock false
@@ -232,13 +237,18 @@ class OpenAIVoiceProvider(
                              true
                          }
                          prepare()
-                         start()
                      }
 
                      synchronized(playerLock) {
+                         if (currentPlaybackDone !== done) {
+                             mp.release()
+                             return@withContext
+                         }
                          mediaPlayer = mp
+                         mp.start()
+                         playbackClock.started(mp) { mp.currentPosition.toLong() }
+                         _isSpeaking.value = true
                      }
-                     _isSpeaking.value = true
                  } catch (e: Exception) {
                      AppLogger.e(TAG, "Play audio failed", e)
                      finishPlayback(false, done, file)
@@ -255,9 +265,9 @@ class OpenAIVoiceProvider(
 
      private fun finishPlayback(success: Boolean, done: CompletableDeferred<Boolean>, file: File) {
          synchronized(playerLock) {
-             if (currentPlaybackDone === done) {
-                 currentPlaybackDone = null
-             }
+             if (currentPlaybackDone !== done) return
+             playbackClock.ended(mediaPlayer, !success)
+             currentPlaybackDone = null
              if (currentPlaybackFile == file) {
                  currentPlaybackFile = null
              }
@@ -296,6 +306,7 @@ class OpenAIVoiceProvider(
                 file = currentPlaybackFile
                 currentPlaybackDone = null
                 currentPlaybackFile = null
+                playbackClock.ended(mediaPlayer, true)
                 mediaPlayer?.apply {
                     if (isPlaying) {
                         stop()
@@ -344,9 +355,12 @@ class OpenAIVoiceProvider(
 
     override fun shutdown() {
         synchronized(playerLock) {
+            playbackClock.ended(mediaPlayer, true)
             mediaPlayer?.release()
             mediaPlayer = null
+            currentPlaybackDone?.complete(false)
             currentPlaybackDone = null
+            currentPlaybackFile?.delete()
             currentPlaybackFile = null
         }
         _isSpeaking.value = false

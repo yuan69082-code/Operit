@@ -36,7 +36,7 @@ class SiliconFlowVoiceProvider(
     private val apiKey: String,
     initialVoiceId: String,
     private val initialModelName: String = ""
-) : VoiceService {
+) : VoiceService, CallProgressSource {
     companion object {
         private const val TAG = "SiliconFlowVoiceProvider"
         private const val API_URL = "https://api.siliconflow.cn/v1/audio/speech"
@@ -92,6 +92,10 @@ class SiliconFlowVoiceProvider(
 
     // 播放状态Flow
     override val speakingStateFlow: Flow<Boolean> = _isSpeaking.asStateFlow()
+
+    private val playbackClock = CallPlaybackClock()
+    override val callProgress: CallSpeechProgress?
+        get() = playbackClock.snapshot()
 
     private data class SpeakRequest(
         val text: String,
@@ -167,6 +171,7 @@ class SiliconFlowVoiceProvider(
             TAG,
             "speak request interrupt=$interrupt len=${text.length} preview=\"${speechPreview(text)}\" rate=$rate pitch=$pitch voice=$voiceId paused=${isPaused.get()} initialized=$isInitialized extraKeys=${extraParams.keys}"
         )
+        playbackClock.clearIfIdle()
         val completion = CompletableDeferred<Boolean>()
         val request = SpeakRequest(
             text = text,
@@ -339,6 +344,7 @@ class SiliconFlowVoiceProvider(
     }
 
     private fun stopPlaybackOnly(): Boolean {
+        playbackClock.ended(mediaPlayer, true)
         playbackEnded?.complete(false)
         return try {
             isPaused.set(false)
@@ -393,7 +399,10 @@ class SiliconFlowVoiceProvider(
                         true
                     }
                     prepare()
-                    if (generation == stopGeneration.get() && !ended.isCompleted) start()
+                    if (generation == stopGeneration.get() && !ended.isCompleted) {
+                        start()
+                        playbackClock.started(this) { currentPosition.toLong() }
+                    }
                 }
             }
 
@@ -409,6 +418,7 @@ class SiliconFlowVoiceProvider(
             isPaused.set(false)
             AppLogger.d(TAG, "playAudioFileAndAwait finally paused=${isPaused.get()} speaking=${_isSpeaking.value}")
             withContext(Dispatchers.Main) {
+                playbackClock.ended(mediaPlayer, false)
                 mediaPlayer?.release()
                 mediaPlayer = null
             }

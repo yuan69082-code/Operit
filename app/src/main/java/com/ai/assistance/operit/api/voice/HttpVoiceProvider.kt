@@ -45,7 +45,7 @@ import okhttp3.Response
  */
 open class HttpVoiceProvider(
     private val context: Context
-) : QueuedVoiceService {
+) : QueuedVoiceService, CallProgressSource {
 
     private var httpConfig: SpeechServicesPreferences.TtsHttpConfig = SpeechServicesPreferences.DEFAULT_HTTP_TTS_PRESET
 
@@ -77,6 +77,9 @@ open class HttpVoiceProvider(
         QueuedTtsPlayback(TAG) { request ->
             fetchAudioFile(request)
         }
+
+    override val callProgress: CallSpeechProgress?
+        get() = playbackQueue.callProgress
 
     override val isSpeaking: Boolean
         get() = playbackQueue.isSpeaking

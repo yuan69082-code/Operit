@@ -1738,7 +1738,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
 
     /** Uses the normal chat pipeline, including the current role, tools and persisted history. */
     suspend fun sendVoiceCallTurn(text: String, chatId: String, audioPath: String?, roleCardId: String?, audioAnalyzed: Boolean = false, visualPath: String? = null, visualIsVideo: Boolean = false, visualOnly: Boolean = false, decision: Boolean = false, typed: Boolean = false, continuous: Boolean = false, observation: Boolean = false, silence: Boolean = false,
-        onTranscript: (String) -> Unit = {}, onText: suspend (String) -> Unit): String =
+        unspoken: String? = null, onTranscript: (String) -> Unit = {}, onText: suspend (String) -> Unit): String =
         kotlinx.coroutines.coroutineScope {
             // Finish UI persistence before sending again, while the call may already capture speech.
             kotlinx.coroutines.withTimeout(180_000) {
@@ -1780,6 +1780,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                         voiceCallContinuous = continuous,
                         voiceCallObservation = observation,
                         voiceCallSilence = silence,
+                        voiceCallUnspoken = unspoken,
                         voiceCallEvent = text.startsWith("[通话事件]"),
                         onVoiceCallTranscript = { words -> if (callTextJob.isActive) onTranscript(words) },
                         onVoiceCallText = { sentence ->

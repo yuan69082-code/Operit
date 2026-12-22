@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.ui.features.chat.voice
 
 import android.content.Context
+import com.ai.assistance.operit.api.speech.CallCadence
 import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -16,6 +17,9 @@ class VoiceCallContinuousAudio(
     private val inputEpoch: () -> Int,
     private val playbackText: () -> String,
     private val playbackId: () -> Long,
+    private val captions: CallLiveCaptions,
+    private val partialIntent: (Long) -> CallCadence.Intent,
+    private val onSealed: suspend (VoiceCallAudioRecorder.Clip) -> Unit,
     private val onInterruption: suspend (Long, Int) -> Unit,
     private val referenceSnapshot: suspend () -> File?,
     private val shouldSubmit: () -> Boolean,
@@ -50,11 +54,12 @@ class VoiceCallContinuousAudio(
         val capture = launch {
             try {
                 VoiceCallAudioRecorder(context).captureContinuous(
-                    isMuted, inputEpoch, playbackText, playbackId, onInterruption, shouldSubmit, onEcho, onProgress,
+                    isMuted, inputEpoch, playbackText, playbackId, captions, partialIntent, onInterruption, shouldSubmit, onEcho, onProgress,
                     onSpeechState = { active -> capturingSpeech.set(active); publishSpeechState() },
                     onTurnStart = onTurnStart,
                     manualMode = manualMode, captureAllowed = captureAllowed, onManualSubmitted = onManualSubmitted,
                 ) { clip ->
+                    if (clip.speechTurn && !clip.windowEnded) onSealed(clip)
                     if (clip.speechTurn) speechPending.incrementAndGet()
                     val removed = clips.offer(clip, clip.speechTurn)
                     if (removed != null) {
@@ -107,10 +112,12 @@ class VoiceCallContinuousAudio(
                     }
                     currentCoroutineContext().ensureActive()
                     if (!isMuted() && clip.inputEpoch == inputEpoch()) {
-                        if (clip.interruptedPlayback > 0 && CallInterruption.distinctCaller(
+                        val overlap = if (CallCadence.classify(analysis.userText) == CallCadence.Intent.STOP)
+                            clip.lastPlayback else clip.interruptedPlayback
+                        if (overlap > 0 && CallInterruption.distinctCaller(
                             reference != null, analysis.utterances.all { it.speaker == "caller" },
                             analysis.userText, clip.playbackText)) {
-                            onInterruption(clip.interruptedPlayback, clip.inputEpoch)
+                            onInterruption(overlap, clip.inputEpoch)
                         }
                         onAnalysis(analysis, clip)
                     }

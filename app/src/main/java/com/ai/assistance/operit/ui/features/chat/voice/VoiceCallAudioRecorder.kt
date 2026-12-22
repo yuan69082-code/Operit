@@ -122,6 +122,7 @@ class VoiceCallAudioRecorder(private val context: Context) {
         val speechTurn: Boolean,
         val turnId: Long,
         val interruptedPlayback: Long,
+        val lastPlayback: Long,
     )
 
     /** One AudioRecord session stays alive while remote speech plays and analysis runs. */
@@ -131,6 +132,8 @@ class VoiceCallAudioRecorder(private val context: Context) {
         inputEpoch: () -> Int,
         playbackText: () -> String,
         playbackId: () -> Long,
+        captions: CallLiveCaptions,
+        partialIntent: (Long) -> CallCadence.Intent,
         onInterruption: suspend (Long, Int) -> Unit,
         shouldSubmit: () -> Boolean,
         onEcho: suspend (Boolean) -> Unit,
@@ -176,6 +179,9 @@ class VoiceCallAudioRecorder(private val context: Context) {
             var framesRead = 0
             val cadence = CallCadence()
             val interruption = CallInterruption()
+            val warmup = ArrayDeque<ByteArray>()
+            var lastPlayback = 0L
+            var interruptedId = 0L
             var remoteText = ""
             var epoch = inputEpoch()
             var turnId = 0L
@@ -209,6 +215,9 @@ class VoiceCallAudioRecorder(private val context: Context) {
                     preRoll.clear()
                     quietIntervals.clear()
                     quietStart = null
+                    if (turnId > 0) captions.end(turnId)
+                    warmup.clear()
+                    lastPlayback = 0L
                     interruption.reset()
                     remoteText = ""
                     cadence.reset()
@@ -227,14 +236,33 @@ class VoiceCallAudioRecorder(private val context: Context) {
                     if (vadSamples == vadFrame.size) {
                         speechFrame = speechDetector.isSpeech(vadFrame)
                         if (!manual) cadence.sample(speechFrame)
-                        if (!manual && interruption.sample(playbackId(), speechFrame) && audioRoute.usesHeadset(recorder)) {
-                            onInterruption(interruption.candidate(), epoch)
+                        val playingId = playbackId()
+                        if (!manual && playingId > 0 && speechFrame) lastPlayback = playingId
+                        if (!manual) {
+                            val sustained = interruption.sample(playingId, speechFrame)
+                            val hint = partialIntent(turnId)
+                            if (playingId > 0L && playingId != interruptedId &&
+                                (interruption.takeFloor(playingId, hint) || (sustained && !captions.available)) &&
+                                audioRoute.usesHeadset(recorder)) {
+                                interruptedId = playingId
+                                onInterruption(playingId, epoch)
+                            }
                         }
                         vadSamples = 0
                     }
                 }
                 val manualSubmit = shouldSubmit()
-                if (turnId == 0L && (speechFrame || manual || manualSubmit)) turnId = onTurnStart(epoch)
+                if (turnId == 0L && (speechFrame || manual || manualSubmit)) {
+                    turnId = onTurnStart(epoch)
+                    if (!manual && turnId > 0) warmup.forEach { captions.offerPcm16(turnId, epoch, it) }
+                    warmup.clear()
+                }
+                if (!manual && turnId > 0) {
+                    captions.offer(turnId, epoch, frame, count)
+                } else if (!manual) {
+                    warmup.addLast(bytes.array())
+                    if (warmup.size > 10) warmup.removeFirst()
+                }
                 if (speechFrame) {
                     if (!speechTurnOpen) onSpeechState(true)
                     speechTurnOpen = true
@@ -261,6 +289,7 @@ class VoiceCallAudioRecorder(private val context: Context) {
                 }
                 // Speech and non-word sounds have separate clocks. Breathing cannot reset
                 // the speech-pause timer, and a 3 s sound window cannot cut a sentence.
+                if (turnId > 0 && !manual) cadence.setIntent(partialIntent(turnId))
                 val boundary = VoiceCallSegmentPolicy.boundary(manual, manualSubmit, speechTurnOpen,
                     nonSpeechSamples * 1000 / rate, elapsed, cadence.pauseMillis().toLong())
                 val windowEnded = boundary == VoiceCallSegmentPolicy.Boundary.CHUNK
@@ -268,11 +297,12 @@ class VoiceCallAudioRecorder(private val context: Context) {
                     quietStart?.let { if (elapsed - it >= 120) quietIntervals.add(it to elapsed) }
                     val file = pcm.finish()
                     try {
+                        if (turnId > 0 && !windowEnded) captions.end(turnId)
                         onProgress(0f, 0L, false)
                         // Publish the end of recording before fast local delivery can finish the turn.
                         if (manual && !windowEnded) onManualSubmitted()
                         onClip(Clip(file, quietIntervals.toList(), clipStartSamples * 1000 / rate,
-                            totalSamples * 1000 / rate, windowEnded, remoteText, epoch, turnId != 0L, turnId, interruption.candidate()))
+                            totalSamples * 1000 / rate, windowEnded, remoteText, epoch, turnId != 0L, turnId, interruption.candidate(), lastPlayback))
                     } catch (error: Throwable) {
                         file.delete()
                         throw error
@@ -281,6 +311,7 @@ class VoiceCallAudioRecorder(private val context: Context) {
                     quietIntervals.clear()
                     quietStart = null
                     interruption.reset()
+                    lastPlayback = 0L
                     remoteText = ""
                     if (!windowEnded) {
                         turnId = 0L
