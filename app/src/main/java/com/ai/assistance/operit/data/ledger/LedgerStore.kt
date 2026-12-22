@@ -172,6 +172,7 @@ class LedgerStore internal constructor(private val root: File, private val conte
             val archive = AtomicFile(File(history, "before-import-${UUID.randomUUID()}.json"))
             write(archive, LedgerCodec.encode(previous.ledger))
             write(source, encoded)
+            replicaChanges.incrementAndGet()
             publish(storage)
         }
         scheduleNotifications()
@@ -210,10 +211,34 @@ class LedgerStore internal constructor(private val root: File, private val conte
         require(storage.participation.assistantId == actor) { "用户尚未在钱包中允许这位助手参与，不能读取或改动账本" }
     }
 
+    internal val replicaChanges = java.util.concurrent.atomic.AtomicLong()
+
+    private fun replicaText(document: LedgerDocument): String? =
+        if (document == LedgerDocument()) null else org.json.JSONObject(LedgerCodec.encode(document)).toString()
+
+    // Cloud IO runs off the main thread. Share the document, never the grants, receipts or outbox.
+    internal fun replicaRead(): String? = kotlinx.coroutines.runBlocking {
+        lock.withLock { replicaText(readChecked().ledger) }
+    }
+
+    internal suspend fun replicaApply(expected: String?, text: String) {
+        val incoming = LedgerCodec.decode(text)
+        lock.withLock {
+            val old = readChecked()
+            check(replicaText(old.ledger) == expected) { "companion_changed_locally" }
+            if (incoming == old.ledger) return@withLock
+            // Keep optimistic checks in an already open editor effective across remote edits.
+            val next = if (incoming.revision > old.ledger.revision) incoming else
+                incoming.copy(revision = Math.addExact(old.ledger.revision, 1L))
+            commit(old.copy(ledger = next))
+        }
+    }
+
     private fun commit(storage: LedgerStorage) {
         val encoded = LedgerStorageCodec.encode(storage)
         ensureDirectory(root)
         write(source, encoded)
+        replicaChanges.incrementAndGet()
         publish(storage)
     }
 

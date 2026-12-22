@@ -8,16 +8,18 @@ import org.json.JSONObject
 internal object CompanionMerge {
     data class Result(val value: JSONObject?, val preserve: Boolean)
 
-    fun merge(key: String, base: JSONObject?, local: JSONObject?, remote: JSONObject?): Result {
+    fun merge(key: String, base: JSONObject?, local: JSONObject?, remote: JSONObject?, runner: Boolean? = null): Result {
         if (same(local, remote) || same(local, base)) return Result(remote, false)
         if (same(remote, base) && base != null) return Result(local, false)
         if (local == null || remote == null) return Result(remote, true)
         val book = key.startsWith("book:")
         val plan = key.startsWith("private_time_plan:")
         val repeat = key.startsWith("calendar_repeats:")
-        if (!book && !plan && !repeat) return Result(remote, true)
+        val wallet = key == "wallet"
+        if (!book && !plan && !repeat && !wallet) return Result(remote, true)
 
         val byId = when {
+            wallet -> setOf("accounts", "debts", "wishes", "entries")
             book -> setOf("chapters", "notes", "events")
             plan -> setOf("items")
             else -> setOf("rules")
@@ -45,6 +47,20 @@ internal object CompanionMerge {
                     val rows = (right.keys + left.keys).mapNotNull { id ->
                         val selected = select(before[id], left[id], right[id]) as JSONObject?
                         val other = left[id]
+                        if (plan && runner != null && other != null && right[id] != null &&
+                            !same(other, right[id]) && !same(before[id], other) && !same(before[id], right[id])) {
+                            // A reminder arriving while the runner is saving progress must not
+                            // resurrect a finished item or erase the active checkpoint.
+                            val owner = if (runner) other else right.getValue(id)
+                            val peer = if (runner) right.getValue(id) else other
+                            val request = peer.optString("manual_resume_requested")
+                            if (owner.optString("status") in PrivateTimePolicy.terminal) return@mapNotNull owner
+                            if (request.isNotBlank() && request != before[id]?.optString("manual_resume_requested") &&
+                                peer.optString("manual_resume_by") in setOf("user","assistant"))
+                                return@mapNotNull JSONObject(owner.toString()).put("manual_resume_requested", request)
+                                    .put("manual_resume_by", peer.getString("manual_resume_by"))
+                            if (owner.optBoolean("started") && peer.optString("status") == "planned") return@mapNotNull owner
+                        }
                         if (field == "chapters" && selected != null && other != null &&
                             selected.getString("version") != other.getString("version")) {
                             // An offline edit of the same chapter remains readable as a past revision.
@@ -71,12 +87,15 @@ internal object CompanionMerge {
                     }
                     out.put(field, JSONArray((versions(remote) + versions(local)).distinct()))
                 }
-                field in setOf("version", "updated_at", "updated") ->
+                (wallet && field == "revision") || field in setOf("version", "updated_at", "updated") ->
                     out.put(field, maxOf(local.optLong(field), remote.optLong(field)))
                 else -> out.put(field, select(base?.opt(field), local.opt(field), remote.opt(field)))
             }
         }
-        if (!book && !same(out, remote)) out.put("version", out.getLong("version") + 1)
+        if (!book && !same(out, remote)) {
+            val field = if (wallet) "revision" else "version"
+            out.put(field, Math.addExact(out.getLong(field), 1L))
+        }
         return Result(out, conflict)
     }
 

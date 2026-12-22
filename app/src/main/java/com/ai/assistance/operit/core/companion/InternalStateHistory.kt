@@ -428,13 +428,21 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         val args = (listOf(scope) + kinds).toTypedArray()
         val sql = "SELECT kind,id FROM category_current WHERE scope=? AND kind IN (" +
             kinds.joinToString(",") { "?" } + ") ORDER BY rowid"
-        return db().rawQuery(sql, args).use { c ->
-            buildList { while (c.moveToNext()) add(c.getString(0) + ":" + c.getString(1)) }
+        return buildList {
+            db().rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) add(c.getString(0) + ":" + c.getString(1))
+            }
+            // Recall is an append-only journal indexed at both endpoints, not a category head.
+            if ("recall_history" in kinds) db().rawQuery(
+                """SELECT substr(hash,1,instr(hash,':')-1) FROM history
+                    WHERE scope=? AND kind='recall_history' GROUP BY 1 ORDER BY min(rowid)""", arrayOf(scope)
+            ).use { c -> while (c.moveToNext()) add("recall_history:" + c.getString(0)) }
         }
     }
 
     /** Apply a fact without replaying tools, emitting a second memory outcome, or waking the scheduler. */
-    internal fun receiveCurrent(kind: String, id: String, expected: String?, row: JSONObject): Unit = activityTransaction {
+    internal fun receiveCurrent(kind: String, id: String, expected: String?, row: JSONObject,
+                                after: () -> Unit = {}): Unit = activityTransaction {
         val current = categoryRow(kind, id)
         check(current?.toString() == expected) { "companion_changed_locally" }
         require(row.getString("id") == id && row.optString("storage_kind", kind) == kind)
@@ -443,6 +451,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         db().execSQL("INSERT OR REPLACE INTO category_current(scope,kind,id,parent,payload) VALUES(?,?,?,?,?)",
             arrayOf(scope,kind,id,parent,row.toString()))
         pendingRevisions.add("$kind:$id")
+        after()
         synchronized(recallCache) { recallCache.remove(file.absolutePath to scope) }
         synchronized(innerSearchCache) { innerSearchCache.remove(file.absolutePath to scope) }
         Unit
@@ -458,8 +467,6 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         return text?.let { JSONObject(it) }
     }
 
-    /** Receipts stay on this device, outside the sync change log. Index both ends
-     * of a link in the existing history transaction. */
     private fun recordChanges(row: JSONObject) {
         val events = SubjectOrigins.changes(row)
         if (events.isNotEmpty()) recordRecall(row.getString("source_chat"), events)
@@ -467,25 +474,48 @@ internal class InternalStateArchive(private val file: File, private val scope: S
 
     fun recordRecall(chat: String, events: List<JSONObject>) {
         check(writing)
-        for (event in events) {
-            val ends = listOfNotNull(event.getJSONObject("origin"), event.optJSONObject("target"))
-            val id = InnerStructure.hash(event.getString("id"))
-            val stored = JSONObject(event.toString()).put("id", id).toString()
-            for (key in ends.map { it.getString("kind") + ":" + it.getString("id") }.distinct()) {
-                val lookup = JSONArray(listOf(chat, key)).toString()
-                val inserted = db().compileStatement("INSERT OR IGNORE INTO history(scope,kind,hash,lookup,payload) VALUES(?, 'recall_history', ?, ?, ?)").use { stmt ->
-                    stmt.bindAllArgsAsStrings(arrayOf(scope, "$id:$lookup", lookup, stored))
-                    stmt.executeInsert() != -1L
-                }
-                val origin = event.getJSONObject("origin")
-                if (inserted && event.getString("kind") == "surfaced" &&
-                    origin.getString("kind") in setOf("thought", "experience", "direction")) {
-                    // A disposable per-window projection of actual deliveries. Never
-                    // change the subject row, its revision, the sync log or a timer.
-                    val receipt = JSONObject().put("version", origin.getLong("version")).put("at", event.getLong("at"))
-                    db().execSQL("INSERT OR REPLACE INTO category_current(scope,kind,id,parent,payload) VALUES(?, 'recall_surface', ?, ?, ?)",
-                        arrayOf(scope, "${chat.length}:$chat:$key", chat, receipt.toString()))
-                }
+        for (event in events) indexRecall(chat, JSONObject(event.toString()).put("id", InnerStructure.hash(event.getString("id"))))
+    }
+
+    internal fun recallReceipt(id: String): JSONObject? {
+        require(id.length == 64 && id.all { it in '0'..'9' || it in 'a'..'f' })
+        if (!file.exists()) return null
+        return db().rawQuery("""SELECT lookup,payload FROM history WHERE scope=? AND kind='recall_history'
+            AND hash>=? AND hash<? LIMIT 1""", arrayOf(scope, "$id:", "$id;")).use { c ->
+            if (!c.moveToFirst()) null else JSONObject().put("chat", JSONArray(c.getString(0)).getString(0))
+                .put("event", JSONObject(c.getString(1)))
+        }
+    }
+
+    /** Import the original delivery once. Rehashing a peer id would create another event on every hop. */
+    internal fun receiveRecall(id: String, expected: String?, row: JSONObject) = activityTransaction {
+        check(recallReceipt(id)?.toString() == expected) { "companion_changed_locally" }
+        val event = row.getJSONObject("event")
+        require(event.getString("id") == id && row.getString("chat").isNotBlank())
+        if (expected == null) indexRecall(row.getString("chat"), event)
+    }
+
+    private fun indexRecall(chat: String, event: JSONObject) {
+        val origin = event.getJSONObject("origin")
+        val ends = listOfNotNull(origin, event.optJSONObject("target"))
+        val id = event.getString("id")
+        for (key in ends.map { it.getString("kind") + ":" + it.getString("id") }.distinct()) {
+            val lookup = JSONArray(listOf(chat, key)).toString()
+            val inserted = db().compileStatement("INSERT OR IGNORE INTO history(scope,kind,hash,lookup,payload) VALUES(?, 'recall_history', ?, ?, ?)").use { stmt ->
+                stmt.bindAllArgsAsStrings(arrayOf(scope, "$id:$lookup", lookup, event.toString()))
+                stmt.executeInsert() != -1L
+            }
+            if (!inserted) continue
+            pendingRevisions.add("recall_history:$id")
+            if (event.getString("kind") == "surfaced" && origin.getString("kind") in setOf("thought", "experience", "direction")) {
+                // Backfilling older history must not shorten a newer window's cooldown.
+                val surface = chat.length.toString() + ":$chat:$key"
+                val receipt = JSONObject().put("version", origin.getLong("version")).put("at", event.getLong("at"))
+                val prev = categoryRow("recall_surface", surface)
+                if (prev != null && (prev.getLong("at") > receipt.getLong("at") ||
+                    prev.getLong("at") == receipt.getLong("at") && prev.getLong("version") >= receipt.getLong("version"))) continue
+                db().execSQL("INSERT OR REPLACE INTO category_current(scope,kind,id,parent,payload) VALUES(?, 'recall_surface', ?, ?, ?)",
+                    arrayOf(scope, surface, chat, receipt.toString()))
             }
         }
     }
@@ -540,16 +570,23 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         }
     }
 
-    // A separate table keeps unopened gifts out of category reads, revision history, memory
-    // indexing and cross-device exports. Each write shares the reservation's transaction.
+    // A new ticket for each edit/move keeps delayed packets from opening the wrong
+    // reservation. Pre-sync reservations have only the slot id. Bodies never enter
+    // category rows, revision history, memory indexing or the public calendar channel.
+    private fun calendarTicket(item: JSONObject): String =
+        item.getString("id") + if (item.has("seal_id")) "-" + item.getString("seal_id") else ""
+
     internal fun saveCalendarSecret(item: JSONObject, body: String) {
         check(activityBatch && CalendarSurprises.locked(item))
+        require(body.isNotBlank())
+        item.put("seal_id", java.util.UUID.randomUUID().toString())
         db().execSQL("INSERT INTO calendar_secrets(scope,id,author,starts_at,body) VALUES(?,?,?,?,?)",
-            arrayOf(scope, item.getString("id"), item.getString("author"), item.getLong("start"), body))
+            arrayOf(scope, calendarTicket(item), item.getString("author"), item.getLong("start"), body))
+        CompanionStore.privateChanges.incrementAndGet()
     }
 
     private fun calendarBinding(item: JSONObject) =
-        arrayOf(scope, item.getString("id"), item.getString("author"), item.getLong("start").toString())
+        arrayOf(scope, calendarTicket(item), item.getString("author"), item.getLong("start").toString())
 
     internal fun calendarSecret(item: JSONObject, now: Long = System.currentTimeMillis()): String? {
         check(activityBatch && CalendarSurprises.locked(item))
@@ -560,15 +597,57 @@ internal class InternalStateArchive(private val file: File, private val scope: S
                 "未到揭晓时间"
             }
         }
-        return db().rawQuery("SELECT body FROM calendar_secrets WHERE scope=? AND id=? AND author=? AND starts_at=?",
+        return db().rawQuery("SELECT body FROM calendar_secrets WHERE scope=? AND id=? AND author=? AND starts_at=? AND body<>''",
             calendarBinding(item)).use { if (it.moveToFirst()) it.getString(0) else null }
     }
 
     internal fun removeCalendarSecret(item: JSONObject) {
         check(activityBatch && CalendarSurprises.locked(item))
-        require(db().delete("calendar_secrets", "scope=? AND id=? AND author=? AND starts_at=?", calendarBinding(item)) == 1) {
-            "请在创建惊喜的设备上修改或取消"
+        // Empty body is a permanent withdrawal, including after reveal. No older
+        // offline copy can re-publish the previous text under this ticket.
+        val cleared = ContentValues().apply { put("body", "") }
+        require(db().update("calendar_secrets", cleared,
+            "scope=? AND id=? AND author=? AND starts_at=? AND body<>''", calendarBinding(item)) == 1) {
+            "惊喜内容尚未同步，请稍后再修改或取消"
         }
+        CompanionStore.privateChanges.incrementAndGet()
+    }
+
+    /** Host-only replica access. Tool reads must always go through calendarSecret. */
+    internal fun sealedKeys(): List<String> {
+        check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null)
+        if (!file.exists()) return emptyList()
+        return db().rawQuery("SELECT id FROM calendar_secrets WHERE scope=? ORDER BY rowid", arrayOf(scope)).use { cursor ->
+            buildList { while (cursor.moveToNext()) add("sealed:" + cursor.getString(0)) }
+        }
+    }
+
+    internal fun sealedRow(ticket: String): JSONObject? {
+        check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null)
+        if (!file.exists()) return null
+        return db().rawQuery("SELECT author,starts_at,body FROM calendar_secrets WHERE scope=? AND id=?",
+            arrayOf(scope, ticket)).use { cursor ->
+            if (!cursor.moveToFirst()) null else JSONObject().put("id", ticket)
+                .put("author", cursor.getString(0)).put("start", cursor.getLong(1)).put("body", cursor.getString(2))
+        }
+    }
+
+    internal fun acceptSealed(ticket: String, expected: String?, row: JSONObject) {
+        check(activityBatch)
+        val current = sealedRow(ticket)
+        check(current?.toString() == expected) { "companion_changed_locally" }
+        val author = row.getString("author")
+        val start = row.getLong("start")
+        val body = row.getString("body")
+        require(row.getString("id") == ticket && author in setOf("assistant", "user") && start > 0L)
+        require(body.isEmpty() || body.isNotBlank() && body.length <= SubjectContracts.JSON_CHARS)
+        if (current != null) {
+            require(current.getString("author") == author && current.getLong("start") == start)
+            require(body.isEmpty() || current.getString("body") == body)
+        }
+        db().execSQL("INSERT OR REPLACE INTO calendar_secrets(scope,id,author,starts_at,body) VALUES(?,?,?,?,?)",
+            arrayOf(scope, ticket, author, start, body))
+        CompanionStore.privateChanges.incrementAndGet()
     }
 
     /** Activity facts reuse the archive. They are not psychological state changes. */
@@ -682,6 +761,11 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     fun categoryPage(kind: String, offset: Int, limit: Int, parent: String?): List<JSONObject> {
         require(offset >= 0 && limit in 1..21)
         if (!file.exists()) return emptyList()
+        // The combined journal is a display view. Recovery, last wake and tool dispatch
+        // continue to query local kinds only, even after another phone restarts.
+        if (kind == "visible_runs") return payloadPage("category_current",
+            " WHERE scope=? AND kind IN ('runtime_run','peer_run') AND parent='private' ORDER BY rowid DESC LIMIT ? OFFSET ?",
+            arrayOf(scope, limit.toString(), offset.toString()))
         val privateRecent = kind in SubjectRestDreams.kinds || kind in setOf("activity", "activity_part", "waking_note", "runtime_run", "calendar_failure")
         val actualParent = parent ?: if (privateRecent) "private" else null
         val filter = if (actualParent == null) "" else " AND parent=?"

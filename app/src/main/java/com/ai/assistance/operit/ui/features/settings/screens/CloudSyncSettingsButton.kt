@@ -80,10 +80,11 @@ internal fun CloudSyncSettingsButton() {
                     if (status.enabled && modules.isNotEmpty()) {
                         val names = androidx.compose.ui.res.stringArrayResource(R.array.cloud_sync_modules)
                         val labels = androidx.compose.ui.res.stringArrayResource(R.array.cloud_sync_results)
-                        for ((index, key) in listOf("runner", "calendar", "study", "state", "daily", "legacy", "copies", "service").withIndex()) {
+                        for ((index, key) in listOf("runner", "calendar", "study", "state", "daily", "legacy", "copies", "service",
+                                "work", "private", "mind", "calls", "wallet", "diagnostics", "settings").withIndex()) {
                             val value = modules[key] ?: continue
                             val label = listOf("here", "peer", "ok", "more", "private_only", "profile_changed",
-                                "companion_seed_pending", "upgrade_server", "memory_waiting", "unconfigured").indexOf(value)
+                                "companion_seed_pending", "upgrade_server", "memory_waiting", "unconfigured", "wait_peer", "model_pending").indexOf(value)
                             Text(names[index] + " · " + if (label >= 0) labels[label] else value,
                                 style = MaterialTheme.typography.bodySmall)
                         }

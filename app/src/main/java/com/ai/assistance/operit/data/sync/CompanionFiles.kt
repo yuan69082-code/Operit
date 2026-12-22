@@ -104,7 +104,7 @@ internal class CompanionFiles(private val context: Context, private val client: 
         }
         val row = JSONObject(text)
         if (domain == "study") photos(row, false)
-        if (owner != role && domain in setOf("calendar", "state")) localize(row, owner)
+        if (owner != role && domain in setOf("calendar", "state", "study", "private", "mind", "work", "calls", "diagnostics")) localize(row, owner)
         return row
     }
 

@@ -113,7 +113,7 @@ private fun TurnBody(turn: JSONObject, modifier: Modifier) {
         item {
             Text("回复节选", style = MaterialTheme.typography.titleSmall)
             Text(turn.getString("reply").ifBlank { "本轮暂无可显示的回复节选。" }, style = small)
-            Text("仅显示本机最近 48 轮。主动查阅按实际返回的记录计，可能含同一条的多次查阅。Token 按文本估算，每份材料计一次，工具续轮重发和整轮计费另算。提供或查阅都不能证明模型采纳了某条记忆。",
+            Text("显示最近 48 轮。已配对的两台手机同步后合并显示。主动查阅按实际返回的记录计，可能含同一条的多次查阅。Token 按文本估算，每份材料计一次，工具续轮重发和整轮计费另算。提供或查阅都不能证明模型采纳了某条记忆。",
                 style = small, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

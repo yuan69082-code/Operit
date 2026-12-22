@@ -79,8 +79,8 @@ class StudyStore(private val context: Context, val role: String) {
     internal fun authorNotes(id: String, action: String, data: JSONObject, offset: Int): JSONObject {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val desk = StudyAuthorNotes(role, book(id)) { version -> chapter(id, version) }
-        // The study sync manifest publishes whole book and chapter documents. Keep
-        // this local file outside both, including annotations and activity events.
+        // Only the private replica carries this journal. It never enters the study
+        // manifest, chapter text, annotation queue or activity events.
         val key = "author-notes:$role:$id"
         return when (action) {
             "author_note" -> {

@@ -29,7 +29,8 @@ internal fun rememberVoiceNotePlayer(chat: String): VoiceNotePlayer {
     val player = remember(app, chat) { VoiceNotePlayer(app, chat, scope) }
     DisposableEffect(player) {
         val remove = VoiceCallAnalysisPreferences(app).observeBubbles { player.green = it }
-        onDispose { remove(); player.stop() }
+        val stopObserving = player.observeHeard()
+        onDispose { stopObserving(); remove(); player.stop() }
     }
     LaunchedEffect(VoiceCallRuntime.controller) {
         if (VoiceCallRuntime.controller != null) player.stop()
@@ -56,6 +57,14 @@ internal class VoiceNotePlayer(
     private val listened by lazy { context.getSharedPreferences("voice_note_listened", Context.MODE_PRIVATE) }
     private var lastHeard by mutableStateOf<Long?>(null)
     fun heard(at: Long) = lastHeard == at || listened.getBoolean("$chat/$at", false)
+
+    fun observeHeard(): () -> Unit {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key != null && key.startsWith("$chat/")) lastHeard = key.substringAfterLast('/').toLongOrNull()
+        }
+        listened.registerOnSharedPreferenceChangeListener(listener)
+        return { listened.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     fun cycleSpeed() {
         speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; else -> 1f }

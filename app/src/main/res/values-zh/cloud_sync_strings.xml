@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="cloud_sync_title">双机同步</string>
-    <string name="cloud_sync_scope">仅同步绑定助手的私聊、书房写作和批注、日程和便签、当前内部状态与记忆。两台都能编辑，首次绑定的新手机负责自动执行日程和书房提醒。设备权限和模型密钥各自保留。</string>
+    <string name="cloud_sync_scope">两台手机都会保存绑定助手的私聊和附件、书房、日程、信箱、梦境、记忆和内部状态，也会同步个人账本、运行记录、Bug 本和常用设置。两台更新后自动补齐。首台绑定手机执行日程和书房提醒，进行中的任务留在原手机。设备权限、密钥和通话现场留在本机。</string>
     <string name="cloud_sync_enabled">同步已开启</string>
     <string name="cloud_sync_paused">同步已暂停或尚未配置</string>
     <string name="cloud_sync_counts">聊天待发送：%1$d · 待处理冲突：%2$d</string>
@@ -35,6 +35,13 @@
         <item>独立旧记忆库</item>
         <item>保留的资料副本</item>
         <item>同步服务</item>
+        <item>唤醒进度与漫游用量</item>
+        <item>信箱、惊喜与创作手记</item>
+        <item>梦境、回想与复核</item>
+        <item>语音和视频资料</item>
+        <item>个人账本</item>
+        <item>Bug 本</item>
+        <item>漫游、房间与模型顺序</item>
     </string-array>
     <string-array name="cloud_sync_results">
         <item>本机</item>
@@ -47,5 +54,7 @@
         <item>请升级同步服务</item>
         <item>等待记忆服务</item>
         <item>未启用</item>
+        <item>等待另一台更新并联网</item>
+        <item>部分设置等待本机配置对应模型</item>
     </string-array>
 </resources>

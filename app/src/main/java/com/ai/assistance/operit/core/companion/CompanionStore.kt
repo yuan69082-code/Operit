@@ -238,6 +238,9 @@ class CompanionStore(context: Context) {
             InternalStateHistory.write(data, out.writer(Charsets.UTF_8).buffered())
             target.finishWrite(out)
             // Coalesce scans without doing any network or auxiliary database work on a local write.
+            if (scope.startsWith("surprises:") || scope.startsWith("author-notes:")) privateChanges.incrementAndGet()
+            if (scope.startsWith("room:") || scope.startsWith("dream-")) mindChanges.incrementAndGet()
+            if (scope.startsWith("wander-meter:")) meterChanges.incrementAndGet()
             if (scope.startsWith("study-")) studyChanges.incrementAndGet()
             if (notifyState && scope.substringBefore(':') in setOf("internal-state", "attention", "thoughts")) stateChanges.incrementAndGet()
         } catch (failure: Throwable) {
@@ -687,6 +690,9 @@ class CompanionStore(context: Context) {
     }
 
     companion object {
+        internal val privateChanges = java.util.concurrent.atomic.AtomicLong()
+        internal val mindChanges = java.util.concurrent.atomic.AtomicLong()
+        internal val meterChanges = java.util.concurrent.atomic.AtomicLong()
         internal val studyChanges = java.util.concurrent.atomic.AtomicLong()
         internal val stateChanges = java.util.concurrent.atomic.AtomicLong()
         private val locks = ConcurrentHashMap<String, Any>()

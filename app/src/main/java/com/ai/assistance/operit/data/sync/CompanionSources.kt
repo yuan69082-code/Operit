@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.data.sync
 
 import android.content.Context
+import com.ai.assistance.operit.core.companion.CalendarRecovery
 import com.ai.assistance.operit.core.companion.CompanionStore
 import com.ai.assistance.operit.core.companion.EstablishedWindowReceipt
 import com.ai.assistance.operit.core.companion.PrivateTime
@@ -17,11 +18,16 @@ internal interface CompanionSource {
     fun keys(): List<String>
     fun read(key: String): JSONObject?
     suspend fun apply(key: String, expected: String?, row: JSONObject?)
+    suspend fun pack(key: String, row: JSONObject): JSONObject = row
+    suspend fun unpack(key: String, row: JSONObject): JSONObject = row
+    fun merge(key: String, base: JSONObject?, local: JSONObject?, remote: JSONObject?): CompanionMerge.Result =
+        CompanionMerge.merge(key, base, local, remote)
     fun rescan() {}
     fun close() {}
 }
 
-internal class StudySource(context: Context, private val role: String) : CompanionSource {
+internal class StudySource(context: Context, private val role: String,
+                           private val pair: ReplicaPair? = null) : CompanionSource {
     override val domain = "study"
     private val store = CompanionStore(context)
     private val study = StudyStore(context, role)
@@ -63,12 +69,15 @@ internal class StudySource(context: Context, private val role: String) : Compani
         }
     }
 
-    override fun read(key: String) = if (key == "settings") JSONObject().put("auto", study.autoAnnotationReplies())
+    override fun read(key: String) = if (key == "settings") JSONObject().put("auto", study.autoAnnotationReplies()).apply {
+            pair?.let { put("replicas_v1", it.flags) }
+        }
         else store.read(scope(key)).takeIf { it.length() != 0 }
 
     override suspend fun apply(key: String, expected: String?, row: JSONObject?) {
         requireNotNull(row)
         if (key == "settings") {
+            pair?.observe(row.optInt("replicas_v1"))
             study.receiveAnnotationSetting(JSONObject(requireNotNull(expected)).getBoolean("auto"), row.getBoolean("auto"))
             return
         }
@@ -110,9 +119,12 @@ private fun JSONObject.replaceFields(source: JSONObject) {
 
 /** Only user-visible records cross the binding. No runtime tickets, queued tool invocations,
  * assistant grants, setup credentials or device-specific UI switches are replicated. */
-internal class SubjectSource(private val context: Context, private val role: String, override val domain: String) : CompanionSource {
+internal class SubjectSource(private val context: Context, private val role: String, override val domain: String,
+                             private val runner: Boolean? = null) : CompanionSource {
     private val store = CompanionStore(context)
     private val archive = store.syncArchive(role)
+    override fun merge(key: String, base: JSONObject?, local: JSONObject?, remote: JSONObject?) =
+        CompanionMerge.merge(key, base, local, remote, runner)
     private val calendar = domain == "calendar"
     private val kinds = if (calendar) setOf("private_time_config", "private_time_plan", "private_time_sleep",
         "private_time_essence", "calendar_repeats", "calendar_comment", "calendar_comment_pending",
@@ -179,7 +191,9 @@ internal class SubjectSource(private val context: Context, private val role: Str
                     val items = row.getJSONArray("items")
                     PrivateTimePolicy.validateCapacity((0 until items.length()).map { items.getJSONObject(it) })
                 }
-                archive.receiveCurrent(kind, id, expected, row)
+                archive.receiveCurrent(kind, id, expected, row) {
+                    if (runner == true && kind == "private_time_plan") CalendarRecovery(context).receivePlan(archive, row)
+                }
                 if (kind == "private_time_config") PrivateTime(context).invalidate(role)
                 if (kind == "private_time_plan") PrivateTime(context).invalidate(role, id)
             }

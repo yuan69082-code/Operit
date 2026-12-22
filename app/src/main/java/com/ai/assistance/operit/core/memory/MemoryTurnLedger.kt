@@ -12,7 +12,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Per-device receipts, never an event source or another memory archive. A frame
+/** Bounded private receipts, never an event source or another memory archive. A frame
  * exists here only once the provider has begun responding to that projection. */
 internal class MemoryTurnLedger(private val db: SupportSQLiteDatabase) {
     constructor(context: Context) : this(AppDatabase.getDatabase(context).openHelper.writableDatabase)
@@ -120,7 +120,7 @@ internal class MemoryTurnLedger(private val db: SupportSQLiteDatabase) {
         db.execSQL("""DELETE FROM dm_attention_seen WHERE actor=? AND (seen<? OR rowid NOT IN
             (SELECT rowid FROM dm_attention_seen WHERE actor=? ORDER BY surfaced DESC,seen DESC LIMIT 512))""",
             arrayOf<Any>(actor, frame.at - NaturalMemory.REPEAT, actor))
-    }
+    }.also { MemoryReplica.changes.incrementAndGet() }
 
     fun answer(frame: InternalStateFrame, reply: String) {
         val spoken = DailyMemorySourceFilter.read(reply, 0, "", end = true).spans.asSequence()
@@ -128,6 +128,7 @@ internal class MemoryTurnLedger(private val db: SupportSQLiteDatabase) {
             .joinToString("\n").take(360)
         db.execSQL("UPDATE dm_attention_turn SET reply=? WHERE actor=? AND chat=? AND frame=? AND wake=0",
             arrayOf<Any>(spoken, frame.roleId, frame.chatId, frame.id))
+        MemoryReplica.changes.incrementAndGet()
     }
 
     fun recent(actor: String, chat: String, now: Long): List<JSONObject> = db.query(

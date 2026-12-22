@@ -31,6 +31,8 @@ internal class DreamRecall(private val context: Context) {
     private fun material(role: String, content: JSONObject, session: String, episode: Int, delivery: JSONObject?): JSONObject? {
         val archive = DreamArchive(context)
         val process = store.activityRead(role, "dream_process", DreamSeries.processId(session, episode))
+        // Mirroring a dream is not another awakening. The original handset owns delivery.
+        if (process?.optBoolean("replica_only") == true) return null
         // Awake is the boundary. A timeout/crash or queued retry can leave an old
         // process status behind; that must not hide its committed dream fragments.
         // Read only the segments needed on this request. Dream length is

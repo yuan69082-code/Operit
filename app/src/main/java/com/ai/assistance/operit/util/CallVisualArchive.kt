@@ -63,6 +63,7 @@ class CallVisualArchive(context: Context) {
                 "INSERT OR IGNORE INTO visuals(id,role,chat,at,expires,mime,origin) VALUES(?,?,?,?,?,?,?)",
                 arrayOf(id, role, chat, now, now + RETENTION_MS, mime, origin.take(2000))) }
         }
+        revision.incrementAndGet()
         return id
     }
 
@@ -93,12 +94,14 @@ class CallVisualArchive(context: Context) {
 
     private fun publicRow(row: JSONObject): JSONObject = JSONObject(row.toString()).apply { remove("response"); remove("role"); remove("chat") }
 
-    fun remember(id: String, role: String, chat: String, note: String, keywords: String) {
+    fun remember(id: String, role: String, chat: String, note: String, keywords: String) = synchronized(lock) {
         get(id, role, chat)
         require(note.isNotBlank() && note.length <= 2000 && keywords.length <= 500) { "记忆点须为1至2000字，关键词不超过500字" }
         database { db -> db.update("visuals", ContentValues().apply {
             put("note", note.trim()); put("keywords", keywords.trim()); put("state", "ready")
         }, "id=? AND role=? AND chat=?", arrayOf(id, role, chat)) }
+        revision.incrementAndGet()
+        Unit
     }
 
     fun completeTurn(id: String, role: String, chat: String, response: String) {
@@ -137,13 +140,76 @@ class CallVisualArchive(context: Context) {
     }
 
     internal fun due(now: Long): List<JSONObject> = rows("state='pending' AND at<=?", arrayOf((now - NOTE_AFTER_MS).toString()), limit = 100, oldestFirst = true)
-    internal fun failed(id: String) { database { it.execSQL("UPDATE visuals SET state='failed' WHERE id=? AND state='pending'", arrayOf(id)) } }
+    internal fun failed(id: String) = synchronized(lock) {
+        database { it.execSQL("UPDATE visuals SET state='failed' WHERE id=? AND state='pending'", arrayOf(id)) }
+        revision.incrementAndGet()
+        Unit
+    }
+
+    internal fun replicaIds(role: String): List<String> = database { db ->
+        db.rawQuery("SELECT id FROM visuals WHERE role=? ORDER BY at,id", arrayOf(role)).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+    }
+
+    // A pending capture stays the responsibility of its original phone. Never clone the
+    // pending worker or its private model response onto the other device.
+    internal fun replicaRow(role: String, id: String): JSONObject? =
+        rows("id=? AND role=?", arrayOf(id, role), limit = 1).singleOrNull()?.apply {
+            remove("response")
+            remove("role")
+            if (getString("state") == "pending") put("state", "replica")
+            put("origin", getString("origin").replace(Regex("""(?m)^【语音文件】[^\r\n]*"""), ""))
+        }
+
+    internal fun receive(role: String, id: String, expected: String?, row: JSONObject) = synchronized(lock) {
+        val chat = row.getString("chat")
+        val at = row.getLong("at")
+        val mime = row.getString("mime")
+        val state = row.getString("state")
+        require(validId(id) && file(id).isFile && row.getString("id") == id && chat.isNotBlank())
+        require(at > 0 && row.getLong("expires") == at + RETENTION_MS)
+        require(if (id.startsWith("callvisual_v_")) mime == "video/mp4" else mime.startsWith("image/"))
+        require(state in setOf("ready", "failed", "replica"))
+        require(row.getString("origin").length <= 2000 && row.getString("note").length <= 2000 &&
+            row.getString("keywords").length <= 500)
+        val local = replicaRow(role, id)
+        check(local?.toString() == expected) { "companion_changed_locally" }
+        if (local != null) {
+            require(local.getString("chat") == chat && local.getLong("at") == at && local.getString("mime") == mime)
+            if (state == "replica" || (local.getString("state") == "ready" && state == "failed")) return@synchronized
+        }
+        database { db ->
+            val values = ContentValues().apply {
+                put("state", state); put("note", row.getString("note")); put("keywords", row.getString("keywords"))
+            }
+            if (local == null) {
+                values.put("role", role); values.put("id", id); values.put("chat", chat); values.put("at", at)
+                values.put("expires", at + RETENTION_MS); values.put("mime", mime); values.put("origin", row.getString("origin"))
+                db.insertOrThrow("visuals", null, values)
+            } else check(db.update("visuals", values, "role=? AND id=?", arrayOf(role, id)) == 1)
+        }
+        revision.incrementAndGet()
+        Unit
+    }
 
     companion object {
         const val RETENTION_MS = 12 * 60 * 60 * 1000L
         const val NOTE_AFTER_MS = 10 * 60 * 60 * 1000L
         const val PREFIX = "callvisual_"
         private val lock = Any()
+        internal val revision = java.util.concurrent.atomic.AtomicLong()
+        internal val audioId = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
+        internal fun audioFile(id: String): File {
+            require(audioId.matches(id))
+            return File(requireNotNull(root), "$id.wav")
+        }
+        internal fun audio(id: String): MediaPoolManager.MediaData? {
+            if (root == null || !audioId.matches(id)) return null
+            val source = audioFile(id)
+            if (!source.isFile || source.length() !in 45..(64L shl 20)) return null
+            return MediaPoolManager.MediaData(Base64.encodeToString(source.readBytes(), Base64.NO_WRAP), "audio/wav")
+        }
         @Volatile private var root: File? = null
         val memoryBlock = Regex("""<photo_memory>\s*([\s\S]*?)\s*</photo_memory>""")
         fun initialize(filesDir: File) { root = File(filesDir, "call_visual_archive") }

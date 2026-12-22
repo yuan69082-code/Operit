@@ -103,7 +103,8 @@ internal class SurpriseMailbox(
             }
             "contribute" -> {
                 check(item.canContribute) { "现在不能再添加内容。" }
-                item.parts.put(content(details, item.kind).put("by", side.name))
+                item.parts.put(content(details, item.kind).put("by", side.name)
+                    .put("part_id", java.util.UUID.randomUUID().toString()))
             }
             "edit", "send" -> {
                 check(item.own && item.kind == "draft") { "只能修改或寄出自己的草稿。" }
@@ -125,6 +126,8 @@ internal class SurpriseMailbox(
             "cancel" -> {
                 check(item.canCancel) { "只能撤回自己寄出、尚未拆开且对方未参与的信件。" }
                 items.remove(item.index)
+                // Keep only the opaque id so an offline draft or letter cannot reappear.
+                data.put("withdrawn", (data.optJSONArray("withdrawn") ?: JSONArray()).put(item.id))
                 return JSONObject().put("id", item.id).put("cancelled", true)
             }
         }

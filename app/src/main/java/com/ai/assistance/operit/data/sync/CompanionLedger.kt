@@ -16,6 +16,7 @@ internal class CompanionLedger(context: Context, role: String, subject: String) 
     init {
         db.execSQL("CREATE TABLE IF NOT EXISTS head(d TEXT,k TEXT,r INTEGER,h TEXT,PRIMARY KEY(d,k))")
         db.execSQL("CREATE TABLE IF NOT EXISTS sent(d TEXT,k TEXT,h TEXT,wire TEXT,PRIMARY KEY(d,k))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS incoming(d TEXT,k TEXT,r INTEGER,packet TEXT NOT NULL,PRIMARY KEY(d,k))")
         db.execSQL("CREATE TABLE IF NOT EXISTS pull(d TEXT PRIMARY KEY,r INTEGER)")
         db.execSQL("CREATE TABLE IF NOT EXISTS copies(d TEXT,k TEXT,h TEXT,created INTEGER,PRIMARY KEY(d,k,h))")
     }
@@ -33,6 +34,20 @@ internal class CompanionLedger(context: Context, role: String, subject: String) 
     }
     fun advance(d: String, r: Long) = db.execSQL("INSERT OR REPLACE INTO pull VALUES(?,?)", arrayOf(d,r))
 
+    // Persist an extension before advancing the shared wire cursor. Large evidence or
+    // an unavailable attachment can then retry without blocking the other modules.
+    fun enqueue(d: String, k: String, revision: Long, value: JSONObject) {
+        db.execSQL("INSERT OR REPLACE INTO incoming VALUES(?,?,?,?)", arrayOf(d,k,revision,value.toString()))
+    }
+    fun next(d: String): JSONObject? = db.rawQuery(
+        "SELECT k,r,packet FROM incoming WHERE d=? ORDER BY r LIMIT 1",arrayOf(d)).use {
+        if (!it.moveToFirst()) null else JSONObject().put("key",it.getString(0))
+            .put("revision",it.getLong(1)).put("value",JSONObject(it.getString(2)))
+    }
+    fun consumed(d: String, revision: Long) {
+        db.execSQL("DELETE FROM incoming WHERE d=? AND r=?",arrayOf(d,revision))
+    }
+
     private fun file(hash: String) = AtomicFile(File(dir, "$hash.json"))
     private fun save(hash: String, text: String) {
         val out = file(hash)
@@ -43,7 +58,8 @@ internal class CompanionLedger(context: Context, role: String, subject: String) 
             out.finishWrite(stream)
         } catch (error: Throwable) { out.failWrite(stream); throw error }
     }
-    private fun mergeable(k: String) = k.startsWith("book:") || k.startsWith("private_time_plan:") || k.startsWith("calendar_repeats:")
+    private fun mergeable(k: String) = k.startsWith("mail:") || k.startsWith("writing:") ||
+        k.startsWith("sealed:") || k == "wallet" || k.startsWith("portable:") || k.startsWith("book:") || k.startsWith("private_time_plan:") || k.startsWith("calendar_repeats:")
     fun ancestor(k: String, head: Head): JSONObject? =
         if (mergeable(k) && head.hash != "-") JSONObject(file(head.hash).readFully().toString(Charsets.UTF_8)) else null
 
@@ -91,7 +107,7 @@ internal class CompanionLedger(context: Context, role: String, subject: String) 
     }
     fun copies() = db.rawQuery("SELECT count(*) FROM copies", null).use { it.moveToFirst(); it.getInt(0) }
     fun export(writer: Writer) {
-        db.rawQuery("SELECT d,k,h,created FROM copies ORDER BY created", null).use { c ->
+        db.rawQuery("SELECT d,k,h,created FROM copies WHERE d NOT IN ('private','mind','calls','diagnostics') ORDER BY created", null).use { c ->
             while (c.moveToNext()) {
                 val hash = c.getString(2)
                 val value = if (hash == "-") JSONObject.NULL else JSONObject(file(hash).readFully().toString(Charsets.UTF_8))

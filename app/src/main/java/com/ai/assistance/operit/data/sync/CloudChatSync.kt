@@ -102,6 +102,8 @@ class CloudChatSync private constructor(private val context: Context) {
         }
     }
 
+    internal fun syncsRole(role: String): Boolean = enabledRole == role
+
     /** Both devices can edit. Only the enrolled first phone consumes shared calendar and
      * study work, even during a network partition or a pause. Local-only roles keep their runner. */
     internal fun runsSharedWork(role: String): Boolean {

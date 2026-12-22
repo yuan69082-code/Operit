@@ -299,12 +299,31 @@ object MediaPoolManager {
         }
     }
 
+    /** Export a persisted call without admitting an old clip into the bounded LRU.
+     * Loading a whole conversation into it would evict live recordings while syncing. */
+    @Synchronized
+    internal fun archiveCallAudio(id: String) {
+        val target = CallVisualArchive.audioFile(id)
+        if (target.exists()) return
+        val media = mediaPool[id] ?: loadOneFromDisk(id) ?: return
+        if (media.mimeType != "audio/wav") return
+        val dir = requireNotNull(target.parentFile)
+        check(dir.isDirectory || dir.mkdirs())
+        val tmp = File.createTempFile("audio-", ".tmp", dir)
+        try {
+            decodeBase64ToFile(media.base64, tmp)
+            check(tmp.length() in 45..(64L shl 20))
+            check(target.exists() || tmp.renameTo(target))
+        } finally { tmp.delete() }
+    }
+
     @Synchronized
     fun getMedia(id: String): MediaData? {
         if (CallVisualArchive.validId(id)) return CallVisualArchive.video(id)
         val cached = mediaPool[id]
         if (cached != null) return cached
 
+        CallVisualArchive.audio(id)?.let { return it }
         val loaded = loadOneFromDisk(id) ?: return null
         mediaPool[id] = loaded
         return loaded

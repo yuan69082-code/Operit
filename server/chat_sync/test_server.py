@@ -88,6 +88,36 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/v1/memory/changes?after=0")[0], 200)
         self.assertEqual(self.seed()[0]["status"], "applied")
 
+    def test_paired_extension_rows_keep_route_and_runner_separate(self):
+        self.store.ready("new-phone")
+        self.store.enroll("old-phone", False)
+
+        def send(device, rows=(), after=0, finish=False):
+            code, reply = self.request("POST", "/v1/companion", dict(device=device, domain="daily",
+                                       after=after, finish=finish, rows=list(rows)))
+            self.assertEqual(code, 200, reply)
+            return reply
+
+        def record(key, value, base=0):
+            return dict(key=key, base=base, value=dict(owner="role", json=encode(value)))
+
+        send("new-phone", [record("route", dict(hour=1))])
+        send("new-phone", finish=True)
+        keys = ["records-v1:" + name + ":key:" + str(i) for i in range(18)
+                for name in ("work", "mind", "calls", "private", "wallet", "settings", "diagnostics")]
+        rows = [record(key, dict(part=i)) for i, key in enumerate(keys)]
+        send("new-phone", rows[:90])
+        last = send("old-phone", rows[90:])
+        self.assertEqual(last["accepted"], send("old-phone", rows[90:])["accepted"])
+        page = send("old-phone")
+        self.assertTrue(page["more"])
+        tail = send("old-phone", after=page["records"][-1]["revision"])
+        self.assertFalse(tail["more"])
+        merged = page["records"] + tail["records"]
+        self.assertEqual([row["key"] for row in merged], ["route"] + keys)
+        self.assertEqual(send("old-phone", [record(keys[0], dict(part=-1))])["accepted"], [])
+        self.assertEqual(send("new-phone", after=merged[-1]["revision"])["records"], [])
+
     def test_companion_offline_rejoin_and_stale_retry(self):
         self.store.ready("new-phone")
         self.store.enroll("old-phone", False)

@@ -6,12 +6,12 @@ import com.ai.assistance.operit.data.db.AppDatabase
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** A derived, per-device review inbox. Canonical memory versions sync normally;
+/** A derived review inbox. Completed decisions sync by memory revision;
  * review never restores state authority or replays the actions described by history. */
 internal class DailyMemoryRevisionReview(private val db: SupportSQLiteDatabase) {
     constructor(context: Context):this(AppDatabase.getDatabase(context).openHelper.writableDatabase)
     companion object {
-        const val rules="记忆修订后的关联复核：revision_reviews分页看待办，revision_review用id取原关联及当前记忆。revision_dependencies用id及offset分页查实际采用过此记忆来源的记录；先读取相关理解/便签/精华的现版本，判断是否受影响；需要改时沿原状态报告或原工具提交，不能从记忆直接改人格或重放动作。revision_decision用id及details:{memory_version:刚读到的最新记忆版本,reason:核对说明,results:[{kind,id,decision:keep|changed,version:原模块当前版本,reason}]}关闭复核。changed须已经在原模块保存成功；keep说明为何仍成立。每轮只带3个索引，原文按需读；跨设备各自核对本机现状态，旧备份不恢复已核对资格。"
+        const val rules="记忆修订后的关联复核：revision_reviews分页看待办，revision_review用id取原关联及当前记忆。revision_dependencies用id及offset分页查实际采用过此记忆来源的记录；先读取相关理解/便签/精华的现版本，判断是否受影响；需要改时沿原状态报告或原工具提交，不能从记忆直接改人格或重放动作。revision_decision用id及details:{memory_version:刚读到的最新记忆版本,reason:核对说明,results:[{kind,id,decision:keep|changed,version:原模块当前版本,reason}]}关闭复核。changed须已经在原模块保存成功；keep说明为何仍成立。每轮只带3个索引，原文按需读；双机共享已完成的复核回执，后续修订仍须单独复核，旧备份不恢复已核对资格。"
         fun install(db:SupportSQLiteDatabase) {
             db.execSQL("CREATE TABLE IF NOT EXISTS dm_revision_review (actor TEXT NOT NULL,id TEXT NOT NULL,uuid TEXT NOT NULL,version INTEGER NOT NULL,refs TEXT NOT NULL,links TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',result TEXT NOT NULL DEFAULT '',PRIMARY KEY(actor,id))")
             db.execSQL("CREATE INDEX IF NOT EXISTS dm_revision_pending ON dm_revision_review(actor,state,uuid,version)")
@@ -85,5 +85,5 @@ internal class DailyMemoryRevisionReview(private val db: SupportSQLiteDatabase) 
         // Explicit receipt is data only. A later revision receives its own pending item.
         db.execSQL("UPDATE dm_revision_review SET state='reviewed',result=? WHERE actor=? AND id=?",arrayOf<Any>(details.toString(),actor,id))
         JSONObject().put("saved",true).put("id",id).put("memory_version",latest).put("meaning","复核结果已保存；没有改写其他模块或重放任何操作")
-    }
+    }.also { MemoryReplica.reviewChanges.incrementAndGet() }
 }

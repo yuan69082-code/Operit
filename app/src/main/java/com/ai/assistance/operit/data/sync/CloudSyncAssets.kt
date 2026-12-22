@@ -11,6 +11,7 @@ import org.json.JSONObject
 /** Copy referenced attachment bytes before sending; never scan arbitrary app-private files. */
 internal class CloudSyncAssets(private val context: Context) {
     private val root = File(context.filesDir, "cloud_sync_assets").apply { mkdirs() }
+    private val callRefs by lazy { CallReferences(context) }
     private val wire = Regex("operit-sync-asset://([a-f0-9]{64})")
     private val missing = Regex("operit-sync-missing://([a-f0-9]{64})")
     private val maxBytes = 64L * 1024L * 1024L
@@ -30,11 +31,16 @@ internal class CloudSyncAssets(private val context: Context) {
         check((source.parentFile == root.canonicalFile && source.name.matches(Regex("[a-f0-9]{64}"))) ||
             (local != null && source.parentFile == local && source.extension == "wav")) { "无法访问这条原始录音" }
         check(source.isFile && source.length() > 44) { "原始录音不在本机，请检查同步状态" }
+        requireWave(source)
+        return source
+    }
+
+    internal fun requireWave(source: File) {
+        require(source.length() > 44)
         java.io.DataInputStream(source.inputStream().buffered()).use { input ->
             check(input.readInt() == 0x52494646 && input.skipBytes(4) == 4 &&
                 input.readInt() == 0x57415645) { "语音文件格式不正确" }
         }
-        return source
     }
 
     /** Keep the WAV with its exact message even after the outbox receipt is removed. */
@@ -66,7 +72,7 @@ internal class CloudSyncAssets(private val context: Context) {
         return copy
     }
 
-    private fun hash(file: File): String {
+    internal fun hash(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { stream ->
             val buffer = ByteArray(65536)
@@ -118,7 +124,7 @@ internal class CloudSyncAssets(private val context: Context) {
                 content = content.replace("id=\"$ref\"", "id=\"$replacement\"")
             }
             // Local media-pool IDs only exist on the sending device. The paired original is portable.
-            payload.put("content", SentMedia.withoutLocalLinks(content))
+            payload.put("content", callRefs.encode(SentMedia.withoutLocalLinks(content)))
         }
         return result
     }
@@ -152,7 +158,7 @@ internal class CloudSyncAssets(private val context: Context) {
                 val match = wire.matchEntire(ref) ?: continue
                 content = content.replace("id=\"$ref\"", "id=\"${File(root, match.groupValues[1]).absolutePath}\"")
             }
-            payload.put("content", content)
+            payload.put("content", callRefs.decode(content))
         }
         return result
     }
