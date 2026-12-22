@@ -94,6 +94,7 @@ object CompanionContext {
             // No private cross-window material enters a group or another assistant's request.
             if (metadata?.characterCardId == roleId && metadata.characterGroupId.isNullOrBlank()) {
                 privateChat = true
+                state.append(SurpriseTool.accessHint(capabilities)).append('\n')
 
                 try {
                     val game = com.ai.assistance.operit.core.companion.games.GameHouse(context).hint(roleId)
@@ -268,8 +269,7 @@ object CompanionContext {
         val envelope = if (privateChat && !roleId.isNullOrBlank() && (wakeId == null ||
             CompanionRuntime.isSurpriseWake(chatId, roleId, wakeId))) {
             try {
-                val canRead = capabilities.optBoolean("tools_enabled") &&
-                    capabilities.optJSONObject("tool_visibility")?.optBoolean(SurpriseTool.NAME, true) != false
+                val canRead = capabilities.optBoolean("tools_enabled") && capabilities.optBoolean("mailbox_allowed")
                 SurpriseNotices.prepare(context, roleId, System.currentTimeMillis(), canRead)
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {

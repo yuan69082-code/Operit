@@ -15,6 +15,9 @@ import com.ai.assistance.operit.core.companion.SurpriseTool
 import com.ai.assistance.operit.data.model.ActivePrompt
 import com.ai.assistance.operit.data.preferences.ActivePromptManager
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
+import com.ai.assistance.operit.data.preferences.AssistantScope
+import com.ai.assistance.operit.data.preferences.ApiPreferences
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
@@ -65,30 +68,46 @@ internal fun SurpriseEntrance() {
 private fun MailboxPermission(role: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var allowed by remember { mutableStateOf<Boolean?>(null) }
-    var error by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    var access by remember(role) { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
+    var error by remember(role) { mutableStateOf("") }
+    var busy by remember(role) { mutableStateOf(false) }
+    val preferences = remember(context) { ApiPreferences.getInstance(context) }
     LaunchedEffect(role) {
         try {
-            CharacterCardManager.getInstance(context).getCharacterCardFlow(role).collect { card ->
-                val config = card.toolAccessConfig
-                allowed = !config.enabled || SurpriseTool.NAME in config.allowedBuiltinTools
+            // The mailbox picker can point at a different card than the foreground chat.
+            // Use the two scoped switches used to construct that assistant’s actual request.
+            withContext(AssistantScope.executionContext(role)) {
+                combine(preferences.enableToolsFlow, preferences.toolPromptVisibilityFlow) { enabled, tools ->
+                    enabled to (tools[SurpriseTool.NAME] == true)
+                }.collect { access = it }
             }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { error = "无法读取助手的工具权限" }
+        catch (e: Exception) { error = "无法读取本机工具权限，请稍后重新打开信箱。" }
     }
-    if (allowed == false) {
-        Text("这位助手还不能使用信箱。开启后可在自己的私聊中主动写信、拆信和准备惊喜。")
-        OutlinedButton(enabled = !busy, onClick = {
-            busy = true
-            scope.launch {
-                try {
-                    CharacterCardManager.getInstance(context).setToolSelected(role, "builtin", SurpriseTool.NAME, true)
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { error = "未能开启，请在助手的内置工具中选择 companion_surprise" }
-                finally { busy = false }
+    fun change(master: Boolean) {
+        busy = true
+        error = ""
+        scope.launch {
+            try {
+                if (master) withContext(AssistantScope.executionContext(role)) {
+                    preferences.saveEnableTools(true)
+                } else CharacterCardManager.getInstance(context).setToolSelected(role, "builtin", SurpriseTool.NAME, true)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = "未能开启，请检查这位助手的工具总开关和内置工具 companion_surprise。" }
+            finally { busy = false }
+        }
+    }
+    access?.let { (enabled, mailbox) ->
+        Text("本机 · 工具总开关 ${if (enabled) "已开" else "已关"}  ·  信箱工具 ${if (mailbox) "已开" else "已关"}",
+            style = MaterialTheme.typography.bodySmall)
+        if (!enabled || !mailbox) {
+            Text("两台手机各自授权。助手能收到有信提醒，两个开关都打开后才可在下一轮私聊中写信、拆信。")
+            if (!mailbox) OutlinedButton(enabled = !busy, onClick = { change(false) }) { Text("开启信箱工具") }
+            if (!enabled) {
+                Text("总开关也会启用这位助手已勾选的其他工具。", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(enabled = !busy, onClick = { change(true) }) { Text("开启这位助手的工具总开关") }
             }
-        }) { Text("开启信箱工具") }
+        }
     }
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
 }

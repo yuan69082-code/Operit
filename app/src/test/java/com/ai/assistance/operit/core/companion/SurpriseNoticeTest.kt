@@ -123,4 +123,14 @@ class SurpriseNoticeTest {
         assertTrue(result.state.contains(notice.text))
         assertEquals(listOf(3L), notice.playIds)
     }
+
+    @Test fun localMailboxPermissionAndToolModeAreExplainedSeparately() {
+        val flags = JSONObject().put("tools_enabled", false).put("mailbox_allowed", true)
+        assertTrue(SurpriseTool.accessHint(flags).contains("总开关关闭"))
+        flags.put("tools_enabled", true).put("mailbox_allowed", false)
+        assertTrue(SurpriseTool.accessHint(flags).contains("未授权"))
+        flags.put("mailbox_allowed", true)
+        assertTrue(SurpriseTool.accessHint(flags).contains("companion_surprise"))
+        assertTrue(SurpriseTool.accessHint(flags.put("cli_tools", true)).contains("proxy"))
+    }
 }

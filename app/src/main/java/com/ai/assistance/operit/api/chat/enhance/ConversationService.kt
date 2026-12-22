@@ -701,6 +701,8 @@ class ConversationService(
                         .put("image_recognition", hasImageRecognition)
                         .put("video_recognition", hasVideoRecognition)
                         .put("tool_visibility", org.json.JSONObject(roleCardToolAccess.effectiveBuiltinToolVisibility))
+                        .put("mailbox_allowed", roleCardToolAccess.isBuiltinToolAllowed(com.ai.assistance.operit.core.companion.SurpriseTool.NAME))
+                        .put("cli_tools", toolExposureMode == ToolExposureMode.CLI)
                         .put("allowed_packages", org.json.JSONArray(roleCardToolAccess.allowedPackageNames.sorted()))
                         .put("allowed_skills", org.json.JSONArray(roleCardToolAccess.allowedSkillNames.sorted()))
                         .put("allowed_mcp_servers", org.json.JSONArray(roleCardToolAccess.allowedMcpServerNames.sorted())),
