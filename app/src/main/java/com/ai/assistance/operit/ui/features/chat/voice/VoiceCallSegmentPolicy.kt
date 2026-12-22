@@ -4,10 +4,11 @@ package com.ai.assistance.operit.ui.features.chat.voice
 internal object VoiceCallSegmentPolicy {
     enum class Boundary { CONTINUE, CHUNK, COMPLETE }
 
-    fun boundary(manual: Boolean, submit: Boolean, speech: Boolean, quietMillis: Long, clipMillis: Long): Boundary = when {
+    fun boundary(manual: Boolean, submit: Boolean, speech: Boolean, quietMillis: Long, clipMillis: Long,
+                 pauseMillis: Long = 2_000L): Boundary = when {
         submit -> Boundary.COMPLETE
         manual -> Boundary.CONTINUE
-        speech && quietMillis >= 2_000 -> Boundary.COMPLETE
+        speech && quietMillis >= pauseMillis -> Boundary.COMPLETE
         !speech && clipMillis >= 3_000 -> Boundary.COMPLETE
         speech && clipMillis >= 30_000 -> Boundary.CHUNK
         else -> Boundary.CONTINUE

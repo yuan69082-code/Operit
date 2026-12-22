@@ -162,7 +162,10 @@ class OnnxSileroVad(
         maxSpeechFramesCount = msToFrames(ms)
     }
 
-    fun setSilenceDurationMs(ms: Int) {
+    private var callCadence: CallCadence? = null
+
+    fun setSilenceDurationMs(ms: Int, cadence: CallCadence? = null) {
+        callCadence = cadence
         maxSilenceFramesCount = msToFrames(ms)
     }
 
@@ -189,7 +192,13 @@ class OnnxSileroVad(
             java.lang.System.arraycopy(modelInput, modelInput.size - contextSize, audioContext, 0, contextSize)
         }
 
-        return isContinuousSpeech(isSpeechFrame)
+        // Use the classifier output before silence padding, or pauses count as speech.
+        val detected = isContinuousSpeech(isSpeechFrame)
+        callCadence?.let { cadence ->
+            cadence.sample(isSpeechFrame && detected)
+            maxSilenceFramesCount = msToFrames(cadence.pauseMillis())
+        }
+        return detected
     }
 
     private fun isContinuousSpeech(isSpeechFrame: Boolean): Boolean {

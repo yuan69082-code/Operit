@@ -285,6 +285,7 @@ class SherpaMnnSpeechProvider(private val context: Context) : SpeechService {
             partialResults: Boolean,
             audioSource: Int,
             silenceDurationMs: Int,
+            callCadence: CallCadence?,
     ): Boolean {
         if (!isInitialized.value) {
             if (!initialize()) return false
@@ -296,7 +297,7 @@ class SherpaMnnSpeechProvider(private val context: Context) : SpeechService {
         
         // 重置 VAD 和创建新的 stream
         vad?.reset()
-        sileroVad?.setSilenceDurationMs(silenceDurationMs)
+        sileroVad?.setSilenceDurationMs(silenceDurationMs, callCadence)
         sileroVad?.reset()
         // 安全释放旧的 stream
         try {
@@ -403,11 +404,13 @@ class SherpaMnnSpeechProvider(private val context: Context) : SpeechService {
                     // VAD 检测
                     val silero = sileroVad
                     if (silero != null) {
+                        val completeVadFrame = vadPending.size + ret >= 512
                         val (isSpeech, newPending) =
                             detectSpeechBySilero(silero, vadPending, audioBuffer, ret)
                         vadPending = newPending
 
-                        if (isSpeech) {
+                        // A short read without a complete VAD frame cannot confirm a pause.
+                        if (isSpeech || (callCadence != null && hasSpeechDetected && !completeVadFrame)) {
                             hasSpeechDetected = true
                             // 有语音时送入识别器
                             stream?.let { streamInstance: OnlineStream ->
@@ -420,7 +423,9 @@ class SherpaMnnSpeechProvider(private val context: Context) : SpeechService {
                                     }
                                     
                                     val result = recognizerInstance.getResult(streamInstance)
-                                    val isEndpoint = recognizerInstance.isEndpoint(streamInstance)
+                                    // During a call, let the microphone pause budget (or the send button) own the endpoint.
+                                    val isEndpoint = callCadence == null && silenceDurationMs != Int.MAX_VALUE &&
+                                        recognizerInstance.isEndpoint(streamInstance)
                                     
                                     if (result.text.isNotBlank() && lastText != result.text) {
                                         lastText = result.text
@@ -443,7 +448,17 @@ class SherpaMnnSpeechProvider(private val context: Context) : SpeechService {
                             // 之前有语音，现在静默，可能需要处理端点
                             stream?.let { streamInstance: OnlineStream ->
                                 recognizer?.let { recognizerInstance: OnlineRecognizer ->
-                                    if (recognizerInstance.isEndpoint(streamInstance)) {
+                                    if (callCadence != null && !continuousMode) {
+                                        streamInstance.inputFinished()
+                                        while (recognizerInstance.isReady(streamInstance)) {
+                                            recognizerInstance.decode(streamInstance)
+                                        }
+                                        _recognitionResult.value = SpeechService.RecognitionResult(
+                                            text = recognizerInstance.getResult(streamInstance).text, isFinal = true)
+                                        _recognitionState.value = SpeechService.RecognitionState.IDLE
+                                        return@launch
+                                    }
+                                    if (silenceDurationMs != Int.MAX_VALUE && recognizerInstance.isEndpoint(streamInstance)) {
                                         recognizerInstance.reset(streamInstance)
                                         if (!continuousMode) {
                                             _recognitionState.value = SpeechService.RecognitionState.IDLE
@@ -463,9 +478,9 @@ class SherpaMnnSpeechProvider(private val context: Context) : SpeechService {
                                 }
                                 
                                 val result = recognizerInstance.getResult(streamInstance)
-                                val isEndpoint = recognizerInstance.isEndpoint(streamInstance)
+                                val isEndpoint = silenceDurationMs != Int.MAX_VALUE && recognizerInstance.isEndpoint(streamInstance)
                                 
-                                if (result.text.isNotBlank() && lastText != result.text) {
+                                if (result.text.isNotBlank() && (lastText != result.text || (callCadence != null && isEndpoint))) {
                                     lastText = result.text
                                     _recognitionResult.value = SpeechService.RecognitionResult(
                                         text = result.text,

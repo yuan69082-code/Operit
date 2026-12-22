@@ -228,6 +228,7 @@ class SherpaSpeechProvider(private val context: Context) : SpeechService {
             partialResults: Boolean,
             audioSource: Int,
             silenceDurationMs: Int,
+            callCadence: CallCadence?,
     ): Boolean {
         return recognitionMutex.withLock {
             if (!isInitialized.value) {
@@ -319,7 +320,7 @@ class SherpaSpeechProvider(private val context: Context) : SpeechService {
                         val vadInstance = try {
                             (vad ?: OnnxSileroVad(context = context, speechDurationMs = 0)).also { created ->
                                 vad = created
-                                created.setSilenceDurationMs(silenceDurationMs)
+                                created.setSilenceDurationMs(silenceDurationMs, callCadence)
                                 created.reset()
                             }
                         } catch (e: Exception) {

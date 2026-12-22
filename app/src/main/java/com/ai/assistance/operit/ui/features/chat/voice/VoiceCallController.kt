@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.api.chat.AIForegroundService
 import com.ai.assistance.operit.api.speech.SpeechService
+import com.ai.assistance.operit.api.speech.CallCadence
 import com.ai.assistance.operit.api.speech.SpeechServiceFactory
 import com.ai.assistance.operit.api.voice.VoiceService
 import com.ai.assistance.operit.api.voice.QueuedVoiceService
@@ -71,6 +72,9 @@ class VoiceCallController(
 
     fun setManualInput(enabled: Boolean) {
         if (manualMode == enabled || manualRecording || phase !in setOf(Phase.LISTENING, Phase.MUTED)) return
+        timeline.clearAudio(true)
+        submitRecording.set(false)
+        recordingMillis = 0
         manualMode = enabled
         context.observedSharedPreferences("voice_call_input", Context.MODE_PRIVATE).edit().putBoolean("manual", enabled).apply()
         microphoneEpoch.incrementAndGet()
@@ -83,6 +87,7 @@ class VoiceCallController(
         recordingMillis = 0
         microphoneEpoch.incrementAndGet()
         submitRecording.set(false)
+        if (continuousCapture) manualTurnId = reserveSpeech() else markRecognition()
         manualRecording = true
         manualReady.trySend(Unit)
     }
@@ -108,7 +113,8 @@ class VoiceCallController(
     var cameraDelivery by mutableStateOf("")
         private set
     private var cameraGeneration = 0
-    private data class Visual(val file: java.io.File, val video: Boolean, val generation: Int)
+    private data class Visual(val file: java.io.File, val video: Boolean, val generation: Int,
+                              val at: Long = android.os.SystemClock.elapsedRealtime())
     private var pendingVisual: Visual? = null
     // Standalone camera turns are transient; subsequent speech still needs the latest frame.
     private var latestVisual: Visual? = null
@@ -120,35 +126,87 @@ class VoiceCallController(
     private var lastSoundAt = android.os.SystemClock.elapsedRealtime()
     private var silenceJob: Job? = null
     private var silenceTurnActive = false
-    private val pendingTyped = ArrayDeque<String>()
+    private val timeline: CallTimeline<CallInput, Visual> = CallTimeline(
+        { input -> input.recordings.forEach { it.delete() } }, { frame -> releaseVisual(frame) })
+    private var speechNumber = 0L
+    private var manualTurnId = 0L
+    private fun reserveSpeech(): Long {
+        observation = null
+        val id = ++speechNumber
+        if (!timeline.begin(id, currentFrame())) continuousWarning = "待处理发言已满，本次未送出，请稍后再说。"
+        return id
+    }
+    private var observation: CallInput? = null
+    private var recognitionFrame: Visual? = null
+    private var recognitionCadence: CallCadence? = null
+    private var recognitionStarted = false
+    private val recognizingSpeech get() = recognitionStarted || recognitionCadence?.started() == true
+
+    private fun currentFrame() = latestVisual?.takeIf {
+        android.os.SystemClock.elapsedRealtime() - it.at <= cameraIntervalSeconds * 1000L
+    }
+
+    private fun releaseVisual(frame: Visual?) {
+        if (frame != null && frame !== latestVisual && frame !== activeVisual &&
+            frame !== recognitionFrame && !timeline.holds(frame)) frame.file.delete()
+    }
+
+    private fun markRecognition() {
+        if (!recognitionStarted) {
+            recognitionStarted = true
+            recognitionFrame = currentFrame()
+        }
+    }
+
+    private fun clearRecognitionFrame(endTurn: Boolean = true) {
+        val old = recognitionFrame
+        recognitionFrame = null
+        if (endTurn) recognitionStarted = false
+        releaseVisual(old)
+    }
+
     var typedDraft by mutableStateOf("")
         private set
     var pendingTypedCount by mutableStateOf(0)
         private set
 
-    fun updateTypedDraft(text: String) { typedDraft = text }
+    private var textEditorOpen = false
+    private val typing get() = textEditorOpen && typedDraft.isNotBlank()
+    private fun hasPendingInput() = CallInputState.pending(
+        manualRecording, speechTurnActive.get() || recognizingSpeech, !timeline.isEmpty(), typing)
+
+    private fun noteTextActivity() {
+        lastSoundAt = android.os.SystemClock.elapsedRealtime()
+        silenceReady.tryReceive()
+        observation = null
+        if (silenceTurnActive && phase == Phase.THINKING) turnJob?.cancel()
+    }
+
+    fun setEditingText(active: Boolean) {
+        if (textEditorOpen == active) return
+        textEditorOpen = active
+        noteTextActivity()
+    }
+
+    fun updateTypedDraft(text: String) {
+        typedDraft = text
+        noteTextActivity()
+    }
 
     fun sendTypedDraft(): Boolean {
         val text = typedDraft.trim()
         if (!isConnected || !isRunning || phase == Phase.ERROR || phase == Phase.ENDED || text.isEmpty()) return false
-        if (pendingTyped.size >= 16) {
+        if (!timeline.text(CallInput(text = text, typed = true), currentFrame())) {
             viewModel.showToast("待发送文字较多，请等当前回复结束")
             return false
         }
-        pendingTyped.addLast(text)
-        pendingTypedCount = pendingTyped.size
+        noteTextActivity()
+        pendingTypedCount = timeline.texts()
         typedDraft = ""
         typedReady.trySend(Unit)
         return true
     }
 
-    private fun takeTypedInput(): CallInput? {
-        if (pendingTyped.isEmpty()) return null
-        val text = pendingTyped.removeFirst()
-        pendingTypedCount = pendingTyped.size
-        if (pendingTyped.isEmpty()) typedReady.tryReceive()
-        return CallInput(text = text, typed = true)
-    }
     var isRunning by mutableStateOf(false)
         private set
     private val muted = MutableStateFlow(false)
@@ -160,11 +218,11 @@ class VoiceCallController(
         phase != Phase.ERROR && phase != Phase.ENDED
     private var continuousJob: Job? = null
     private val heardReady = Channel<Unit>(Channel.CONFLATED)
-    private val pendingHeard = ArrayDeque<CallInput>()
-    private var heardTurnReady = false
     private val speechTurnActive = java.util.concurrent.atomic.AtomicBoolean(false)
     private var sessionJob: Job? = null
     private var turnJob: Job? = null
+    private var replyNumber = 0L
+    @Volatile private var activeReply = 0L
     private var speech: SpeechService? = null
     private var voice: VoiceService? = null
     var startedAt by mutableStateOf(0L)
@@ -263,7 +321,7 @@ class VoiceCallController(
                         delay(1000)
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (VoiceCallSilencePolicy.resetsClock(phase, companionOptions.silenceEnabled, muted.value,
-                            manualRecording || speechTurnActive.get() || pendingHeard.any { !it.observation } || pendingTyped.isNotEmpty())) {
+                            hasPendingInput())) {
                             lastSoundAt = now
                             silenceReady.tryReceive()
                         } else if (phase == Phase.LISTENING && now - lastSoundAt >= companionOptions.silenceSeconds * 1000L) {
@@ -284,6 +342,11 @@ class VoiceCallController(
                             isMuted = { muted.value },
                             inputEpoch = { microphoneEpoch.get() },
                             playbackText = { if (speaker.isSpeaking) reply else "" },
+                            playbackId = { if (speaker.isSpeaking) activeReply else 0L },
+                            onInterruption = { id, epoch -> withContext(Dispatchers.Main.immediate) {
+                                if (epoch == microphoneEpoch.get() && phase == Phase.SPEAKING && speaker.isSpeaking &&
+                                    CallInterruption.current(id, activeReply, muted.value, manualMode)) interrupt()
+                            } },
                             referenceSnapshot = {
                                 // Snapshot on the owner thread so a voice reset cannot delete it mid-copy.
                                 withContext(Dispatchers.Main) {
@@ -297,7 +360,9 @@ class VoiceCallController(
                             manualMode = { manualMode },
                             captureAllowed = { !manualMode || manualRecording },
                             onManualSubmitted = { withContext(Dispatchers.Main) {
-                                manualRecording = false; microphoneLevel = 0f
+                                manualRecording = false
+                                microphoneLevel = 0f
+                                submitRecording.set(false)
                                 if (manualMode && phase == Phase.LISTENING) phase = Phase.RECOGNIZING
                             } },
                             onEcho = { enabled -> withContext(Dispatchers.Main) {
@@ -309,8 +374,20 @@ class VoiceCallController(
                                 recordingMillis = elapsed
                                 soundDetected = sound
                             } },
+                            onTurnStart = { epoch -> withContext(Dispatchers.Main.immediate) {
+                                when {
+                                    muted.value || epoch != microphoneEpoch.get() -> 0L
+                                    manualMode -> manualTurnId
+                                    else -> reserveSpeech()
+                                }
+                            } },
+                            onDiscarded = { id -> scope.launch {
+                                timeline.cancel(id)
+                                if (manualMode && !timeline.hasSpeech() && phase == Phase.RECOGNIZING) phase = Phase.LISTENING
+                                heardReady.trySend(Unit)
+                            } },
                             onSkipped = { count -> withContext(Dispatchers.Main) {
-                                continuousWarning = "音频分析跟不上，已跳过 $count 个较旧片段，继续处理最近声音。"
+                                continuousWarning = "待处理语音已满，有 $count 个新片段未送出，请稍后再说。"
                             } },
                             onInvalidAnalysis = { reason -> withContext(Dispatchers.Main) {
                                 continuousWarning = "$reason 这段未送出，仍在收音，请再说一遍。"
@@ -318,7 +395,7 @@ class VoiceCallController(
                             } },
                             onSpeechState = { active -> withContext(Dispatchers.Main.immediate) {
                                 val previous = speechTurnActive.getAndSet(active)
-                                if (previous != active) AppLogger.d("VoiceCall", "Speech gate active=$active queued=${pendingHeard.size} ready=$heardTurnReady")
+                                if (previous != active) AppLogger.d("VoiceCall", "Speech gate active=$active queued=${timeline.hasSpeech()}")
                                 // A real utterance supersedes an in-flight silence response.
                                 if (active && silenceTurnActive && phase == Phase.THINKING) {
                                     turnJob?.cancel()
@@ -341,26 +418,28 @@ class VoiceCallController(
                                     }
                                     val observed = analysis.toContext() +
                                         "\n【采集片段】通话第 ${clip.beginMillis} 至 ${clip.endMillis} 毫秒；" +
-                                        (if (clip.windowEnded) "长发言的中间片段，尚未轮到回复。" else "检测到约2秒无语音，或仅声音观察到期、用户手动提交；这是候选轮次边界，不保证语义说完。")
-                                    if (pendingHeard.size >= 8) {
-                                        pendingHeard.removeFirst().recordings.forEach { it.delete() }
-                                        continuousWarning = "回复处理跟不上，已略过较旧的声音观察，保留最近片段。"
-                                    }
-                                    pendingHeard.addLast(CallInput(
-                                        text = observed + (if (path.isBlank()) "" else "\n【语音文件】$path"),
+                                        (if (clip.windowEnded) "长发言的中间片段，尚未轮到回复。" else "检测到随发言节奏调整的停顿，或仅声音观察到期、用户手动提交；这是候选轮次边界，不保证语义说完。")
+                                    val part = CallInput(text = observed + (if (path.isBlank()) "" else "\n【语音文件】$path"),
                                         heard = true, observation = analysis.userText.isBlank(), caption = analysis.userText,
-                                        recordings = if (path.isBlank()) emptyList() else listOf(java.io.File(path)),
-                                    ))
-                                    // Intermediate long-speech chunks accumulate without waking the main model.
-                                    heardTurnReady = !clip.windowEnded
-                                    AppLogger.d("VoiceCall", "Analyzed clip queued: file=${java.io.File(path).name} begin=${clip.beginMillis} end=${clip.endMillis} chunk=${clip.windowEnded} queued=${pendingHeard.size}")
+                                        recordings = if (path.isBlank()) emptyList() else listOf(java.io.File(path)))
+                                    if (part.observation) {
+                                        if (clip.speechTurn) timeline.append(clip.turnId, null, !clip.windowEnded)
+                                        if (timeline.isEmpty() && !typing && !clip.windowEnded) observation = part
+                                    } else {
+                                        observation = null
+                                        // A quiet word may have been missed by local VAD.
+                                        val id = if (clip.speechTurn) clip.turnId else ++speechNumber
+                                        if (!clip.speechTurn && !timeline.begin(id, null)) {
+                                            continuousWarning = "待处理发言已满，本次未送出，请稍后再说。"
+                                        }
+                                        if (!appendSpeech(id, part, !clip.windowEnded)) part.recordings.forEach { it.delete() }
+                                    }
+                                } else if (clip.speechTurn) {
+                                    // An empty closing window still closes the same long sentence.
+                                    timeline.append(clip.turnId, null, !clip.windowEnded)
                                 }
-                                // The closing window can be all silence; it still releases earlier speech.
-                                if (!clip.windowEnded && pendingHeard.isNotEmpty()) {
-                                    heardTurnReady = true
-                                    heardReady.trySend(Unit)
-                                }
-                                if (manualMode && pendingHeard.isEmpty() && phase == Phase.RECOGNIZING) phase = Phase.LISTENING
+                                heardReady.trySend(Unit)
+                                if (manualMode && !timeline.hasSpeech() && phase == Phase.RECOGNIZING) phase = Phase.LISTENING
                             } },
                         ).run()
                         } catch (error: CancellationException) {
@@ -377,7 +456,7 @@ class VoiceCallController(
                 }
                 var greetIncoming = !openingDelivered
                 while (isActive && phase != Phase.ERROR) {
-                    if (muted.value && pendingTyped.isEmpty()) {
+                    if (muted.value && timeline.texts() == 0) {
                         phase = Phase.MUTED
                         coroutineScope {
                             val unmuted = async { muted.first { !it } }
@@ -387,7 +466,7 @@ class VoiceCallController(
                                 typedReady.onReceive { }
                             } } finally { unmuted.cancel() }
                         }
-                        if (muted.value && pendingTyped.isEmpty() && !canSendFrameAlone()) continue
+                        if (muted.value && timeline.texts() == 0 && !canSendFrameAlone()) continue
                     }
                     coroutineScope {
                         turnJob = launch {
@@ -402,16 +481,29 @@ class VoiceCallController(
                             try {
                                 phase = if (muted.value) Phase.MUTED else Phase.LISTENING
                                 transcript = ""
-                                microphoneLevel = 0f
-                                recordingMillis = 0
-                                soundDetected = false
-                                submitRecording.set(false)
+                                if (!continuousCapture) {
+                                    microphoneLevel = 0f
+                                    recordingMillis = 0
+                                    soundDetected = false
+                                    submitRecording.set(false)
+                                }
                                 val input = if (greetIncoming) null else {
-                                    takeTypedInput() ?: takeHeardInput() ?: if (muted.value) CallInput(visualOnly = true) else awaitCallInput(recognizer)
+                                    takeNextInput() ?: if (muted.value) CallInput(visualOnly = true) else awaitCallInput(recognizer)
                                 }
                                 visualOnly = input?.visualOnly == true
                                 silenceTurnActive = input?.silence == true
-                                observationOnly = input?.observation == true
+                                observationOnly = visualOnly || input?.observation == true
+                                visual = when {
+                                    visualOnly -> pendingVisual
+                                    input == null || input.silence -> currentFrame()
+                                    else -> input.frame?.takeIf { it.generation == cameraGeneration }
+                                }
+                                activeVisual = visual
+                                if (visual === pendingVisual && visual != null) {
+                                    pendingVisual = null
+                                    visualReady.tryReceive()
+                                }
+                                if (visualOnly && visual == null) return@launch
                                 val text = if (greetIncoming) {
                                     greetIncoming = false
                                     if (incoming) "[通话事件] 用户已接听你主动发起的电话，现在已经接通。请先对用户开口，不复述事件说明。"
@@ -430,16 +522,12 @@ class VoiceCallController(
                                 } else input?.text.orEmpty()
                                 if (text.isBlank()) return@launch
                                 sentTurn = true
-                                visual = pendingVisual ?: if (!visualOnly) latestVisual else null
-                                pendingVisual = null
-                                if (visual != null) visualReady.tryReceive()
-                                if (visualOnly && visual == null) return@launch
-                                activeVisual = visual
                                 if (visual != null) cameraDelivery = "正在向模型发送画面"
                                 // Sound observations belong to chat context, not the spoken-word caption.
                                 transcript = if (input?.heard == true) input.caption else if (input?.silence == true || visualOnly || text.startsWith("[通话事件]")) "" else
                                     com.ai.assistance.operit.util.VoiceCallMessageText.forDisplay(text).removePrefix("[语音通话]").trim()
                                 reply = ""
+                                activeReply = ++replyNumber
                                 phase = Phase.THINKING
                                 coroutineScope {
                                     val sentences = Channel<Triple<Int, String, Deferred<Boolean>?>>(2)
@@ -448,7 +536,7 @@ class VoiceCallController(
                                         try {
                                             viewModel.sendVoiceCallTurn(text, chatId, if (audioAnalysis) null else audioFile?.absolutePath, roleCardId, audioAnalysis && input?.typed != true,
                                                 visual?.file?.absolutePath, visual?.video == true, visualOnly, typed = input?.typed == true,
-                                                continuous = continuousCapture && !manualMode, observation = input?.observation == true, silence = input?.silence == true,
+                                                continuous = CallInputState.continuous(continuousCapture, manualMode, muted.value), observation = input?.observation == true, silence = input?.silence == true,
                                                 onTranscript = { words -> if (phase != Phase.ENDED) transcript = words }) { sentence ->
                                                 // Display and speech share the same public text; protocol
                                                 // metadata and thinking never enter the call captions.
@@ -477,28 +565,38 @@ class VoiceCallController(
                                             sentences.close()
                                         }
                                     }
-                                    for ((index, sentence, queued) in sentences) {
-                                        // Show the received reply while synthesis prepares audio. Previously
-                                        // a failed player hid both the answer and the source of the silence.
-                                        reply = sentence
-                                        val played = if (queued != null) queued.await() else {
-                                            phase = Phase.SPEAKING
+                                    try {
+                                        for ((index, sentence, queued) in sentences) {
+                                            // Show the received reply while synthesis prepares audio. Previously
+                                            // a failed player hid both the answer and the source of the silence.
                                             reply = sentence
-                                            if (speaker is SimpleVoiceProvider) {
-                                                val receipt = speaker.speakForCall(sentence)
-                                                playback.queued(index, receipt)
-                                                receipt.await()
-                                            } else speaker.speak(sentence, interrupt = false)
+                                            val played = if (queued != null) queued.await() else {
+                                                phase = Phase.SPEAKING
+                                                reply = sentence
+                                                if (speaker is SimpleVoiceProvider) {
+                                                    val receipt = speaker.speakForCall(sentence)
+                                                    playback.queued(index, receipt)
+                                                    receipt.await()
+                                                } else speaker.speak(sentence, interrupt = false)
+                                            }
+                                            check(played) { context.getString(R.string.voice_call_tts_failed) }
+                                            playback.completed(index)
                                         }
-                                        check(played) { context.getString(R.string.voice_call_tts_failed) }
-                                        playback.completed(index)
+                                        val completed = ChatUtils.stripOpenAiResponsesProtocolMarkup(
+                                            ChatUtils.removeThinkingContent(generation.await())
+                                        ).trim()
+                                        if (visual?.generation == cameraGeneration) cameraDelivery = "模型请求已完成（${if (visual?.video == true) "视频" else "图片"}）"
+                                        openingDelivered = true
+                                        if (completed.endsWith("<voice_call_end/>")) finish(EndBy.AI)
+                                    } catch (cancelled: CancellationException) {
+                                        // Stop audibly now, before joining a cancelled model/tool request.
+                                        withContext(NonCancellable) {
+                                            VoiceCallCleanup.release({ speaker.stop(); Unit }).forEach {
+                                                AppLogger.e("VoiceCall", "Interrupted playback stop failed", it)
+                                            }
+                                        }
+                                        throw cancelled
                                     }
-                                    val completed = ChatUtils.stripOpenAiResponsesProtocolMarkup(
-                                        ChatUtils.removeThinkingContent(generation.await())
-                                    ).trim()
-                                    if (visual?.generation == cameraGeneration) cameraDelivery = "模型请求已完成（${if (visual?.video == true) "视频" else "图片"}）"
-                                    openingDelivered = true
-                                    if (completed.endsWith("<voice_call_end/>")) finish(EndBy.AI)
                                 }
                             } catch (timeout: TimeoutCancellationException) {
                                 currentCoroutineContext().ensureActive()
@@ -518,6 +616,7 @@ class VoiceCallController(
                                 if (visual?.generation == cameraGeneration) cameraDelivery = "画面请求失败：${e.message.orEmpty()}"
                                 phase = Phase.ERROR
                             } finally {
+                                activeReply = 0L
                                 // Cancellation may arrive during synthesis or an STT network request.
                                 // Join cleanup before allowing the next turn to acquire the microphone.
                                 withContext(NonCancellable) {
@@ -530,8 +629,9 @@ class VoiceCallController(
                                     // Keep analysis recordings: their paths are part of the persisted turn.
                                     if (!audioAnalysis) audioFile?.delete()
                                     directFiles.forEach { if (it != audioFile) it.delete() }
-                                    if (visual !== latestVisual) visual?.file?.delete()
                                     activeVisual = null
+                                    clearRecognitionFrame()
+                                    releaseVisual(visual)
                                     silenceTurnActive = false
                                     // Keep the last confirmed sentence on cancellation. The next turn
                                     // and the hangup event must both see the same settled history.
@@ -564,9 +664,14 @@ class VoiceCallController(
                         silenceJob = null
                         while (silenceReady.tryReceive().isSuccess) { }
                         continuousJob = null
-                        pendingHeard.forEach { it.recordings.forEach { file -> file.delete() } }
-                        pendingHeard.clear()
-                        heardTurnReady = false
+                        timeline.clear()
+                        manualRecording = false
+                        submitRecording.set(false)
+                        recordingMillis = 0
+                        microphoneLevel = 0f
+                        soundDetected = false
+                        observation = null
+                        clearRecognitionFrame()
                         speechTurnActive.set(false)
                         while (heardReady.tryReceive().isSuccess) { }
                         VoiceCallCleanup.release({ speech?.shutdown(); Unit }, { voice?.shutdown(); Unit }, { disableCamera() })
@@ -575,7 +680,6 @@ class VoiceCallController(
                         voice = null
                         voiceReference?.delete()
                         voiceReference = null
-                        pendingTyped.clear()
                         pendingTypedCount = 0
                         while (typedReady.tryReceive().isSuccess) { /* No text survives a finished call. */ }
                         viewModel.setVoiceCallActive(false)
@@ -607,44 +711,56 @@ class VoiceCallController(
         }
     }
 
-    private data class CallInput(val text: String = "", val visualOnly: Boolean = false,
+    private data class CallInput(val frame: Visual? = null, val text: String = "", val visualOnly: Boolean = false,
         val typed: Boolean = false, val heard: Boolean = false, val observation: Boolean = false, val caption: String = "", val silence: Boolean = false,
-        val recordings: List<java.io.File> = emptyList())
+        val recordings: List<java.io.File> = emptyList(),
+        val createdAt: Long = android.os.SystemClock.elapsedRealtime())
 
     private fun takeSilenceInput(): CallInput? {
         val elapsed = android.os.SystemClock.elapsedRealtime() - lastSoundAt
         if (!companionOptions.silenceEnabled || muted.value || !isConnected || phase != Phase.LISTENING ||
-            manualRecording || speechTurnActive.get() || pendingHeard.isNotEmpty() || pendingTyped.isNotEmpty() ||
+            hasPendingInput() || observation != null ||
             elapsed < companionOptions.silenceSeconds * 1000L) return null
         lastSoundAt = android.os.SystemClock.elapsedRealtime()
         return CallInput(text = "[通话静默] 约 ${elapsed / 1000} 秒未检测到新的说话活动；用户并未发送消息。你可以自然接话，或仅输出 <voice_call_quiet/> 继续陪伴。不要推断沉默的原因。",
             silence = true, observation = true)
     }
 
+    private fun appendSpeech(id: Long, part: CallInput, last: Boolean): Boolean {
+        if (timeline.full(id)) {
+            timeline.cancel(id)
+            continuousWarning = "连续发言过长，这句未送出，请分段再说。"
+            heardReady.trySend(Unit)
+            return false
+        }
+        return timeline.append(id, part, last)
+    }
+
     // Runs on the call owner thread. A true result transfers ownership until delivery or mute.
     private fun queueDirect(clip: VoiceCallAudioRecorder.Clip): Boolean {
         if (muted.value || phase == Phase.ENDED || clip.inputEpoch != microphoneEpoch.get()) return false
-        if (pendingHeard.size >= 8) {
-            pendingHeard.removeFirst().recordings.forEach { it.delete() }
-            continuousWarning = "待处理录音过多，已略过最早的片段。"
-        }
-        pendingHeard.addLast(CallInput(recordings = listOf(clip.file)))
-        heardTurnReady = !clip.windowEnded
-        if (heardTurnReady) heardReady.trySend(Unit)
-        return true
+        val accepted = appendSpeech(clip.turnId, CallInput(recordings = listOf(clip.file)), !clip.windowEnded)
+        if (accepted && !clip.windowEnded) heardReady.trySend(Unit)
+        return accepted
     }
 
-    private fun takeHeardInput(): CallInput? {
-        if (pendingHeard.isEmpty() || muted.value || !heardTurnReady || speechTurnActive.get()) return null
-        val clips = pendingHeard.toList()
-        AppLogger.d("VoiceCall", "Delivering analyzed clips: count=${clips.size}")
-        pendingHeard.clear()
-        heardTurnReady = false
-        heardReady.tryReceive()
-        if (nativeAudio) return CallInput(recordings = clips.flatMap { it.recordings })
+    private fun takeNextInput(): CallInput? {
+        val turn = timeline.poll()
+        if (turn == null) {
+            if (!timeline.isEmpty() || muted.value || speechTurnActive.get()) return null
+            return observation?.takeIf { !typing &&
+                android.os.SystemClock.elapsedRealtime() - it.createdAt <= 3000L }.also { observation = null }
+        }
+        pendingTypedCount = timeline.texts()
+        if (pendingTypedCount == 0) typedReady.tryReceive()
+        val clips = turn.parts
+        val frame = turn.frame
+        if (turn.id == 0L) return clips.single().copy(frame = frame)
+        AppLogger.d("VoiceCall", "Delivering speech: count=${clips.size}")
+        if (nativeAudio) return CallInput(frame = frame, recordings = clips.flatMap { it.recordings })
         val original = clips.map { it.caption }.filter { it.isNotBlank() }.joinToString(" ")
         val header = if (original.isBlank()) "[通话声音观察]" else "[语音通话转写] 【原话】$original"
-        return CallInput(text = header + "\n【声音】连续片段，按采集时间排序；不要补齐被截断的词句。\n" +
+        return CallInput(frame = frame, text = header + "\n【声音】连续片段，按采集时间排序；不要补齐被截断的词句。\n" +
             clips.joinToString("\n") { it.text }, heard = true, observation = original.isBlank(), caption = original,
             recordings = clips.flatMap { it.recordings })
     }
@@ -652,18 +768,18 @@ class VoiceCallController(
     private fun canSendFrameAlone() = VoiceCallVideoPolicy.canSendFrameAlone(
         phase = phase,
         hasFrame = cameraEnabled && pendingVisual != null,
-        hasText = typedDraft.isNotBlank() || pendingTyped.isNotEmpty(),
+        hasText = typing || timeline.texts() > 0,
         manualRecording = manualRecording,
-        hasSpeech = if (continuousCapture) speechTurnActive.get() || pendingHeard.isNotEmpty()
-            else soundDetected || transcript.isNotBlank(),
+        hasSpeech = if (continuousCapture) speechTurnActive.get() || timeline.hasSpeech()
+            else recognizingSpeech || transcript.isNotBlank(),
     )
 
     private suspend fun awaitCallInput(recognizer: SpeechService?): CallInput = coroutineScope {
         if (continuousCapture) {
             while (true) {
                 val input = select<CallInput?> {
-                    heardReady.onReceive { takeHeardInput() }
-                    typedReady.onReceive { takeTypedInput() }
+                    heardReady.onReceive { takeNextInput() }
+                    typedReady.onReceive { takeNextInput() }
                     silenceReady.onReceive { takeSilenceInput() }
                     visualReady.onReceive { if (canSendFrameAlone()) CallInput(visualOnly = true) else null }
                 }
@@ -676,7 +792,8 @@ class VoiceCallController(
                 while (!manualRecording) manualReady.receive()
             }
             try {
-                CallInput(text = recognizeTurn(checkNotNull(recognizer)))
+                val words = recognizeTurn(checkNotNull(recognizer))
+                CallInput(frame = recognitionFrame, text = words)
             } finally { manualRecording = false }
         }
         var input: CallInput? = null
@@ -689,16 +806,22 @@ class VoiceCallController(
                     silent
                 }
                 typedReady.onReceive {
-                    // Sending text stops this listening attempt, never the call or an AI reply.
-                    recorded.cancelAndJoin()
-                    checkNotNull(takeTypedInput())
+                    // A typed reply cannot cancel an utterance already being recorded or transcribed.
+                    // Give a concurrently arriving VAD frame time to confirm speech, just once.
+                    if (!recognizingSpeech && microphoneLevel > .12f) delay(128)
+                    if (recorded.isCompleted || manualRecording || recognizingSpeech || phase == Phase.RECOGNIZING ||
+                        recognizer?.currentState == SpeechService.RecognitionState.PROCESSING) null
+                    else {
+                        recorded.cancelAndJoin()
+                        takeNextInput()
+                    }
                 }
                 visualReady.onReceive {
                     // Keep selecting text and audio together. Waiting on recorded alone strands typed input.
                     if (!canSendFrameAlone()) null
                     else {
                         recorded.cancelAndJoin()
-                        takeTypedInput() ?: CallInput(visualOnly = true)
+                        takeNextInput() ?: CallInput(visualOnly = true)
                     }
                 }
             }
@@ -731,9 +854,10 @@ class VoiceCallController(
         val capture = VoiceCallCamera(context, scope, video, intervalSeconds, facing = facing,
             onMedia = { file, isVideo ->
                 if (!cameraEnabled || generation != cameraGeneration) file.delete() else {
-                    if (latestVisual !== activeVisual) latestVisual?.file?.delete()
+                    val previous = latestVisual
                     val captured = Visual(file, isVideo, generation)
                     latestVisual = captured
+                    releaseVisual(previous)
                     pendingVisual = captured
                     cameraDelivery = "新画面已采集，等待发送"
                     // Do not queue an immediate visual reply behind TTS: leave time to speak.
@@ -751,8 +875,11 @@ class VoiceCallController(
         cameraDelivery = ""
         camera?.stop()
         camera = null
-        if (latestVisual !== activeVisual) latestVisual?.file?.delete()
+        val old = latestVisual
         latestVisual = null
+        timeline.clearFrames()
+        clearRecognitionFrame(endTurn = false)
+        releaseVisual(old)
         pendingVisual = null
         while (visualReady.tryReceive().isSuccess) { /* Drop old camera wake-ups. */ }
     }
@@ -775,7 +902,7 @@ class VoiceCallController(
     }
 
     fun sendRecordingNow() {
-        if (manualMode && !manualRecording) return
+        if (muted.value || recordingMillis <= 0 || (manualMode && !manualRecording)) return
         if (continuousListening || ((nativeAudio || manualMode) && phase == Phase.LISTENING)) {
             submitRecording.set(true)
             if (!nativeAudio && !audioAnalysis) scope.launch { speech?.stopRecognition() }
@@ -784,19 +911,24 @@ class VoiceCallController(
 
     private suspend fun recognizeTurn(recognizer: SpeechService): String = coroutineScope {
         val result = CompletableDeferred<String>()
+        val cadence = if (manualMode) null else CallCadence()
+        recognitionCadence = cadence
         var manualTimer: Job? = null
         // Reuse the STT microphone meter; no second recorder is needed for animation.
         val levels = launch {
             recognizer.volumeLevelFlow.collect {
                 microphoneLevel = it.coerceIn(0f, 1f)
-                if (it > .12f) soundDetected = true
-                if (it > .12f) lastSoundAt = android.os.SystemClock.elapsedRealtime()
+                // The meter is not a speech detector. Background noise alone could block typed replies forever.
+                if (cadence?.started() == true) {
+                    markRecognition()
+                    soundDetected = true
+                }
             }
         }
         // Ignore the replayed result from the previous turn; subscribe before starting recording.
         val results = launch(start = CoroutineStart.UNDISPATCHED) {
             recognizer.recognitionResultFlow.drop(1).collect {
-                if (it.text.isNotBlank()) transcript = it.text
+                if (it.text.isNotBlank()) { transcript = it.text; markRecognition() }
                 if (it.isFinal) result.complete(it.text.trim())
             }
         }
@@ -805,17 +937,24 @@ class VoiceCallController(
                 if (it.code != 0) result.completeExceptionally(IllegalStateException(it.message))
             }
         }
-        val states = launch {
-            recognizer.recognitionStateFlow.collect {
-                if (it == SpeechService.RecognitionState.PROCESSING) phase = Phase.RECOGNIZING
+        val states = launch(start = CoroutineStart.UNDISPATCHED) {
+            recognizer.recognitionStateFlow.drop(1).collect {
+                if (it == SpeechService.RecognitionState.PROCESSING && phase == Phase.LISTENING) phase = Phase.RECOGNIZING
+                // Some local recognizers return to idle without publishing an empty final.
+                if (!manualMode && it == SpeechService.RecognitionState.IDLE) {
+                    val last = recognizer.recognitionResultFlow.value
+                    result.complete(if (last.isFinal) last.text.trim() else "")
+                }
             }
         }
         try {
             transcript = ""
+            if (manualMode) markRecognition()
             check(recognizer.startRecognition(
                 continuousMode = false,
                 partialResults = true,
                 silenceDurationMs = if (manualMode) Int.MAX_VALUE else 2000,
+                callCadence = cadence,
             )) { context.getString(R.string.voice_call_stt_failed) }
             if (manualMode) manualTimer = launch {
                 val start = android.os.SystemClock.elapsedRealtime()
@@ -826,6 +965,7 @@ class VoiceCallController(
             }
             result.await()
         } finally {
+            recognitionCadence = null
             manualTimer?.cancel()
             try { withContext(NonCancellable) { recognizer.cancelRecognition() } }
             finally {
@@ -842,11 +982,16 @@ class VoiceCallController(
         if (!isConnected) return
         microphoneEpoch.incrementAndGet()
         muted.value = !muted.value
+        submitRecording.set(false)
+        recordingMillis = 0
+        soundDetected = false
+        microphoneLevel = 0f
+        lastSoundAt = android.os.SystemClock.elapsedRealtime()
         if (muted.value) {
+            if (silenceTurnActive && phase == Phase.THINKING) turnJob?.cancel()
             manualRecording = false
-            pendingHeard.forEach { it.recordings.forEach { file -> file.delete() } }
-            pendingHeard.clear()
-            heardTurnReady = false
+            timeline.clearAudio(false)
+            observation = null
             while (heardReady.tryReceive().isSuccess) { }
         }
         if (muted.value && (phase == Phase.LISTENING || phase == Phase.RECOGNIZING)) {
@@ -856,7 +1001,6 @@ class VoiceCallController(
 
     fun interrupt() {
         if (phase != Phase.THINKING && phase != Phase.SPEAKING) return
-        muted.value = false
         // sendVoiceCallTurn owns cancellation of its exact request. Playback
         // can outlive generation while another request already owns this chat.
         turnJob?.cancel()

@@ -3,19 +3,20 @@ package com.ai.assistance.operit.ui.features.chat.voice
 import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.*
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Capture never waits on HTTP; four pending windows bound latency and disk usage. */
+/** Capture never waits on HTTP; keep a bounded speech FIFO and one replaceable sound window. */
 class VoiceCallContinuousAudio(
     private val context: Context,
     private val analyzer: VoiceCallAudioAnalysis,
     private val isMuted: () -> Boolean,
     private val inputEpoch: () -> Int,
     private val playbackText: () -> String,
+    private val playbackId: () -> Long,
+    private val onInterruption: suspend (Long, Int) -> Unit,
     private val referenceSnapshot: suspend () -> File?,
     private val shouldSubmit: () -> Boolean,
     private val manualMode: () -> Boolean = { false },
@@ -24,6 +25,8 @@ class VoiceCallContinuousAudio(
     private val onEcho: suspend (Boolean) -> Unit,
     private val onProgress: suspend (Float, Long, Boolean) -> Unit,
     private val onSpeechState: suspend (Boolean) -> Unit,
+    private val onTurnStart: suspend (Int) -> Long,
+    private val onDiscarded: (Long) -> Unit,
     private val onSkipped: suspend (Int) -> Unit,
     private val onInvalidAnalysis: suspend (String) -> Unit,
     private val onDirect: ((VoiceCallAudioRecorder.Clip) -> Boolean)? = null,
@@ -42,30 +45,38 @@ class VoiceCallContinuousAudio(
                 onSpeechState(capturingSpeech.get() || speechPending.get() > 0)
             }
         }
-        val clips = Channel<VoiceCallAudioRecorder.Clip>(4, BufferOverflow.DROP_OLDEST,
-            onUndeliveredElement = {
-                it.file.delete()
-                if (it.speechTurn) speechPending.decrementAndGet()
-                skipped.incrementAndGet()
-            })
+        val clips = CallAudioBuffer<VoiceCallAudioRecorder.Clip>()
+        val ready = Channel<Unit>(Channel.CONFLATED)
         val capture = launch {
             try {
                 VoiceCallAudioRecorder(context).captureContinuous(
-                    isMuted, inputEpoch, playbackText, shouldSubmit, onEcho, onProgress,
+                    isMuted, inputEpoch, playbackText, playbackId, onInterruption, shouldSubmit, onEcho, onProgress,
                     onSpeechState = { active -> capturingSpeech.set(active); publishSpeechState() },
+                    onTurnStart = onTurnStart,
                     manualMode = manualMode, captureAllowed = captureAllowed, onManualSubmitted = onManualSubmitted,
                 ) { clip ->
                     if (clip.speechTurn) speechPending.incrementAndGet()
-                    if (clips.trySend(clip).isFailure) {
-                        if (clip.speechTurn) speechPending.decrementAndGet()
-                        clip.file.delete()
+                    val removed = clips.offer(clip, clip.speechTurn)
+                    if (removed != null) {
+                        removed.file.delete()
+                        if (removed.speechTurn) {
+                            speechPending.decrementAndGet()
+                            onDiscarded(removed.turnId)
+                            skipped.incrementAndGet()
+                        }
                     }
+                    ready.trySend(Unit)
                     publishSpeechState()
                 }
-            } finally { clips.close() }
+            } finally { ready.close() }
         }
         try {
-            for (clip in clips) {
+            while (isActive) {
+                val clip = clips.poll()
+                if (clip == null) {
+                    if (ready.receiveCatching().isClosed) break
+                    continue
+                }
                 var reference: File? = null
                 var transferred = false
                 try {
@@ -86,6 +97,7 @@ class VoiceCallContinuousAudio(
                         currentCoroutineContext().ensureActive()
                         if (error !is VoiceCallAudioAnalysis.InvalidAnalysisResult &&
                             error !is VoiceCallAudioAnalysis.TransientFailure) throw error
+                        onDiscarded(clip.turnId)
                         AppLogger.e("VoiceCall", "Rejected incomplete audio analysis window", error)
                         // Reject only this result. Letting it escape cancels live capture and playback.
                         // Never invent missing speaker/sound fields or deliver partial text to the model.
@@ -94,7 +106,14 @@ class VoiceCallContinuousAudio(
                         continue
                     }
                     currentCoroutineContext().ensureActive()
-                    if (!isMuted() && clip.inputEpoch == inputEpoch()) onAnalysis(analysis, clip)
+                    if (!isMuted() && clip.inputEpoch == inputEpoch()) {
+                        if (clip.interruptedPlayback > 0 && CallInterruption.distinctCaller(
+                            reference != null, analysis.utterances.all { it.speaker == "caller" },
+                            analysis.userText, clip.playbackText)) {
+                            onInterruption(clip.interruptedPlayback, clip.inputEpoch)
+                        }
+                        onAnalysis(analysis, clip)
+                    }
                 } finally {
                     reference?.delete()
                     if (!transferred) clip.file.delete()
@@ -103,9 +122,12 @@ class VoiceCallContinuousAudio(
                 }
             }
         } finally {
-            capture.cancelAndJoin()
-            clips.cancel()
-            onSpeechState(false)
+            withContext(NonCancellable) {
+                capture.cancelAndJoin()
+                while (true) (clips.poll() ?: break).file.delete()
+                ready.cancel()
+                onSpeechState(false)
+            }
         }
     }
 }

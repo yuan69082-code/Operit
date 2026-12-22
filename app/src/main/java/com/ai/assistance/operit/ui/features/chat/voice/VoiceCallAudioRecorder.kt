@@ -7,6 +7,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
+import com.ai.assistance.operit.api.speech.CallCadence
 import com.ai.assistance.operit.api.speech.OnnxSileroVad
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -119,6 +120,8 @@ class VoiceCallAudioRecorder(private val context: Context) {
         val playbackText: String,
         val inputEpoch: Int,
         val speechTurn: Boolean,
+        val turnId: Long,
+        val interruptedPlayback: Long,
     )
 
     /** One AudioRecord session stays alive while remote speech plays and analysis runs. */
@@ -127,6 +130,8 @@ class VoiceCallAudioRecorder(private val context: Context) {
         isMuted: () -> Boolean,
         inputEpoch: () -> Int,
         playbackText: () -> String,
+        playbackId: () -> Long,
+        onInterruption: suspend (Long, Int) -> Unit,
         shouldSubmit: () -> Boolean,
         onEcho: suspend (Boolean) -> Unit,
         onProgress: suspend (Float, Long, Boolean) -> Unit,
@@ -134,6 +139,7 @@ class VoiceCallAudioRecorder(private val context: Context) {
         manualMode: () -> Boolean = { false },
         captureAllowed: () -> Boolean = { true },
         onManualSubmitted: suspend () -> Unit = {},
+        onTurnStart: suspend (Int) -> Long,
         onClip: suspend (Clip) -> Unit,
     ): Unit = withContext(Dispatchers.IO) {
         val rate = 16000
@@ -168,8 +174,11 @@ class VoiceCallAudioRecorder(private val context: Context) {
             var totalSamples = 0L
             var clipStartSamples = 0L
             var framesRead = 0
+            val cadence = CallCadence()
+            val interruption = CallInterruption()
             var remoteText = ""
             var epoch = inputEpoch()
+            var turnId = 0L
             recorder.startRecording()
             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             while (true) {
@@ -194,17 +203,20 @@ class VoiceCallAudioRecorder(private val context: Context) {
                 val rms = if (muted) 0f else sqrt(energy / count).toFloat()
                 // A sound gate, not a speech gate: non-word sounds can open a window too.
                 val hasSound = rms >= .004f
-                if (framesRead % 5 == 0) onProgress(rms, if (manual) pcm.size().toLong() * 1000 / (rate * 2) else totalSamples * 1000 / rate, hasSound)
+                if (framesRead % 5 == 0) onProgress(rms, CallInputState.elapsed(pcm.size().toLong(), muted || changedEpoch), hasSound)
                 if (muted || changedEpoch) {
                     pcm.reset()
                     preRoll.clear()
                     quietIntervals.clear()
                     quietStart = null
+                    interruption.reset()
                     remoteText = ""
+                    cadence.reset()
                     speechDetector.reset()
                     vadSamples = 0
                     speechFrame = false
                     nonSpeechSamples = 0L
+                    turnId = 0L
                     if (speechTurnOpen) onSpeechState(false)
                     speechTurnOpen = false
                     continue
@@ -214,15 +226,20 @@ class VoiceCallAudioRecorder(private val context: Context) {
                     vadFrame[vadSamples++] = frame[i]
                     if (vadSamples == vadFrame.size) {
                         speechFrame = speechDetector.isSpeech(vadFrame)
+                        if (!manual) cadence.sample(speechFrame)
+                        if (!manual && interruption.sample(playbackId(), speechFrame) && audioRoute.usesHeadset(recorder)) {
+                            onInterruption(interruption.candidate(), epoch)
+                        }
                         vadSamples = 0
                     }
                 }
+                val manualSubmit = shouldSubmit()
+                if (turnId == 0L && (speechFrame || manual || manualSubmit)) turnId = onTurnStart(epoch)
                 if (speechFrame) {
                     if (!speechTurnOpen) onSpeechState(true)
                     speechTurnOpen = true
                     nonSpeechSamples = 0L
                 } else if (speechTurnOpen) nonSpeechSamples += count
-                val manualSubmit = shouldSubmit()
                 if (pcm.size() == 0L) {
                     preRoll.addLast(bytes.array())
                     if (preRoll.size > 10) preRoll.removeFirst()
@@ -232,7 +249,9 @@ class VoiceCallAudioRecorder(private val context: Context) {
                     preRoll.clear()
                 } else pcm.write(bytes.array())
                 val playing = playbackText()
-                if (playing.isNotBlank()) remoteText = playing
+                if (playing.isNotBlank() && !remoteText.endsWith(playing)) {
+                    remoteText = (remoteText + "\n" + playing).takeLast(4096)
+                }
                 val elapsed = pcm.size().toLong() * 1000 / (rate * 2)
                 if (!hasSound && quietStart == null) quietStart = elapsed - count * 1000 / rate
                 if (hasSound && quietStart != null) {
@@ -243,15 +262,17 @@ class VoiceCallAudioRecorder(private val context: Context) {
                 // Speech and non-word sounds have separate clocks. Breathing cannot reset
                 // the speech-pause timer, and a 3 s sound window cannot cut a sentence.
                 val boundary = VoiceCallSegmentPolicy.boundary(manual, manualSubmit, speechTurnOpen,
-                    nonSpeechSamples * 1000 / rate, elapsed)
+                    nonSpeechSamples * 1000 / rate, elapsed, cadence.pauseMillis().toLong())
                 val windowEnded = boundary == VoiceCallSegmentPolicy.Boundary.CHUNK
                 if (boundary != VoiceCallSegmentPolicy.Boundary.CONTINUE) {
                     quietStart?.let { if (elapsed - it >= 120) quietIntervals.add(it to elapsed) }
                     val file = pcm.finish()
                     try {
-                        onClip(Clip(file, quietIntervals.toList(), clipStartSamples * 1000 / rate,
-                            totalSamples * 1000 / rate, windowEnded, remoteText, epoch, speechTurnOpen || manual))
+                        onProgress(0f, 0L, false)
+                        // Publish the end of recording before fast local delivery can finish the turn.
                         if (manual && !windowEnded) onManualSubmitted()
+                        onClip(Clip(file, quietIntervals.toList(), clipStartSamples * 1000 / rate,
+                            totalSamples * 1000 / rate, windowEnded, remoteText, epoch, turnId != 0L, turnId, interruption.candidate()))
                     } catch (error: Throwable) {
                         file.delete()
                         throw error
@@ -259,12 +280,15 @@ class VoiceCallAudioRecorder(private val context: Context) {
                     pcm.reset()
                     quietIntervals.clear()
                     quietStart = null
+                    interruption.reset()
                     remoteText = ""
                     if (!windowEnded) {
+                        turnId = 0L
                         speechTurnOpen = false
                         nonSpeechSamples = 0L
                         speechFrame = false
                         vadSamples = 0
+                        cadence.reset()
                         speechDetector.reset()
                         onSpeechState(false)
                     }

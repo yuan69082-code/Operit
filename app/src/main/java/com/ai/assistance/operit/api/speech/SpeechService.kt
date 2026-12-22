@@ -81,6 +81,7 @@ interface SpeechService {
             partialResults: Boolean = true,
             audioSource: Int = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             silenceDurationMs: Int = 300,
+            callCadence: CallCadence? = null,
     ): Boolean
 
     /**
