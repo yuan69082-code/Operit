@@ -152,6 +152,7 @@ internal class CalendarRecovery(private val context: Context) {
         for (date in dates) {
             val items = time.status(role, date, false).optJSONObject("plan")?.getJSONArray("items")?.objects().orEmpty()
             for (item in items) {
+                if (CalendarSurprises.locked(item)) continue
                 if (item.optString("status") in PrivateTimePolicy.terminal) continue
                 if (item.optString("activity") == "wander") {
                     if (now >= item.getLong("end")) {
@@ -315,6 +316,7 @@ internal class CalendarRecovery(private val context: Context) {
         val saved = store.activityTransaction(role) { archive ->
         val plan = requireNotNull(archive.categoryRow("private_time_plan", date)) { "安排不存在" }
         val item = plan.getJSONArray("items").objects().first { it.getString("id") == slot }
+        require(!CalendarSurprises.locked(item)) { "惊喜尚未揭晓，不能提前续做" }
         require(item.optString("status") !in PrivateTimePolicy.terminal) { "这件事已结束" }
         require(item.getString("activity") != "wander") { "漫游不补做，想再逛可以另排时间" }
         require(item.getString("activity") != "sleep") { "睡眠请使用醒来或休息入口" }

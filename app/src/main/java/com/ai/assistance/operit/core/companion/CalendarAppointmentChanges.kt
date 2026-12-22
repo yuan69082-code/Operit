@@ -12,6 +12,7 @@ import java.time.temporal.ChronoUnit
 /** Shared UI/tool entry: a repeating occurrence never silently changes its series. */
 internal class CalendarAppointmentChanges(private val context: Context) {
     fun edit(role: String, a: JSONObject): JSONObject = synchronized(PrivateTime::class.java) {
+        require(!a.has("surprise")) { "改时间不能修改日程的可见范围，请用 free_plan 新建惊喜" }
         val time = PrivateTime(context)
         val date = a.getString("date")
         val id = a.getString("slot_id")

@@ -118,7 +118,7 @@ internal object PrivateTimePolicy {
             val result = JSONObject(a.toString()).put("checks", checks).put("targets", selected)
             if (previous != null) {
                 // Decisions and checkpoints survive schedule edits. A new time is not a new task.
-                for (key in listOf("status", "progress", "notice_keys", "started", "review_results", "activity_ids", "author", "message", "failure", "failure_at", "failure_pending", "reservation_source", "repeat_date", "pause_reason", "recovery_root", "recovery_attempt", "recovery_previous", "recovered_by", "manual_resume_requested", "original_goal", "original_message", "last_edited_by", "last_edited_at", "user_comment_count", "annotation_thread"))
+                for (key in listOf("status", "progress", "notice_keys", "started", "review_results", "activity_ids", "author", "message", "failure", "failure_at", "failure_pending", "reservation_source", "repeat_date", "pause_reason", "recovery_root", "recovery_attempt", "recovery_previous", "recovered_by", "manual_resume_requested", "original_goal", "original_message", "last_edited_by", "last_edited_at", "user_comment_count", "annotation_thread", "surprise", "locked"))
                     if (previous.has(key)) result.put(key, previous.get(key))
                 require(previous.optString("status") !in terminal ||
                     listOf("start", "end", "activity", "goal", "targets").all { result.opt(it)?.toString() == previous.opt(it)?.toString() }) {
@@ -229,6 +229,7 @@ internal object PrivateTimePolicy {
 
     fun due(plan: JSONObject, now: Long, invitationsOnly: Boolean = false, wanderEnabled: Boolean = true): Notice? {
         for (item in plan.getJSONArray("items").objects().sortedBy { it.getLong("start") }) {
+            if (CalendarSurprises.locked(item)) continue
             if (item.optString("activity") == "wander" && (!wanderEnabled || now >= item.getLong("end"))) continue
             if (invitationsOnly && (item.optString("author") != "user" || now >= item.getLong("end"))) continue
             if (item.getString("status") in terminal || item.getString("status") in setOf("paused", "failed")) continue
@@ -287,6 +288,7 @@ internal object PrivateTimePolicy {
         free_status: {date?:YYYY-MM-DD}读取配置、本日/下一窗口计划及菜单；free_history用offset分页计划索引。
         free_config: {expected_version,enabled,start:"HH:mm",end:"HH:mm",zone:"Asia/Shanghai",sleep_time?:"HH:mm或空",fatigue_episode?:"实际疲劳事件ID或空",fatigue_threshold?:非负强度}。仅设置自己的安排；OB位置由园园在页面人工设定，不可替填。默认全天可安排，start=end=00:00表示全天；旧自选时段保留，可明确改成全天。
         free_plan: {date,expected_version:无计划用0,items:[{id,start:毫秒,end:毫秒,activity:"explore|review|diary|write|sleep|wander|other",goal,targets:[],checks:[毫秒]}]}。增量添加或按id修改，省略的旧活动完整保留，每15分钟格最多两件。取消先free_progress。睡眠与清醒整理不能重叠，可先整理后睡。
+        ${CalendarSurprises.INSTRUCTIONS}
         漫游权限见 wander。free_plan 也可单独传 {date,expected_version,wander:"random"或"now",minutes?:1到1440}，在所选日随机排连续空档或今天立即开始，省略时长沿用用户设置。指定时段用 items 的 activity="wander"，重复用 free_repeat_save 的 rule.activity="wander"。双方均可调整或取消漫游，开始后只可 free_edit 保持 start 调整 end（重复用 occurrence），或 free_progress 停止；不能挤占其他安排。
         free_progress: {date,expected_version,slot_id,status:"working|paused|completed|cancelled|declined",note,review_results?:[{target,reviewed:"实际看了什么",organization:"changed|not_needed",reason,action_ids:[实际整理操作ID],record_refs?:[{kind:"inner|episode|experience|direction|union",id,version}],refinement:"none|formed",insight?:提炼}]}。暂停/取消后不自动恢复，继续须free_progress working；时段外继续另排。changed须成功的写入/整理回执或实际已采用的内部变更，纯读取不算；本轮未采用的报告不能提前冒充已保存，等采用后再续接登记。not_needed说明理由即可，不由程序评判理由是否重要。
         sleep_choice: {choice:"decline|defer|sleep",note,until?:延迟到的毫秒}。不想睡可拒绝，defer只约这一次；sleep仍须正常报告采用rest，不伪造睡眠。

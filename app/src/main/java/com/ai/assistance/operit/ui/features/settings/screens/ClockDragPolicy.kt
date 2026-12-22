@@ -16,9 +16,11 @@ internal enum class ClockAccess { READ, EDIT, END_ONLY, SUGGEST }
 internal enum class ClockPart { START, BODY, END }
 
 internal fun clockAccess(item: JSONObject, now: Long): ClockAccess = when {
+    item.optBoolean("_calendar_remote") -> ClockAccess.READ
     PrivateTimePolicy.runningWander(item, now) -> ClockAccess.END_ONLY
     !PrivateTimePolicy.editableAppointment(item, now) -> ClockAccess.READ
     PrivateTimePolicy.userMayEdit(item) -> ClockAccess.EDIT
+    item.optBoolean("surprise") -> ClockAccess.READ
     else -> ClockAccess.SUGGEST
 }
 

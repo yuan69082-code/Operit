@@ -204,12 +204,17 @@ internal object SubjectSubmissionForms {
         val names=listOf("free_config","free_plan","free_progress","free_edit","free_edit_content","free_resume","free_repeat_save","free_repeat_delete","ack","activity","dream","runtime_wait","sleep_choice","essence_save","essence_confirm")
         if(op==null) return JSONObject().put("operations",JSONArray(names))
         require(op in names)
+        if (options.has("surprise")) require(op == "free_plan" && options.opt("surprise") == true && target == null) {
+            "仅新建单次安排可用 surprise=true，编号由系统生成"
+        }
         val private=PrivateTime(context); val status=private.status(actor,options.optString("date").takeIf(String::isNotBlank),false)
         val plan=status.optJSONObject("plan")
         val template=when(op) {
             "free_config" -> obj("enabled","start","end","zone").put("expected_version",status.optJSONObject("configuration")?.optInt("version") ?: 0)
             "free_plan" -> JSONObject().put("date",status.opt("date") ?: JSONObject.NULL).put("expected_version",plan?.optInt("version") ?: 0)
-                .put("items",JSONArray().put(obj("start","end","activity","goal").put("id",target ?: id()).put("targets",JSONArray()).put("checks",JSONArray())))
+                .put("items",JSONArray().put(if (options.opt("surprise") == true) {
+                    obj("start","end","goal").put("activity","other").put("surprise",true)
+                } else obj("start","end","activity","goal").put("id",target ?: id()).put("targets",JSONArray()).put("checks",JSONArray())))
             "free_progress" -> obj("status","note").put("date",status.opt("date") ?: JSONObject.NULL).put("expected_version",requireNotNull(plan) { "先读取目标日期计划" }.getInt("version"))
                 .put("slot_id",requireNotNull(target))
             "free_edit" -> obj("start","end","scope").put("date",status.getString("date"))

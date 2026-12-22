@@ -248,6 +248,7 @@ private fun LifePage(onMemory: () -> Unit, onLedger: () -> Unit) {
     val context = LocalContext.current
     PageFrame("生活", "安排今天，也留住走过的日子") {
         WeatherCard()
+        com.ai.assistance.operit.ui.features.settings.screens.SurpriseEntrance()
         SpaceLinkCard(
             stringResource(com.ai.assistance.operit.R.string.personal_ledger_title),
             stringResource(com.ai.assistance.operit.R.string.personal_ledger_description),

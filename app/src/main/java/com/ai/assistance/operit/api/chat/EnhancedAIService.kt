@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.api.chat
 
+import com.ai.assistance.operit.core.companion.SurprisePrivacy
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -1399,6 +1400,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                     // 创建一个新的轮次来管理内容
                     startAssistantResponseRound(execContext)
                     val revisionTracker = TextStreamRevisionTracker()
+                    val mailDisplay = SurprisePrivacy.Display()
                     val notes = activityStream(execContext)
                     val stateReportStream = if (execContext.internalStateFrame != null) InternalStateReportStream() else null
                     val revisionMutex = Mutex()
@@ -1420,6 +1422,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                                                 when (event.eventType) {
                                                     TextStreamEventType.SAVEPOINT -> {
                                                         revisionTracker.savepoint(event.id)
+                                                        mailDisplay.savepoint(event.id)
                                                         voice?.savepoint(event.id)
                                                         stateReportStream?.savepoint(event.id)
                                                         notes?.savepoint(event.id)
@@ -1429,6 +1432,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                                                         voice?.rollback(event.id)
                                                         stateReportStream?.rollback(event.id)
                                                         notes?.rollback(event.id)
+                                                        mailDisplay.rollback(event.id)
                                                         revisionTracker.rollback(event.id)?.let { snapshot ->
                                                             execContext.streamBuffer.clear()
                                                             execContext.streamBuffer.append(snapshot)
@@ -1492,7 +1496,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                                     // buffers; otherwise a withdrawn chunk could reappear afterward.
                                     execContext.streamBuffer.append(publicContent)
                                     execContext.roundManager.appendChunk(publicContent)
-                                    if (publicContent.isNotEmpty()) emit(publicContent)
+                                    (mailDisplay.append(publicContent)).let { shown -> if (shown.isNotEmpty()) emit(shown) }
                                 }
                             }
                             // A final ROLLBACK can arrive without another text chunk.
@@ -1515,7 +1519,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                         revisionTracker.append(tail)
                         execContext.streamBuffer.append(tail)
                         execContext.roundManager.appendChunk(tail)
-                        if (tail.isNotEmpty()) emit(tail)
+                        (mailDisplay.append(tail) + mailDisplay.finish()).let { shown -> if (shown.isNotEmpty()) emit(shown) }
                         stateReportStream?.report?.let {
                             execContext.pendingStateReport = it
                             execContext.currentResponseHasStateReport = true
@@ -2892,7 +2896,7 @@ class EnhancedAIService private constructor(private val context: Context) {
         }
         if(stopSubmissionRepair) {
             onNonFatalError("本次提交遇到存储故障或执行结果不明。草稿与回执保留；停止自动续试，成功部分不重做。")
-            finalizeAssistantResponse(context,context.streamBuffer.toString(),enableMemoryAutoUpdate,onNonFatalError,isSubTask,
+            finalizeAssistantResponse(context,SurprisePrivacy.visible(context.streamBuffer.toString()),enableMemoryAutoUpdate,onNonFatalError,isSubTask,
                 chatId,characterName,avatarUri,notifyReplyOverride,memorySpaceIdOverride,commitStateReport=false)
             return
         }
@@ -2903,7 +2907,7 @@ class EnhancedAIService private constructor(private val context: Context) {
         if (!context.memoryWork && !context.stateReportParsingRejected && roleCardId != null && chatId != null &&
             context.inputBoundary?.canYield(results.map { if (it.success) it.executionStatus else null }) == true) {
             com.ai.assistance.operit.core.companion.CompanionRuntime.yieldToInput(chatId, roleCardId)
-            finalizeAssistantResponse(context, context.streamBuffer.toString(), false, onNonFatalError, isSubTask,
+            finalizeAssistantResponse(context, SurprisePrivacy.visible(context.streamBuffer.toString()), false, onNonFatalError, isSubTask,
                 chatId, characterName, avatarUri, false, memorySpaceIdOverride,
                 commitStateReport = context.pendingStateReport != null)
             return
@@ -3012,6 +3016,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                 var isFirstChunk = true
                 val revisableStream = responseStream as? TextStreamEventCarrier
                 val revisionTracker = TextStreamRevisionTracker()
+                val mailDisplay = SurprisePrivacy.Display()
                 val notes = activityStream(context)
                 val stateReportStream = if (context.internalStateFrame != null) InternalStateReportStream() else null
                 val revisionMutex = Mutex()
@@ -3028,6 +3033,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                                             when (event.eventType) {
                                                 TextStreamEventType.SAVEPOINT -> {
                                                     revisionTracker.savepoint(event.id)
+                                                    mailDisplay.savepoint(event.id)
                                                     stateReportStream?.savepoint(event.id)
                                                     notes?.savepoint(event.id)
                                                 }
@@ -3035,6 +3041,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                                                 TextStreamEventType.ROLLBACK -> {
                                                     stateReportStream?.rollback(event.id)
                                                     notes?.rollback(event.id)
+                                                    mailDisplay.rollback(event.id)
                                                     revisionTracker.rollback(event.id)?.let { snapshot ->
                                                         context.streamBuffer.clear()
                                                         context.streamBuffer.append(snapshot)
@@ -3071,7 +3078,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                                 revisionTracker.append(publicContent)
                                 context.streamBuffer.append(publicContent)
                                 context.roundManager.appendChunk(publicContent)
-                                if (publicContent.isNotEmpty()) collector.emit(publicContent)
+                                (mailDisplay.append(publicContent)).let { shown -> if (shown.isNotEmpty()) collector.emit(shown) }
                             }
 
                             // 累计统计
@@ -3098,7 +3105,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                     revisionTracker.append(tail)
                     context.streamBuffer.append(tail)
                     context.roundManager.appendChunk(tail)
-                    if (tail.isNotEmpty()) collector.emit(tail)
+                    (mailDisplay.append(tail) + mailDisplay.finish()).let { shown -> if (shown.isNotEmpty()) collector.emit(shown) }
                     stateReportStream?.report?.let {
                         context.pendingStateReport = it
                         context.currentResponseHasStateReport = true

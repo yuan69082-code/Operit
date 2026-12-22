@@ -14,6 +14,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.ai.assistance.operit.core.companion.ActivityNotes
 import com.ai.assistance.operit.core.companion.AutonomousJournal
+import com.ai.assistance.operit.core.companion.CalendarSurprises
 import com.ai.assistance.operit.core.companion.PrivateStateView
 import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.*
@@ -23,6 +24,24 @@ import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onReservationChanged: () -> Unit) {
+    if (CalendarSurprises.locked(item)) {
+        AutonomyPaper {
+            Text(calendarTitle(item), style = MaterialTheme.typography.titleMedium)
+            val format = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(zone)
+            Text("${format.format(Instant.ofEpochMilli(item.getLong("start")))} — ${format.format(Instant.ofEpochMilli(item.getLong("end")))}")
+            if (item.optString("status") != "cancelled") {
+                if (item.optBoolean("_calendar_remote")) {
+                    Text("正文保存在创建惊喜的设备上。请在那台设备查看或修改，等揭晓后再同步。")
+                } else if (item.optString("author") == "user") {
+                    Text("开始前只有你能看到内容。", style = MaterialTheme.typography.bodySmall)
+                    SelectionContainer { Text(item.getString("goal")) }
+                    AutonomyReservationActions(role, item, zone, onReservationChanged)
+                    AutonomyEventActions(role, item, onReservationChanged)
+                } else Text("到开始时间再打开。", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        return
+    }
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val ids = item.optJSONArray("activity_ids")?.let { a -> (0 until a.length()).map(a::getString).distinct() }.orEmpty()
@@ -47,7 +66,11 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onR
     AutonomyPaper {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text(if (user) "你的留言" else "自己安排的", style = MaterialTheme.typography.labelLarge,
+                Text(when {
+                    item.optBoolean("surprise") -> if (user) "你准备的惊喜 · 已揭晓" else "他为你准备的惊喜 · 已揭晓"
+                    user -> "你的留言"
+                    else -> "自己安排的"
+                }, style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .6f)) {
                     Text(autonomyEventStatus(item), Modifier.padding(horizontal = 10.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium)

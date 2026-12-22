@@ -17,6 +17,7 @@ internal class CalendarComments(private val context: Context) {
                 val plan = requireNotNull(archive.categoryRow("private_time_plan", date)) { "安排不存在" }
                 require(plan.getInt("version") == expected) { "安排已变化，请重新划线；留言草稿已保留" }
                 val item = StudyAnnotations.rows(plan.getJSONArray("items")).first { it.getString("id") == slot }
+                require(!CalendarSurprises.locked(item)) { "请等惊喜揭晓后再留言" }
                 require(item.optString("author") != "user") { "自己的安排可以直接编辑" }
                 StudyPolicy.anchor(item.getString("goal"), start, end, quote)
                 val thread = item.optString("annotation_thread").ifBlank { "$date:$slot" }

@@ -488,6 +488,7 @@ class InternalStateStore(private val context: Context) {
         val repairs = if (episodeIds.isEmpty() || recipientScope(frame.roleId, frame.chatId)) emptyMap()
             else EpisodeRepair(context).sources(frame.roleId, frame.chatId, episodeIds)
         val dreamTrigger = if (report.has("rest")) DreamSettings(context).trigger(frame.roleId) else DreamTrigger.SUBJECT
+        var woke = false
         val saved = update(frame.roleId, "state_report") { data ->
             requireStateReport(enabled(frame.roleId), InternalStateReportFailure.DISABLED)
             store.archivedStateRow(key(frame.roleId), "semantic_reports", frame.id)?.let {
@@ -507,8 +508,12 @@ class InternalStateStore(private val context: Context) {
             restoreEvidence(data, frame.roleId, frame.eventIds.toList())
             restoreEvidence(data, frame.roleId, InnerStructure.evidenceToRestore(data, inner))
             restoreEvidence(data, frame.roleId, CategoryEvents.evidence(episodes))
+            val waking = !replay && report.optJSONObject("rest")?.optString("state") == "awake" &&
+                CategoryEvents.row(data, "rest", "current")?.optJSONObject("content")?.optString("state") == "resting"
             receipt = InternalStateReports.apply(data, frame, report, System.currentTimeMillis(), repairs, dreamTrigger)
+            woke = waking && CategoryEvents.row(data, "rest", "current")?.optJSONObject("content")?.optString("state") == "awake"
         }
+        if (woke) SurpriseEvents.woke(context, frame.roleId)
         // A successful report resolves prior failure metadata without replaying old actions.
         try {
             EpisodeRepair(context).complete(frame.roleId, frame.chatId, episodeVersions)

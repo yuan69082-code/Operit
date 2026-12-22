@@ -67,6 +67,7 @@ internal class SleepWakeDecision(private val context: Context) {
                 .put("frame_id", frame.id).put("source", "scheduled_sleep_decision").put("content", content)
             CategoryEvents.append(data, frame, saved)
         }
+        if (saved.optJSONObject("content")?.optString("state") == "awake") SurpriseEvents.woke(context, role)
         return saved
     }
     fun finish(work: SubjectLife.Work, outcome: String) {

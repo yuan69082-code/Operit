@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.api.chat.enhance
 
+import com.ai.assistance.operit.core.companion.SurprisePrivacy
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.util.markdown.SmartString
 import java.util.concurrent.atomic.AtomicInteger
@@ -95,7 +96,7 @@ class ConversationRoundManager {
             buffer.append("\n").append(roundContents[-1])
         }
 
-        return buffer.toString()
+        return SurprisePrivacy.visible(buffer.toString())
     }
 
     fun getCurrentRoundContent(): String {

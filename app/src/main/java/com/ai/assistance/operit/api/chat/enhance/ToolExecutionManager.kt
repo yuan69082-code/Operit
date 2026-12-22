@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.api.chat.enhance
 
+import com.ai.assistance.operit.core.companion.SurprisePrivacy
 import android.content.Context
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.util.AppLogger
@@ -198,7 +199,9 @@ object ToolExecutionManager {
                     false
                 } else {
                     val resolvedTargetName = resolvedTarget.name.trim()
-                    if (resolvedTargetName.isBlank() || !resolvedTargetName.contains(':')) {
+                    if (resolvedTargetName == com.ai.assistance.operit.core.companion.SurpriseTool.NAME) {
+                        roleCardToolAccess.isBuiltinToolAllowed(resolvedTargetName)
+                    } else if (resolvedTargetName.isBlank() || !resolvedTargetName.contains(':')) {
                         true
                     } else {
                         isResolvedTargetAllowedForRoleCard(resolvedTarget, roleCardToolAccess)
@@ -553,10 +556,13 @@ object ToolExecutionManager {
         val actionIds = mutableMapOf<Int, String>()
         val activity = com.ai.assistance.operit.core.companion.ActivityNotes.current(callerChatId)
             ?.takeIf { it.id == activityId && it.role == callerCardId }
+        fun visibleResult(index: Int, result: ToolResult): ToolResult =
+            if (SurprisePrivacy.privateRequest(resolveToolTarget(invocations[index].tool).tool)) SurprisePrivacy.masked(result)
+            else SurprisePrivacy.retained(result)
         suspend fun activityReceipt(index: Int, result: ToolResult?) {
             activity?.let { ref -> com.ai.assistance.operit.core.companion.ActivityNotes.operation(context, ref,
                 actionIds[index] ?: invocations[index].hostInvocationId,
-                resolveDisplayToolName(invocations[index].tool), result, invocations[index].tool) }
+                resolveDisplayToolName(invocations[index].tool), result?.let { visibleResult(index, it) }, invocations[index].tool) }
         }
         val eligible = mutableListOf<IndexedValue<ToolInvocation>>()
         for ((index, invocation) in invocations.withIndex()) {
@@ -620,7 +626,7 @@ object ToolExecutionManager {
             }
             try { withContext(kotlinx.coroutines.NonCancellable) { activityReceipt(index, saved) } }
             catch (failure: Exception) { AppLogger.e(TAG, "活动回执展示索引未保存；实际操作记录保留，禁止重跑", failure) }
-            orderedResults.complete(index, saved)
+            orderedResults.complete(index, saved, visibleResult(index, saved))
             return saved
         }
         suspend fun runRecorded(index: Int, invocation: ToolInvocation, runtime: ToolRuntimeContext): ToolResult {

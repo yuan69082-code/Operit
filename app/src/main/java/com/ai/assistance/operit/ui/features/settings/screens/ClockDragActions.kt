@@ -20,7 +20,7 @@ internal fun ClockDragActions(
     val context = LocalContext.current
     val item = draft.arc.item
     val date = item.getString("_calendar_date")
-    val quote = item.getString("goal")
+    val quote = calendarTitle(item)
     val suggestion = draft.access == ClockAccess.SUGGEST
     var message by remember(draft) { mutableStateOf(if (suggestion) draft.suggestion(zone) else "") }
     var scope by remember(draft) { mutableStateOf(if (draft.needsScope()) "" else "occurrence") }

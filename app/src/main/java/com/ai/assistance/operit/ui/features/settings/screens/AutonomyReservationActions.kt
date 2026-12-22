@@ -80,7 +80,11 @@ internal fun AutonomyReservationActions(role: String, item: JSONObject, zone: Zo
                     Text(original.getString("goal"))
                     Text("$date · ${zone.id}", style = MaterialTheme.typography.bodySmall)
                     if (deleting) {
-                        Text(if (endOnly) "停止本次漫游，保留已经发生的记录。" else "取消后不再按这条预约唤醒。原留言保留在已取消安排里，其他安排不受影响。")
+                        Text(when {
+                            original.optBoolean("surprise") -> "取消会删除惊喜内容。只保留已取消的时间记录，不会叫醒他。"
+                            endOnly -> "停止本次漫游，保留已经发生的记录。"
+                            else -> "取消后不再按这条预约唤醒。原留言保留在已取消安排里，其他安排不受影响。"
+                        })
                     } else {
                         if (!endOnly) {
                             OutlinedTextField(dateText, { dateText = it }, label = { Text("日期 YYYY-MM-DD") },
@@ -166,7 +170,7 @@ internal fun AutonomyEventActions(role: String, item: JSONObject, onChanged: () 
     val wander = item.getString("activity") == "wander"
     val open = item.optString("status") !in PrivateTimePolicy.terminal
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (open && PrivateTimePolicy.userMayEdit(item) && (!wander || PrivateTimePolicy.editableAppointment(item, now))) TextButton(enabled = !busy, onClick = {
+        if (open && PrivateTimePolicy.userMayEdit(item) && (!(wander || item.optBoolean("surprise")) || PrivateTimePolicy.editableAppointment(item, now))) TextButton(enabled = !busy, onClick = {
             editing = JSONObject(item.toString()); goal = item.getString("goal"); message = item.optString("message"); error = ""
         }) { Text("编辑内容") }
         if (open && !wander && item.getString("activity") != "sleep" &&
@@ -179,7 +183,7 @@ internal fun AutonomyEventActions(role: String, item: JSONObject, onChanged: () 
     if (notice.isNotBlank() && error.isBlank()) Text(notice, style = MaterialTheme.typography.bodySmall)
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     editing?.let { original ->
-        val user = original.optString("author") == "user"
+        val user = original.optString("author") == "user" && !original.optBoolean("surprise")
         AlertDialog(onDismissRequest = { if (!busy) editing = null }, title = { Text("编辑本次安排内容") },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(goal, { goal = it }, label = { Text("安排内容") }, enabled = !busy)

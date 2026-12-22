@@ -46,6 +46,12 @@ private val clockTime = DateTimeFormatter.ofPattern("HH:mm")
 private val clockDate = DateTimeFormatter.ofPattern("M月d日")
 internal fun clockItemKey(item: JSONObject) = "${item.getLong("start")}:${item.getString("id")}"
 private fun eventColor(item: JSONObject) = clockPalette[Math.floorMod(item.getString("id").hashCode(), clockPalette.size)]
+internal fun calendarTitle(item: JSONObject): String = when {
+    !CalendarSurprises.locked(item) || item.optString("status") == "cancelled" -> item.getString("goal")
+    item.optString("author") == "user" -> "🔒 你准备的惊喜"
+    else -> "🔒 他为你准备的惊喜"
+}
+
 internal fun autonomyEventStatus(item: JSONObject): String = when (item.optString("status")) {
     "planned" -> "已安排"; "working" -> "进行中"; "paused" -> "已暂停"; "completed" -> if (item.has("recovered_by") || item.has("recovery_root") || item.optInt("recovery_attempt") > 0) "已补做" else "已完成"
     "cancelled" -> "已取消"; "declined" -> "已拒绝"; "failed" -> "未完成"; else -> "暂无进度"
@@ -80,7 +86,8 @@ private fun rememberClockDay(role: String, selected: LocalDate?, revision: Int =
                     val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
                     // Preserve existing cross-midnight plans; no copying or migration of records.
                     val items = listOf(date.minusDays(1), date).flatMap { d ->
-                        val plan = time.status(role, d.toString(), menu = false).optJSONObject("plan")
+                        val status = if (interactive) time.userStatus(role, d.toString()) else time.status(role, d.toString(), menu = false)
+                        val plan = status.optJSONObject("plan")
                         jsonRows(plan?.optJSONArray("items")).map { item -> JSONObject(item.toString())
                             .put("_calendar_date", d.toString()).put("_calendar_version", requireNotNull(plan).getInt("version")) }
                     }.filter { it.getLong("start") < end && it.getLong("end") > start }.sortedBy { it.getLong("start") }
@@ -93,7 +100,10 @@ private fun rememberClockDay(role: String, selected: LocalDate?, revision: Int =
                 error = ""
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { AppLogger.e("AutonomyClock", "读取日程失败", failure); error = "日程暂时未能读取，请刷新重试。" }
-            delay(10_000)
+            val now = System.currentTimeMillis()
+            val reveal = day?.items?.filter { CalendarSurprises.locked(it) && it.optString("status") == "planned" && it.getLong("start") > now }
+                ?.minOfOrNull { it.getLong("start") }
+            delay(if (reveal == null) 10_000L else minOf(10_000L, reveal - now))
         } }
     }
     return day to error
@@ -190,12 +200,12 @@ internal fun AutonomyDayPanel(role: String) {
             Surface(Modifier.fillMaxWidth().clickable { picked = clockItemKey(item); cell = null },
                 shape = RoundedCornerShape(16.dp), color = eventColor(item).copy(alpha = .15f).compositeOver(MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(item.getString("goal"), style = MaterialTheme.typography.titleMedium)
+                    Text(calendarTitle(item), style = MaterialTheme.typography.titleMedium)
                     Text("${eventRange(item, shown.zone)} · ${autonomyEventStatus(item)}", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
-        FilledTonalButton(onClick = { settings = true }, modifier = Modifier.fillMaxWidth()) { Text("＋ 留言安排 / 自由时间设置") }
+        FilledTonalButton(onClick = { settings = true }, modifier = Modifier.fillMaxWidth()) { Text("＋ 留言安排 / 惊喜 / 自由时间设置") }
         TextButton(onClick = { records = !records }) { Text(if (records) "收起当天唤醒记录" else "查看当天唤醒记录") }
         if (records) key(shown.date, shown.zone) { AutonomyDateRecords(role, shown.date, shown.zone) }
         val chosen = displayed.filter { item -> picked == clockItemKey(item) || cell?.let { quarter ->

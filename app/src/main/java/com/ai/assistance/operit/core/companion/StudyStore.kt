@@ -50,13 +50,14 @@ class StudyStore(private val context: Context, val role: String) {
     }
 
     fun viewedChapter(id: String, version: String) {
-        chapter(id, version)
+        val opened = chapter(id, version)
         store.update(bookKey(id)) { data ->
             val seen = data.optJSONArray("user_viewed_versions") ?: JSONArray()
             if ((0 until seen.length()).none { seen.getString(it) == version }) seen.put(version)
             data.put("user_viewed_versions", seen)
         }
         changed()
+        SurpriseEvents.signal(context, role, SurpriseSide.USER, "chapter", opened.getString("title").trim())
     }
 
     fun acknowledgeNotes(id: String, ids: Set<String>) {
@@ -193,6 +194,7 @@ class StudyStore(private val context: Context, val role: String) {
         store.update(bookKey(id)) { it.put("ai_read", JSONObject().put("version", version).put("offset", end).put("at", System.currentTimeMillis())) }
         changed(id)
         val annotations = book(id)
+        SurpriseEvents.signal(context, role, SurpriseSide.ASSISTANT, "chapter", record.getString("title").trim())
         return JSONObject(record.toString()).put("text", text.substring(offset, end)).put("offset", offset).put("next_offset", if (end < text.length) end else JSONObject.NULL)
             .put("total_chars", text.length).put("notes", JSONArray(annotations.getJSONArray("notes").objects()
                 .filter { it.optString("version") == version && it.optInt("start") < end && it.optInt("end") > offset }.take(5).map { note ->
