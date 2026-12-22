@@ -56,8 +56,11 @@ fun VoiceCallTextInput(
     val focus = LocalFocusManager.current
     val enabled = call.isConnected && call.isRunning &&
         call.phase != VoiceCallController.Phase.ERROR && call.phase != VoiceCallController.Phase.ENDED
-    DisposableEffect(Unit) {
-        onDispose { onEditingChanged(false) }
+    DisposableEffect(call) {
+        onDispose {
+            if (expanded) call.setEditingText(false)
+            onEditingChanged(false)
+        }
     }
     Column(Modifier.fillMaxWidth()) {
         if (!expanded) {
@@ -66,7 +69,7 @@ fun VoiceCallTextInput(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = if (call.cameraEnabled) Arrangement.SpaceEvenly else Arrangement.Start) {
                 if (call.cameraEnabled) VoiceCallRecordingAction(call)
-                TextButton(onClick = { expanded = true; onEditingChanged(true) }, enabled = enabled) {
+                TextButton(onClick = { expanded = true; call.setEditingText(true); onEditingChanged(true) }, enabled = enabled) {
                     Text("打字说话")
                 }
             }
@@ -96,6 +99,7 @@ fun VoiceCallTextInput(
                     keyboard?.hide()
                     focus.clearFocus()
                     expanded = false
+                    call.setEditingText(false)
                     onEditingChanged(false)
                 }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Default.Close, contentDescription = "收起打字，通话继续")

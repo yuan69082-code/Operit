@@ -60,6 +60,17 @@ internal class VoiceCallAudioRoute(private val manager: AudioManager) : AutoClos
         }
     }
 
+    // Speaker or unknown routing needs corroboration from the audio analysis result.
+    fun usesHeadset(recorder: android.media.AudioRecord): Boolean {
+        val device = if (Build.VERSION.SDK_INT >= 31) manager.communicationDevice else recorder.routedDevice
+        return when (device?.type) {
+            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_BLE_HEADSET -> true
+            else -> false
+        }
+    }
+
     @Synchronized override fun close() {
         if (closed) return
         closed = true

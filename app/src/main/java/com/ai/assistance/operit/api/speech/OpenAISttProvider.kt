@@ -135,6 +135,7 @@ class OpenAISttProvider(
         partialResults: Boolean,
         audioSource: Int,
         silenceDurationMs: Int,
+        callCadence: CallCadence?,
     ): Boolean {
         if (!isInitialized.value) {
             val ok = initialize()
@@ -196,7 +197,7 @@ class OpenAISttProvider(
                             val vadInstance = try {
                                 (vad ?: OnnxSileroVad(context = context, speechDurationMs = 0)).also { created ->
                                     vad = created
-                                    created.setSilenceDurationMs(silenceDurationMs)
+                                    created.setSilenceDurationMs(silenceDurationMs, callCadence)
                                     created.reset()
                                 }
                             } catch (e: Exception) {

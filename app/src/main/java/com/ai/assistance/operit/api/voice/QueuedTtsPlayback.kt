@@ -235,7 +235,15 @@ internal class QueuedTtsPlayback(
         try {
             // isPlaying becomes false on pause, stop *and* failure. Only the
             // platform completion callback can attest to a whole sentence.
-            mp.setOnCompletionListener { ended.complete(isCurrent(request)) }
+            mp.setOnCompletionListener {
+                synchronized(playerLock) {
+                    val played = isCurrent(request)
+                    // The call may be interrupted before the queue coroutine resumes.
+                    if (ended.complete(played) && request.onPlaybackStart != null) {
+                        request.completion.complete(played)
+                    }
+                }
+            }
             mp.setOnErrorListener { _, what, extra ->
                 ended.completeExceptionally(IllegalStateException("语音播放失败 ($what/$extra)"))
                 true
