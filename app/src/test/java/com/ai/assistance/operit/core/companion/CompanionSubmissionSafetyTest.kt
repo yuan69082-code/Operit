@@ -118,6 +118,14 @@ class CompanionSubmissionSafetyTest {
             assertTrue(error.error,error.mayCorrectInput)
             assertEquals("id", JSONObject(error.result.toString()).getString("field").substringAfterLast('.'))
         }
+        val missingDiary = call("companion_diary","form","operation" to "save","id" to "missing")
+        assertTrue(missingDiary.error, missingDiary.mayCorrectInput)
+        for (op in listOf("free_progress", "free_edit", "free_edit_content", "free_resume")) {
+            val missingPlan = call("companion_life","form","operation" to op,"id" to "missing",
+                "details" to JSONObject().put("date","2026-01-01").toString())
+            assertTrue(missingPlan.error, missingPlan.mayCorrectInput)
+            assertTrue(missingPlan.error, missingPlan.error.orEmpty().contains("details.date"))
+        }
         val saved = call("companion_todo","save","title" to "新增").json().getJSONObject("saved_item")
         val form = call("companion_todo","form","operation" to "save","id" to saved.getString("id")).json()
         assertEquals(saved.getInt("version"), form.getJSONObject("template").getJSONObject("details").getInt("expected_version"))

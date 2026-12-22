@@ -590,8 +590,7 @@ object ToolExecutionManager {
                 role = callerCardId.orEmpty(), chat = callerChatId.orEmpty(), event = invocation.hostInvocationId,
                 disposition = "当前操作未执行，其他操作的成功回执保留",
                 guidance = "按原错误检查参数、操作关联和真实来源，读取当前记录后修正；不要重放本批已成功的工具。")
-            orderedResults.complete(index, ToolResult(resolveDisplayToolName(invocation.tool), false,
-                StringResultData(""), "当前操作未执行：${failure.message}", executionStatus = "denied"))
+            orderedResults.complete(index, SubjectActions.registrationRejection(resolveDisplayToolName(invocation.tool), failure))
           }
         }
         suspend fun complete(index: Int, result: ToolResult, denied: Boolean = false): ToolResult {

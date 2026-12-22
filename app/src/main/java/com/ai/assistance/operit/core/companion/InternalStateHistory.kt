@@ -616,7 +616,10 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     /** Only metadata of live reservations is needed for a heads-up. An orphaned seal or a
      * replacement received before its public slot must never act as an invitation by itself. */
     internal fun upcomingSurprises(now: Long): List<SurpriseNotice> {
-        check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null)
+        // The assistant may see only its own public reservation metadata. Raw
+        // sealed rows and sync exports below remain strictly host-only.
+        SubjectStateBoundary.authorize(requireNotNull(SubjectStateBoundary.owner(scope)),
+            com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         if (!file.exists()) return emptyList()
         val config = categoryRow("private_time_config", "current") ?: return emptyList()
         if (!config.optBoolean("enabled")) return emptyList()

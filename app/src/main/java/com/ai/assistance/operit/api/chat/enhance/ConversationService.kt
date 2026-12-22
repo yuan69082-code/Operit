@@ -713,13 +713,8 @@ class ConversationService(
                             }.map { it.content }, visibleInput).state
                 )
                 val aiName = activeCard?.name ?: context.getString(R.string.app_name)
-                runtimeSections = RuntimeContextSections(
-                    instructions = replacePromptPlaceholders(sections.instructions, aiName),
-                    state = replacePromptPlaceholders(sections.state, aiName),
-                    internalStateFrame = sections.internalStateFrame,
-                    failureFeedback = sections.failureFeedback,
-                    noticeDelivery = sections.noticeDelivery
-                )
+                val userName = displayPreferencesManager.globalUserName.first() ?: "User"
+                runtimeSections = sections.renderText { replacePromptPlaceholders(it, aiName, userName) }
             }
 
             // Multiple SYSTEM turns can contain separate context segments; anchor the request once.
@@ -1227,11 +1222,11 @@ class ConversationService(
      * @param aiName The actual AI name to replace {{char}}.
      * @return The prompt with placeholders replaced.
      */
-    private suspend fun replacePromptPlaceholders(prompt: String, aiName: String): String {
+    private suspend fun replacePromptPlaceholders(prompt: String, aiName: String): String =
+        replacePromptPlaceholders(prompt, aiName, displayPreferencesManager.globalUserName.first() ?: "User")
+
+    private fun replacePromptPlaceholders(prompt: String, aiName: String, globalUserName: String): String {
         var finalPrompt = prompt
-        
-        val globalUserName = displayPreferencesManager.globalUserName.first() ?: "User"
-        
         // 替换占位符
         finalPrompt = finalPrompt.replace("{{user}}", globalUserName)
         finalPrompt = finalPrompt.replace("{user_name}", globalUserName)

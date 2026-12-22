@@ -102,6 +102,12 @@ class PrivateTimePolicyTest {
         val receipt = JSONObject().put("status", "completed").put("receipt", JSONObject().put("success", true))
             .put("request", JSONObject().put("tool", "companion_study").put("parameters", JSONArray().put(JSONObject().put("name", "action").put("value", "read"))))
         expectFailure("纯读取") { PrivateTimePolicy.progress(plan(), a) { receipt } }
+        for ((tool, operation) in listOf("companion_life" to "free_progress", "companion_life" to "runtime_wait",
+            "companion_life" to "free_config", "human_thought_chain" to "status")) {
+            receipt.getJSONObject("request").put("tool", tool).getJSONArray("parameters").getJSONObject(0).put("value", operation)
+            expectFailure("纯读取") { PrivateTimePolicy.progress(plan(), a) { receipt } }
+        }
+        receipt.getJSONObject("request").getJSONArray("parameters").getJSONObject(0).put("value", "read")
         receipt.getJSONObject("request").put("tool", "mcp_ob_update_note")
         assertEquals("completed", PrivateTimePolicy.progress(plan(), a) { receipt }.getJSONArray("items").getJSONObject(0).getString("status"))
     }

@@ -44,4 +44,25 @@ class CompanionActionContractTest {
         assertFalse(existing.has("goals"))
         assertTrue(SubjectSubmissionForms.episodeTemplate("two",0).has("goals"))
     }
+
+    @Test fun preDispatchValidationIsCorrectableButAnUnknownWriteIsNot() {
+        val issue = assertThrows(InternalStateReportIssue::class.java) {
+            SubjectLife.acknowledgementIds(JSONObject().put("ids", JSONArray()))
+        }
+        val rejected = SubjectActions.registrationRejection("companion_life", issue)
+        assertTrue(rejected.mayCorrectInput)
+        assertTrue(rejected.error.orEmpty().contains("details.ids"))
+        val failed = SubjectActions.registrationRejection("companion_life", IllegalStateException("storage"))
+        assertFalse(failed.mayCorrectInput)
+        assertEquals("denied", failed.executionStatus)
+    }
+
+    @Test fun mirroredSleepNeverIssuesASecondWakeDecision() {
+        val remote = JSONObject().put("replica_only", true)
+        assertFalse(SubjectLife.ownsRest(null, null) { false })
+        assertTrue(SubjectLife.ownsRest(null, null) { true })
+        assertTrue(SubjectLife.ownsRest(JSONObject(), null) { false })
+        assertFalse(SubjectLife.ownsRest(remote, null) { true })
+        assertFalse(SubjectLife.ownsRest(null, remote) { false })
+    }
 }

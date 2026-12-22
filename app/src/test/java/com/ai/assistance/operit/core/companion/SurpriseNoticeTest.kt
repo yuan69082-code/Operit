@@ -113,4 +113,14 @@ class SurpriseNoticeTest {
         assertEquals("ordinary message", CurrentRequestContext.clearPrevious(projected).single().content)
         assertEquals(1, mailbox().notices().size)
     }
+
+    @Test fun renderedTicketTitlesKeepTheSameReceiptAsTheActualNotice() {
+        val packet = NoticeDelivery("actor", emptyList(), "券 {{char}} {{user}}", listOf(3L))
+        val result = RuntimeContextSections(state = "host " + packet.text, noticeDelivery = packet)
+            .renderText { it.replace("{{char}}", "A").replace("{{user}}", "B") }
+        val notice = requireNotNull(result.noticeDelivery)
+        assertEquals("券 A B", notice.text)
+        assertTrue(result.state.contains(notice.text))
+        assertEquals(listOf(3L), notice.playIds)
+    }
 }

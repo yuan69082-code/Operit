@@ -216,9 +216,13 @@ class CalendarSurprisesTest {
     @Test fun advanceHeadsUpDoesNotOpenOrConsumeTheCalendarAndReschedulingNotifiesAgain() {
         val id = save(surprise()).firstSlot().getString("id")
         val now = System.currentTimeMillis()
-        val first = requireNotNull(SurpriseNotices.prepare(context, role, now, true))
+        val first = assistant { requireNotNull(SurpriseNotices.prepare(context, role, now, true)) }
         hidden(first.text)
         assertEquals(at, first.entries.single().at)
+        assertTrue(time.canFitNotice(role, at - 900_000L))
+        assertFalse(time.canFitNotice(role, at - 1))
+        assertFalse(time.canFitNotice(role, at))
+        assertTrue(time.canFitNotice(role, at + duration))
         SurpriseNotices.delivered(context, first)
         assertNull(SurpriseNotices.prepare(context, role, now, true))
         assertTrue(CalendarSurprises.locked(plan().firstSlot()))

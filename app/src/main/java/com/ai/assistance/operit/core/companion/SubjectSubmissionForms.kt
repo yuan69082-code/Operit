@@ -121,7 +121,8 @@ internal object SubjectSubmissionForms {
                 required.forEach { record.put(it,JSONObject.NULL) }
                 if(family in CategoryEvents.families) record.put("time_rule",obj("curve"))
                 obj("origin","reason").put("op","propose").put("id",id()).put("record",record)
-                    .put("expected_version",if(target==null) 0 else requireNotNull(frame.innerVersions[target]) { "先读取原inner记录" }).put("evidence",JSONArray())
+                    .put("expected_version",if(target==null) 0 else frame.innerVersions[target]
+                        ?: throw InternalStateReportIssue("input","id","MEMBER_NOT_DELIVERED","先读取原inner记录，再按已读编号取表")).put("evidence",JSONArray())
             }
             "inner.adopt","inner.discard" -> {
                 val candidateId = requiredId(target, "用 get section=inner_pending 查候选，将候选编号填入 id")
@@ -332,6 +333,12 @@ internal object SubjectSubmissionForms {
             PrivateTime(context).status(actor,date,false)
         }
         val plan by lazy { status.optJSONObject("plan") }
+        if (op in setOf("free_progress", "free_edit", "free_edit_content", "free_resume")) {
+            val items = plan?.optJSONArray("items")
+                ?: throw InternalStateReportIssue("input", "details.date", "PLAN_NOT_FOUND", "该日期未找到计划，请用 free_status 核对原日期和时段")
+            SubjectContracts.expect((0 until items.length()).any { items.getJSONObject(it).optString("id") == target },
+                "id", "SLOT_NOT_FOUND", "请用 free_status 确认这个日期的时段编号")
+        }
         val template=when(op) {
             "free_config" -> obj("enabled","start","end","zone").put("expected_version",status.optJSONObject("configuration")?.optInt("version") ?: 0)
             "free_plan" -> JSONObject().put("date",status.opt("date") ?: JSONObject.NULL).put("expected_version",plan?.optInt("version") ?: 0)

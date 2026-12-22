@@ -64,7 +64,7 @@ class AssistantRoom(private val context: Context, val role: String) {
 
     fun diaries(): List<JSONObject> = store.read("diary-index:$role").optJSONArray("items").objects().sortedByDescending { it.optString("date") }
     fun diary(id: String): JSONObject {
-        require(diaries().any { it.getString("id") == id }) { "日记不属于当前助手或不存在" }
+        SubjectContracts.expect(diaries().any { it.getString("id") == id }, "id", "DIARY_NOT_FOUND", "日记不属于当前助手或不存在，请先核对列表")
         return store.read("diary:$role:$id")
     }
 

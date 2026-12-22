@@ -175,10 +175,7 @@ internal class SubjectLife(private val context: Context) {
             val process = store.activityRead(role, "dream_process", activeId)
             // A mirrored rest may arrive before its dream snapshot. Don't start a new
             // dream or ask the same wake question on the secondary device in that gap.
-            val localEpisode = (process != null && !process.optBoolean("replica_only")) ||
-                (state != null && !state.optBoolean("replica_only"))
-            val mirrored = process?.optBoolean("replica_only") == true || state?.optBoolean("replica_only") == true
-            if (mirrored || (!localEpisode && !com.ai.assistance.operit.data.sync.CloudChatSync.get(context).runsSharedWork(role))) {
+            if (!ownsRest(state, process) { com.ai.assistance.operit.data.sync.CloudChatSync.get(context).runsSharedWork(role) }) {
                 return nextInterrupt(role, chat, r, now)
             }
             val ending = process?.optString("end_reason")
@@ -485,6 +482,11 @@ internal class SubjectLife(private val context: Context) {
     }
 
     companion object {
+        fun ownsRest(state: JSONObject?, process: JSONObject?, sharedOwner: () -> Boolean): Boolean {
+            if (process?.optBoolean("replica_only") == true || state?.optBoolean("replica_only") == true) return false
+            return process != null || state != null || sharedOwner()
+        }
+
         fun acknowledgementIds(details: JSONObject): List<String> {
             val values = SubjectContracts.array(details, "ids", "details.ids")
             SubjectContracts.expect(values.length() > 0, "details.ids", "EMPTY_BATCH", "请填1至64个本轮实际处理过的事件ID")

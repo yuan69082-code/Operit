@@ -450,6 +450,22 @@ internal class PrivateTime(private val context: Context) {
     /** A bounded read of today's reservations; no psychological state is manufactured. */
     fun occupied(role: String, now: Long = System.currentTimeMillis()): Boolean = currentItems(role, now).isNotEmpty()
 
+    /** A standalone delivery can use at most ten minutes. Leave the normal
+     * calendar guard intact. An already scheduled chat can still carry mail. */
+    internal fun canFitNotice(role: String, now: Long): Boolean {
+        val c = config(role)?.takeIf { it.optBoolean("enabled") } ?: return true
+        val date = Instant.ofEpochMilli(now).atZone(ZoneId.of(c.getString("zone"))).toLocalDate()
+        val until = now + 600_000L + CalendarRepeatPolicy.GUARD_MS
+        val wanderEnabled by lazy { WanderSettings.read(context, role).enabled }
+        return listOf(date.minusDays(1), date, date.plusDays(1)).none { day ->
+            plan(role, day.toString())?.optJSONArray("items")?.objects().orEmpty().any { item ->
+                item.getLong("start") < until && item.getLong("end") > now &&
+                    item.optString("status") !in PrivateTimePolicy.terminal + setOf("paused", "failed") &&
+                    (item.optString("activity") != "wander" || wanderEnabled)
+            }
+        }
+    }
+
     fun currentItems(role: String, now: Long): List<JSONObject> {
         val c = config(role) ?: return emptyList()
         if (!c.optBoolean("enabled")) return emptyList()

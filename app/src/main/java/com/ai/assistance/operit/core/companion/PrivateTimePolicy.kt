@@ -211,7 +211,8 @@ internal object PrivateTimePolicy {
                         fun parameter(key: String) = parameters.firstOrNull { it.optString("name") == key }?.optString("value")
                         val operation = parameter("action")
                         require(tool.isNotBlank() && !request.optBoolean("sealed") && !SubjectActions.isReadOnly(tool, operation, parameter("level")) &&
-                            tool != "companion_internal_state" && !(tool == "companion_life" && operation == "activity")) {
+                            tool !in setOf("companion_internal_state", "human_thought_chain", "phone_awareness", "software_awareness", "companion_schedule") &&
+                            !(tool == "companion_life" && operation in setOf("activity", "free_progress", "runtime_wait", "free_config", "ack"))) {
                             "纯读取工具、设置或活动进度不能作为整理操作；保存索引、分类、关联或改稿后引用其回执"
                         }
                     }

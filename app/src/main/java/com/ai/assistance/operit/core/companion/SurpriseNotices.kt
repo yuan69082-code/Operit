@@ -60,6 +60,11 @@ internal object SurpriseNotices {
 
     private fun scope(role: String) = "surprise-notice-log:$role"
 
+    private fun authorize(role: String) {
+        SubjectStateBoundary.scope(role, "internal-state")
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+    }
+
     /** Every persisted letter change (including imports and withdrawals) recalculates the
      * need for dispatch. This flag is local and does not grant the second phone ownership. */
     fun mailboxChanged(context: Context, role: String, data: JSONObject) {
@@ -90,16 +95,25 @@ internal object SurpriseNotices {
     }
 
     fun prepare(context: Context, role: String, now: Long, tools: Boolean): NoticeDelivery? {
+        authorize(role)
         val store = CompanionStore(context)
         val box = SurpriseMailbox(store.read("surprises:$role"), SurpriseSide.ASSISTANT, now)
         val mail = box.notices()
-        val reservations = if (CloudChatSync.get(context).runsSharedWork(role)) {
-            store.syncLocked(SubjectStateBoundary.scope(role, "internal-state")) {
-                store.syncArchive(role).use { it.upcomingSurprises(now) }
-            }
-        } else emptyList()
-        val seen = if (reservations.isEmpty()) null else store.read(scope(role)).optJSONObject("seen")
-        return batch(role, reservations.filterNot { seen?.has(it.key) == true } + mail, tools)
+        val reservations = try {
+            if (CloudChatSync.get(context).runsSharedWork(role)) {
+                val upcoming = store.syncLocked(SubjectStateBoundary.scope(role, "internal-state")) {
+                    store.syncArchive(role).use { it.upcomingSurprises(now) }
+                }
+                val seen = if (upcoming.isEmpty()) null else store.read(scope(role)).optJSONObject("seen")
+                upcoming.filterNot { seen?.has(it.key) == true }
+            } else emptyList()
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            // An unreadable calendar cannot invalidate an unrelated letter.
+            AppLogger.w("SurpriseNotices", "Reservation lookup failed: " + e.javaClass.simpleName)
+            emptyList()
+        }
+        return batch(role, reservations + mail, tools)
     }
 
     /** Reuse the ordinary host scheduler after inbox, sleep, active calls and calendar slots.
@@ -115,13 +129,29 @@ internal object SurpriseNotices {
         if (scans.size > 128) scans.clear()
         scans[key] = Scan(revision, elapsed + 10_000)
         val batch = prepare(context, role, now, tools = false) ?: return null
+        if (!PrivateTime(context).canFitNotice(role, now)) return null
         val store = CompanionStore(context)
         val token = UUID.nameUUIDFromBytes(batch.entries.joinToString("|") { it.key }.toByteArray()).toString()
         val dispatch = scope(role)
         return store.syncLocked(dispatch) {
             val saved = store.read(dispatch)
             val attempts = if (token == saved.optString("token")) saved.optInt("attempts") else 0
-            if (attempts >= 3 || (attempts > 0 && now < saved.optLong("retry_at"))) return@syncLocked null
+            if (attempts >= 3) {
+                // Nothing else is scheduled. Don't run a foreground service forever
+                // solely for mail now waiting for a real conversation.
+                if (store.preferences.getBoolean(ARMED + role, false)) {
+                    val boxKey = "surprises:$role"
+                    store.syncLocked(boxKey) {
+                        val box = SurpriseMailbox(store.read(boxKey), SurpriseSide.ASSISTANT, now)
+                        if (!box.hasFutureDelivery() && box.notices().take(MAX_BATCH).map { it.key } ==
+                            batch.entries.filterNot { it.appointment }.map { it.key }) {
+                            store.preferences.edit().remove(ARMED + role).apply()
+                        }
+                    }
+                }
+                return@syncLocked null
+            }
+            if (attempts > 0 && now < saved.optLong("retry_at")) return@syncLocked null
             store.update(dispatch) {
                 it.put("token", token).put("attempts", attempts + 1)
                     .put("retry_at", now + if (attempts == 0) 120_000L else 600_000L)
@@ -138,6 +168,7 @@ internal object SurpriseNotices {
         val store = CompanionStore(context)
         val now = System.currentTimeMillis()
         try {
+            authorize(batch.role)
             if (batch.playIds.isNotEmpty()) CompanionPlayStore(context).surfaced(batch.role, batch.playIds)
             val calendar = batch.entries.filter { it.appointment }
             if (calendar.isNotEmpty()) store.update(scope(batch.role)) { data ->

@@ -28,12 +28,12 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
         if (tool.name == "companion_life" && tool.parameters.firstOrNull { it.name == "action" }?.value == "ack") {
             val ids = SubjectLife.acknowledgementIds(SubjectContracts.parseObject(
                 tool.parameters.firstOrNull { it.name == "details" }?.value.orEmpty(), "details"))
-            require(ids.all { id -> frame.materialSources.values.any { raw ->
+            SubjectContracts.expect(ids.all { id -> frame.materialSources.values.any { raw ->
                 val source = JSONObject(raw)
                 source.optString("owner") == frame.roleId && source.optJSONObject("locator")?.let {
                     it.optString("kind") == "life_event" && it.optString("id") == id
                 } == true
-            } }) { "先实际读取暂存事件材料，再标记处理；仅有触发索引不等于已读" }
+            } }, "details.ids", "SOURCE_NOT_DELIVERED", "先实际读取暂存事件材料，再标记处理；仅有触发索引不等于已读")
         }
         val declared = declaration?.let { parseDeclaration(it, frame) }
         val operation = tool.parameters.firstOrNull { it.name == "action" }?.value
@@ -208,8 +208,19 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
         )
 
         fun isReadOnly(tool: String, action: String?, level: String? = null): Boolean {
+            if (tool == "human_thought_chain") return action == "status"
             if (tool == "phone_awareness" || tool == "software_awareness") return action != "gear" || level.isNullOrBlank()
             return tool in readTools || tool.startsWith("companion_") && (action in readActions || action in otherReads[tool].orEmpty())
+        }
+
+        /** Only host validation before claim may be corrected. Never echo arguments,
+         * especially for private mail or sealed calendar entries. */
+        fun registrationRejection(name: String, failure: Exception): ToolResult {
+            val correctable = failure is InternalStateReportIssue &&
+                (failure.stage == "input" || failure.stage == "action" && failure.path == DECLARATION)
+            return ToolResult(name, false, StringResultData(if (correctable) "登记校验未通过，修正所指字段后再提交。" else ""),
+                "当前操作未执行：${failure.message}", executionStatus = if (correctable) "failed" else "denied",
+                correctableInput = correctable)
         }
 
         fun parseDeclaration(raw: String, frame: InternalStateFrame): JSONObject {
