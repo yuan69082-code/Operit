@@ -6,7 +6,6 @@ import com.ai.assistance.operit.core.companion.SubjectLife
 import com.ai.assistance.operit.data.db.AppDatabase
 import org.json.JSONArray
 import org.json.JSONObject
-import java.time.LocalDate
 
 /** A cross-day conversation/review bookmark, not another goal or action engine. */
 internal class DailyMemoryThreads(private val db: SupportSQLiteDatabase) {
@@ -44,7 +43,7 @@ internal class DailyMemoryThreads(private val db: SupportSQLiteDatabase) {
     }
     fun get(actor: String,id: String,offset: Int): JSONObject {
         require(offset>=0)
-        val row=requireNotNull(current(actor,id)) { "没有本助手的未结事项" }
+        val row=current(actor,id) ?: throw DailyMemoryContract.Issue("id", "没有本助手的该未结事项，先查 thread_list")
         val refs=db.query("SELECT kind,target FROM dm_thread_source WHERE actor=? AND thread=? ORDER BY kind,target LIMIT 13 OFFSET ?",arrayOf<Any>(actor,id,offset)).use { c -> buildList { while(c.moveToNext()) add(JSONObject().put("kind",c.getString(0)).put("id",c.getString(1))) } }
         return row.put("id",id).put("references",JSONArray(refs.take(12))).put("next_offset",if(refs.size>12) offset+12 else JSONObject.NULL).put("rules",rules)
     }
@@ -55,8 +54,8 @@ internal class DailyMemoryThreads(private val db: SupportSQLiteDatabase) {
         DailyMemoryContract.text(input,"title",160); DailyMemoryContract.text(input,"summary",600); DailyMemoryContract.text(input,"reason",800)
         DailyMemoryContract.choice(input,"kind",setOf("conversation","affair")); DailyMemoryContract.choice(input,"horizon",setOf("short","long"))
         val state=DailyMemoryContract.choice(input,"state",setOf("open","waiting","ready","closed"))
-        val date=DailyMemoryContract.text(input,"review_date",10); LocalDate.parse(date)
-        require(input.opt("carry_today") is Boolean)
+        DailyMemoryContract.date(input, "review_date")
+        if (input.opt("carry_today") !is Boolean) throw DailyMemoryContract.Issue("carry_today", "请填布尔值 true 或 false")
         val sources=DailyMemoryContract.array(input,"source_ids",max=12); val drafts=DailyMemoryContract.array(input,"draft_ids",max=12)
         require(sources.length()+drafts.length()>0 || current(actor,id)!=null) { "创建未结卡要关联实际来源或池条目，不能凭空制造未完成事项" }
         for(i in 0 until sources.length()) store.source(actor,sources.getString(i))

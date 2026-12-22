@@ -12,7 +12,7 @@ class AutonomousRuntimeControl(private val context: Context) {
     fun allowed(now: Long = System.currentTimeMillis()): Boolean = enabled &&
         prefs.getLong("autonomous_pause_until", 0L).let { it == 0L || (it != Long.MAX_VALUE && now >= it) } &&
         store.read(key).optString("phase") != "error"
-    fun needsService() = enabled && (AppRestart.active(context) || ReplyPrediction(context).anyEnabled() || PrivateTime(context).anyEnabled() || prefs.getStringSet("autonomous_idle_roles", emptySet()).orEmpty().isNotEmpty() ||
+    fun needsService() = enabled && (SurpriseNotices.needsService(context) || AppRestart.active(context) || ReplyPrediction(context).anyEnabled() || PrivateTime(context).anyEnabled() || prefs.getStringSet("autonomous_idle_roles", emptySet()).orEmpty().isNotEmpty() ||
         prefs.getLong("autonomous_pause_until", 0L) in 1 until Long.MAX_VALUE)
 
     fun enable(value: Boolean) {

@@ -58,6 +58,7 @@ class CloudChatSync private constructor(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     private val vault = SyncVault(context)
+    private val connections = SyncConnection()
     private var loop: Job? = null
     @Volatile private var config: JSONObject? = null
     private var transport: SyncTransport? = null
@@ -84,7 +85,7 @@ class CloudChatSync private constructor(private val context: Context) {
                         if (!saved.getBoolean("enabled")) return@launch
                         val s = store(); s.install()
                         s.bind(saved.getString("role"), saved.getString("subject"), saved.getString("device"))
-                        transport = SyncTransport(saved)
+                        transport = connections.client(saved)
                         enabledRole = saved.getString("role")
                         state.value = state.value.copy(enabled = true)
                     }
@@ -154,7 +155,7 @@ class CloudChatSync private constructor(private val context: Context) {
         check(saved.getString("role") == role && saved.getString("subject") == subject && saved.getBoolean("enabled")) {
             "双机同步已暂停或绑定已变化，保留原对局"
         }
-        return SyncTransport(saved).post("/v1/game",body.put("device",saved.getString("device")))
+        return connections.client(saved).post("/v1/game",body.put("device",saved.getString("device")))
     }
 
     /** Memory reuses this connection, but receives no copy of its credentials. */
@@ -168,7 +169,7 @@ class CloudChatSync private constructor(private val context: Context) {
         require(path.startsWith("/v1/memory/") || path == "/v1/health")
         val saved = requireNotNull(vault.read()) { "聊天同步连接尚未配置" }
         require(saved.getString("role") == role && saved.getBoolean("enabled")) { "当前助手的同步连接已暂停或不匹配，记忆结果保留待确认" }
-        val client = SyncTransport(saved)
+        val client = connections.client(saved)
         if (body == null) client.get(path) else client.post(path, body)
     }
 
@@ -196,7 +197,7 @@ class CloudChatSync private constructor(private val context: Context) {
             }
             val device = vault.deviceId()
             input.put("role", role).put("device", device).put("first", firstPhone).put("enabled", true)
-            val client = SyncTransport(input)
+            val client = connections.client(input)
             client.get("/v1/health")
             client.post("/v1/enroll", JSONObject().put("device", device).put("first", firstPhone))
             s.bind(role, input.getString("subject"), device, replaceDevice = true)
@@ -204,7 +205,13 @@ class CloudChatSync private constructor(private val context: Context) {
             config = input; transport = client; enabledRole = role
             state.value = Status(enabled = true, pending = s.pendingCount())
         }
-        start()
+        // runCompanion captures its original connection. After successful rebinding,
+        // stop it outside the chat mutex before starting with the verified settings.
+        withContext(NonCancellable) {
+            val previous = synchronized(this@CloudChatSync) { loop }
+            previous?.cancelAndJoin()
+            start()
+        }
     }
 
     suspend fun pause() = withContext(Dispatchers.IO) {
@@ -223,7 +230,7 @@ class CloudChatSync private constructor(private val context: Context) {
             val saved = config ?: vault.read() ?: error("Configure sync first")
             saved.put("enabled", true); vault.write(saved)
             val s = store(); s.install(); s.bind(saved.getString("role"), saved.getString("subject"), saved.getString("device"))
-            config = saved; transport = SyncTransport(saved); enabledRole = saved.getString("role")
+            config = saved; transport = connections.client(saved); enabledRole = saved.getString("role")
             state.value = state.value.copy(enabled = true)
         }
         start()
@@ -357,7 +364,20 @@ internal interface CompanionWire {
     suspend fun download(digest: String, file: File)
 }
 
+/** Owner polls and page pulls share the authenticated connection. A changed binding,
+ * token or certificate gets a new pool and a fresh TLS context before any request. */
+internal class SyncConnection {
+    private var current: SyncTransport? = null
+
+    @Synchronized fun client(saved: JSONObject): SyncTransport {
+        val active = current
+        if (active != null && active.matches(saved)) return active
+        return SyncTransport(JSONObject(saved.toString())).also { current = it }
+    }
+}
+
 internal class SyncTransport(private val config: JSONObject) : CompanionWire {
+    internal fun matches(saved: JSONObject): Boolean = config.toString() == saved.toString()
     private val client: OkHttpClient
     init {
         val builder = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)

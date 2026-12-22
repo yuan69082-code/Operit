@@ -68,6 +68,26 @@ class CompanionMergeTest {
         assertEquals(0,result.value.getJSONArray("events").length())
     }
 
+    @Test fun anOfflineCommentCannotReplaceTheRunnersProgressOrReopenTheSlot() {
+        val slot = JSONObject().put("id", "slot").put("activity", "write").put("start", 1L).put("end", 2L)
+            .put("status", "working").put("started", true).put("progress", "first")
+        fun plan(item: JSONObject) = JSONObject().put("version", 2).put("items", JSONArray().put(item))
+        val base = plan(slot)
+        val annotated = plan(JSONObject(slot.toString()).put("annotation_thread", "thread").put("user_comment_count", 1))
+        for (status in listOf("working", "completed")) {
+            val advanced = plan(JSONObject(slot.toString()).put("status", status).put("progress", "third"))
+            for (runner in listOf(true, false)) {
+                val result = CompanionMerge.merge("private_time_plan:day", base,
+                    if (runner) advanced else annotated, if (runner) annotated else advanced, runner)
+                val item = requireNotNull(result.value).getJSONArray("items").getJSONObject(0)
+                assertEquals(status, item.getString("status"))
+                assertEquals("third", item.getString("progress"))
+                assertEquals("thread", item.getString("annotation_thread"))
+                assertEquals(1, item.getInt("user_comment_count"))
+            }
+        }
+    }
+
     @Test fun concurrentPlansRespectTwoPerCellAndConflictingDeletesKeepACopy() {
         fun plan(vararg ids: String) = JSONObject().put("version",2).put("items",JSONArray(ids.map {
             JSONObject().put("id",it).put("activity","write").put("status","planned").put("start",0).put("end",60000)

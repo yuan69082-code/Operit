@@ -471,6 +471,7 @@ class EnhancedAIService private constructor(private val context: Context) {
         val inputBoundary: InboxHandoff.Boundary? = null,
         var modelExecutionSnapshot: ModelExecutionSnapshot? = null,
         var internalStateFrame: InternalStateFrame? = null,
+        var noticeDelivery: com.ai.assistance.operit.core.companion.NoticeDelivery? = null,
         var failureFeedback: com.ai.assistance.operit.util.FailureFeedback.Batch? = null,
         val activity: ActivityNotes.Ref? = null,
         val memoryFence: String? = null,
@@ -1250,6 +1251,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                     execContext.conversationHistory.addAll(preparedHistory)
                     execContext.internalStateFrame = CurrentRequestContext.internalStateFrame(preparedHistory)
                     execContext.failureFeedback = CurrentRequestContext.failureFeedback(preparedHistory)
+                    execContext.noticeDelivery = CurrentRequestContext.noticeDelivery(preparedHistory)
 
                     // Update UI state to connecting
                     if (!isSubTask) {
@@ -1340,9 +1342,12 @@ class EnhancedAIService private constructor(private val context: Context) {
                                 current.kind == PromptTurnKind.USER &&
                                 previous.toolName == current.toolName &&
                                 previous.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY] == current.metadata[PromptTurn.SOURCE_MESSAGE_AT_METADATA_KEY]
-                        }.let { CurrentRequestContext.finalizeBoundRequest(it, finalProcessedInput, execContext.internalStateFrame, execContext.failureFeedback) }
+                        }.let { CurrentRequestContext.finalizeBoundRequest(it, finalProcessedInput, execContext.internalStateFrame, execContext.failureFeedback, execContext.noticeDelivery) }
                             .let { boundSavedHistory(it, serviceForFunction, availableTools, modelParameters, maxTokens, tokenUsageThreshold) }
                     // Hooks may remove visible text, but must never acknowledge unseen notices.
+                    execContext.noticeDelivery = execContext.noticeDelivery?.takeIf { batch ->
+                        requestHistory.lastOrNull { it.kind == PromptTurnKind.USER }?.content?.contains(batch.text) == true
+                    }
                     execContext.failureFeedback = execContext.failureFeedback?.takeIf { batch ->
                         requestHistory.any { it.content.contains(batch.text) }
                     }
@@ -2626,6 +2631,12 @@ class EnhancedAIService private constructor(private val context: Context) {
         if (commitStateReport && !isSubTask && context.isConversationActive.get()) {
             context.internalStateFrame?.let { frame ->
                 com.ai.assistance.operit.core.memory.MemoryTurnLedger.record(this@EnhancedAIService.context, frame, content)
+            }
+            context.noticeDelivery?.let { batch ->
+                withContext(Dispatchers.IO) {
+                    com.ai.assistance.operit.core.companion.SurpriseNotices.delivered(this@EnhancedAIService.context, batch)
+                }
+                context.noticeDelivery = null
             }
             context.failureFeedback?.let { batch ->
                 withContext(Dispatchers.IO) { com.ai.assistance.operit.util.FailureFeedback.delivered(this@EnhancedAIService.context, batch) }

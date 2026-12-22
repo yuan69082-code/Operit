@@ -58,4 +58,17 @@ class WalletNotificationInboxTest {
         assertEquals("surfaced", states.getValue("batch-seen"))
         assertEquals("archived", states.getValue("batch-waiting"))
     }
+
+    @Test fun aPreviewAndACancelledRequestNeverConsumeTheNextNotice() {
+        val inbox = store()
+        val owner = role()
+        inbox.setPreference(owner, "wallet", "next")
+        assertTrue(inbox.publishWalletNotification(owner, "one", "reminder"))
+        val snapshot = inbox.peekForContext(owner)
+        assertEquals(snapshot.toString(), inbox.peekForContext(owner).toString())
+        assertTrue(inbox.publishWalletNotification(owner, "two", "next reminder"))
+        inbox.surfaced(owner, listOf(snapshot.getJSONObject(0).getLong("id")))
+        assertEquals(1, inbox.peekForContext(owner).length())
+        assertEquals("two", inbox.peekForContext(owner).getJSONObject(0).getString("reference"))
+    }
 }

@@ -53,6 +53,18 @@ internal object CompanionMerge {
                             // resurrect a finished item or erase the active checkpoint.
                             val owner = if (runner) other else right.getValue(id)
                             val peer = if (runner) right.getValue(id) else other
+                            // Adding a comment changes the whole slot on disk. A comment
+                            // on an older checkpoint must not roll the runner back to it.
+                            val previous = before[id]
+                            if (previous != null && peer.optInt("user_comment_count") > previous.optInt("user_comment_count")) {
+                                val slotFields = previous.keys().asSequence().toSet() + peer.keys().asSequence().toSet()
+                                if (slotFields.all { it == "annotation_thread" || it == "user_comment_count" ||
+                                        same(previous.opt(it), peer.opt(it)) }) {
+                                    return@mapNotNull JSONObject(owner.toString())
+                                        .put("annotation_thread", peer.getString("annotation_thread"))
+                                        .put("user_comment_count", maxOf(owner.optInt("user_comment_count"), peer.getInt("user_comment_count")))
+                                }
+                            }
                             val request = peer.optString("manual_resume_requested")
                             if (owner.optString("status") in PrivateTimePolicy.terminal) return@mapNotNull owner
                             if (request.isNotBlank() && request != before[id]?.optString("manual_resume_requested") &&

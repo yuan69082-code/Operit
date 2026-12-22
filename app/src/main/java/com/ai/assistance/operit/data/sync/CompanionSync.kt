@@ -40,12 +40,16 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
     private class Scan(val generation: Long, val keys: List<String>, var index: Int = 0)
 
     suspend fun tick(report: (String,String) -> Unit): Int {
-        var caughtUp = false
+        var dailyPending: String? = "more"
         for (domain in listOf("calendar", "study", "daily", "state", "legacy") + ReplicaKeys.domains) {
             try {
                 val source = if (domain in ReplicaKeys.domains) {
-                    if (!pair.ready || !caughtUp) {
-                        report(domain, if (pair.ready) "more" else "wait_peer")
+                    if (!pair.ready) {
+                        report(domain, "wait_peer")
+                        continue
+                    }
+                    if (dailyPending != null) {
+                        report(domain, dailyPending)
                         continue
                     }
                     replica(domain)
@@ -66,7 +70,7 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
                     legacy ?: LegacySource(context, profile).also { legacy = it }
                 } else sources.single { it.domain == domain }
                 val complete = exchange(source)
-                if (domain == "daily") caughtUp = complete
+                if (domain == "daily" && complete) dailyPending = null
                 val result = when {
                     !complete -> "more"
                     source is SettingsReplica && source.hasPending() -> "model_pending"
@@ -79,7 +83,13 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
                 report(domain, result)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
+                // All modules share this TLS endpoint. End this pass on a failed
+                // handshake and let the service reconnect once on its normal timer.
+                if (error is javax.net.ssl.SSLHandshakeException) throw error
                 val code = syncFailureCode(error)
+                // A failed daily pull is not pagination. Reporting "more" here used
+                // to force every dependent replica onto the fast 1.5 second poll.
+                if (domain == "daily") dailyPending = code
                 AppLogger.w("CompanionSync", "$domain $code")
                 report(domain, code)
             }
@@ -100,7 +110,8 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
         val packet = record.optJSONObject("value")
         require(packet != null || (d == "legacy" && record.isNull("value")))
         if (ledger.acknowledged(d,key,revision,packet,checkWire = true)) return
-        val remote = packet?.let { source.unpack(key, files.decode(d,it)) }
+        val decoded = packet?.let { files.decode(d, it) }
+        val remote = decoded?.let { source.unpack(key, it) }
         // Previously published clients sent a different observation time on every read.
         // Compare the same representation on both sides before detecting conflicts.
         if (d == "state" && key == "internal-state") EstablishedWindowReceipt.projectForSync(requireNotNull(remote))
@@ -111,13 +122,18 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
         if (d == "daily" && key == "route" && remote != null && !remote.has("pool") && signature(expected) == head.hash)
             local?.optJSONObject("pool")?.let { remote.put("pool", it) }
         val remoteText = remote?.toString()
-        val decision = if (signature(expected) == head.hash)
-            CompanionMerge.Result(remote,false)
-        else source.merge(key,ledger.ancestor(key,head),local,remote)
+        // A restored peer can replay a withdrawn envelope or a retired seal. Even when
+        // the local snapshot is clean, its irreversible receipts still participate.
+        val irreversible = d == "private" && (key.startsWith("mail:") || key.startsWith("sealed:"))
+        val cleanSnapshot = signature(expected) == head.hash
+        val decision = if (!irreversible && cleanSnapshot) CompanionMerge.Result(remote, false)
+            else source.merge(key, if (cleanSnapshot) local else ledger.ancestor(key, head), local, remote)
         if (decision.preserve) ledger.preserve(d,key,expected)
         // Recheck the local snapshot under its native file/SQL/ObjectBox lock, after all downloads.
-        if (decision.value?.toString() != expected || key.startsWith("book:") && d == "study")
-            source.apply(key,expected,decision.value)
+        val hasMailFiles = d == "private" && key.startsWith("mail:") &&
+            requireNotNull(decoded).getJSONObject("media").length() > 0
+        if (decision.value?.toString() != expected || hasMailFiles || key.startsWith("book:") && d == "study")
+            source.applyIncoming(key, expected, decision.value, decoded)
         ledger.received(d,key,revision,remoteText)
         if (decision.value?.toString() != remoteText || (d == "study" && key == "settings")) {
             source.rescan()

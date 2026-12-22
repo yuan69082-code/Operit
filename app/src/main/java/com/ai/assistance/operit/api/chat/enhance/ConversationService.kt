@@ -701,6 +701,8 @@ class ConversationService(
                         .put("image_recognition", hasImageRecognition)
                         .put("video_recognition", hasVideoRecognition)
                         .put("tool_visibility", org.json.JSONObject(roleCardToolAccess.effectiveBuiltinToolVisibility))
+                        .put("mailbox_allowed", roleCardToolAccess.isBuiltinToolAllowed(com.ai.assistance.operit.core.companion.SurpriseTool.NAME))
+                        .put("cli_tools", toolExposureMode == ToolExposureMode.CLI)
                         .put("allowed_packages", org.json.JSONArray(roleCardToolAccess.allowedPackageNames.sorted()))
                         .put("allowed_skills", org.json.JSONArray(roleCardToolAccess.allowedSkillNames.sorted()))
                         .put("allowed_mcp_servers", org.json.JSONArray(roleCardToolAccess.allowedMcpServerNames.sorted())),
@@ -713,12 +715,8 @@ class ConversationService(
                             }.map { it.content }, visibleInput).state
                 )
                 val aiName = activeCard?.name ?: context.getString(R.string.app_name)
-                runtimeSections = RuntimeContextSections(
-                    instructions = replacePromptPlaceholders(sections.instructions, aiName),
-                    state = replacePromptPlaceholders(sections.state, aiName),
-                    internalStateFrame = sections.internalStateFrame,
-                    failureFeedback = sections.failureFeedback
-                )
+                val userName = displayPreferencesManager.globalUserName.first() ?: "User"
+                runtimeSections = sections.renderText { replacePromptPlaceholders(it, aiName, userName) }
             }
 
             // Multiple SYSTEM turns can contain separate context segments; anchor the request once.
@@ -801,7 +799,8 @@ class ConversationService(
                 state = runtimeSections.state + if (includeConversationIdentity && chatId != null &&
                     com.ai.assistance.operit.core.companion.InternalStateStore(context).enabled(roleCardId)) "" else roleContext.state,
                 internalStateFrame = runtimeSections.internalStateFrame,
-                failureFeedback = runtimeSections.failureFeedback
+                failureFeedback = runtimeSections.failureFeedback,
+                noticeDelivery = runtimeSections.noticeDelivery
             )
         }
         val historyWithRuntimeContext =
@@ -820,7 +819,8 @@ class ConversationService(
             )
         return CurrentRequestContext.bindInternalStateFrame(visibleHistory(afterContext.preparedHistory),
             CurrentRequestContext.internalStateFrame(historyWithRuntimeContext),
-            CurrentRequestContext.failureFeedback(historyWithRuntimeContext))
+            CurrentRequestContext.failureFeedback(historyWithRuntimeContext),
+            CurrentRequestContext.noticeDelivery(historyWithRuntimeContext))
     }
 
     /**
@@ -1224,11 +1224,11 @@ class ConversationService(
      * @param aiName The actual AI name to replace {{char}}.
      * @return The prompt with placeholders replaced.
      */
-    private suspend fun replacePromptPlaceholders(prompt: String, aiName: String): String {
+    private suspend fun replacePromptPlaceholders(prompt: String, aiName: String): String =
+        replacePromptPlaceholders(prompt, aiName, displayPreferencesManager.globalUserName.first() ?: "User")
+
+    private fun replacePromptPlaceholders(prompt: String, aiName: String, globalUserName: String): String {
         var finalPrompt = prompt
-        
-        val globalUserName = displayPreferencesManager.globalUserName.first() ?: "User"
-        
         // 替换占位符
         finalPrompt = finalPrompt.replace("{{user}}", globalUserName)
         finalPrompt = finalPrompt.replace("{user_name}", globalUserName)

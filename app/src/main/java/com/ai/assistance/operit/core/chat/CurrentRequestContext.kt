@@ -3,6 +3,7 @@ package com.ai.assistance.operit.core.chat
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.core.companion.InternalStateFrame
+import com.ai.assistance.operit.core.companion.NoticeDelivery
 
 /** Keeps live host data out of the reusable system/history prefix. Never changes stored messages. */
 internal object CurrentRequestContext {
@@ -11,6 +12,7 @@ internal object CurrentRequestContext {
     private const val ORIGINAL_CONTENT_KEY = "operit_context_original_user_content"
     private const val HOST_ONLY_KEY = "operit_context_host_only"
     private const val INTERNAL_STATE_FRAME_KEY = "operit_internal_state_frame"
+    private const val NOTICES_KEY = "operit_notice_delivery"
     private const val FAILURE_FEEDBACK_KEY = "operit_failure_feedback_receipt"
     fun isHostInstruction(turn: PromptTurn) = turn.metadata[INSTRUCTIONS_KEY] == true
     fun isHostOnly(turn: PromptTurn) = turn.metadata[HOST_ONLY_KEY] == true
@@ -46,6 +48,7 @@ internal object CurrentRequestContext {
                 put(INSTRUCTIONS_KEY, true)
                 put(PENDING_STATE_KEY, sections.state)
                 sections.internalStateFrame?.let { put(INTERNAL_STATE_FRAME_KEY, it.copy(materialText = sections.state)) }
+                sections.noticeDelivery?.let { put(NOTICES_KEY, it) }
                 sections.failureFeedback?.let { put(FAILURE_FEEDBACK_KEY, it) }
             }
         )
@@ -62,6 +65,10 @@ internal object CurrentRequestContext {
         return frames.singleOrNull()
     }
 
+    fun noticeDelivery(turns: List<PromptTurn>): NoticeDelivery? =
+        turns.filter { it.kind == PromptTurnKind.SYSTEM && isHostInstruction(it) }
+            .mapNotNull { it.metadata[NOTICES_KEY] as? NoticeDelivery }.singleOrNull()
+
     fun failureFeedback(turns: List<PromptTurn>): com.ai.assistance.operit.util.FailureFeedback.Batch? =
         turns.filter { it.kind == PromptTurnKind.SYSTEM && isHostInstruction(it) }
             .mapNotNull { it.metadata[FAILURE_FEEDBACK_KEY] as? com.ai.assistance.operit.util.FailureFeedback.Batch }.singleOrNull()
@@ -77,14 +84,15 @@ internal object CurrentRequestContext {
 
     /** Hooks receive serializable prompt data, never a mutable host write binding. */
     fun withoutStateBinding(turns: List<PromptTurn>): List<PromptTurn> = turns.map {
-        it.copy(metadata = it.metadata - INTERNAL_STATE_FRAME_KEY - FAILURE_FEEDBACK_KEY)
+        it.copy(metadata = it.metadata - INTERNAL_STATE_FRAME_KEY - FAILURE_FEEDBACK_KEY - NOTICES_KEY)
     }
 
     /** Restore host identity after a hook round-trip; never deserialize it from plugin output. */
     fun bindInternalStateFrame(turns: List<PromptTurn>, frame: InternalStateFrame?,
-        feedback: com.ai.assistance.operit.util.FailureFeedback.Batch? = failureFeedback(turns)): List<PromptTurn> {
+        feedback: com.ai.assistance.operit.util.FailureFeedback.Batch? = failureFeedback(turns),
+        delivery: NoticeDelivery? = noticeDelivery(turns)): List<PromptTurn> {
         val clean = withoutStateBinding(turns)
-        if (frame == null && feedback == null) return clean
+        if (frame == null && feedback == null && delivery == null) return clean
         val owners = clean.indices.filter { index ->
             clean[index].kind == PromptTurnKind.SYSTEM && clean[index].metadata[INSTRUCTIONS_KEY] == true
         }
@@ -99,6 +107,7 @@ internal object CurrentRequestContext {
                 content = turn.content + if (frame == null || frame.innerGuard.isBlank() || turn.content.endsWith(frame.innerGuard)) "" else "\n[持续人格与初始配置]\n" + frame.innerGuard,
                 metadata = turn.metadata + buildMap {
                     if (frame != null) put(INTERNAL_STATE_FRAME_KEY, frame)
+                    if (delivery != null) put(NOTICES_KEY, delivery)
                     if (feedback != null) put(FAILURE_FEEDBACK_KEY, feedback)
                 })
             else turn
@@ -107,8 +116,9 @@ internal object CurrentRequestContext {
 
     /** Project once, after input transforms/finalize hooks, using the same layout for estimates. */
     fun finalizeBoundRequest(turns: List<PromptTurn>, currentInput: String, frame: InternalStateFrame?,
-        feedback: com.ai.assistance.operit.util.FailureFeedback.Batch? = failureFeedback(turns)): List<PromptTurn> =
-        project(bindInternalStateFrame(turns, frame, feedback), currentInput)
+        feedback: com.ai.assistance.operit.util.FailureFeedback.Batch? = failureFeedback(turns),
+        delivery: NoticeDelivery? = noticeDelivery(turns)): List<PromptTurn> =
+        project(bindInternalStateFrame(turns, frame, feedback, delivery), currentInput)
 
     fun project(turns: List<PromptTurn>, currentInput: String): List<PromptTurn> {
         val pending = turns.filter {

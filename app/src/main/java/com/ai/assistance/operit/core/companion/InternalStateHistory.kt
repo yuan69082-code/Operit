@@ -613,6 +613,39 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         CompanionStore.privateChanges.incrementAndGet()
     }
 
+    /** Only metadata of live reservations is needed for a heads-up. An orphaned seal or a
+     * replacement received before its public slot must never act as an invitation by itself. */
+    internal fun upcomingSurprises(now: Long): List<SurpriseNotice> {
+        // The assistant may see only its own public reservation metadata. Raw
+        // sealed rows and sync exports below remain strictly host-only.
+        SubjectStateBoundary.authorize(requireNotNull(SubjectStateBoundary.owner(scope)),
+            com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        if (!file.exists()) return emptyList()
+        val config = categoryRow("private_time_config", "current") ?: return emptyList()
+        if (!config.optBoolean("enabled")) return emptyList()
+        val zone = java.time.ZoneId.of(config.getString("zone"))
+        val slots = linkedMapOf<String,Long>()
+        db().rawQuery("SELECT id,starts_at FROM calendar_secrets WHERE scope=? AND author='user' AND starts_at>? AND body<>'' ORDER BY starts_at",
+            arrayOf(scope, now.toString())).use { rows ->
+            while (rows.moveToNext()) slots[rows.getString(0)] = rows.getLong(1)
+        }
+        val result = mutableListOf<SurpriseNotice>()
+        val dates = slots.values.map { java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+            .flatMap { listOf(it, it.minusDays(1)) }.distinct()
+        for (day in dates) {
+            val items = categoryRow("private_time_plan", day.toString())?.optJSONArray("items") ?: continue
+            for (i in 0 until items.length()) {
+                val row = items.getJSONObject(i)
+                if (!CalendarSurprises.locked(row) || row.optString("status") != "planned" ||
+                    row.optString("author") != "user") continue
+                val start = row.getLong("start")
+                if (slots[calendarTicket(row)] == start) result.add(SurpriseNotice(
+                    row.getString("id"), "reserved", "用户为你预留了惊喜时间", start, row.getLong("end")))
+            }
+        }
+        return result.sortedBy { it.at }
+    }
+
     /** Host-only replica access. Tool reads must always go through calendarSecret. */
     internal fun sealedKeys(): List<String> {
         check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null)

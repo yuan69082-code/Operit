@@ -218,31 +218,37 @@ class CompanionPlayStore(context: Context) {
         notice.put("status", "read")
     }
 
-    /**
-     * One-shot bounded delivery on an actual model request (not UI preview / token estimate).
-     * Surfaced is NOT read: the AI may explicitly mark read, and failed turns remain inspectable.
-     */
-    fun takeForContext(role: String): JSONArray = synchronized(lock) {
-        val db = helper.writableDatabase
+    internal fun peekForContext(role: String): JSONArray = synchronized(lock) {
+        val db = helper.readableDatabase
         val batch = mutableListOf<JSONObject>()
         db.rawQuery("SELECT id,category,body,reference FROM notices WHERE role=? AND status='new' AND category NOT IN " +
-            "(SELECT category FROM preferences WHERE role=? AND mode='archive') ORDER BY id DESC LIMIT 3",
+            "(SELECT category FROM preferences WHERE role=? AND mode='archive') ORDER BY (wake_state='running') DESC,id LIMIT 3",
             arrayOf(roleId(role), role)).use { c ->
             while (c.moveToNext()) {
                 batch.add(JSONObject().put("id", c.getLong(0)).put("category", c.getString(1))
                     .put("body", c.getString(2).take(180)).put("reference", c.getString(3)))
             }
         }
-        if (batch.isEmpty()) return@synchronized JSONArray()
+        JSONArray(batch)
+    }
+
+    /** A request can be cancelled after preparation. Surface only rows actually carried by
+     * a completed request, without undoing concurrent archive/read decisions. */
+    internal fun surfaced(role: String, ids: List<Long>) = synchronized(lock) {
+        if (ids.isEmpty()) return@synchronized
+        val db = helper.writableDatabase
         db.beginTransaction()
         try {
-            batch.forEach { row ->
-                db.execSQL("UPDATE notices SET status='surfaced' WHERE id=? AND role=? AND status='new'",
-                    arrayOf(row.getLong("id"), role))
-            }
+            for (id in ids) db.execSQL("UPDATE notices SET status='surfaced' WHERE id=? AND role=? AND status='new'",
+                arrayOf(id, roleId(role)))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        JSONArray(batch)
+    }
+
+    fun takeForContext(role: String): JSONArray = synchronized(lock) {
+        val rows = peekForContext(role)
+        surfaced(role, (0 until rows.length()).map { rows.getJSONObject(it).getLong("id") })
+        rows
     }
 
     data class Wake(val role: String, val chat: String, val ids: List<Long>) {
@@ -272,7 +278,7 @@ class CompanionPlayStore(context: Context) {
             "SELECT n.id FROM notices n LEFT JOIN preferences p ON p.role=n.role AND p.category=n.category " +
                 "WHERE n.role=? AND n.status='new' AND n.wake_state='pending' " +
                 "AND COALESCE(p.mode,CASE WHEN n.category IN ('coupon_gift','wallet') THEN 'wake' ELSE 'next' END)='wake' " +
-                "ORDER BY n.id DESC LIMIT 3",
+                "ORDER BY n.id LIMIT 3",
             arrayOf(role)
         ).use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
         if (ids.isEmpty()) return null

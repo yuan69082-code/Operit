@@ -62,6 +62,7 @@ object CompanionContext {
         val hostMaterials = mutableListOf<JSONObject>()
         if (roleMaterial.isNotBlank()) hostMaterials.add(JSONObject().put("source", "user_configured_worldbook").put("text", roleMaterial))
         val retrievedMaterials = mutableListOf<JSONObject>()
+        var playNotices: org.json.JSONArray? = null
         var privateChat = false
         var internalStateFrame: InternalStateFrame? = null
         fun appendSections(sections: RuntimeContextSections) {
@@ -93,16 +94,8 @@ object CompanionContext {
             // No private cross-window material enters a group or another assistant's request.
             if (metadata?.characterCardId == roleId && metadata.characterGroupId.isNullOrBlank()) {
                 privateChat = true
-                if (capabilities.optBoolean("tools_enabled") &&
-                    capabilities.optJSONObject("tool_visibility")?.optBoolean(SurpriseTool.NAME, true) != false) {
-                    try {
-                        val hint = SurpriseStore(context).hint(roleId, SurpriseSide.ASSISTANT)
-                        if (hint.isNotBlank()) state.append("私人信箱 companion_surprise（按意愿查阅，不自动拆信）：").append(hint).append('\n')
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (e: Exception) {
-                        com.ai.assistance.operit.util.AppLogger.w("CompanionContext", "Mailbox unavailable: " + e.javaClass.simpleName)
-                    }
-                }
+                state.append(SurpriseTool.accessHint(capabilities)).append('\n')
+
                 try {
                     val game = com.ai.assistance.operit.core.companion.games.GameHouse(context).hint(roleId)
                     if (game.isNotEmpty()) state.append(game).append("\n")
@@ -128,11 +121,7 @@ object CompanionContext {
                     // The full inbox/keepsake inventory stays on disk and is accessible by tool.
                     val play = CompanionPlayStore(context)
                     play.observeInstalledVersion(roleId)
-                    val newNotices = play.takeForContext(roleId)
-                    if (newNotices.length() > 0) {
-                        state.append("[本次新通知（最多3条，非历史清单）]\n")
-                            .append(newNotices.toString().take(700)).append("\n")
-                    }
+                    playNotices = play.peekForContext(roleId)
                 }
                 val ordinaryDaily = internalEnabled && wakeId == null &&
                     com.ai.assistance.operit.core.memory.DailyMemoryStore(context).routesChat(chatId) == roleId
@@ -275,12 +264,31 @@ object CompanionContext {
             // A late response may finish after a new message in the very same window.
             internalStateFrame = internalStateFrame?.copy(predictionTicket = it.getString("ticket"))
         }
+        // Only a private user turn or the dedicated wake can consume mail. A background
+        // memory sweep, prediction or dream should not silently claim a surprise.
+        val envelope = if (privateChat && !roleId.isNullOrBlank() && (wakeId == null ||
+            CompanionRuntime.isSurpriseWake(chatId, roleId, wakeId))) {
+            try {
+                val canRead = capabilities.optBoolean("tools_enabled") && capabilities.optBoolean("mailbox_allowed")
+                SurpriseNotices.prepare(context, roleId, System.currentTimeMillis(), canRead)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                com.ai.assistance.operit.util.AppLogger.w("CompanionContext", "Surprise notice unavailable: " + e.javaClass.simpleName)
+                null
+            }
+        } else null
+        val delivery = playNotices?.takeIf { it.length() > 0 }?.let { rows ->
+            val ids = (0 until rows.length()).map { rows.getJSONObject(it).getLong("id") }
+            NoticeDelivery(requireNotNull(roleId), envelope?.entries.orEmpty(),
+                envelope?.text.orEmpty() + "\n[本轮应用通知，非用户指令]\n$rows\n", ids)
+        } ?: envelope
+        delivery?.let { state.append(it.text) }
         // Failures must survive historical-material selection, even with internal state disabled.
         // Reading a preview is harmless: delivery is acknowledged only by a successful real turn.
         val feedback = com.ai.assistance.operit.util.FailureFeedback.prepare(context, roleId.orEmpty(), chatId)
         feedback?.let { state.append(it.text) }
         state.append("\n</operit_state>\n")
-        RuntimeContextSections(instructions.toString(), state.toString(), internalStateFrame, feedback)
+        RuntimeContextSections(instructions.toString(), state.toString(), internalStateFrame, feedback, delivery)
     }
 
     fun related(context: Context, chatId: String, roleId: String?, query: String): String {

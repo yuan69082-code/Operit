@@ -205,12 +205,16 @@ internal object PrivateTimePolicy {
                     for (i in 0 until ids.length()) {
                         val action = requireNotNull(receipt(ids.getString(i))) { "整理回执不存在：${ids.getString(i)}" }
                         require(action.optString("status") == "completed" && action.optJSONObject("receipt")?.optBoolean("success") == true) { "整理操作没有成功回执" }
-                        val request = action.optJSONObject("request")
-                        val tool = request?.optString("tool").orEmpty()
-                        val operation = request?.optJSONArray("parameters")?.objects()?.firstOrNull { it.optString("name") == "action" }?.optString("value").orEmpty()
-                        val readOnly = tool in setOf("read_file", "list_files", "search", "web_search", "companion_internal_state") ||
-                            (tool.startsWith("companion_") && operation in setOf("get", "list", "read", "sources", "queue", "history", "retained", "versions", "notes", "activity", "events", "activities", "free_status", "essence_get"))
-                        require(!readOnly) { "纯读取工具不能作为整理操作；保存索引、分类、关联或改稿后引用其回执" }
+                        val request = requireNotNull(action.optJSONObject("request")) { "请引用可核对操作的整理回执" }
+                        val tool = request.optString("tool")
+                        val parameters = request.optJSONArray("parameters")?.objects().orEmpty()
+                        fun parameter(key: String) = parameters.firstOrNull { it.optString("name") == key }?.optString("value")
+                        val operation = parameter("action")
+                        require(tool.isNotBlank() && !request.optBoolean("sealed") && !SubjectActions.isReadOnly(tool, operation, parameter("level")) &&
+                            tool !in setOf("companion_internal_state", "human_thought_chain", "phone_awareness", "software_awareness", "companion_schedule") &&
+                            !(tool == "companion_life" && operation in setOf("activity", "free_progress", "runtime_wait", "free_config", "ack"))) {
+                            "纯读取工具、设置或活动进度不能作为整理操作；保存索引、分类、关联或改稿后引用其回执"
+                        }
                     }
                 }
                 require(r.getString("refinement") in setOf("none", "formed")) { "refinement: none|formed；不强制产出精华" }

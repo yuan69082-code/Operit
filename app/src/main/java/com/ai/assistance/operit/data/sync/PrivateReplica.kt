@@ -113,7 +113,10 @@ internal class PrivateReplica(
             // A genuine concurrent draft edit survives privately. It is never sent for the author.
             (row.remove("_recover") as? JSONObject)?.let { draft ->
                 val copy = UUID.nameUUIDFromBytes(("draft:" + draft.toString()).toByteArray()).toString()
-                if (copy !in letters) letters[copy] = draft.put("id", copy)
+                if (copy !in letters) {
+                    for (ref in draft.attachments()) media.file(ref)
+                    letters[copy] = draft.put("id", copy)
+                }
             }
             for (ref in row.attachments()) media.file(ref)
             letters[id] = row
@@ -166,25 +169,59 @@ internal class PrivateReplica(
         require(letter.getString("id") == id && !letter.has("_recover"))
         val files = row.getJSONObject("media")
         val refs = letter.attachments()
-        require(files.length() == refs.size)
-        for (ref in refs) {
-            val entry = files.getJSONObject(ref)
-            val name = entry.getString("name")
-            val hash = entry.getString("sha")
-            require(sha.matches(hash))
-            val existing = media.existing(ref)
-            if (existing != null) {
-                check(existing.name == name && digest(existing) == hash) { "surprise_media_conflict" }
-                continue
-            }
-            val tmp = File.createTempFile("surprise-", ".tmp", context.cacheDir)
-            try {
+        require(files.length() == refs.size && refs.all(files::has))
+        return letter
+    }
+
+    override suspend fun applyIncoming(key: String, expected: String?, row: JSONObject?, packet: JSONObject?) {
+        if (!key.startsWith("mail:")) return apply(key, expected, row)
+        val id = id(key)
+        requireNotNull(row)
+        val files = requireNotNull(packet).getJSONObject("media")
+        val needed = row.attachments() + row.optJSONObject("_recover")?.attachments().orEmpty()
+        val pending = mutableMapOf<String, File>()
+        try {
+            for (ref in needed) {
+                // A concurrent local contribution has no entry in the peer's manifest.
+                if (!files.has(ref)) continue
+                val entry = files.getJSONObject(ref)
+                val name = entry.getString("name")
+                val hash = entry.getString("sha")
+                require(sha.matches(hash))
+                val existing = media.existing(ref)
+                if (existing != null) {
+                    check(existing.name == name && digest(existing) == hash) { "surprise_media_conflict" }
+                    continue
+                }
+                val tmp = File.createTempFile("surprise-", ".tmp", context.cacheDir)
+                pending[ref] = tmp
                 client.download(hash, tmp)
                 check(digest(tmp) == hash) { "surprise_media_integrity" }
-                store.syncLocked(box) { media.install(ref, name, tmp) }
-            } finally { tmp.delete() }
-        }
-        return letter
+            }
+            // A cancellation or edit may have won during the download. Never publish a
+            // partial batch or discard an existing file that belongs to another envelope.
+            store.syncLocked(box) {
+                check(mailbox()[id]?.toString() == expected) { "companion_changed_locally" }
+                val installed = mutableListOf<String>()
+                try {
+                    for ((ref, tmp) in pending) {
+                        media.install(ref, files.getJSONObject(ref).getString("name"), tmp)
+                        installed.add(ref)
+                    }
+                    // A matching envelope may still need to repair a missing file.
+                    // Avoid rewriting its document or generating another notification.
+                    if (row.toString() != expected) applyLetter(id, expected, row)
+                } catch (error: Throwable) {
+                    // A post-commit notification may itself be cancelled. Check the
+                    // durable mailbox before removing even a freshly installed file.
+                    if (installed.isNotEmpty()) {
+                        val retained = store.read(box).rows("items").flatMap { it.attachments() }.toSet()
+                        for (ref in installed) if (ref !in retained) media.discard(ref)
+                    }
+                    throw error
+                }
+            }
+        } finally { for (tmp in pending.values) tmp.delete() }
     }
 
     override fun merge(key: String, base: JSONObject?, local: JSONObject?, remote: JSONObject?): CompanionMerge.Result {
@@ -223,9 +260,11 @@ internal class PrivateReplica(
                 live.rows("parts").any { it.getString("by") != live.getString("creator") }
             return CompanionMerge.Result(if (committed) live else gone, false)
         }
-        if (local.toString() == base?.toString()) return CompanionMerge.Result(remote, false)
-        if (remote.toString() == base?.toString()) return CompanionMerge.Result(local, false)
-        if (!sameExcept(local, remote, setOf("opened_USER", "opened_ASSISTANT", "fired_at", "parts"))) {
+        if (!sameExcept(local, remote, setOf("opened_USER", "opened_ASSISTANT", "fired_at", "parts", "notify_receipts"))) {
+            if (local.toString() == base?.toString() && local.getString("kind") == "draft")
+                return CompanionMerge.Result(remote, false)
+            if (remote.toString() == base?.toString() && remote.getString("kind") == "draft")
+                return CompanionMerge.Result(local, false)
             // Never attach an opening receipt or contribution to a different payload.
             val (winner, other) = if (remote.getString("kind") == "draft" && local.getString("kind") != "draft")
                 local to remote else remote to local
@@ -235,6 +274,11 @@ internal class PrivateReplica(
         }
         val merged = JSONObject(remote.toString())
         for (field in listOf("opened_USER", "opened_ASSISTANT")) if (local.optBoolean(field)) merged.put(field, true)
+        val receipts = sortedSetOf<String>()
+        for (letter in listOf(local, remote)) letter.optJSONArray("notify_receipts")?.let { ids ->
+            for (i in 0 until ids.length()) receipts.add(ids.getString(i))
+        }
+        if (receipts.isNotEmpty()) merged.put("notify_receipts", JSONArray(receipts.toList()))
         if (local.has("fired_at")) merged.put("fired_at", minOf(local.getLong("fired_at"), remote.optLong("fired_at", Long.MAX_VALUE)))
         // Legacy contributions formed an immutable ordered prefix. New ones have
         // independent ids so two identical, intentional contributions are not lost.

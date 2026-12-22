@@ -31,7 +31,7 @@ internal class DailyMemoryRevisionReview(private val db: SupportSQLiteDatabase) 
         return JSONObject().put("items",JSONArray(rows.take(limit))).put("next_offset",if(rows.size>limit) offset+limit else JSONObject.NULL)
     }
     fun get(actor:String,id:String,chat:String?=null):JSONObject = db.query("SELECT uuid,version,refs,links,state,result FROM dm_revision_review WHERE actor=? AND id=?",arrayOf<Any>(actor,id)).use { c ->
-        require(c.moveToFirst()) { "没有本助手的该复核项" }
+        if (!c.moveToFirst()) throw DailyMemoryContract.Issue("id", "没有本助手的该复核项，先查 revision_reviews")
         val current=requireNotNull(DailyMemoryStore(db).record(actor,c.getString(0)))
         require(current.getInt("version")>=c.getInt(1)) { "该次修订尚未确认发布" }
         JSONObject().put("id",id).put("uuid",c.getString(0)).put("changed_version",c.getInt(1)).put("current_version",current.getInt("version"))
@@ -54,7 +54,13 @@ internal class DailyMemoryRevisionReview(private val db: SupportSQLiteDatabase) 
         DailyMemoryContract.keys(details,setOf("memory_version","reason","results"))
         val item=get(actor,id)
         val latest=DailyMemoryContract.integer(details,"memory_version",1,Int.MAX_VALUE.toLong()).toInt()
-        require(latest==item.getInt("current_version")) { "记忆又更新了，请读取最新版本后复核" }
+        if (item.getString("state") == "reviewed") {
+            val store = DailyMemoryStore(db)
+            if (store.canonical(JSONObject(item.getString("result"))) != store.canonical(details))
+                throw DailyMemoryContract.Issue("id", "该复核已完成，不能覆盖原回执。请查 revision_review。")
+            return@transaction JSONObject().put("saved", true).put("id", id).put("memory_version", latest).put("replayed", true)
+        }
+        if (latest != item.getInt("current_version")) throw DailyMemoryContract.Issue("memory_version", "记忆又更新了，请读取最新版本后复核")
         DailyMemoryContract.text(details,"reason",1200)
         val results=DailyMemoryContract.array(details,"results",max=32)
         val supplied=mutableSetOf<String>()
@@ -85,5 +91,5 @@ internal class DailyMemoryRevisionReview(private val db: SupportSQLiteDatabase) 
         // Explicit receipt is data only. A later revision receives its own pending item.
         db.execSQL("UPDATE dm_revision_review SET state='reviewed',result=? WHERE actor=? AND id=?",arrayOf<Any>(details.toString(),actor,id))
         JSONObject().put("saved",true).put("id",id).put("memory_version",latest).put("meaning","复核结果已保存；没有改写其他模块或重放任何操作")
-    }.also { MemoryReplica.reviewChanges.incrementAndGet() }
+    }.also { if (!it.optBoolean("replayed")) MemoryReplica.reviewChanges.incrementAndGet() }
 }

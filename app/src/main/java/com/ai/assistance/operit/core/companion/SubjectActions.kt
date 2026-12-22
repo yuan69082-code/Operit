@@ -26,22 +26,20 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
         val parameters = JSONArray(tool.parameters.map { JSONObject().put("name", it.name).put("value", it.value) })
         val request = JSONObject().put("tool", tool.name).put("parameters", parameters)
         if (tool.name == "companion_life" && tool.parameters.firstOrNull { it.name == "action" }?.value == "ack") {
-            val ids = CategoryEvents.strings(JSONObject(requireNotNull(tool.parameters.firstOrNull { it.name == "details" }?.value))
-                .getJSONArray("ids"), 64)
-            require(ids.all { id -> frame.materialSources.values.any { raw ->
+            val ids = SubjectLife.acknowledgementIds(SubjectContracts.parseObject(
+                tool.parameters.firstOrNull { it.name == "details" }?.value.orEmpty(), "details"))
+            SubjectContracts.expect(ids.all { id -> frame.materialSources.values.any { raw ->
                 val source = JSONObject(raw)
                 source.optString("owner") == frame.roleId && source.optJSONObject("locator")?.let {
                     it.optString("kind") == "life_event" && it.optString("id") == id
                 } == true
-            } }) { "先实际读取暂存事件材料，再标记处理；仅有触发索引不等于已读" }
+            } }, "details.ids", "SOURCE_NOT_DELIVERED", "先实际读取暂存事件材料，再标记处理；仅有触发索引不等于已读")
         }
         val declared = declaration?.let { parseDeclaration(it, frame) }
         val operation = tool.parameters.firstOrNull { it.name == "action" }?.value
-        val read = tool.name in setOf("companion_internal_state", "read_file", "list_files", "search", "web_search",
-            "query_memory", "get_memory_by_title", "query_memory_links") ||
-            operation in setOf("get", "list", "read", "form", "search", "status", "history", "sources", "queue",
-                "retained", "versions", "notes", "events", "activities", "free_status", "essence_get", "thoughts", "thought",
-                "story", "timeline", "source", "links", "thread_get")
+        val read = isReadOnly(tool.name, operation, tool.parameters.firstOrNull { it.name == "level" }?.value) ||
+            // Preserve how non-companion executors signal their own query actions.
+            (!tool.name.startsWith("companion_") && operation in readActions)
         val digest = InnerStructure.hash(JSONObject().put("request", request).put("declaration", declared ?: JSONObject.NULL))
         // Retain distinct step identities without keeping the private request in action history.
         if (SurprisePrivacy.privateRequest(tool)) {
@@ -187,6 +185,44 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
 
     companion object {
         const val DECLARATION = "__operit_action"
+
+        // Both resumed steps and review receipts need the same distinction. In
+        // particular thought saves a row, while thoughts only lists existing rows.
+        private val readTools = setOf("read_file", "read_file_part", "list_files", "search", "web_search",
+            "query_memory", "get_memory_by_title", "query_memory_links", "companion_capabilities")
+        private val readActions = setOf("get", "list", "read", "form", "help", "contract", "search", "status",
+            "history", "sources", "queue", "retained", "versions", "notes", "events", "activities", "free_status",
+            "essence_get", "thoughts", "story", "timeline", "source", "links", "thread_get")
+        private val otherReads = mapOf(
+            "companion_life" to setOf("runtime_status", "runtime_logs", "free_history", "free_repeat_status", "free_comments", "free_recovery"),
+            "companion_library" to setOf("categories", "themes"),
+            "companion_study" to setOf("activity", "note", "continue", "author_notes"),
+            "companion_room" to setOf("message", "quote_read", "aliases", "summary_address"),
+            "companion_play" to setOf("coupons", "coupon", "items", "item", "notices", "preferences",
+                "game_catalog", "game_status", "game_history", "game_replay", "game_archives"),
+            "companion_memory" to setOf("pool", "pool_item", "receipt", "operations", "batches", "thread_list",
+                "review_status", "review_batch", "maintenance_status", "maintenance_item", "revision_reviews",
+                "revision_review", "revision_dependencies", "imports", "import_items", "import_original", "import_metadata", "backup_rows"),
+            WalletContract.name to setOf("period", "receipt"),
+            SurpriseTool.NAME to setOf("attachment")
+        )
+
+        fun isReadOnly(tool: String, action: String?, level: String? = null): Boolean {
+            if (tool == "human_thought_chain") return action == "status"
+            if (tool == "phone_awareness" || tool == "software_awareness") return action != "gear" || level.isNullOrBlank()
+            return tool in readTools || tool.startsWith("companion_") && (action in readActions || action in otherReads[tool].orEmpty())
+        }
+
+        /** Only host validation before claim may be corrected. Never echo arguments,
+         * especially for private mail or sealed calendar entries. */
+        fun registrationRejection(name: String, failure: Exception): ToolResult {
+            val correctable = failure is InternalStateReportIssue &&
+                (failure.stage == "input" || failure.stage == "action" && failure.path == DECLARATION)
+            return ToolResult(name, false, StringResultData(if (correctable) "登记校验未通过，修正所指字段后再提交。" else ""),
+                "当前操作未执行：${failure.message}", executionStatus = if (correctable) "failed" else "denied",
+                correctableInput = correctable)
+        }
+
         fun parseDeclaration(raw: String, frame: InternalStateFrame): JSONObject {
             SubjectContracts.expect(raw.length <= SubjectContracts.JSON_CHARS, DECLARATION, "INPUT_SIZE",
                 "行动关联JSON最多16384个UTF-16字符；详情可引用已保存决定。")

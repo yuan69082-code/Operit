@@ -12,7 +12,7 @@ import java.util.UUID
  */
 object ThoughtPool {
     const val DEFAULT_SINK_MINUTES = 2 * 24 * 60
-    private val choices = setOf("now", "sink", "pause", "drop")
+    internal val choices = setOf("now", "sink", "pause", "drop")
 
     /** Explicit export only. Normal requests and pages use bounded queries below. */
     fun all(context: Context, role: String): List<JSONObject> = CompanionStore(context).withThoughts(role) { archive ->

@@ -99,7 +99,7 @@ internal fun PrivateTimePanel(role: String, initialDate: String? = null) {
                 eventEnd = LocalTime.parse(eventStart).plusMinutes(minutes.toLong()).toString()
         }, label = { Text("安排自由漫游") })
     }
-    if (surprise) Text("开始前他只能看到你预留的时间。到点才会看到内容。惊喜只安排一次，揭晓前可在这台设备的日程便签里修改或取消。")
+    if (surprise) Text("开始前会提醒他你预留了哪段时间，到点才揭晓内容。惊喜只安排一次，揭晓前可在日程便签里修改或取消。双机同步后由首台绑定手机负责日程提醒。")
     else if (wander) Text("到点使用统一漫游背景，可以提前结束。")
     else Text("告诉他为什么在这个时间叫醒他，他可以拒绝或保持安静。")
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)

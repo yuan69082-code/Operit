@@ -227,6 +227,65 @@ internal class SurpriseMailbox(
         }) { "彩蛋可选下次醒来，或填写 1 到 240 字的章节标题或目标。" }
     }
 
+    /** Derive the next envelope event from the same projection as list/get. No body, title,
+     * filename, question, answer or condition is a notification. Only an actual open marks read. */
+    internal fun notices(): List<SurpriseNotice> {
+        require(side == SurpriseSide.ASSISTANT)
+        return newestFirst.mapNotNull { item ->
+            if (!item.visible || item.opened || item.senderOnly || item.kind == "draft") return@mapNotNull null
+            val additions = (0 until item.parts.length()).count { !item.mine(it) }
+            val at = item.row.optLong("at")
+            val kind = when (item.kind) {
+                "letter" -> if (item.row.has("reply_to")) "回信" else "信件"
+                "question" -> "双人盲答"
+                "capsule" -> "时间胶囊"
+                "egg" -> "彩蛋"
+                else -> return@mapNotNull null
+            }
+            val stage = when {
+                item.state == "ready" -> "ready"
+                item.self -> return@mapNotNull null
+                item.kind == "question" && item.own && additions == 0 -> return@mapNotNull null
+                item.kind == "question" && !item.own && !item.canContribute -> return@mapNotNull null
+                item.kind == "question" -> if (item.own) "answered" else "answer"
+                item.kind == "capsule" && item.own && additions == 0 -> return@mapNotNull null
+                item.kind == "capsule" -> "join-$additions"
+                else -> "sealed"
+            }
+            val receipts = item.row.optJSONArray("notify_receipts")
+            if (receipts != null && (0 until receipts.length()).any { receipts.optString(it) == stage })
+                return@mapNotNull null
+            val description = when (stage) {
+                "ready" -> "已可拆开"
+                "answer" -> "等你作答"
+                "answered" -> "对方已交卷，到点可拆"
+                "sealed" -> "信封已送达，到点可拆"
+                else -> if (additions > 0) "对方有新投入" else "邀请你一起放"
+            }
+            SurpriseNotice(item.id, stage, (if (item.self) "留给自己的" else "") + kind + "·" + description, at)
+        }.toList()
+    }
+
+    /** The same id can change from an invitation to a ready item while a reply is streaming.
+     * Record only the stage that was actually in that request. */
+    internal fun acknowledge(delivered: List<SurpriseNotice>) {
+        require(side == SurpriseSide.ASSISTANT)
+        val byId = delivered.associateBy { it.id }
+        for (item in newestFirst) {
+            val notice = byId[item.id] ?: continue
+            if (!item.visible || item.senderOnly || item.kind == "draft") continue
+            val stages = item.row.optJSONArray("notify_receipts") ?: JSONArray()
+            if ((0 until stages.length()).none { stages.optString(it) == notice.stage })
+                item.row.put("notify_receipts", stages.put(notice.stage))
+        }
+    }
+
+    internal fun hasFutureDelivery(): Boolean {
+        require(side == SurpriseSide.ASSISTANT)
+        return newestFirst.any { !it.senderOnly && (!it.self || it.own) && !it.opened &&
+            it.row.optLong("at") > now && it.kind != "draft" && (it.kind != "question" || it.parts.length() > 0) }
+    }
+
     /** The reminder is bounded and never includes the title, trigger, author or any payload. */
     fun hint(): String {
         val counts = linkedMapOf<String, Int>()
