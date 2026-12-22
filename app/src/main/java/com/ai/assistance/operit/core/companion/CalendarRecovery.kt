@@ -84,6 +84,7 @@ internal class CalendarRecovery(private val context: Context) {
                                 .put("recovered_by", JSONObject().put("date", date).put("id", item.getString("id")))
                             item.optJSONArray("review_results")?.let { original.put("review_results", it) }
                             original.remove("manual_resume_requested")
+                            original.remove("manual_resume_by")
                         }
                     }
                 }
@@ -334,21 +335,61 @@ internal class CalendarRecovery(private val context: Context) {
         val active = row.optString("parent") in setOf("pending", "running") && row.optString("manual_request_id").isNotBlank()
         val request = if (active) row.getString("manual_request_id") else UUID.randomUUID().toString()
         archive.activityWrite("private_time_plan", originalDate, "calendar") {
-            original.put("manual_resume_requested", request)
+            original.put("manual_resume_requested", request).put("manual_resume_by", if (byUser) "user" else "assistant")
             originalPlan
         }
+        saveRequest(archive, root, row, request, byUser)
+        }
+        time.invalidate(role, invalidatedDate)
+        saved
+    }
+
+    private fun saveRequest(archive: InternalStateArchive, root: String, row: JSONObject,
+                            request: String, byUser: Boolean): JSONObject {
         if (row.optString("parent") in setOf("blocked", "done", "paused")) {
             row.put("cycle", row.optInt("cycle") + 1).put("attempts", 0).put("window_attempts", 0)
         }
         val state = if (row.optString("parent") == "running") "running" else "pending"
         if (byUser) row.put("user_reminded_at", System.currentTimeMillis())
-        archive.activityWrite("calendar_recovery", root, state) {
+        return archive.activityWrite("calendar_recovery", root, state) {
             row.put("parent", state).put("manual_request_id", request).put("requested_by", if (byUser) "user" else "assistant")
                 .put("ready_at", System.currentTimeMillis()).put("reason", if (byUser) "用户已提醒，等当前执行结束后核对进度续做" else "主体已选择续做，等待空闲位置")
         }
+    }
+
+    // Inside the same receive transaction as the plan, on the registered runner only.
+    // An explicit reminder is identified by its original id. Never import dispatch state.
+    internal fun receivePlan(archive: InternalStateArchive, plan: JSONObject) {
+        val date = plan.getString("date")
+        val now = System.currentTimeMillis()
+        for (item in plan.getJSONArray("items").objects()) {
+            val slot = item.getString("id")
+            val source = item.optString("reservation_source")
+            if (source.startsWith("repeat:") && item.optString("repeat_date").isNotBlank() &&
+                item.optString("repeat_date") != date && PrivateTimePolicy.editableAppointment(item, now)) {
+                val prior = archive.categoryRow("calendar_repeat_cursor", source)
+                val moves = prior?.optJSONArray("moves") ?: JSONArray()
+                if (moves.objects().none { it.optString("id") == slot && it.optString("date") == date }) {
+                    archive.activityWrite("calendar_repeat_cursor", source, "active") { old ->
+                        (old ?: JSONObject().put("id", source)).put("parent", "active")
+                            .put("moves", moves.put(JSONObject().put("date", date).put("id", slot)))
+                    }
+                }
+            }
+            val request = item.optString("manual_resume_requested")
+            val by = item.optString("manual_resume_by")
+            if (by !in setOf("user","assistant") || !request.matches(Regex("[0-9a-f-]{36}")) ||
+                CalendarSurprises.locked(item) || item.optString("activity") in setOf("wander","sleep") ||
+                item.optString("status") in PrivateTimePolicy.terminal) continue
+            if (item.optString("status") !in setOf("paused","failed") && !item.optBoolean("started") &&
+                item.optLong("end", Long.MAX_VALUE) > now) continue
+            val root = item.optString("recovery_root").ifBlank { "$date:$slot" }
+            val prior = archive.categoryRow("calendar_recovery", root)
+            if (prior?.optString("manual_request_id") == request) continue
+            val row = prior ?: JSONObject().put("id", root).put("date", date).put("slot_id", slot)
+                .put("item", JSONObject(item.toString())).put("source", source).put("attempts", 0)
+            saveRequest(archive, root, row, request, by == "user")
         }
-        time.invalidate(role, invalidatedDate)
-        saved
     }
 
     private fun manualResumeAllowed(row: JSONObject, original: JSONObject): Boolean =

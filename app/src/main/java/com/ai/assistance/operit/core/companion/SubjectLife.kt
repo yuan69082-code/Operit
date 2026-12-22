@@ -167,7 +167,7 @@ internal class SubjectLife(private val context: Context) {
             val activeId = DreamSeries.processId(sleepingId, number)
             val process = store.activityRead(role, "dream_process", activeId)
             val ending = process?.optString("end_reason")
-            if (sleepingId.isNotBlank() && ending != null && ending in DreamResponse.awakenings) {
+            if (process?.optBoolean("replica_only") != true && sleepingId.isNotBlank() && ending != null && ending in DreamResponse.awakenings) {
                 SleepWakeDecision(context).fromDream(role, chat, sleepingId, ending)
                 return null
             }
@@ -184,6 +184,8 @@ internal class SubjectLife(private val context: Context) {
                     ?: nextInterrupt(role, chat, r, now)
             }
             nextInterrupt(role, chat, r, now)?.let { return it }
+            // A peer's episode and its choice to continue are read-only, even if rest was also mirrored.
+            if (state?.optBoolean("replica_only") == true || process?.optBoolean("replica_only") == true) return null
             // Look up this sleep directly: an old ready/retrying dream cannot take its slot.
             if (process != null) {
                 claimDreamResume(role, chat, c, now, process)?.let { return it }
@@ -377,6 +379,7 @@ internal class SubjectLife(private val context: Context) {
     fun dreamChoice(role: String, id: String, choice: String, note: String): JSONObject {
         require(choice in setOf("resume", "retry_step", "end") && note.isNotBlank())
         val prior = SubjectContracts.dreamProcess(store.activityRead(role, "dream_process", id))
+        check(!prior.optBoolean("replica_only")) { "这场梦只能在原手机上操作" }
         check(prior.getString("status") in DreamContinuation.paused) { "只有暂停的梦可以继续；不能重复已完成或正在运行的梦" }
         check(choice == "end" || DreamContinuation.canResume(prior, rest(role)?.getJSONObject("content"), System.currentTimeMillis()) &&
             DreamSeries(context).latest(role, prior.getString("rest_session")) == id) {
@@ -399,7 +402,7 @@ internal class SubjectLife(private val context: Context) {
         while (true) {
             val more = store.syncLocked(SubjectStateBoundary.scope(role, "internal-state")) {
                 val rows = store.activityPage(role, "dream_process", "pending", processOffset)
-                val pending = rows.take(8).filter { it.optString("status") in setOf("running", "resume_claimed") }
+                val pending = rows.take(8).filter { !it.optBoolean("replica_only") && it.optString("status") in setOf("running", "resume_claimed") }
                 // rest() replays the journal via a separate handle to the same SQLite file.
                 // Read it under the role lock, before activityWrite starts its transaction.
                 val sleep = if (pending.any { it.optInt("retry_count") < DreamContinuation.MAX_RETRIES })

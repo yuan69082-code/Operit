@@ -10,7 +10,7 @@ internal object DreamContinuation {
         process.optInt("retry_count") < MAX_RETRIES && process.optLong("next_retry_at") > 0
     val paused = setOf("failed", "interrupted", "refused", "invalid_response")
 
-    fun sameSleep(process: JSONObject, rest: JSONObject?): Boolean = rest != null &&
+    fun sameSleep(process: JSONObject, rest: JSONObject?): Boolean = !process.optBoolean("replica_only") && rest != null &&
         rest.optString("state") == "resting" && rest.optString("session_id").isNotBlank() &&
         process.optString("rest_session") == rest.optString("session_id")
 

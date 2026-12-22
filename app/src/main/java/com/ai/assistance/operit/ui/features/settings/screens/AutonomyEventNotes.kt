@@ -31,7 +31,7 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onR
             Text("${format.format(Instant.ofEpochMilli(item.getLong("start")))} — ${format.format(Instant.ofEpochMilli(item.getLong("end")))}")
             if (item.optString("status") != "cancelled") {
                 if (item.optBoolean("_calendar_remote")) {
-                    Text("正文保存在创建惊喜的设备上。请在那台设备查看或修改，等揭晓后再同步。")
+                    Text("惊喜正文还没同步到本机。请稍后查看，或在创建时使用的手机上修改。")
                 } else if (item.optString("author") == "user") {
                     Text("开始前只有你能看到内容。", style = MaterialTheme.typography.bodySmall)
                     SelectionContainer { Text(item.getString("goal")) }

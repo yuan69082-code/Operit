@@ -89,7 +89,7 @@ internal class DreamSeries(private val context: Context) {
             rest.optString("mode") == "sleep" && rest.optLong("until") - now > INTERVAL
 
         fun canAsk(rest: JSONObject, process: JSONObject, state: JSONObject?, now: Long): Boolean {
-            if (!hasTime(rest, now) || !DreamContinuation.sameSleep(process, rest) ||
+            if (state?.optBoolean("replica_only") == true || !hasTime(rest, now) || !DreamContinuation.sameSleep(process, rest) ||
                 state?.optBoolean("declined") == true || process.optString("end_reason") in DreamResponse.awakenings ||
                 process.optString("status") !in DreamContinuation.paused + "completed" ||
                 DreamContinuation.hasRetry(process)) return false

@@ -18,7 +18,21 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
     private val subject = saved.getString("subject")
     private val ledger = CompanionLedger(context, role, subject)
     private val files = CompanionFiles(context, client, role)
-    private val sources = listOf(StudySource(context, role), SubjectSource(context, role, "calendar"),
+    private val pair = ReplicaPair(context, subject, role, first)
+    private val additional = mutableMapOf<String, CompanionSource>()
+    private fun replica(domain: String) = additional.getOrPut(domain) {
+        when (domain) {
+            "work" -> WorkReplica(context, role, first)
+            "private" -> PrivateReplica(context, role, client, first)
+            "mind" -> MindReplica(context, role, first)
+            "calls" -> CallReplica(context, role, client)
+            "wallet" -> WalletReplica(context)
+            "diagnostics" -> DiagnosticsReplica(context, role)
+            "settings" -> SettingsReplica(context, role)
+            else -> error("unknown_replica")
+        }
+    }
+    private val sources = listOf(StudySource(context, role, pair), SubjectSource(context, role, "calendar", first),
         SubjectSource(context, role, "state"), DailySource(context, role))
     private var legacy: LegacySource? = null
     private val scans = mutableMapOf<String, Scan>()
@@ -26,9 +40,16 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
     private class Scan(val generation: Long, val keys: List<String>, var index: Int = 0)
 
     suspend fun tick(report: (String,String) -> Unit): Int {
-        for (domain in listOf("calendar", "study", "daily", "state", "legacy")) {
+        var caughtUp = false
+        for (domain in listOf("calendar", "study", "daily", "state", "legacy") + ReplicaKeys.domains) {
             try {
-                val source = if (domain == "legacy") {
+                val source = if (domain in ReplicaKeys.domains) {
+                    if (!pair.ready || !caughtUp) {
+                        report(domain, if (pair.ready) "more" else "wait_peer")
+                        continue
+                    }
+                    replica(domain)
+                } else if (domain == "legacy") {
                     val profile = LegacySource.profile(context, role)
                     if (profile == null) {
                         report(domain, "private_only")
@@ -45,8 +66,10 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
                     legacy ?: LegacySource(context, profile).also { legacy = it }
                 } else sources.single { it.domain == domain }
                 val complete = exchange(source)
+                if (domain == "daily") caughtUp = complete
                 val result = when {
                     !complete -> "more"
+                    source is SettingsReplica && source.hasPending() -> "model_pending"
                     domain != "daily" -> "ok"
                     source.read("route") == null -> "unconfigured"
                     com.ai.assistance.operit.core.memory.DailyMemoryCloud(context).status(role)
@@ -77,7 +100,7 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
         val packet = record.optJSONObject("value")
         require(packet != null || (d == "legacy" && record.isNull("value")))
         if (ledger.acknowledged(d,key,revision,packet,checkWire = true)) return
-        val remote = packet?.let { files.decode(d,it) }
+        val remote = packet?.let { source.unpack(key, files.decode(d,it)) }
         // Previously published clients sent a different observation time on every read.
         // Compare the same representation on both sides before detecting conflicts.
         if (d == "state" && key == "internal-state") EstablishedWindowReceipt.projectForSync(requireNotNull(remote))
@@ -90,27 +113,50 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
         val remoteText = remote?.toString()
         val decision = if (signature(expected) == head.hash)
             CompanionMerge.Result(remote,false)
-        else CompanionMerge.merge(key,ledger.ancestor(key,head),local,remote)
+        else source.merge(key,ledger.ancestor(key,head),local,remote)
         if (decision.preserve) ledger.preserve(d,key,expected)
         // Recheck the local snapshot under its native file/SQL/ObjectBox lock, after all downloads.
         if (decision.value?.toString() != expected || key.startsWith("book:") && d == "study")
             source.apply(key,expected,decision.value)
         ledger.received(d,key,revision,remoteText)
+        if (decision.value?.toString() != remoteText || (d == "study" && key == "settings")) {
+            source.rescan()
+            scans.remove(d)
+        }
         clean.remove(d)
     }
 
     internal suspend fun exchange(source: CompanionSource): Boolean {
         val d = source.domain
-        val page = request(d)
-        val records = page.getJSONArray("records")
-        for (i in 0 until records.length()) {
-            currentCoroutineContext().ensureActive()
-            val record = records.getJSONObject(i)
-            receive(source,record)
-            ledger.advance(d,record.getLong("revision"))
+        val extension = d in ReplicaKeys.domains
+        val ready = if (extension) {
+            // A failed file download in one collection never advances its receipt
+            // or holds up unrelated collections. Discard only after durable apply.
+            var count = 0
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val record = ledger.next(d) ?: break
+                if (count++ >= 80) return false
+                receive(source,record)
+                ledger.consumed(d,record.getLong("revision"))
+            }
+            true
+        } else {
+            val page = request(d)
+            val records = page.getJSONArray("records")
+            for (i in 0 until records.length()) {
+                currentCoroutineContext().ensureActive()
+                val record = records.getJSONObject(i)
+                val revision = record.getLong("revision")
+                val nested = if (d == "daily") ReplicaKeys.split(record.getString("key")) else null
+                if (nested != null) ledger.enqueue(nested.first, nested.second, revision, record.getJSONObject("value"))
+                else receive(source,record)
+                ledger.advance(d,revision)
+            }
+            if (page.getBoolean("more")) return false
+            page.getBoolean("ready")
         }
-        if (page.getBoolean("more")) return false
-        val ready = page.getBoolean("ready")
+        if (source is SettingsReplica) source.retryPending()
         val generation = source.generation()
         if (ready && clean[d] == generation && d !in scans) return true
         val scan = scans.getOrPut(d) {
@@ -139,17 +185,22 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
                     break
                 }
             }
-            val packet = text?.let { files.encode(d,it) }
-            val row = JSONObject().put("key",key).put("base",head.revision).put("value",packet ?: JSONObject.NULL)
+            val packet = text?.let {
+                files.encode(d, if (extension) source.pack(key, JSONObject(it)).toString() else it)
+            }
+            val wireKey = if (extension) ReplicaKeys.key(d,key) else key
+            val row = JSONObject().put("key",wireKey).put("base",head.revision).put("value",packet ?: JSONObject.NULL)
             size += row.toString().toByteArray().size
             ledger.stage(d,key,text,packet)
             rows.put(row)
         }
         if (rows.length() > 0) {
-            val accepted = request(d,rows).getJSONArray("accepted")
+            val accepted = request(if (extension) "daily" else d, rows).getJSONArray("accepted")
             for (i in 0 until accepted.length()) {
                 val ack = accepted.getJSONObject(i)
-                check(ledger.acknowledged(d,ack.getString("key"),ack.getLong("revision")))
+                val wireKey = ack.getString("key")
+                val key = if (extension) requireNotNull(ReplicaKeys.split(wireKey)).also { check(it.first == d) }.second else wireKey
+                check(ledger.acknowledged(d,key,ack.getLong("revision")))
             }
             if (accepted.length() != rows.length()) {
                 scans.remove(d)
@@ -169,6 +220,7 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
     override fun close() {
         legacy?.close()
         sources.forEach { it.close() }
+        additional.values.forEach { it.close() }
         ledger.close()
     }
 }

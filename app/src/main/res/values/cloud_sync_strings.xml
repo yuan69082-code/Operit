@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="cloud_sync_title">Two-phone sync</string>
-    <string name="cloud_sync_scope">Sync the linked assistant’s private chats, writing, annotations, calendar, notes, current internal state and memories. Both phones can edit. The first phone runs scheduled work and study reminders. Device permissions and model keys stay local.</string>
+    <string name="cloud_sync_scope">Both phones store linked chats and attachments, study, calendars, letters, dreams, memories, internal state, your personal ledger, activity logs, bug reports and preferences. Update both phones to catch up. The first phone runs calendar and study reminders. Ongoing work, live calls, device permissions and keys stay on their original phone.</string>
     <string name="cloud_sync_enabled">Sync enabled</string>
     <string name="cloud_sync_paused">Sync paused or not configured</string>
     <string name="cloud_sync_counts">Chats pending: %1$d · Conflicts: %2$d</string>
@@ -35,6 +35,13 @@
         <item>Private legacy memory</item>
         <item>Preserved copies</item>
         <item>Sync service</item>
+        <item>Wake progress and usage</item>
+        <item>Letters, surprises and writing notes</item>
+        <item>Dreams, recall and reviews</item>
+        <item>Voice and video records</item>
+        <item>Personal ledger</item>
+        <item>Bug reports</item>
+        <item>Wandering, room and model order</item>
     </string-array>
     <string-array name="cloud_sync_results">
         <item>This phone</item>
@@ -47,5 +54,7 @@
         <item>Update the sync service</item>
         <item>Waiting for memory service</item>
         <item>Not enabled</item>
+        <item>Waiting for the other phone to update and connect</item>
+        <item>Some settings need a matching local model</item>
     </string-array>
 </resources>

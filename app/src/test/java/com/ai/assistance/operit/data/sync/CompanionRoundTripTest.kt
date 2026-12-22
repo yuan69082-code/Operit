@@ -93,6 +93,67 @@ class CompanionRoundTripTest {
         }
     }
 
+    @Test fun capabilityHandshakeAndDurableWorkMirrorCannotStartOrInterruptOtherPhone(): Unit = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val store = CompanionStore(app)
+        val wire = Wire()
+        fun saved(role: String) = JSONObject().put("role",role).put("device",role)
+            .put("first", role == "a").put("subject","work-pair")
+        fun pair(role: String) = ReplicaPair(app,"work-pair",role,role == "a")
+        suspend fun exchange(role: String, source: CompanionSource) {
+            try {
+                CompanionSync(app,saved(role),wire).use { sync ->
+                    repeat(8) { if (sync.exchange(source)) return }
+                    error("not caught up")
+                }
+            } finally { source.close() }
+        }
+        // The fake route has no records. Each pull still has to commit the shared cursor.
+        fun channel() = object : CompanionSource {
+            override val domain = "daily"
+            override fun generation() = 0L
+            override fun keys() = emptyList<String>()
+            override fun read(key: String): JSONObject? = error("unexpected route key")
+            override suspend fun apply(key: String, expected: String?, row: JSONObject?) = error("unexpected route write")
+        }
+        exchange("a", StudySource(app, "a", pair("a")))
+        assertFalse(pair("a").ready)
+        exchange("b", StudySource(app, "b", pair("b")))
+        exchange("a", StudySource(app, "a", pair("a")))
+        assertTrue(pair("a").ready && pair("b").ready)
+        exchange("a", channel())
+        store.activityWrite("a","runtime_run","wake:1","private") {
+            JSONObject().put("id","wake:1").put("owner","a").put("parent","private")
+                .put("activity","job").put("status","running").put("source_chat","chat").put("at",11)
+        }
+        store.activityWrite("a","life_activity","job","ready") {
+            JSONObject().put("id","job").put("owner","a").put("parent","ready").put("phase","ready")
+                .put("progress","第三页").put("operation_refs",JSONArray().put("private payload"))
+        }
+        store.update("wander-meter:a") { it.put("2026-12-22",JSONObject().put("cny",1)) }
+        wire.dropReply = true
+        try { exchange("a", WorkReplica(app,"a",true)); fail("lost reply") } catch (_: IOException) {}
+        exchange("a",channel())
+        exchange("a", WorkReplica(app,"a",true))
+        val high = wire.seq
+        exchange("b",channel())
+        // Simulate process death after the inbox commit, before local application.
+        exchange("b", WorkReplica(app,"b",false))
+        val journal = com.ai.assistance.operit.core.companion.AutonomousJournal(app)
+        journal.recover("b")
+        val visible = journal.page("b").getJSONArray("items").getJSONObject(0)
+        assertEquals("running", visible.getString("status"))
+        assertEquals("b", visible.getString("owner"))
+        assertTrue(visible.getString("detail").contains("第三页"))
+        assertNull(store.activityRead("b","runtime_run","wake:1"))
+        assertNull(store.activityRead("b","life_activity","job"))
+        assertFalse(store.activityRead("b","peer_checkpoint","job")!!.has("operation_refs"))
+        assertEquals(1,store.read("wander-meter:b").getJSONObject("2026-12-22").getInt("cny"))
+        exchange("b",channel())
+        exchange("b", WorkReplica(app,"b",false))
+        assertEquals(high,wire.seq)
+    }
+
     @Test fun twoInstallationsRecoverInterruptedStudyThenReverseAndKeepBothOfflineNotes() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val a = StudyStore(app,"writer")

@@ -183,6 +183,29 @@ class BugNotebook(context: Context) {
             if (it.moveToFirst()) JSONObject(it.getString(0)) else null
         }
 
+    /** Share visible diagnostics only. A chat without a known owner isn't a process failure. */
+    internal fun replicaKeys(role: String): List<String> = database { db ->
+        require(role.isNotBlank())
+        db.rawQuery("SELECT id FROM bugs WHERE role=? OR (role='' AND chat='') ORDER BY updated DESC,id",
+            arrayOf(role)).use { c -> buildList { while (c.moveToNext()) add("bug:" + c.getString(0)) } }
+    }
+
+    /** Compare and install under the same lock as report, resolve and feedback acknowledgement.
+     * No call to report(), which would reopen the item and create another occurrence. */
+    internal fun receiveReplica(id: String, expected: String?, incoming: JSONObject,
+        project: (JSONObject) -> JSONObject) = database { db ->
+        val current = read(db, id)
+        check(current?.let(project)?.toString() == expected) { "companion_changed_locally" }
+        val row = project(incoming)
+        require(row.getString("id") == id)
+        if (current != null) require(row.getString("role") == current.getString("role") &&
+            row.getString("chat") == current.getString("chat"))
+        val open = row.getString("status") == "open"
+        row.put("feedback_pending", if (open) current?.optLong("feedback_pending") ?: 0L else 0L)
+        for (field in listOf("guidance", "repair_context")) row.put(field, current?.optString(field).orEmpty())
+        save(db, row)
+    }
+
     private fun save(db: SQLiteDatabase, row: JSONObject) {
         val values = ContentValues().apply {
             put("id", row.getString("id")); put("role", row.getString("role")); put("chat", row.getString("chat"))
@@ -190,9 +213,11 @@ class BugNotebook(context: Context) {
             put("feedback", row.optLong("feedback_pending"))
         }
         check(db.insertWithOnConflict("bugs", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L) { "Bug 本写入失败" }
+        replicaChanges.incrementAndGet()
     }
 
     companion object {
+        internal val replicaChanges = java.util.concurrent.atomic.AtomicLong()
         private val dreamSources = setOf("梦境", "Calendar")
         private val lock = Any()
         private val reportSources = setOf("internal_state_report", "state_report_stream")

@@ -24,8 +24,17 @@ internal class SurpriseMedia(private val context: Context, role: String) {
         return File(root, id)
     }
 
-    fun file(id: String): File =
-        slot(id).listFiles()?.singleOrNull { it.isFile } ?: error("本机没有这份附件")
+    internal fun existing(id: String): File? = slot(id).listFiles()?.singleOrNull { it.isFile }
+    fun file(id: String): File = existing(id) ?: error("本机没有这份附件")
+
+    /** The authenticated replica calls this under the mailbox lock after checking the bytes.
+     * Only host-created filenames are accepted. A peer can never provide a path. */
+    internal fun install(id: String, name: String, verified: File) {
+        require(name == "photo.jpg" || name == "drawing.png" || Regex("voice[.][a-zA-Z0-9]{1,16}").matches(name))
+        val dir = slot(id)
+        check(dir.mkdirs() || dir.isDirectory && dir.list()?.isEmpty() == true)
+        check(verified.renameTo(File(dir, name))) { "surprise_media_commit_failed" }
+    }
     fun isAudio(id: String): Boolean = file(id).name.startsWith("voice.")
     fun discard(id: String) {
         try {

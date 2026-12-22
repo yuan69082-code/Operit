@@ -1068,6 +1068,7 @@ class MessageProcessingDelegate(
                 // 1. 使用 AIMessageManager 构建最终消息
                 val buildUserMessageStartTime = messageTimingNow()
                 var retainedCallVisualId: String? = null
+                var callAudioId: String? = null
                 val finalMessageContent = if (prebuiltMessageContent != null) {
                     prebuiltMessageContent
                 } else if (turnOptions.voiceCall && (turnOptions.voiceCallAudioPath != null || turnOptions.voiceCallVisualPath != null)) {
@@ -1079,6 +1080,7 @@ class MessageProcessingDelegate(
                                 check(enableDirectAudioProcessing) { context.getString(R.string.voice_call_audio_required) }
                                 val id = com.ai.assistance.operit.util.MediaPoolManager.addMedia(path, "audio/wav")
                                 check(id != "error") { "Could not retain call audio" }
+                                callAudioId = id
                                 append("\n").append(com.ai.assistance.operit.api.chat.llmprovider.MediaLinkBuilder.audio(context, id))
                             }
                             turnOptions.voiceCallVisualPath?.let { path ->
@@ -1198,6 +1200,16 @@ class MessageProcessingDelegate(
                     val addUserMessageStartTime = messageTimingNow()
                     addMessageToChat(chatId, userMessage)
                     userMessageAdded = true
+                    callAudioId?.let { id ->
+                        // Only an already persisted, bound call can outlive the rolling media pool.
+                        if (com.ai.assistance.operit.data.sync.CloudChatSync.get(context).syncsRole(roleCardId)) {
+                            try {
+                                com.ai.assistance.operit.util.MediaPoolManager.archiveCallAudio(id)
+                            } catch (failure: Exception) {
+                                AppLogger.e(TAG, "Could not archive call audio for sync", failure)
+                            }
+                        }
+                    }
                     turnOptions.subjectInboxId?.let { com.ai.assistance.operit.core.companion.SubjectMessageInbox(context).finish(roleCardId, it, "saved") }
                     turnOptions.onUserMessagePersisted?.invoke()
                     if (!turnOptions.voiceCallEnded && !turnOptions.proactiveWake && !isAutoContinuation &&

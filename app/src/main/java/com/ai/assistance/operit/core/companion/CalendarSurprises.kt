@@ -5,7 +5,7 @@ import com.ai.assistance.operit.data.preferences.AssistantScope
 import org.json.JSONObject
 import java.util.UUID
 
-/** Only the opaque slot participates in plan history, search, sync and the shared plan cache.
+/** Only the opaque slot participates in plan history, search, calendar sync and the shared plan cache.
  * The caller supplies the audience from the host, never from the tool's JSON. */
 internal object CalendarSurprises {
     const val PLACEHOLDER = "🔒 惊喜安排，到点揭晓"
@@ -44,7 +44,7 @@ internal object CalendarSurprises {
             val previews = mutableMapOf<String, String?>()
             var revealed = false
             for (item in plan.getJSONArray("items").objects().filter(::eligible)) {
-                // A synced device only has the public reservation until its creator publishes it.
+                // The reservation and sealed body can arrive in either order. Never release a placeholder.
                 val text = archive.calendarSecret(item, now)
                 if (text != null && item.getLong("start") <= now) {
                     archive.removeCalendarSecret(item)
@@ -74,7 +74,7 @@ internal object CalendarSurprises {
     }
 
     fun reschedule(archive: InternalStateArchive, old: JSONObject, moved: JSONObject) {
-        val body = requireNotNull(archive.calendarSecret(old)) { "请在创建惊喜的设备上修改时间" }
+        val body = requireNotNull(archive.calendarSecret(old)) { "惊喜内容尚未同步，请稍后再改时间" }
         archive.removeCalendarSecret(old)
         archive.saveCalendarSecret(moved, body)
     }
