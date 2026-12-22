@@ -37,7 +37,8 @@ data class ChatTurnOptions(
     val notificationReply: Boolean = false,
     val queuedMessageId: Long? = null,
     val interject: Boolean = false,
-    val voiceCallActive: (() -> Boolean)? = null
+    val voiceCallActive: (() -> Boolean)? = null,
+    val onVoiceCallToolContinuation: (() -> Unit)? = null
 ) {
     val detachedText: Boolean get() = notificationReply || queuedMessageId != null
     val voiceCallEnded: Boolean get() = voiceCallOutcome != null

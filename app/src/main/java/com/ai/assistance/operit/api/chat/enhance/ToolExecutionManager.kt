@@ -215,6 +215,15 @@ object ToolExecutionManager {
         }
     }
 
+    // The wake gate runs before dispatch. An empty submission receipt would be treated as an
+    // uncertain write and stop the model before it can give its final message or quiet decision.
+    internal fun wakeDenialResult(toolName: String, reason: String): ToolResult {
+        val detail = if (toolName in com.ai.assistance.operit.core.companion.SubjectSubmissionForms.tools)
+            JSONObject().put("status", "denied").put("executed", false).put("saved", false).toString()
+        else ""
+        return ToolResult(toolName, false, StringResultData(detail), reason, executionStatus = "denied")
+    }
+
     private fun buildRoleCardDeniedResult(
         context: Context,
         invocation: ToolInvocation
@@ -720,8 +729,7 @@ object ToolExecutionManager {
                 target.parameters.firstOrNull { it.name == "section" }?.value?.trim()
             )
             if (wakeDenial != null) {
-                val deniedResult = ToolResult(toolName = resolveDisplayToolName(invocation.tool),
-                    success = false, result = StringResultData(""), error = wakeDenial)
+                val deniedResult = wakeDenialResult(resolveDisplayToolName(invocation.tool), wakeDenial)
                 toolHandler.notifyToolExecutionResult(invocation.tool, deniedResult)
                 toolHandler.notifyToolExecutionFinished(invocation.tool)
                 complete(index, deniedResult, true)

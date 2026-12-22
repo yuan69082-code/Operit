@@ -54,6 +54,23 @@ class CodexModelPolicyTest {
     }
 
     @Test
+    fun astraOmitsTemperatureWithoutChangingReasoningOrServiceTier() {
+        for (fast in listOf(false, true)) {
+            val model = if (fast) "gpt-6.3-astra-fast" else "gpt-6.3-astra"
+            val request = JSONObject().put("model", model).put("temperature", 1.1)
+                .put("reasoning", JSONObject().put("effort", "high"))
+
+            CodexModelVariant.applyRequestParameters(request, model)
+
+            assertFalse(request.has("temperature"))
+            assertEquals("gpt-6.3-astra", request.getString("model"))
+            assertEquals("high", request.getJSONObject("reasoning").getString("effort"))
+            if (fast) assertEquals("priority", request.getString("service_tier"))
+            else assertFalse(request.has("service_tier"))
+        }
+    }
+
+    @Test
     fun baseModelDoesNotAddVariantParameters() {
         val request = JSONObject().put("model", "gpt-5.6-luna").put("temperature", 1.1)
 

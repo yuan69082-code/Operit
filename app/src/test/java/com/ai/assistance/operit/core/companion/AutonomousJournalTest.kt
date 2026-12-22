@@ -41,6 +41,34 @@ class AutonomousJournalTest {
         assertEquals(1, bugs.size)
         assertEquals("activity", bugs.single().getString("event"))
     }
+    @Test fun missingDecisionIsRejectedAfterCleanupAndDoesNotBlockNextWake(): Unit = runBlocking {
+        val journal = AutonomousJournal(context)
+        val order = mutableListOf<String>()
+        try {
+            journal.executeWake(role, "chat", "no-decision", "生活安排") {
+                try {
+                    AutonomousJournal.responseCompleted(context, "chat")
+                    order.add("response")
+                    val invalid = WakeReply.parse("<tool_result>已保存</tool_result>") as WakeReply.Invalid
+                    AutonomousResponseException(invalid.reason)
+                } finally {
+                    yield()
+                    order.add("released")
+                }
+            }
+            fail("missing decision was accepted")
+        } catch (failure: AutonomousResponseException) {
+            assertEquals("没有明确的主动消息或安静决定", failure.message)
+            order.add("rejected")
+        }
+        val failed = journal.page(role).getJSONArray("items").getJSONObject(0)
+        assertEquals("skipped", failed.getString("status"))
+        assertTrue(failed.getBoolean("response_completed"))
+        assertEquals("AutonomousResponseException", failed.getString("error_type"))
+        journal.executeWake(role, "chat", "next", "生活安排") { order.add("next"); null }
+        assertEquals(listOf("response", "released", "rejected", "next"), order)
+    }
+
     @Test fun failedEventDoesNotBlockNextActivity() = runBlocking {
         var calls = 0
         try { AutonomousJournal(context).execute(role, "chat", "bad", "主动唤醒") {
