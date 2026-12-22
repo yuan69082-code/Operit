@@ -1,5 +1,7 @@
 package com.ai.assistance.operit.core.companion
 
+import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -21,6 +23,24 @@ class CompanionToolBudgetTest {
         repeat(12) { assertTrue(budget.admit("read_file", null)) }
         repeat(50) { assertFalse(budget.admit("read_file", null)) }
         assertEquals(12, budget.used)
+    }
+
+    @Test fun exhaustedSubmissionHasADeniedReceiptAndCanReturnForClosing() {
+        val budget = CompanionToolBudget()
+        budget.reset(12)
+        assertFalse(budget.admit("companion_life", "free_progress"))
+        val result = ToolExecutionManager.wakeDenialResult("companion_life", "已达上限")
+        assertEquals("已达上限", result.error)
+        assertFalse(result.success)
+        assertFalse(result.mayCorrectInput)
+        assertEquals("denied", result.executionStatus)
+        val receipt = JSONObject(result.result.toString())
+        assertFalse(receipt.getBoolean("executed"))
+        assertFalse(receipt.getBoolean("saved"))
+        assertFalse(SubjectSubmissionRetryBudget().rejected(receipt))
+        assertFalse(budget.admit("companion_life", "free_progress"))
+        assertEquals(12, budget.used)
+        assertEquals("", ToolExecutionManager.wakeDenialResult("read_file", "已达上限").result.toString())
     }
 
     @Test fun wakeCanStillArrangeOrPauseItsOwnExplorationAfterLimit() {

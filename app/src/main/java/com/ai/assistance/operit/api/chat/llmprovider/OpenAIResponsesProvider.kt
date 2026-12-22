@@ -72,6 +72,10 @@ open class OpenAIResponsesProvider(
         val jsonObject = JSONObject(baseRequestBodyJson)
 
         applyResponsesReasoningEffort(context, jsonObject, enableThinking)
+        // Reasoning presets can also write top-level parameters. Apply the Codex wire policy last.
+        if (responsesProviderType == ApiProviderType.OPENAI_CODEX) {
+            CodexModelVariant.applyRequestParameters(jsonObject, modelName)
+        }
 
         val logJson = JSONObject(jsonObject.toString())
         if (logJson.has("tools")) {

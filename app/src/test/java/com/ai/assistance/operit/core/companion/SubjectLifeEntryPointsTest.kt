@@ -687,6 +687,46 @@ class SubjectLifeEntryPointsTest {
         assertNull(life.next(role, chat, System.currentTimeMillis()))
     }
 
+    private suspend fun claimExhaustedActivity(kind: String): ActivityNotes.Ref {
+        val date = java.time.LocalDate.now().toString()
+        val now = System.currentTimeMillis()
+        val slot = JSONObject().put("id", "slot").put("activity", kind).put("status", "working")
+            .put("start", now - 60_000L).put("end", now + 900_000L)
+        CompanionStore(context).activityWrite(role, "private_time_plan", date, "calendar") {
+            JSONObject().put("id", date).put("date", date).put("parent", "calendar").put("items", JSONArray().put(slot))
+        }
+        val ref = ActivityNotes.begin(context, role, chat, "wake:free:$date:slot:start", "原安排")
+        val life = SubjectLife(context)
+        try {
+            life.checkpoint(ref, "原活动", "executing")
+            life.checkpoint(ref, "", "paused", toolsUsed = 12)
+            life.chooseActivity(role, ref.id, "continue", "接着核对剩余资料", chat = chat)
+            assertEquals(12, life.toolsUsed(role, ref.id))
+        } finally { ActivityNotes.release(ref) }
+        val work = requireNotNull(life.next(role, chat, now))
+        assertEquals(ref.id, work.activity)
+        assertTrue(work.id.startsWith("resume:"))
+        return ref
+    }
+
+    @Test fun explicitContinuationRenewsAnExhaustedOrdinaryBudgetOnlyAtClaim(): Unit = runBlocking {
+        val ref = claimExhaustedActivity("review")
+        val life = SubjectLife(context)
+        val budget = CompanionToolBudget()
+        budget.reset(life.toolsUsed(role, ref.id))
+        assertEquals(0, budget.used)
+        assertTrue(budget.admit("companion_library", "list"))
+        life.checkpoint(ref, "", "executing", toolsUsed = budget.used)
+        assertEquals(1, life.toolsUsed(role, ref.id))
+        repeat(11) { assertTrue(budget.admit("read_file", null)) }
+        assertFalse(budget.admit("read_file", null))
+    }
+
+    @Test fun explicitContinuationKeepsWanderUsage(): Unit = runBlocking {
+        val ref = claimExhaustedActivity("wander")
+        assertEquals(12, SubjectLife(context).toolsUsed(role, ref.id))
+    }
+
     @Test fun explicitWakeIsDistinctFromOrdinaryMessagesAndDoesNotPretendAlreadyAwake() = runBlocking {
         adopt(rest())
         val life = SubjectLife(context)

@@ -76,7 +76,6 @@ class CodexProvider(
         if (enableWebSearch) {
             appendWebSearchTool(requestObject)
         }
-        CodexModelVariant.applyRequestParameters(requestObject, modelName)
         requestObject.put("store", false)
         requestObject.put("parallel_tool_calls", false)
         val include = requestObject.optJSONArray("include") ?: JSONArray().also {
@@ -228,8 +227,8 @@ internal object CodexModelVariant {
 
     fun applyRequestParameters(requestObject: JSONObject, modelName: String) {
         val apiModelId = apiModelId(modelName)
-        // The Codex endpoint rejects temperature for this model. Keep the saved setting intact.
-        if (apiModelId == "gpt-5.6-sol") requestObject.remove("temperature")
+        // These Codex models reject temperature. Leave the user's shared configuration intact.
+        if (apiModelId == "gpt-5.6-sol" || apiModelId == "gpt-6.3-astra") requestObject.remove("temperature")
         if (apiModelId == modelName) return
 
         requestObject.put("model", apiModelId)

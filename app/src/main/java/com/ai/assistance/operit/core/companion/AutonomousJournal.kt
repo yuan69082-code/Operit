@@ -45,6 +45,14 @@ class AutonomousJournal(private val context: Context) {
         if (failure != null) AppLogger.e("AutonomousRuntime", "run=${run.id} $status", failure)
     }
 
+    // The wake returns an invalid decision as data. Propagate it only once all its
+    // children and activity cleanup have finished, still inside the failed-run boundary.
+    internal suspend fun executeWake(role: String, chat: String, activity: String, source: String,
+        evaluate: suspend () -> AutonomousResponseException?) = execute<Unit>(role, chat, activity, source) {
+        val failure = evaluate()
+        if (failure != null) throw failure
+    }
+
     internal suspend fun <T> execute(role: String, chat: String, activity: String, source: String,
         block: suspend () -> T): T {
         currentCoroutineContext().ensureActive()

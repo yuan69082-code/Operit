@@ -859,7 +859,7 @@ object CompanionRuntime {
             }
         } else holder.awaitChatSummary(chatId)
         val wakeId = java.util.UUID.randomUUID().toString()
-        AutonomousJournal(context).execute(role, chatId, resumeActivity ?: ActivityNotes.scheduledId(role, "wake:$triggerId"),
+        AutonomousJournal(context).executeWake(role, chatId, resumeActivity ?: ActivityNotes.scheduledId(role, "wake:$triggerId"),
             source) {
             evaluateOnce(context, chatId, event, epoch, taskEvent, phoneRole, softwareRole, softwareRevision,
                 explorationWork, studyEvent, triggerId, wakeId, lifeAdmission, resumeActivity)
@@ -870,7 +870,7 @@ object CompanionRuntime {
                                  softwareRole: String?, softwareRevision: Long?,
                                  explorationWork: ExplorationStore.Work?, studyEvent: Boolean,
                                  triggerId: String, wakeId: String,
-                                 lifeAdmission: Boolean = false, resumeActivity: String? = null) = coroutineScope {
+                                 lifeAdmission: Boolean = false, resumeActivity: String? = null): AutonomousResponseException? = coroutineScope {
         val store = CompanionStore(context)
         val holder = ChatRuntimeHolder.getInstance(context)
         val core = holder.getCore(ChatRuntimeSlot.MAIN)
@@ -1122,7 +1122,9 @@ object CompanionRuntime {
         var activity: ActivityNotes.Ref? = null
         var activityOutcome = "not_started"
         var interruption = "admission_changed"
-        try {
+        // ART aborted while unwinding this large suspend method with a response error pending.
+        // Keep early exits inside one step so they all use the same cleanup path.
+        suspend fun runDecision(): AutonomousResponseException? {
             activity = ActivityNotes.begin(context, roleId, chatId, wakeEventId, event, resumeActivity)
                 .also { it.opportunity = opportunity }
             if (internalEnabled) {
@@ -1167,7 +1169,7 @@ object CompanionRuntime {
                 withTimeoutOrNull(remaining) { requestDecision() } ?: run {
                     activityOutcome = "wake_deadline"
                     store.log(chatId, "到点询问", "本次询问等待已结束，按已保存的休息选择处理")
-                    return@coroutineScope
+                    return null
                 }
             } else requestDecision()
             AutonomousJournal.responseCompleted(context, chatId)
@@ -1177,47 +1179,42 @@ object CompanionRuntime {
             if (turn.messageInterrupt) throw CancellationException("已交接用户消息，保留活动进度")
             if (epoch != generation.get()) {
                 if (studyEvent) throw CancellationException("书房事件等待下一次空闲处理")
-                return@coroutineScope
+                return null
             }
             if (explorationWork != null) {
-                if (!ExplorationStore(context).valid(explorationWork)) return@coroutineScope
+                if (!ExplorationStore(context).valid(explorationWork)) return null
                 ExplorationStore(context).authorize(roleId, chatId)
-                if (!ExplorationStore(context).valid(explorationWork) || epoch != generation.get()) return@coroutineScope
+                if (!ExplorationStore(context).valid(explorationWork) || epoch != generation.get()) return null
             } else if (softwareRole != null) {
                 val software = com.ai.assistance.operit.core.awareness.SoftwareAwarenessStore(context)
-                if (!software.wakeEnabled || software.chat != chatId || software.role != softwareRole || software.revision != softwareRevision) return@coroutineScope
+                if (!software.wakeEnabled || software.chat != chatId || software.role != softwareRole || software.revision != softwareRevision) return null
             } else if (phoneRole != null) {
                 val phone = PhoneAwarenessStore(context)
-                if (!phone.wakeEnabled || phone.chat != chatId || phone.role != phoneRole) return@coroutineScope
-            } else if (!taskEvent && (!store.proactiveEnabled || store.proactiveRole != roleId || AssistantWindowRouter.chat(context, roleId) != chatId)) return@coroutineScope
+                if (!phone.wakeEnabled || phone.chat != chatId || phone.role != phoneRole) return null
+            } else if (!taskEvent && (!store.proactiveEnabled || store.proactiveRole != roleId || AssistantWindowRouter.chat(context, roleId) != chatId)) return null
             val current = core.getChatHistoryDelegate().getRuntimeChatHistory(chatId)
             if (current.lastOrNull()?.timestamp != latest?.timestamp || current.lastOrNull()?.content != latest?.content) {
                 interruption = "history_changed"
                 store.log(chatId, "跳过", "聊天已更新，本次不插入旧回复")
                 rememberWake(raw, "想好的话没发出去，因为她这时候已经在跟我说话了")
-                return@coroutineScope
+                return null
             }
-            val cleaned = ChatUtils.removeThinkingContent(raw)
-                .replace(Regex("<tool(?:_result)?\\b[\\s\\S]*?</tool(?:_result)?>"), "")
-                .replace(Regex("<companion_note>[\\s\\S]*?</companion_note>"), "")
-                .replace(Regex("<companion_open>[\\s\\S]*?</companion_open>"), "")
-            val messages = Regex("<companion_message>([\\s\\S]*?)</companion_message>").findAll(cleaned).toList()
             if (wander != null && !mayShareWander(context, roleId, triggerId)) {
                 store.log(chatId, "漫游", "漫游未开放分享或时段已经结束")
                 activityOutcome = "quiet"
-                return@coroutineScope
+                return null
             }
-            if (messages.isEmpty()) {
-                if (!cleaned.contains("<companion_quiet/>")) throw AutonomousResponseException("没有明确的主动消息或安静决定")
-                store.log(chatId, "安静", "本次未发送消息；使用工具${toolBudget.used}次")
-                if (proactiveContactWake) store.update("ledger:$chatId") { it.put("quiet_streak", it.optInt("quiet_streak") + 1) }
-                rememberWake(raw, "我决定不吭声")
-                activityOutcome = "quiet"
-                return@coroutineScope
+            val text = when (val reply = WakeReply.parse(raw)) {
+                is WakeReply.Invalid -> return AutonomousResponseException(reply.reason)
+                WakeReply.Quiet -> {
+                    store.log(chatId, "安静", "本次未发送消息；使用工具${toolBudget.used}次")
+                    if (proactiveContactWake) store.update("ledger:$chatId") { it.put("quiet_streak", it.optInt("quiet_streak") + 1) }
+                    rememberWake(raw, "我决定不吭声")
+                    activityOutcome = "quiet"
+                    return null
+                }
+                is WakeReply.Message -> reply.text
             }
-            if (messages.size != 1) throw AutonomousResponseException("主动消息格式不明确")
-            val text = messages.single().groupValues[1].trim()
-            if (text.isBlank() || text.length > 4000) throw AutonomousResponseException("主动消息为空或过长")
             val saved = core.getChatHistoryDelegate().addWakeMessageToChat(ChatMessage(sender = "ai", roleName = card.name, content = text),
                 chatId, roleId, "$wakeEventId:public")
             // The chat write is authoritative even if indexing the contact is interrupted.
@@ -1225,7 +1222,7 @@ object CompanionRuntime {
             ActivityNotes.message(context, requireNotNull(activity), saved.message.timestamp, saved.message.content)
             SubjectInteractionClock(context).record(roleId, "contact", saved.message.timestamp)
             SubjectInteractionClock(context).record(roleId, "assistant", saved.message.timestamp)
-            if (!saved.newlySaved) return@coroutineScope // A replay is not another contact or notification.
+            if (!saved.newlySaved) return null // A replay is not another contact or notification.
             rememberWake(raw, "聊天表达已保存，消息时间标识：${saved.message.timestamp}；不代表用户已读", text)
             store.update("ledger:$chatId") {
                 it.put("unanswered", it.optInt("unanswered") + 1)
@@ -1236,6 +1233,14 @@ object CompanionRuntime {
             AIForegroundService.notifyReplyCompleted(context, chatId, card.name, text, null,
                 notifyReplyOverride = true, notifyWhileForeground = true)
             store.log(chatId, "主动消息", text.take(240))
+            return null
+        }
+        try {
+            // Report malformed envelopes to the journal only after releasing this turn.
+            runDecision()?.also { failure ->
+                if (admittedSlot != null) failure.checkProgress(calendar, roleId, admittedSlot)
+                interruption = "failure:${failure.javaClass.simpleName}"
+            }
         } catch (cancelled: CancellationException) {
             interruption = when {
                 turn.messageInterrupt -> "user_message"
@@ -1246,8 +1251,6 @@ object CompanionRuntime {
             }
             throw cancelled
         } catch (failure: Exception) {
-            if (failure is AutonomousResponseException && admittedSlot != null)
-                failure.checkProgress(calendar, roleId, admittedSlot)
             interruption = "failure:${failure.javaClass.simpleName}"
             throw failure
         } finally {
@@ -1260,7 +1263,8 @@ object CompanionRuntime {
                     if (internalEnabled) {
                         SubjectLife.stopped(roleId)
                         try {
-                            val completed = activityOutcome in setOf("quiet", "message_saved", "wake_deadline")
+                            val completed = activityOutcome == "quiet" || activityOutcome == "message_saved" ||
+                                activityOutcome == "wake_deadline"
                             SubjectLife(context).checkpoint(ref, event, if (completed) "completed" else "paused",
                                 toolsUsed = if (activityOutcome == "not_started") null else toolBudget.used,
                                 interruption = if (completed) null else interruption)

@@ -216,12 +216,15 @@ internal class SubjectLife(private val context: Context) {
             if (page.size <= 8) break
             readyOffset += 8
         }
-        val calendarResume = ready.firstOrNull { activity ->
-            val slot = PrivateTime(context).slot(role, "resume:${activity.getString("id")}:${activity.getInt("version")}")?.second
-            slot != null && now in slot.getLong("start") until slot.getLong("end") && slot.optString("status") == "working"
+        for (activity in ready) {
+            val activityId = activity.getString("id")
+            val ticket = "resume:$activityId:${activity.getInt("version")}"
+            val slot = PrivateTime(context).slot(role, ticket)?.second ?: continue
+            if (now in slot.getLong("start") until slot.getLong("end") && slot.optString("status") == "working")
+                return claim(role, chat, ticket,
+                    "按刚才明确选择继续原时间表活动，先按本次活动ID核对life_activity与activity_part/action回执，不能重放已完成步骤；原时段结束即暂停。",
+                    activityId, wander = slot.optString("activity") == "wander")
         }
-        if (calendarResume != null) return claim(role, chat, "resume:${calendarResume.getString("id")}:${calendarResume.getInt("version")}",
-            "按刚才明确选择继续原时间表活动，先按本次活动ID核对life_activity与activity_part/action回执，不能重放已完成步骤；原时段结束即暂停。", calendarResume.getString("id"))
         PrivateTime(context).next(role, chat, now) { id, text -> claim(role, chat, id, text) }?.let { return it }
         ReplyPrediction(context).next(role, chat, now)?.let { return it }
         if (PrivateTime(context).occupied(role, now)) return null
@@ -313,7 +316,8 @@ internal class SubjectLife(private val context: Context) {
         return work
     }
 
-    private fun claim(role: String, chat: String, id: String, text: String, activity: String? = null, dream: Boolean = false): Work? {
+    private fun claim(role: String, chat: String, id: String, text: String, activity: String? = null,
+                      dream: Boolean = false, wander: Boolean = false): Work? {
         return store.activityTransaction(role) { archive ->
             if (archive.categoryRow("life_run", id) != null) return@activityTransaction null
             if (activity != null) {
@@ -324,6 +328,10 @@ internal class SubjectLife(private val context: Context) {
                 if (row.getString("phase") != "ready" || id != "resume:$activity:${row.getInt("version")}")
                     return@activityTransaction null
                 archive.activityWrite("life_activity", activity, "executing") {
+                    // Only a newly claimed explicit continuation can renew a spent ordinary allowance.
+                    // Partial budgets carry over. Wander is metered by slot across all continuations.
+                    if (!wander && row.optString("choice") == "continue" &&
+                        row.optInt("tools_used") == CompanionToolBudget.ORDINARY_LIMIT) row.put("tools_used", 0)
                     ActivityCheckpoint.transition(row, "executing", null, null, System.currentTimeMillis())
                 }
             }

@@ -1261,6 +1261,11 @@ class MessageProcessingDelegate(
                             if (chatRuntime.activeTurnId != turnId || chatRuntime.cancellationInProgress) return@collect
                             setChatInputProcessingState(activeChatId, state)
 
+                            // EnhancedAIService enters Receiving again after the tools have returned,
+                            // before waiting for follow-up headers. Only notify this still-owned call.
+                            if (turnOptions.voiceCall && toolWasRequested && state is EnhancedInputProcessingState.Receiving) {
+                                turnOptions.onVoiceCallToolContinuation?.invoke()
+                            }
                             if (state is EnhancedInputProcessingState.Error) {
                                 val msg = state.message
                                 if (msg != lastErrorMessage) {

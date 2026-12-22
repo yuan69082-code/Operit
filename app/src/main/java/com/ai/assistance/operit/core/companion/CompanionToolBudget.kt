@@ -3,7 +3,9 @@ package com.ai.assistance.operit.core.companion
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Expected wake limits are admission decisions, not application failures. */
-internal class CompanionToolBudget(private val limit: Int = 12) {
+internal class CompanionToolBudget(private val limit: Int = ORDINARY_LIMIT) {
+    companion object { const val ORDINARY_LIMIT = 12 }
+
     private val count = AtomicInteger()
     val used: Int get() = count.get()
 

@@ -3,6 +3,7 @@ package com.ai.assistance.operit.ui.features.chat.viewmodel
 import android.Manifest
 import android.content.Context
 import com.ai.assistance.operit.ui.features.chat.voice.VoiceMessageOutbox.Route
+import com.ai.assistance.operit.ui.features.chat.voice.awaitVoiceCallReply
 import android.content.Intent
 import android.provider.Settings
 import com.ai.assistance.operit.util.AppLogger
@@ -1747,6 +1748,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
             }
             val response = kotlinx.coroutines.CompletableDeferred<String>()
             val completeCall: (String) -> Unit = { response.complete(it) }
+            val toolContinuation = kotlinx.coroutines.CompletableDeferred<Unit>()
             // Stream callbacks run in the message service, whose lifetime exceeds a call turn.
             // Own every text delivery here and join cancellation before the caller closes its queue.
             val callTextJob = kotlinx.coroutines.Job(kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job])
@@ -1794,6 +1796,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                         },
                         onUserMessageRejected = { response.completeExceptionally(IllegalStateException(it)) },
                         onVoiceCallComplete = completeCall,
+                        onVoiceCallToolContinuation = { toolContinuation.complete(Unit) },
                         voiceCallActive = { callTextJob.isActive },
                     ),
                 )
@@ -1805,21 +1808,16 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                         response.onAwait { Unit }
                     }
                 }
-                kotlinx.coroutines.withTimeout(180_000) {
-                    // The completion callback precedes typing animation and history cleanup.
-                    // Waiting for chat idle here unnecessarily keeps the microphone closed.
-                    val failure = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-                        messageProcessingDelegate.inputProcessingStateByChatId.first {
-                            it[chatId] is InputProcessingState.Error
-                        }[chatId] as InputProcessingState.Error
-                    }
-                    try {
-                        kotlinx.coroutines.selects.select<String> {
-                            response.onAwait { it }
-                            failure.onAwait { error(it.message) }
-                        }
-                    } finally { failure.cancel() }
+                // The completion callback precedes typing animation and history cleanup.
+                // Waiting for chat idle here unnecessarily keeps the microphone closed.
+                val failure = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    messageProcessingDelegate.inputProcessingStateByChatId.first {
+                        it[chatId] is InputProcessingState.Error
+                    }[chatId] as InputProcessingState.Error
                 }
+                try {
+                    awaitVoiceCallReply(response, failure, toolContinuation)
+                } finally { failure.cancel() }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 // Cancel this request only. The same window may already be compressing
                 // or serving a later message while the speaker is still draining.
