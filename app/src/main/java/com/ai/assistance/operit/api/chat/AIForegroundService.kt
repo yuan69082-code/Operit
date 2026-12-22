@@ -38,6 +38,7 @@ import com.ai.assistance.operit.api.speech.SpeechService
 import com.ai.assistance.operit.api.speech.SpeechServiceFactory
 import com.ai.assistance.operit.core.application.OperitApplication
 import com.ai.assistance.operit.core.chat.AIMessageManager
+import com.ai.assistance.operit.core.companion.AppRestart
 import com.ai.assistance.operit.core.application.ActivityLifecycleManager
 import com.ai.assistance.operit.core.application.ForegroundServiceCompat
 import com.ai.assistance.operit.data.preferences.ExternalHttpApiConfig
@@ -1124,7 +1125,25 @@ class AIForegroundService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent) {
+        super.onTaskRemoved(rootIntent)
+        // Utility windows also remove their own tasks. Only the main task is a user exit.
+        if (isRunning.get() && rootIntent.component == android.content.ComponentName(this, MainActivity::class.java)) {
+            AppRestart.record(this, AppRestart.REMOVED)
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Never repeat an exit if the process died while processing its notification action.
+        if (intent?.action == ACTION_EXIT_APP && (flags and START_FLAG_RETRY) != 0 && AppRestart.active(this)) {
+            return START_STICKY
+        }
+        val mode = handleStartCommand(intent)
+        // Android keeps the most recent start mode, including notification and IME actions.
+        return if (intent?.action != ACTION_EXIT_APP && AppRestart.active(this)) START_STICKY else mode
+    }
+
+    private fun handleStartCommand(intent: Intent?): Int {
         if (intent?.action == ChatNotificationActions.REPLY) {
             val text = androidx.core.app.RemoteInput.getResultsFromIntent(intent)
                 ?.getCharSequence(ChatNotificationActions.REPLY_TEXT)?.toString()
@@ -1132,6 +1151,8 @@ class AIForegroundService : Service() {
             return if (isExternalHttpEnabledNow()) START_STICKY else START_NOT_STICKY
         }
         if (intent?.action == ACTION_EXIT_APP) {
+            // Save the exit before cancelling work or removing the task changes its state.
+            val restart = AppRestart.record(this, AppRestart.EXIT)
             isRunning.set(false)
             updateAiBusyState(false)
 
@@ -1172,7 +1193,7 @@ class AIForegroundService : Service() {
 
             try {
                 val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                manager.cancel(NOTIFICATION_ID)
+                if (!restart) manager.cancel(NOTIFICATION_ID)
                 activeReplyNotificationTags.forEach { tag ->
                     manager.cancel(tag, REPLY_NOTIFICATION_ID)
                 }
@@ -1182,6 +1203,12 @@ class AIForegroundService : Service() {
                 AppLogger.e(TAG, "退出时取消通知失败: ${e.message}", e)
             }
 
+            if (restart) {
+                // Finish handling this intent before process death. Keeping the service
+                // foreground lets Android recreate it even without exact-alarm access.
+                mainHandler.post { Process.killProcess(Process.myPid()) }
+                return START_STICKY
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 @Suppress("DEPRECATION")
                 stopForeground(Service.STOP_FOREGROUND_REMOVE)
@@ -2055,7 +2082,7 @@ class AIForegroundService : Service() {
 
         builder.addAction(
             android.R.drawable.ic_menu_close_clear_cancel,
-            getString(R.string.service_exit),
+            if (AppRestart.active(this)) "退出后自动恢复" else getString(R.string.service_exit),
             exitPendingIntent
         )
 

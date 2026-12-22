@@ -12,7 +12,7 @@ class AutonomousRuntimeControl(private val context: Context) {
     fun allowed(now: Long = System.currentTimeMillis()): Boolean = enabled &&
         prefs.getLong("autonomous_pause_until", 0L).let { it == 0L || (it != Long.MAX_VALUE && now >= it) } &&
         store.read(key).optString("phase") != "error"
-    fun needsService() = enabled && (ReplyPrediction(context).anyEnabled() || PrivateTime(context).anyEnabled() || prefs.getStringSet("autonomous_idle_roles", emptySet()).orEmpty().isNotEmpty() ||
+    fun needsService() = enabled && (AppRestart.active(context) || ReplyPrediction(context).anyEnabled() || PrivateTime(context).anyEnabled() || prefs.getStringSet("autonomous_idle_roles", emptySet()).orEmpty().isNotEmpty() ||
         prefs.getLong("autonomous_pause_until", 0L) in 1 until Long.MAX_VALUE)
 
     fun enable(value: Boolean) {
@@ -128,6 +128,8 @@ class AutonomousRuntimeControl(private val context: Context) {
             else -> "等待中"
         }
         return JSONObject().put("state", state).put("enabled", enabled).put("now", now)
+            .put("restart_enabled", AppRestart.selected(context) == role)
+            .put("restart_blocked", AppRestart.selected(context) == role && AppRestart.blocked(context))
             .put("last_process_exit", com.ai.assistance.operit.util.ProcessExitDiagnostics.lastMainExit(context))
             .put("pause_until", if (until == Long.MAX_VALUE) JSONObject.NULL else until)
             .put("reason", run.optString("error")).put("idle", idleConfig(role))

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Process
 import android.util.Log
 import com.ai.assistance.operit.BuildConfig
+import com.ai.assistance.operit.core.companion.AppRestart
 import java.io.File
 import java.io.FileOutputStream
 import com.ai.assistance.operit.ui.error.CrashReportActivity
@@ -13,6 +14,12 @@ import kotlin.system.exitProcess
 class GlobalExceptionHandler(private val context: Context) : Thread.UncaughtExceptionHandler {
 
     override fun uncaughtException(thread: Thread, ex: Throwable) {
+        // record checks the main process. Keep the original crash report even if scheduling fails.
+        try {
+            AppRestart.record(context, AppRestart.CRASH, ex)
+        } catch (failure: Throwable) {
+            Log.e("GlobalExceptionHandler", "Could not record restart after crash", failure)
+        }
         val stackTrace = ThrowableTextFormatter.format(ex)
         BugNotebook.capture(context, "uncaught:${thread.name}", "未捕获异常导致进程退出", ex,
             disposition = "不可在当前线程安全续行；原崩溃报告保留，重启后查看")
