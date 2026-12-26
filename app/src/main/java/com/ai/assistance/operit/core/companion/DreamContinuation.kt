@@ -20,6 +20,21 @@ internal object DreamContinuation {
     fun retryDue(process: JSONObject, rest: JSONObject?, now: Long): Boolean =
         canResume(process, rest, now) && hasRetry(process) && process.getLong("next_retry_at") <= now
 
+    /** A ticket owns a cursor even before the first draw. No material or preset is consumed here. */
+    fun initial(run: JSONObject, rest: JSONObject) = JSONObject()
+        .put("id", run.getString("id")).put("owner", run.getString("owner")).put("source_chat", run.getString("source_chat"))
+        .put("at", run.getLong("at")).put("plan", JSONObject(run.getString("text"))).put("rest_version", rest.getInt("version"))
+        .put("design_version", 5).put("rest_session", rest.getJSONObject("content").getString("session_id"))
+        .put("reality", "DREAM_NOT_REALITY").put("status", "resume_claimed").put("next_step", 0).put("parent", "pending")
+
+    fun recreated(process: JSONObject, sleep: JSONObject?, now: Long) = process.apply {
+        put("status", "interrupted").put("interruption", "process_recreated")
+            .put("end_reason", "process_recreated").put("stopped_at", now)
+        if (optInt("retry_count") < MAX_RETRIES && canResume(this, sleep, now))
+            put("next_retry_at", now + RETRY_DELAY)
+        else remove("next_retry_at")
+    }
+
     fun markClaimed(process: JSONObject, now: Long) {
         val counter = if (process.optString("status") == "resume_authorized") "manual_resume_count" else "retry_count"
         process.put(counter, process.optInt(counter) + 1).put("retry_started_at", now)

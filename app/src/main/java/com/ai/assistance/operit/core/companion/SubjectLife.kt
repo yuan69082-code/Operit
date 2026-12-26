@@ -163,7 +163,7 @@ internal class SubjectLife(private val context: Context) {
     }
 
     data class Work(val role: String, val chat: String, val id: String, val text: String, val activity: String? = null, val dream: Boolean = false,
-        val input: JSONObject? = null, val question: DreamSeries.Question? = null)
+        val input: JSONObject? = null, val question: DreamSeries.Question? = null, val dreamVersion: Int? = null)
 
     fun next(role: String, chat: String, now: Long): Work? {
         // Preserve the existing external-engine window's ownership. Dormant local
@@ -210,15 +210,22 @@ internal class SubjectLife(private val context: Context) {
                 claimDreamResume(role, chat, c, now, process)?.let { return it }
                 return series.reserve(role, chat, c, process, state, now)
             }
+            fun startDream(plan: JSONObject) = store.syncLocked(SubjectStateBoundary.scope(role, "internal-state")) {
+                // Recheck the rest journal under the role lock, before opening the archive transaction.
+                val current = rest(role) ?: return@syncLocked null
+                if (current.getInt("version") != r.getInt("version") ||
+                    current.getJSONObject("content").optString("session_id") != sleepingId) return@syncLocked null
+                claim(role, chat, activeId, plan.toString(), dreamRest = current)
+            }
             if (number > 1) {
                 if (!DreamSeries.hasTime(c, now)) return null
-                return claim(role, chat, activeId, DreamSeries.plan(requireNotNull(state), session).toString(), dream = true)
+                return startDream(DreamSeries.plan(requireNotNull(state), session))
             }
-            if (c.has("dream_plan")) claim(role, chat, "dream:$session", c.getJSONObject("dream_plan").toString(), dream = true)?.let { return it }
+            if (c.has("dream_plan")) return startDream(c.getJSONObject("dream_plan"))
             else if (c.optString("mode") == "sleep" && DreamNightPreset(context).requiresDream(role, c.getLong("started_at"), now)) {
                 // A user-enabled one-shot dream joins the same session claim and runner.
                 // Due wake/interrupts above still win; no extra dispatcher or retry loop.
-                claim(role, chat, "dream:$session", JSONObject().put("steps", 6).put("theme_mode", "random").toString(), dream = true)?.let { return it }
+                return startDream(JSONObject().put("steps", 6).put("theme_mode", "random"))
             }
             return null
         }
@@ -279,13 +286,10 @@ internal class SubjectLife(private val context: Context) {
                 "旧休息安排中的整理范围仍保留：$scope。现在已醒，可用free_status的回顾整理菜单选择如何处理；不会在梦中执行整理。")?.let { return it }
         }
         val first = events.firstOrNull() ?: return null
-        val work = claim(role, chat, "event:${first.getString("id")}", "醒后待处理材料（不是新发生），本次索引：" +
+        return claim(role, chat, "event:${first.getString("id")}", "醒后待处理材料（不是新发生），本次索引：" +
             JSONArray(events.map { JSONObject().put("id", it.getString("id")).put("source", it.getString("source")) }) +
-            "\n正文按统一材料预算提供；不足时用companion_life events按ID或分页读取原文。实际处理后才ack；保存过的表达或操作不能重复执行。")
-        if (work != null) events.forEach { event -> store.activityWrite(role, "life_event", event.getString("id"), "offered") {
-            requireNotNull(it).put("parent", "offered").put("status", "offered_not_acknowledged")
-        } }
-        return work
+            "\n正文按统一材料预算提供；不足时用companion_life events按ID或分页读取原文。实际处理后才ack；保存过的表达或操作不能重复执行。",
+            events = events)
     }
 
     private fun admittedInterrupt(role: String, r: JSONObject, now: Long): JSONObject? {
@@ -328,7 +332,8 @@ internal class SubjectLife(private val context: Context) {
                 }
             }
         }
-        return if (claimed) Work(role, chat, id, process.getJSONObject("plan").toString(), dream = true) else null
+        return if (claimed) Work(role, chat, id, process.getJSONObject("plan").toString(), dream = true,
+            dreamVersion = process.getInt("version")) else null
     }
 
     private fun nextInterrupt(role: String, chat: String, r: JSONObject, now: Long): Work? {
@@ -338,19 +343,61 @@ internal class SubjectLife(private val context: Context) {
         // A new rest decision may change the conditions; rereads never restart the old judgement.
         val key = if (selected.getString("source") == "user_wake_request") selected.getString("id") else
             "interrupt:${c.optString("session_id")}:${r.getInt("version")}"
-        val work = claim(role, chat, key,
+        return claim(role, chat, key,
             "休息期间你已选择关注的来源或用户明确的唤醒请求到达。是否醒来、简短处理或继续休息由你决定；这不表示自动提高普通消息的重要性。来源：${selected.getString("source")}；事件ID：${selected.getString("id")}。" +
-                "原文在本轮材料中，若未选入，用companion_life events及id取回后再判断。")
-        if (work != null) store.activityWrite(role, "life_event", selected.getString("id"), "offered") {
-            requireNotNull(it).put("parent", "offered").put("status", "offered_not_acknowledged")
+                "原文在本轮材料中，若未选入，用companion_life events及id取回后再判断。", events = listOf(selected))
+    }
+
+    private fun InternalStateArchive.stageEvents(role: String, id: String, prior: JSONObject?, events: List<JSONObject>): Boolean {
+        // A legacy receipt proves only its own event ID, never a later arrival or an entire rest version.
+        val first = events.first()
+        val head = first.getString("id")
+        val orphans = if (prior != null) {
+            if (prior.optString("owner") != role || (id != "event:$head" &&
+                !(id == head && first.optString("source") == "user_wake_request"))) return false
+            listOf(first)
+        } else events.filter { event ->
+            // Waking up changes the ticket key. Do not include an already claimed wake request in a new batch.
+            event.optString("source") == "user_wake_request" && id != event.getString("id") &&
+                categoryRow("life_run", event.getString("id"))?.optString("owner") == role
         }
-        return work
+        val batch = orphans.ifEmpty { events }
+        // Validate every row before changing any. A concurrent ack must not be rolled back into the queue.
+        for (event in batch) {
+            val current = categoryRow("life_event", event.getString("id")) ?: return false
+            if (current.optString("owner") != role || current.optString("status") != "pending" ||
+                current.getString("parent") != event.getString("parent") ||
+                current.getInt("version") != event.getInt("version")) return false
+        }
+        for (event in batch) activityWrite("life_event", event.getString("id"), "offered") {
+            // Retain the existing unacknowledged materials rotation even if the call never starts.
+            requireNotNull(it).put("parent", "offered").put("status", "claimed_not_acknowledged")
+        }
+        // Rebuild the prompt from the remaining queue on the next pass.
+        return orphans.isEmpty()
     }
 
     private fun claim(role: String, chat: String, id: String, text: String, activity: String? = null,
-                      dream: Boolean = false, wander: Boolean = false): Work? {
+                      dreamRest: JSONObject? = null, wander: Boolean = false, events: List<JSONObject> = emptyList()): Work? {
         return store.activityTransaction(role) { archive ->
-            if (archive.categoryRow("life_run", id) != null) return@activityTransaction null
+            val prior = archive.categoryRow("life_run", id)
+            if (events.isNotEmpty() && !archive.stageEvents(role, id, prior, events)) return@activityTransaction null
+            if (dreamRest != null) {
+                val sleep = dreamRest.getJSONObject("content")
+                val session = sleep.getString("session_id")
+                val series = archive.categoryRow("life_run", "dream-series:$session")
+                if (series?.optBoolean("replica_only") == true || series?.optBoolean("declined") == true ||
+                    DreamSeries.processId(session, DreamSeries.number(series)) != id ||
+                    archive.categoryRow("dream_process", id) != null) return@activityTransaction null
+                // Older versions could die between the ticket and the first process write.
+                if (prior != null && prior.optBoolean("dream") && prior.optString("owner") == role &&
+                    !prior.optBoolean("replica_only") && prior.optString("status") == "claimed") {
+                    archive.activityWrite("dream_process", id, "pending") {
+                        DreamContinuation.recreated(DreamContinuation.initial(prior, dreamRest), sleep, System.currentTimeMillis())
+                    }
+                }
+            }
+            if (prior != null) return@activityTransaction null
             if (activity != null) {
                 // A crash between taking the continuation ticket and starting the
                 // provider must leave a recoverable running checkpoint, not a stuck ready ticket.
@@ -366,11 +413,14 @@ internal class SubjectLife(private val context: Context) {
                     ActivityCheckpoint.transition(row, "executing", null, null, System.currentTimeMillis())
                 }
             }
-            archive.activityWrite("life_run", id, "technical") {
+            val run = archive.activityWrite("life_run", id, "technical") {
                 JSONObject().put("id", id).put("parent", "technical").put("owner", role).put("source_chat", chat).put("at", System.currentTimeMillis())
-                    .put("status", "claimed").put("text", text).put("activity", activity ?: JSONObject.NULL).put("dream", dream)
+                    .put("status", "claimed").put("text", text).put("activity", activity ?: JSONObject.NULL).put("dream", dreamRest != null)
             }
-            Work(role, chat, id, text, activity, dream)
+            val process = dreamRest?.let { rest ->
+                archive.activityWrite("dream_process", id, "pending") { DreamContinuation.initial(run, rest) }
+            }
+            Work(role, chat, id, text, activity, dreamRest != null, dreamVersion = process?.getInt("version"))
         }
     }
     fun finish(work: Work, outcome: String) {
@@ -404,7 +454,21 @@ internal class SubjectLife(private val context: Context) {
             ReplyPrediction(context).finish(work.role, work.id.removePrefix("prediction:"), interrupted = true)
             return
         }
-        store.activityWrite(work.role, "life_run", work.id, "technical") { requireNotNull(it).put("status", outcome).put("finished_at", System.currentTimeMillis()) }
+        store.activityTransaction(work.role) { archive ->
+            val now = System.currentTimeMillis()
+            if (work.dream && outcome != "completed") {
+                // Cancellation or setup failure before the runner starts has no automatic retry receipt.
+                val process = archive.categoryRow("dream_process", work.id)
+                if (process?.optString("status") == "resume_claimed") {
+                    if (process.getInt("version") != work.dreamVersion || process.optBoolean("replica_only")) return@activityTransaction
+                    archive.activityWrite("dream_process", work.id, "pending") {
+                        process.put("status", if (outcome == "failed") "failed" else "interrupted")
+                            .put("end_reason", if (outcome == "failed") "model_error" else "interrupted").put("stopped_at", now)
+                    }
+                }
+            }
+            archive.activityWrite("life_run", work.id, "technical") { requireNotNull(it).put("status", outcome).put("finished_at", now) }
+        }
     }
     fun dreamChoice(role: String, id: String, choice: String, note: String): JSONObject {
         require(choice in setOf("resume", "retry_step", "end") && note.isNotBlank())
@@ -439,14 +503,7 @@ internal class SubjectLife(private val context: Context) {
                     rest(role)?.getJSONObject("content") else null
                 pending.forEach { row ->
                     store.activityWrite(role, "dream_process", row.getString("id"), "pending") {
-                        requireNotNull(it).put("status", "interrupted").put("interruption", "process_recreated")
-                            .put("end_reason", "process_recreated").apply {
-                                put("stopped_at", System.currentTimeMillis())
-                                if (optInt("retry_count") < DreamContinuation.MAX_RETRIES &&
-                                    DreamContinuation.canResume(this, sleep, System.currentTimeMillis()))
-                                    put("next_retry_at", System.currentTimeMillis() + DreamContinuation.RETRY_DELAY)
-                                else remove("next_retry_at")
-                            }
+                        DreamContinuation.recreated(requireNotNull(it), sleep, System.currentTimeMillis())
                     }
                 }
                 rows.size > 8
