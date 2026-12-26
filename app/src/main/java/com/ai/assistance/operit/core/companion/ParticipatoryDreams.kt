@@ -100,29 +100,29 @@ internal class ParticipatoryDreams(private val context: Context) {
         val sleep = rest.getJSONObject("content")
         val sleepSession = sleep.getString("session_id")
         check(work.id == DreamSeries(context).latest(role, sleepSession)) { "睡眠或梦境进度已改变，不执行旧梦" }
-        val previous = store.activityRead(role, "dream_process", work.id)
-        check(previous == null || previous.optString("status") in setOf("resume_authorized", "resume_claimed")) {
+        val previous = requireNotNull(store.activityRead(role, "dream_process", work.id))
+        check(previous.optString("status") == "resume_claimed" && previous.getInt("version") == work.dreamVersion) {
             "此梦已开始；只能从已排队的续接断点继续"
         }
-        check(previous == null || DreamContinuation.sameSleep(previous, rest.getJSONObject("content"))) { "旧梦不能在另一场睡眠中继续" }
-        val plan = previous?.getJSONObject("plan") ?: JSONObject(work.text)
+        check(DreamContinuation.sameSleep(previous, sleep)) { "旧梦不能在另一场睡眠中继续" }
+        val plan = previous.getJSONObject("plan")
         val steps = plan.optInt("steps", 6)
         val emptyIngredients = JSONObject().put("materials", org.json.JSONArray()).put("inner_state", org.json.JSONArray())
-        fun saveProcess(status: String, next: Int, reason: String? = null) = store.activityWrite(role, "dream_process", work.id, "pending") { old ->
-            (old ?: JSONObject().put("id", work.id).put("owner", role).put("source_chat", work.chat)
-                .put("at", clock()).put("plan", plan).put("rest_version", rest.getInt("version"))
-                .put("design_version", 5)
-                .put("rest_session", rest.getJSONObject("content").optString("session_id"))
-                .put("reality", "DREAM_NOT_REALITY")).put("status", status).put("next_step", next)
-                .put("parent", "pending").apply {
+        fun saveProcess(status: String, next: Int, reason: String? = null, starting: Boolean = false) =
+            store.activityWrite(role, "dream_process", work.id, "pending") { old ->
+                val current = requireNotNull(old)
+                if (starting) check(current.getInt("version") == work.dreamVersion && DreamContinuation.sameSleep(current, sleep)) {
+                    "梦境进度已变化，不重复开始"
+                }
+                current.put("status", status).put("next_step", next).put("parent", "pending").apply {
                     remove("next_retry_at")
                     if (reason != null) put("end_reason", reason)
                     if (status == "running") remove("stopped_at") else put("stopped_at", clock())
                     if (status == "completed") remove("last_error")
                 }
-        }
-        var cursor = previous?.optInt("next_step") ?: 0
-        saveProcess("running", cursor)
+            }
+        var cursor = previous.optInt("next_step")
+        saveProcess("running", cursor, starting = true)
         SubjectLife.started(role, "梦境活动")
         val keys = mutableSetOf<String>()
         var failureStatus = "failed"
@@ -164,6 +164,11 @@ internal class ParticipatoryDreams(private val context: Context) {
             val recent by lazy { DreamMaterials.recent(store, role, work.chat) }
             // Persist each draw before gathering material. A crash cannot secretly reroll it.
             if (!session.has("design")) {
+                // A late interruption must not consume a preset. For an existing design,
+                // reconcile any already committed ending before checking for interruptions.
+                SubjectLife(context).dreamStopReason(role, sleepSession, clock())?.let {
+                    throw CancellationException(DreamContinuation.reasonLabel(it))
+                }
                 val design = if (prior != null) DreamSeries.continuationDesign(prior.getJSONObject("design"), random)
                 else if (session.optInt("design_version") >= 3) {
                     val anchor = if (plan.has("episode")) null else DreamNightPreset(context).claim(role, work.id, sleep.getLong("started_at"))
