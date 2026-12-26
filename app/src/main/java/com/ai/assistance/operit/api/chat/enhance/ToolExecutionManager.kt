@@ -731,7 +731,8 @@ object ToolExecutionManager {
             val target = resolveToolTarget(invocation.tool).tool
             val wakeDenial = com.ai.assistance.operit.core.companion.CompanionRuntime.beforeTool(
                 context, callerChatId, target.name, target.parameters.firstOrNull { it.name == "action" }?.value?.trim(),
-                target.parameters.firstOrNull { it.name == "section" }?.value?.trim()
+                target.parameters.firstOrNull { it.name == "section" }?.value?.trim(),
+                target = target
             )
             if (wakeDenial != null) {
                 val deniedResult = wakeDenialResult(resolveDisplayToolName(invocation.tool), wakeDenial)
