@@ -10,6 +10,7 @@ import com.ai.assistance.operit.core.workflow.NodeExecutionState
 import com.ai.assistance.operit.core.workflow.WorkflowExecutionRetryableException
 import com.ai.assistance.operit.core.workflow.WorkflowExecutor
 import com.ai.assistance.operit.core.workflow.WorkflowScheduler
+import com.ai.assistance.operit.core.workflow.StaleWorkflowScheduleException
 import com.ai.assistance.operit.data.model.ExecutionStatus
 import com.ai.assistance.operit.data.model.Workflow
 import com.ai.assistance.operit.data.model.WorkflowExecutionFailureStage
@@ -45,7 +46,9 @@ import java.util.concurrent.ConcurrentHashMap
  * 工作流仓库
  * 负责工作流的持久化存储和管理
  */
-class WorkflowRepository(private val context: Context) {
+class WorkflowRepository internal constructor(private val context: Context, private val scheduler: WorkflowScheduler) {
+    constructor(context: Context) : this(context, WorkflowScheduler(context))
+
     
     private val json = Json {
         prettyPrint = true
@@ -53,8 +56,6 @@ class WorkflowRepository(private val context: Context) {
         classDiscriminator = "__type"
     }
     
-    // Lazy initialization to avoid WorkManager initialization issues during app startup
-    private val scheduler by lazy { WorkflowScheduler(context) }
     
     companion object {
         private const val TAG = "WorkflowRepository"
@@ -200,7 +201,7 @@ class WorkflowRepository(private val context: Context) {
         return jsonFiles + backupOnlyFiles
     }
 
-    private fun readWorkflowFile(file: File, workflowId: String = file.nameWithoutExtension): Workflow {
+    private fun readWorkflowFile(file: File, workflowId: String = file.nameWithoutExtension, restoringSchedule: Boolean = false): Workflow {
         val content = AtomicFile(file).openRead().use { input ->
             input.readBytes().toString(Charsets.UTF_8)
         }
@@ -210,7 +211,10 @@ class WorkflowRepository(private val context: Context) {
                 context.getString(R.string.workflow_storage_file_root_invalid, file.name)
             )
         val workflowElement = JsonObject(workflowObject + ("id" to JsonPrimitive(workflowId)))
-        return json.decodeFromJsonElement(Workflow.serializer(), workflowElement)
+        val workflow = json.decodeFromJsonElement(Workflow.serializer(), workflowElement)
+        // On old saves the serializer could omit a timestamp equal to its runtime default.
+        // A decode-time "now" is not evidence of when a one-shot was scheduled.
+        return if (restoringSchedule && "updatedAt" !in workflowObject) workflow.copy(updatedAt = 0L) else workflow
     }
 
     private fun writeTextAtomically(file: File, content: String) {
@@ -360,60 +364,72 @@ class WorkflowRepository(private val context: Context) {
     /**
      * 创建工作流
      */
-    suspend fun createWorkflow(workflow: Workflow): Result<Workflow> = withContext(Dispatchers.IO) {
+    suspend fun createWorkflow(workflow: Workflow): Result<Workflow> = saveWorkflow(workflow)
+
+    suspend fun updateWorkflow(workflow: Workflow): Result<Workflow> =
+        saveWorkflow(workflow.copy(updatedAt = System.currentTimeMillis()))
+
+    private suspend fun saveWorkflow(workflow: Workflow): Result<Workflow> = withContext(Dispatchers.IO) {
         try {
             require(workflow.id.isNotBlank()) { "Workflow id cannot be empty" }
-            withWorkflowStoreLock {
+            val saved = withWorkflowStoreLock {
                 val file = getWorkflowFile(workflow.id)
-                val content = json.encodeToString(workflow)
-                writeTextAtomically(file, content)
+                val previous = if (hasAtomicReadableFile(file)) readWorkflowFile(file, workflow.id) else null
+                saveScheduleLocked(file, previous, workflow)
             }
-            
-            AppLogger.d(TAG, "Workflow created: ${workflow.id}")
-            
-            // Schedule if enabled and has schedule trigger
-            if (workflow.enabled && hasScheduleTrigger(workflow)) {
-                scheduleWorkflow(workflow.id)
-            }
-
             notifyWorkflowsChanged()
-            
-            Result.success(workflow)
+            Result.success(saved)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            AppLogger.e(TAG, "Failed to create workflow", e)
+            AppLogger.e(TAG, "Failed to save workflow", e)
             Result.failure(e)
         }
     }
-    
-    /**
-     * 更新工作流
-     */
-    suspend fun updateWorkflow(workflow: Workflow): Result<Workflow> = withContext(Dispatchers.IO) {
-        try {
-            require(workflow.id.isNotBlank()) { "Workflow id cannot be empty" }
-            val updatedWorkflow = workflow.copy(updatedAt = System.currentTimeMillis())
-            withWorkflowStoreLock {
-                val file = getWorkflowFile(updatedWorkflow.id)
-                val content = json.encodeToString(updatedWorkflow)
-                writeTextAtomically(file, content)
-            }
-            
-            AppLogger.d(TAG, "Workflow updated: ${updatedWorkflow.id}")
-            
-            // Keep WorkManager in sync with the latest workflow state.
-            if (updatedWorkflow.enabled && hasScheduleTrigger(updatedWorkflow)) {
-                rescheduleWorkflow(updatedWorkflow.id)
-            } else {
-                unscheduleWorkflow(updatedWorkflow.id)
-            }
 
-            notifyWorkflowsChanged()
-            
-            Result.success(updatedWorkflow)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Failed to update workflow", e)
-            Result.failure(e)
+    /** Serialize the file and the WorkManager acknowledgement across editor, tool and boot callers. */
+    private suspend fun saveScheduleLocked(file: File, previous: Workflow?, submitted: Workflow, reschedule: Boolean = false): Workflow {
+        val oldNode = previous?.let(WorkflowScheduler::trigger)
+        val node = WorkflowScheduler.trigger(submitted)
+        val changed = reschedule || previous?.enabled != submitted.enabled || oldNode?.id != node?.id ||
+            oldNode?.triggerConfig != node?.triggerConfig
+        val enqueue = changed && WorkflowScheduler.enabled(submitted)
+        val cancel = changed && !enqueue && previous?.enabled == true && oldNode != null
+        val onceAt = when {
+            !changed -> previous?.scheduledCronAt
+            enqueue && WorkflowScheduler.isOneShotCron(node) -> requireNotNull(
+                scheduler.getNextExecutionTime(submitted.copy(scheduledCronAt = null))
+            ) { "Invalid one-time cron schedule" }
+            else -> null
         }
+        val next = submitted.copy(scheduledCronAt = onceAt)
+        if (enqueue) scheduler.validateSchedule(next)
+        val content = json.encodeToString(next)
+        if (!enqueue && !cancel) {
+            writeTextAtomically(file, content)
+            return next
+        }
+
+        // Stage the complete file before requesting a unique-work change. Readers remain behind the
+        // store mutex until confirmation. A rejected request never publishes the proposed definition.
+        val atomic = AtomicFile(file)
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        val output = atomic.startWrite()
+        withContext(NonCancellable) {
+            try {
+                output.write(bytes)
+                output.fd.sync()
+                if (enqueue) check(scheduler.scheduleWorkflow(next)) { context.getString(R.string.workflow_error_cannot_schedule) }
+                else scheduler.cancelWorkflow(next.id)
+                atomic.finishWrite(output)
+            } catch (e: Throwable) {
+                atomic.failWrite(output)
+                throw e
+            }
+            // Some Android versions log a failed finishWrite rather than throwing it.
+            check(atomic.openRead().use { it.readBytes().contentEquals(bytes) }) { "Workflow file commit was not confirmed" }
+        }
+        return next
     }
 
     private fun buildPreExecutionFailureRecord(
@@ -479,23 +495,17 @@ class WorkflowRepository(private val context: Context) {
 
                 val workflow = readWorkflowFile(file, id)
                 val nextWorkflow = workflow.copy(enabled = enabled)
-                val content = json.encodeToString(nextWorkflow)
-                writeTextAtomically(file, content)
-                nextWorkflow
+                saveScheduleLocked(file, workflow, nextWorkflow)
             }
                 ?: return@withContext Result.failure(Exception(context.getString(R.string.workflow_not_found)))
 
             AppLogger.d(TAG, "Workflow enabled state updated: ${updatedWorkflow.id} -> $enabled")
 
-            if (updatedWorkflow.enabled && hasScheduleTrigger(updatedWorkflow)) {
-                rescheduleWorkflow(updatedWorkflow.id)
-            } else {
-                unscheduleWorkflow(updatedWorkflow.id)
-            }
-
             notifyWorkflowsChanged()
 
             Result.success(updatedWorkflow)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLogger.e(TAG, "Failed to update workflow enabled state", e)
             Result.failure(e)
@@ -507,11 +517,18 @@ class WorkflowRepository(private val context: Context) {
      */
     suspend fun deleteWorkflow(id: String): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
-            // Cancel schedule first
-            unscheduleWorkflow(id)
-
             val deleted = withWorkflowStoreLock {
                 val file = getWorkflowFile(id)
+                if (hasAtomicReadableFile(file)) {
+                    val mayBeScheduled = try {
+                        hasScheduleTrigger(readWorkflowFile(file, id))
+                    } catch (e: Exception) {
+                        // Explicit deletion must also work for a damaged file with an unknown trigger.
+                        AppLogger.w(TAG, "Cannot read trigger before deleting $id: ${e.message}")
+                        true
+                    }
+                    if (mayBeScheduled) scheduler.cancelWorkflow(id)
+                }
                 val backupFile = getAtomicBackupFile(file)
                 val baseDeleted = if (file.exists()) {
                     file.delete()
@@ -538,6 +555,8 @@ class WorkflowRepository(private val context: Context) {
                 notifyWorkflowsChanged()
             }
             Result.success(deleted)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLogger.e(TAG, "Failed to delete workflow", e)
             Result.failure(e)
@@ -552,11 +571,13 @@ class WorkflowRepository(private val context: Context) {
     suspend fun triggerWorkflow(
         id: String,
         triggerNodeId: String? = null,
-        triggerExtras: Map<String, String> = emptyMap()
+        triggerExtras: Map<String, String> = emptyMap(),
+        scheduleIdentity: String? = null,
     ): Result<String> = triggerWorkflowInternal(
         id = id,
         triggerNodeId = triggerNodeId,
-        triggerExtras = triggerExtras
+        triggerExtras = triggerExtras,
+        scheduleIdentity = scheduleIdentity,
     ) { nodeId, state ->
         AppLogger.d(TAG, "Node $nodeId state: $state")
     }
@@ -604,10 +625,17 @@ class WorkflowRepository(private val context: Context) {
         id: String,
         triggerNodeId: String? = null,
         triggerExtras: Map<String, String> = emptyMap(),
+        scheduleIdentity: String? = null,
         onNodeStateChange: (nodeId: String, state: NodeExecutionState) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         val workflowResult = getWorkflowById(id)
+        workflowResult.exceptionOrNull()?.let { return@withContext Result.failure(it) }
         val workflow = workflowResult.getOrNull()
+
+        if (scheduleIdentity != null && (workflow == null || !WorkflowScheduler.enabled(workflow) ||
+                WorkflowScheduler.trigger(workflow)?.let { WorkflowScheduler.identity(it, workflow.scheduledCronAt) } != scheduleIdentity)) {
+            return@withContext Result.failure(StaleWorkflowScheduleException())
+        }
 
         if (workflow == null) {
             return@withContext Result.failure(Exception(context.getString(R.string.workflow_not_exist, id)))
@@ -758,52 +786,23 @@ class WorkflowRepository(private val context: Context) {
     /**
      * Schedule a workflow
      */
-    fun scheduleWorkflow(id: String): Boolean {
-        return try {
-            val workflowResult = kotlinx.coroutines.runBlocking { getWorkflowById(id) }
-            val workflow = workflowResult.getOrNull()
-            
-            if (workflow == null) {
-                AppLogger.w(TAG, "Workflow not found for scheduling: $id")
-                return false
-            }
-            
-            if (!workflow.enabled) {
-                AppLogger.d(TAG, "Workflow is disabled, not scheduling: $id")
-                return false
-            }
+    suspend fun scheduleWorkflow(id: String, keepExisting: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        withWorkflowStoreLock {
+            val file = getWorkflowFile(id)
+            if (!hasAtomicReadableFile(file)) return@withWorkflowStoreLock false
+            val workflow = readWorkflowFile(file, id, restoringSchedule = keepExisting)
+            if (!keepExisting && WorkflowScheduler.enabled(workflow) && WorkflowScheduler.isOneShotCron(WorkflowScheduler.trigger(workflow))) {
+                saveScheduleLocked(file, workflow, workflow, reschedule = true)
+                notifyWorkflowsChanged()
+                true
+            } else scheduler.scheduleWorkflow(workflow, keepExisting)
+        }
+    }
 
-            if (!hasScheduleTrigger(workflow)) {
-                return false
-            }
-            
-            scheduler.scheduleWorkflow(workflow)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Failed to schedule workflow: $id", e)
-            false
-        }
-    }
-    
-    /**
-     * Unschedule a workflow
-     */
-    fun unscheduleWorkflow(id: String) {
-        try {
-            scheduler.cancelWorkflow(id)
-            AppLogger.d(TAG, "Workflow unscheduled: $id")
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Failed to unschedule workflow: $id", e)
-        }
-    }
-    
-    /**
-     * Reschedule a workflow (cancel + schedule)
-     */
-    fun rescheduleWorkflow(id: String): Boolean {
-        unscheduleWorkflow(id)
-        return scheduleWorkflow(id)
-    }
-    
+    suspend fun unscheduleWorkflow(id: String) = withWorkflowStoreLock { scheduler.cancelWorkflow(id) }
+
+    suspend fun rescheduleWorkflow(id: String): Boolean = scheduleWorkflow(id)
+
     /**
      * Check if workflow is scheduled
      */
