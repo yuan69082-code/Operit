@@ -26,7 +26,7 @@ data class Workflow(
     var totalExecutions: Int = 0,  // 总执行次数
     var successfulExecutions: Int = 0,  // 成功执行次数
     var failedExecutions: Int = 0,  // 失败执行次数
-    // The accepted absolute occurrence of a repeat=false cron survives WorkManager history pruning.
+    // The accepted absolute occurrence of a one-shot cron survives WorkManager history pruning.
     val scheduledCronAt: Long? = null,
 )
 

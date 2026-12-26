@@ -32,11 +32,21 @@ class WorkflowScheduleTimeTest {
         }
     }
 
-    @Test fun aShortCronMayRunOnceWhileItsRequestedUnsupportedPeriodReportsAnError() {
+    @Test fun shortMinuteStepsKeepTheReleasedSingleOccurrenceAndPinItsDate() {
         val once = scheduled("schedule_type" to "cron", "cron_expression" to "*/5 * * * *", "repeat" to "false")
         assertEquals(now + 5 * 60_000L, scheduler.getNextExecutionTime(once))
-        val repeating = scheduled("schedule_type" to "cron", "cron_expression" to "*/5 * * * *", "repeat" to "true")
-        assertThrows(IllegalArgumentException::class.java) { scheduler.validateSchedule(repeating) }
+        for (minutes in listOf(1, 3, 5, 14, 15, 30)) {
+            val repeating = scheduled("schedule_type" to "cron", "cron_expression" to "*/$minutes * * * *", "repeat" to "true")
+            scheduler.validateSchedule(repeating)
+            assertEquals(now + minutes * 60_000L, scheduler.getNextExecutionTime(repeating))
+            assertEquals(minutes < 15, WorkflowScheduler.isOneShotCron(WorkflowScheduler.trigger(repeating)))
+            val pinned = repeating.copy(scheduledCronAt = now + 20_000L)
+            assertEquals(if (minutes < 15) pinned.scheduledCronAt else now + minutes * 60_000L,
+                scheduler.getNextExecutionTime(pinned))
+        }
+        val legacy = scheduled("schedule_type" to "cron", "cron_expression" to "*/3 * * * *")
+        assertTrue(WorkflowScheduler.isOneShotCron(WorkflowScheduler.trigger(legacy)))
+        assertNull(scheduler.getNextExecutionTime(legacy.copy(scheduledCronAt = now - 1)))
     }
 
     @Test fun explicitDisableAndMalformedEnabledAreDistinct() {

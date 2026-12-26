@@ -51,9 +51,17 @@ class WorkflowScheduler(
         internal fun enabled(workflow: Workflow): Boolean = workflow.enabled &&
             trigger(workflow)?.triggerConfig?.let { flag(it, CONFIG_ENABLED, true) } == true
 
-        internal fun isOneShotCron(node: TriggerNode?): Boolean =
-            node != null && node.triggerConfig[CONFIG_SCHEDULE_TYPE] == SCHEDULE_TYPE_CRON &&
-                !flag(node.triggerConfig, CONFIG_REPEAT, true)
+        // +440 enqueued only the first occurrence when a minute step was too short for periodic work.
+        private fun oneShot(config: Map<String, String>, period: Long?): Boolean =
+            !flag(config, CONFIG_REPEAT, true) || (period != null && period < MIN_PERIOD)
+
+        internal fun isOneShotCron(node: TriggerNode?): Boolean {
+            val config = node?.triggerConfig ?: return false
+            if (config[CONFIG_SCHEDULE_TYPE] != SCHEDULE_TYPE_CRON) return false
+            // Only the fixed period matters here. The selected date is computed by timing().
+            val period = config[CONFIG_CRON_EXPRESSION]?.let { WorkflowCron.next(it, 0L)?.fixedIntervalMillis }
+            return oneShot(config, period)
+        }
 
         private fun flag(config: Map<String, String>, key: String, default: Boolean): Boolean =
             when (config[key]?.lowercase(Locale.ROOT)) {
@@ -97,13 +105,12 @@ class WorkflowScheduler(
             SCHEDULE_TYPE_CRON -> {
                 val expression = requireNotNull(config[CONFIG_CRON_EXPRESSION]) { "Missing cron_expression" }
                 val next = requireNotNull(WorkflowCron.next(expression, from, zone())) { "Invalid or unsupported cron_expression: $expression" }
-                if (!flag(config, CONFIG_REPEAT, true)) {
+                val period = next.fixedIntervalMillis
+                if (oneShot(config, period)) {
                     val at = scheduledCronAt ?: next.atMillis
                     require(at >= from) { "Scheduled cron occurrence is in the past" }
                     return Timing(at)
                 }
-                val period = next.fixedIntervalMillis
-                require(period == null || period >= MIN_PERIOD) { "WorkManager periodic schedules require at least 15 minutes" }
                 if (period == null) Timing(next.atMillis, TimeUnit.DAYS.toMillis(1), expression)
                 else Timing(next.atMillis, period)
             }
@@ -132,8 +139,7 @@ class WorkflowScheduler(
         val history = if (keepExisting) workManager.getWorkInfosForUniqueWork(name).await() else emptyList()
         val active = history.filter { !it.state.isFinished }
         if (active.any { work -> work.tags.none { it.startsWith(IDENTITY_PREFIX) } || identity in work.tags }) return true
-        if (active.isEmpty() && node.triggerConfig[CONFIG_SCHEDULE_TYPE] == SCHEDULE_TYPE_CRON &&
-            !flag(node.triggerConfig, CONFIG_REPEAT, true) && history.any {
+        if (active.isEmpty() && history.isNotEmpty() && isOneShotCron(node) && history.any {
                 identity in it.tags && (it.state == WorkInfo.State.SUCCEEDED || it.state == WorkInfo.State.FAILED)
             }) return false
         // If the process died between queue acknowledgement and file publication, reconcile the
