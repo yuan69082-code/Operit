@@ -50,6 +50,7 @@ fun TaskBoardPanel(board: TaskBoard, members: Map<String, String>, privateOwner:
     var editing by remember(board.scope) { mutableStateOf<JSONObject?>(null) }
     var error by remember(board.scope) { mutableStateOf<String?>(null) }
     var expanded by remember(board.scope) { mutableStateOf<String?>(null) }
+    var linkedPreviewId by remember(board, expanded) { mutableStateOf<String?>(null) }
     var note by remember(expanded) { mutableStateOf("") }
     var historyLimit by remember(expanded) { mutableIntStateOf(12) }
     var historyOffset by remember(expanded) { mutableIntStateOf(0) }
@@ -201,9 +202,14 @@ fun TaskBoardPanel(board: TaskBoard, members: Map<String, String>, privateOwner:
                         materials.forEach { line -> MaterialRow(line) }
                     }
                     val links = row.optJSONArray("linked_ids") ?: JSONArray()
-                    if (links.length() > 0) Text("关联事项：" + (0 until links.length()).joinToString { i ->
-                        rows.firstOrNull { it.getString("id") == links.getString(i) }?.optString("title") ?: links.getString(i)
-                    }, style = MaterialTheme.typography.bodySmall)
+                    if (links.length() > 0) Section("关联事项") {
+                        (0 until links.length()).map(links::getString).distinct().forEach { target ->
+                            val title = rows.firstOrNull { it.getString("id") == target }?.optString("title").orEmpty()
+                            TextButton(onClick = { linkedPreviewId = target }) {
+                                Text(if (title.isBlank()) "打开待办 $target" else title)
+                            }
+                        }
+                    } else Text("未关联其他待办。", style = MaterialTheme.typography.bodySmall)
                     Text("重要程度", style = MaterialTheme.typography.labelMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         (0..3).forEach { n ->
@@ -243,6 +249,9 @@ fun TaskBoardPanel(board: TaskBoard, members: Map<String, String>, privateOwner:
             }
         }
     }
+    linkedPreviewId?.let { id ->
+        LinkedTaskPreview(board, id, names, onDismiss = { linkedPreviewId = null })
+    }
     deleting?.let { id ->
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除这项待办？") },
             text = { Text("待办及批注会一同删除。想保留记录可以使用归档。") },
@@ -255,6 +264,68 @@ fun TaskBoardPanel(board: TaskBoard, members: Map<String, String>, privateOwner:
             editing = null
         } })
     }
+}
+
+private enum class LinkedTaskIssue { Missing, ReadFailed }
+
+@Composable
+private fun LinkedTaskPreview(board: TaskBoard, id: String, names: Map<String, String>, onDismiss: () -> Unit) {
+    var task by remember(board, id) { mutableStateOf<JSONObject?>(null) }
+    var issue by remember(board, id) { mutableStateOf<LinkedTaskIssue?>(null) }
+    var retry by remember(board, id) { mutableIntStateOf(0) }
+    LaunchedEffect(board, id, retry) {
+        issue = null
+        try {
+            val result: JSONObject? = withContext(Dispatchers.IO) { board.get(id) }
+            check(result == null || result.optString("id") == id)
+            task = result
+            if (result == null) issue = LinkedTaskIssue.Missing
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (missing: TaskBoard.MissingTask) { issue = LinkedTaskIssue.Missing }
+        catch (failure: Exception) { issue = LinkedTaskIssue.ReadFailed }
+    }
+    val row = task
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(row?.optString("title")?.takeIf(String::isNotBlank) ?: "关联待办") },
+        text = {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when {
+                    issue == LinkedTaskIssue.Missing -> Text("这项关联待办在此列表中已不可用。")
+                    issue == LinkedTaskIssue.ReadFailed -> {
+                        Text("暂时无法读取关联待办。", color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = { retry++ }) { Text("重新读取") }
+                    }
+                    row == null -> Text("正在读取关联待办…")
+                    else -> {
+                        StatusBadge(TaskRecords.tab(row), TaskRecords.statuses[row.optString("status")].orEmpty())
+                        val date = java.text.DateFormat.getDateTimeInstance()
+                        row.optLong("updated").takeIf { it > 0 }?.let { at ->
+                            Text("更新于 ${date.format(java.util.Date(at))}", style = MaterialTheme.typography.labelSmall)
+                        }
+                        listOf("detail" to "要做什么", "conclusion" to "现在进展", "blocker" to "卡在哪",
+                            "next" to "下一步", "needs_decision" to "等你决定").forEach { (field, label) ->
+                            val content = row.optString(field)
+                            if (content.isNotBlank()) Section(label) { SelectionContainer { Text(content) } }
+                        }
+                        val history = row.optJSONArray("history") ?: JSONArray()
+                        if (history.length() > 0) Section("最近的处理记录与批注") {
+                            (0 until history.length()).forEach { index ->
+                                val entry = history.getJSONObject(index)
+                                val actor = entry.optString("actor")
+                                val at = entry.optLong("at").takeIf { it > 0 }?.let { date.format(java.util.Date(it)) }
+                                Text(listOfNotNull(names[actor] ?: actor, entry.optString("kind"), at).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall)
+                                SelectionContainer { Text(entry.optString("text")) }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("返回原待办") } },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
