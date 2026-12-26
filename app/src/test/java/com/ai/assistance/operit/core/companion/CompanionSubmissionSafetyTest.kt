@@ -168,6 +168,72 @@ class CompanionSubmissionSafetyTest {
         assertTrue(retired.error.orEmpty().contains("get section=contract id=legacy"))
     }
 
+    @Test fun diaryAndThoughtPreflightFailuresCanBeCorrectedWithoutChangingTheOriginal() {
+        fun checkField(result: ToolResult, field: String) {
+            assertFalse(result.success)
+            assertTrue(result.error, result.mayCorrectInput)
+            val receipt = JSONObject(result.result.toString())
+            assertFalse(receipt.getBoolean("stop_repair"))
+            assertFalse(receipt.getBoolean("saved"))
+            assertEquals(field, receipt.getString("field"))
+        }
+        checkField(call("companion_diary", "get", "id" to "absent"), "id")
+        checkField(call("companion_todo", "thought", "id" to "absent", "choice" to "pause"), "id")
+        assertEquals(0, call("companion_todo", "thoughts").json().getJSONObject("page").getJSONArray("items").length())
+        val fields = arrayOf("date" to "2026-10-14", "title" to "散步", "text" to "留在这里")
+        val denied = call("companion_diary", "save", *fields)
+        assertFalse(denied.mayCorrectInput)
+        assertFalse(JSONObject(denied.result.toString()).getBoolean("saved"))
+        CompanionStore(context).update("room:$role") { it.put("ai_diary", true) }
+        val first = call("companion_diary", "save", *fields).json()
+        val id = first.getString("id")
+        checkField(call("companion_diary", "save", *fields, "id" to id, "expected_version" to "0"), "expected_version")
+        assertEquals(first.toString(), call("companion_diary", "get", "id" to id).json().toString())
+        val changed = call("companion_diary", "save", *fields, "id" to id, "expected_version" to "1", "text" to "后来的想法").json()
+        assertEquals(2L, changed.getLong("version"))
+        assertEquals("留在这里", call("companion_diary", "get", "id" to id, "version" to "1").json().getString("text"))
+    }
+
+    @Test fun missingRepeatFieldsReturnTheirPathsBeforeSaving() {
+        val repeats = CalendarRepeats(context)
+        val before = repeats.read(role).toString()
+        val day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).plusDays(2)
+        for ((frequency, required) in mapOf("weekly" to "days", "interval" to "every", "dates" to "dates")) {
+            val rule = JSONObject().put("frequency", frequency).put("from", day.toString()).put("start", "10:00")
+                .put("end", "11:00").put("zone", "UTC").put("message", "留下这段时间")
+            val request = JSONObject().put("expected_version", 0).put("rule", rule)
+            val failed = call("companion_life", "free_repeat_save", "details" to request.toString())
+            assertTrue(failed.error, failed.mayCorrectInput)
+            val detail = JSONObject(failed.result.toString())
+            assertFalse(detail.getBoolean("saved"))
+            assertEquals("details.rule.$required", detail.getString("field"))
+            if (frequency != "interval") {
+                rule.put(required, org.json.JSONArray())
+                val empty = call("companion_life", "free_repeat_save", "details" to request.toString())
+                assertTrue(empty.error, empty.mayCorrectInput)
+                assertEquals("details.rule.$required", JSONObject(empty.result.toString()).getString("field"))
+            }
+            val invalid: Any = when (frequency) {
+                "weekly" -> org.json.JSONArray().put(8)
+                "interval" -> 0
+                else -> org.json.JSONArray().put(day.toString()).put(day.toString())
+            }
+            rule.put(required, invalid)
+            val invalidResult = call("companion_life", "free_repeat_save", "details" to request.toString())
+            assertTrue(invalidResult.error, invalidResult.mayCorrectInput)
+            assertEquals("details.rule.$required", JSONObject(invalidResult.result.toString()).getString("field"))
+        }
+        assertEquals(before, repeats.read(role).toString())
+        PrivateTime(context).configure(role, JSONObject().put("expected_version", 0).put("enabled", true)
+            .put("start", "00:00").put("end", "00:00").put("zone", "UTC"))
+        val corrected = JSONObject().put("from", day.toString()).put("start", "10:00").put("end", "11:00")
+            .put("zone", "UTC").put("frequency", "weekly").put("days", org.json.JSONArray().put(day.dayOfWeek.value))
+            .put("message", "留下这段时间")
+        call("companion_life", "free_repeat_save", "details" to JSONObject()
+            .put("expected_version", 0).put("rule", corrected).toString()).json()
+        assertEquals(1, repeats.read(role).getJSONArray("rules").length())
+    }
+
     @Test fun blankChapterCannotPublishANewChapterBeforeReturningAnError() {
         val books = StudyStore(context, role)
         val book = books.create("笔记", "writing", "daily", role).getString("id")

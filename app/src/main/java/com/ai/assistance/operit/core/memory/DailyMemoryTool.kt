@@ -7,17 +7,27 @@ import org.json.JSONObject
 internal object DailyMemoryTool {
     internal fun discardRequests(details: JSONObject): List<JSONObject> {
         DailyMemoryContract.keys(details, setOf("draft_ids", "decision", "reason"))
-        require(details.getString("decision") == "discard") { "仅discard支持批量处理" }
+        if (details.opt("decision") != "discard")
+            throw DailyMemoryContract.Issue("decision", "批量处理仅支持 discard，其他决定请按单条草稿提交")
         val reason = DailyMemoryContract.text(details, "reason", 800)
         val ids = DailyMemoryContract.array(details, "draft_ids", 1, 100)
         val seen = mutableSetOf<String>()
         return (0 until ids.length()).map { i ->
-            val value = ids.get(i)
-            val row = if (value is String) JSONObject().put("draft_id", value).put("expected_version", 1)
-                else ids.getJSONObject(i)
-            DailyMemoryContract.keys(row, setOf("draft_id", "expected_version"))
-            require(seen.add(DailyMemoryContract.text(row, "draft_id", 200))) { "草稿ID重复" }
-            DailyMemoryContract.integer(row, "expected_version", 1, Int.MAX_VALUE.toLong())
+            val path = "draft_ids[$i]"
+            val row = when (val entry = ids.get(i)) {
+                is String -> JSONObject().put("draft_id", entry).put("expected_version", 1)
+                is JSONObject -> entry
+                else -> throw DailyMemoryContract.Issue(path, "填草稿编号，或含 draft_id、expected_version 的对象")
+            }
+            val draftId = try {
+                DailyMemoryContract.keys(row, setOf("draft_id", "expected_version"))
+                DailyMemoryContract.integer(row, "expected_version", 1, Int.MAX_VALUE.toLong())
+                DailyMemoryContract.text(row, "draft_id", 200)
+            } catch (issue: DailyMemoryContract.Issue) {
+                throw DailyMemoryContract.Issue("$path.${issue.field}", issue.rule)
+            }
+            if (!seen.add(draftId))
+                throw DailyMemoryContract.Issue(path, "此草稿编号在本批已出现，保留一项后再提交")
             JSONObject(row.toString()).put("decision", "discard").put("reason", reason)
         }
     }
@@ -171,7 +181,7 @@ internal object DailyMemoryTool {
                 DailyMemoryCloud(context).draft(actor, "edit", requiredId(), details)
                 store.amendDraft(actor, requiredId(), version, payload, reason)
             }
-            "retry" -> DailyMemoryPublisher(context).save(actor, store.operationRequest(actor, requiredId()))
+            "retry" -> DailyMemoryPublisher(context).saveRecordedRequest(actor, store.operationRequest(actor, requiredId()))
             "repair_index" -> {
                 DailyMemoryContract.keys(details, setOf("reason"))
                 DailyMemoryContract.text(details, "reason", 800)

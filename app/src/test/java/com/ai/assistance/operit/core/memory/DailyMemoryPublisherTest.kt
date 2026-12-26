@@ -48,6 +48,83 @@ class DailyMemoryPublisherTest {
         .put("reason", "保存当日事件").put("change", "development")
     private fun repo() = MemoryRepository(context, store.profile(actor))
 
+    @Test fun newPublicationReportsFieldBeforePreparingAnything(): Unit = runBlocking {
+        val invalid: List<Pair<String, (JSONObject) -> Unit>> = listOf(
+            "memory.importance" to { it.getJSONObject("memory").put("importance", "0.6") },
+            "memory.protected" to { it.getJSONObject("memory").put("protected", 0) },
+            "memory.protected" to { it.getJSONObject("memory").put("kind", "account") },
+            "memory.protected" to { it.getJSONObject("memory").put("kind", "commitment") },
+            "memory.tags[1]" to { it.getJSONObject("memory").put("tags", JSONArray().put("牛奶").put(42)) },
+            "evidence" to { it.remove("evidence") },
+            "evidence[0]" to { it.put("evidence", JSONArray().put("原话")) }
+        )
+        invalid.forEachIndexed { i, (field, change) ->
+            val id = "new-$i"
+            val failure = runCatching { publisher.save(actor, request(id).apply(change)) }.exceptionOrNull()
+            assertTrue("$field: $failure", failure is DailyMemoryContract.Issue)
+            assertEquals(field, (failure as DailyMemoryContract.Issue).field)
+            assertFalse(DailyMemoryContract.error(failure).getBoolean("saved"))
+            assertFalse(DailyMemoryContract.error(failure).getBoolean("stop_repair"))
+            assertEquals("not_prepared", store.receipt(actor, id).getString("status"))
+        }
+        assertTrue(publisher.save(actor, request("new-0")).getBoolean("saved"))
+    }
+
+    @Test fun invalidChangedRequestPreservesPreparedReviewAndSavedReceipts(): Unit = runBlocking {
+        for (state in listOf("prepared", "needs_review", "saved")) {
+            val id = "receipt-$state"
+            val original = request(id)
+            if (state == "saved") publisher.save(actor, original) else {
+                store.prepare(actor, id, original)
+                if (state == "needs_review") store.recoveryNeedsReview(actor, id, "合成待核实")
+            }
+            val before = store.receipt(actor, id).toString()
+            val persisted = store.operationRequest(actor, id).toString()
+            for (field in listOf("title", "importance")) {
+                val changed = request(id).also { it.getJSONObject("memory").put(field, false) }
+                val error = runCatching { publisher.save(actor, changed) }.exceptionOrNull()
+                assertTrue("$state/$field: $error", error is IllegalStateException)
+                assertTrue(error!!.message.orEmpty().contains("receipt"))
+                val diagnostic = DailyMemoryContract.error(error as Exception)
+                assertTrue(diagnostic.has("saved") && diagnostic.isNull("saved"))
+                assertTrue(diagnostic.getBoolean("stop_repair"))
+                assertEquals(before, store.receipt(actor, id).toString())
+                assertEquals(persisted, store.operationRequest(actor, id).toString())
+            }
+            if (state == "saved") assertEquals(store.receipt(actor, id).getJSONObject("result").toString(),
+                publisher.save(actor, original).toString())
+        }
+    }
+
+    @Test fun confirmedUncommittedPublicationCanStillCorrectTheSameId(): Unit = runBlocking {
+        val original = request("uncommitted")
+        store.prepare(actor, "uncommitted", original)
+        store.failedUncommitted(actor, "uncommitted", "合成未提交")
+        val invalid = request("uncommitted").also { it.getJSONObject("memory").put("importance", -1) }
+        val failure = runCatching { publisher.save(actor, invalid) }.exceptionOrNull()
+        assertEquals("memory.importance", (failure as? DailyMemoryContract.Issue)?.field)
+        assertEquals("failed_uncommitted", store.receipt(actor, "uncommitted").getString("state"))
+        assertTrue(publisher.save(actor, original).getBoolean("saved"))
+    }
+
+    @Test fun recordedRequestWithInvalidMetadataStopsUntilTheOriginalTaskIsChecked(): Unit = runBlocking {
+        val original = request("recorded")
+        original.getJSONObject("memory").put("importance", 2)
+        for (prepared in listOf(false, true)) {
+            if (prepared) {
+                store.prepare(actor, "recorded", original)
+                store.failedUncommitted(actor, "recorded", "合成旧操作")
+            }
+            val before = store.receipt(actor, "recorded").toString()
+            val error = runCatching { publisher.saveRecordedRequest(actor, original) }.exceptionOrNull()
+            assertTrue(error is IllegalStateException)
+            val diagnostic = DailyMemoryContract.error(error as Exception)
+            assertTrue(diagnostic.has("saved") && diagnostic.isNull("saved"))
+            assertTrue(diagnostic.getBoolean("stop_repair"))
+            assertEquals(before, store.receipt(actor, "recorded").toString())
+        }
+    }
+
     private fun updateForm(id: String, owner: String = actor) = SubjectSubmissionForms.prepare(
         context, owner, "chat-$owner", AITool("companion_memory", listOf(
             ToolParameter("action", "form"), ToolParameter("operation", "update"), ToolParameter("id", id)

@@ -67,6 +67,21 @@ class DailyMemoryReviewTest {
     private fun packet(id: String, details: JSONObject) = JSONObject()
         .put("action", "review").put("id", id).put("details", details)
 
+    @Test fun duplicateDraftIsCorrectableBeforeAnyDraftIsDiscarded() {
+        val ids = several(2)
+        val issue = assertThrows(DailyMemoryContract.Issue::class.java) {
+            runBlocking {
+                review.submit("a", discard(ids + ids.first()), { null }) { fail("invalid batch sent") }
+            }
+        }
+        assertEquals("draft_ids[2]", issue.field)
+        for (id in ids) assertEquals("pending", store.draft("a", id).getString("state"))
+        val sent = mutableListOf<String>()
+        runBlocking { review.submit("a", discard(ids), { null }) { sent.add(it.getString("draft_id")) } }
+        assertEquals(ids, sent)
+        for (id in ids) assertEquals("discarded", store.draft("a", id).getString("state"))
+    }
+
     @Test fun sameDiscardResumesOriginalReasonAndSkipsTheFinishedFirstRow() = runBlocking {
         val ids = several(3)
         review.decide("a", decision(ids[0], "discard"))

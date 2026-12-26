@@ -158,7 +158,10 @@ object RoomTools {
                                 }
                                 "free_history" -> PrivateTime(context).history(actor, offset)
                                 "free_repeat_status" -> CalendarRepeats(context).read(actor).put("operations", CalendarAppointmentChanges.instructions)
-                                "free_repeat_save" -> ToolInputs.json(required("details")).let { a -> require(!a.has("surprise")) { "惊喜暂只支持单次安排" }; CalendarRepeats(context).save(actor, a.getInt("expected_version"), a.getJSONObject("rule")) }
+                                "free_repeat_save" -> {
+                                    val (version, rule) = repeatSaveInput(ToolInputs.json(required("details")))
+                                    CalendarRepeats(context).save(actor, version, rule)
+                                }
                                 "free_repeat_delete" -> ToolInputs.json(required("details")).let { a ->
                                     CalendarRepeats(context).remove(actor, a.getInt("expected_version"), a.getString("id"))
                                     CalendarRepeats(context).read(actor)
@@ -344,7 +347,8 @@ object RoomTools {
                 if (memoryAction == "review_decision" && result is JSONObject && result.optString("state") == "incomplete") {
                     ToolResult(toolName = name, success = false, result = payload,
                         error = "草稿已确认 ${result.getInt("count")} 条，待核对 ${result.getInt("remaining")} 条。请查逐条结果，勿重做成功项。",
-                        memoryReadAction = memoryAction, correctableInput = !result.getBoolean("stop_repair"))
+                        memoryReadAction = memoryAction, correctableInput = !result.getBoolean("stop_repair"),
+                        executionStatus = if (result.has("unconfirmed_from")) "unknown" else null)
                 } else if (name == "companion_life" && action == "free_edit" && result is JSONObject &&
                     result.optString("status") == "scope_required" && result.opt("saved") == false) {
                     ToolResult(name, false, payload, error = result.getString("question") + " details.scope=occurrence|following",
@@ -352,35 +356,80 @@ object RoomTools {
                 } else ToolResult(toolName = name, success = true, result = payload, memoryReadAction = memoryAction)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
+                val storageStatus = SubjectSubmissionFeedback.storageFailureStatus(tool, failure)
                 if (SurprisePrivacy.privateRequest(tool)) {
                     AppLogger.w("RoomTools", "Private request rejected: " + failure.javaClass.simpleName)
                     val reason = when (failure) {
                         is IllegalArgumentException, is IllegalStateException -> failure.message?.take(180)
                         else -> null
                     } ?: "请核对 help 中的字段、权限或存储状态"
-                    return@registerTool ToolResult(name, false, StringResultData("未完成私密操作"), error = reason,
+                    return@registerTool ToolResult(name, false, StringResultData("请按权限核对私密操作回执"), error = reason,
+                        executionStatus = storageStatus,
                         correctableInput = failure is ToolInputs.Invalid ||
                             (failure is InternalStateReportIssue && failure.stage == "input") ||
                             failure is IllegalArgumentException || failure is org.json.JSONException)
                 }
                 if (name == WalletContract.name) AppLogger.e("RoomTools", "Wallet operation failed: ${failure.javaClass.simpleName}")
                 else AppLogger.e("RoomTools", "Room operation failed: $name", failure)
+                val action = tool.parameters.firstOrNull { it.name == "action" }?.value
+                val correctable = failure is ToolInputs.Invalid || when {
+                    name == "companion_memory" && failure is DailyMemoryContract.Issue -> true
+                    name == "companion_diary" && action == "save" && failure is AssistantRoom.StaleDiaryVersion -> true
+                    failure !is InternalStateReportIssue || failure.stage != "input" -> false
+                    action == "form" -> true
+                    name == "companion_diary" -> action in setOf("get", "save") &&
+                        failure.rule in setOf("DIARY_NOT_FOUND", "DATE_FORMAT", "TEXT_LENGTH")
+                    name == "companion_life" && action == "free_repeat_save" -> failure.rule == "REPEAT_INPUT"
+                    name == "companion_life" -> action in setOf("free_plan", "free_progress", "runtime_wait", "ack", "activity", "dream")
+                    else -> false
+                }
                 ToolResult(toolName = name, success = false, result = StringResultData(
-                    if (name == WalletContract.name) WalletContract.failure(failure).toString()
-                    else SubjectSubmissionFeedback.rejected(tool,failure).toString()), error =
-                    if (name == "companion_memory") DailyMemoryContract.error(failure).toString()
-                    else failure.message.orEmpty(),
-                    correctableInput = failure is ToolInputs.Invalid ||
-                        (failure is InternalStateReportIssue && failure.stage == "input" &&
-                            tool.parameters.firstOrNull { it.name == "action" }?.value == "form") || when (name) {
-                        "companion_memory" -> failure is DailyMemoryContract.Issue
-                        "companion_life" -> failure is InternalStateReportIssue && failure.stage == "input" &&
-                            tool.parameters.firstOrNull { it.name == "action" }?.value in setOf("free_plan", "free_progress", "runtime_wait", "ack", "activity", "dream")
-                        else -> false
-                    })
+                    if (name == WalletContract.name) WalletContract.failure(failure).apply {
+                        if (storageStatus == "unknown") put("saved", JSONObject.NULL)
+                    }.toString()
+                    else SubjectSubmissionFeedback.rejected(tool, failure, correctable).toString()), error =
+                    if (name == "companion_memory") DailyMemoryContract.error(failure, correctable).toString()
+                    else failure.message.orEmpty(), correctableInput = correctable, executionStatus = storageStatus)
             }
         }) }
     }
+    // Check the submitted fields before entering save(), which also persists and schedules the next occurrence.
+    internal fun repeatSaveInput(details: JSONObject): Pair<Int, JSONObject> {
+        ToolInputs.expect(!details.has("surprise"), "惊喜暂只支持单次安排")
+        val version = try {
+            details.getInt("expected_version")
+        } catch (_: org.json.JSONException) {
+            throw InternalStateReportIssue("input", "details.expected_version", "REPEAT_INPUT", "请填 free_repeat_status 返回的版本")
+        }
+        val rule = details.optJSONObject("rule")
+            ?: throw InternalStateReportIssue("input", "details.rule", "REPEAT_INPUT", "请填重复规则对象")
+        val conditional = when (rule.optString("frequency")) {
+            "weekly" -> "days"
+            "interval" -> "every"
+            "dates" -> "dates"
+            else -> null
+        }
+        for (key in listOfNotNull("from", "start", "end", "zone", "frequency", "message", conditional)) {
+            SubjectContracts.expect(!rule.isNull(key), "details.rule.$key", "REPEAT_INPUT", "必填，请按 free_repeat_save 表格填写")
+        }
+        val problem = repeatRuleError(rule)
+        if (problem != null) {
+            // The policy checks common fields first. On a rejected rule only, isolate its frequency-specific fields.
+            val field = if (conditional != null && repeatRuleError(JSONObject(rule.toString()).put("frequency", "daily")) == null)
+                "details.rule.$conditional" else "details.rule"
+            throw InternalStateReportIssue("input", field, "REPEAT_INPUT", problem.message ?: "请核对重复安排格式")
+        }
+        return version to rule
+    }
+
+    private fun repeatRuleError(rule: JSONObject): Exception? = try {
+        CalendarRepeatPolicy.validate(rule)
+        null
+    } catch (failure: Exception) {
+        if (failure is org.json.JSONException || failure is java.time.DateTimeException || failure is IllegalArgumentException)
+            failure else throw failure
+    }
+
     private fun page(key: String, data: List<JSONObject>, offset: Int) = JSONObject().put("total", data.size)
         .put(key, JSONArray(data.drop(offset).take(10))).put("next_offset", if (data.size - offset > 10) offset + 10 else JSONObject.NULL)
 }
