@@ -49,6 +49,7 @@ internal fun InternalStatePanel(role: String, onOpenModelSettings: () -> Unit) {
                 InnerFamilyPanel(role, listOf("drive", "need", "desire", "emotion", "sentiment", "feeling"))
                 PrivateFold("原有规则与承接来源") {
                     Text("有效规则和窗口局部状态继续保留。已映射类别共用同一个当前值；尚不明确的含义不会被自动改写。")
+                    InternalStateValuesPanel(role)
                     PrivateRows(role, "legacy_handoff")
                 }
             }

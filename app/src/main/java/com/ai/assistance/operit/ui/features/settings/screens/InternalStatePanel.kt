@@ -31,9 +31,6 @@ import com.ai.assistance.operit.core.companion.InternalStateTimeRules
 import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.math.BigDecimal
@@ -45,9 +42,7 @@ private data class StateEditTarget(val state: JSONObject, val chat: String, val 
 @Composable
 internal fun InternalStateValuesPanel(role: String) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val store = remember { InternalStateStore(context) }
-    val coroutine = rememberCoroutineScope()
-    var enabled by remember(role) { mutableStateOf(store.enabled(role)) }
+    val store = remember(context) { InternalStateStore(context) }
     var reveal by remember(role) { mutableStateOf(false) }
     var category by remember(role) { mutableStateOf("drive") }
     var selectedId by remember(role, reveal) { mutableStateOf<String?>(null) }
@@ -65,52 +60,41 @@ internal fun InternalStateValuesPanel(role: String) {
     }
 
     var error by remember(role) { mutableStateOf("") }
-    var busy by remember(role) { mutableStateOf(false) }
-    LaunchedEffect(role, reveal, enabled, editing) {
-        // Keep the displayed chat, definition version and draft stable until save or cancel.
+    var reading by remember(role, reveal) { mutableStateOf(true) }
+    var revision by remember(role) { mutableIntStateOf(0) }
+    LaunchedEffect(role, reveal, revision, editing) {
+        // Only read the legacy observation on open, refresh, or after leaving the editor.
         if (editing != null) return@LaunchedEffect
-        while (isActive) {
-            try {
-                val observation = withContext(Dispatchers.IO) {
-                    val chat = AssistantWindowRouter.chat(context, role).orEmpty()
-                    InternalStateEngine.observation(store.snapshot(role, chat, false), chat, System.currentTimeMillis(), reveal)
-                        .put("chat_id", chat)
-                }
-                showObservation(observation)
-                error = ""
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) {
-                AppLogger.e("InternalStatePanel", "状态观察读取失败", failure)
-                error = "内部状态读取失败，请稍后重试。"
-                data = JSONObject()
-                timelines = emptyMap()
+        reading = true
+        try {
+            val observation = withContext(Dispatchers.IO) {
+                val chat = AssistantWindowRouter.chat(context, role).orEmpty()
+                InternalStateEngine.observation(store.snapshot(role, chat, false), chat, System.currentTimeMillis(), reveal)
+                    .put("chat_id", chat)
             }
-            delay(3000)
+            showObservation(observation)
+            error = ""
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            AppLogger.e("InternalStatePanel", "状态观察读取失败", failure)
+            error = "原有数值读取失败，请重新读取。"
+            data = JSONObject()
+            timelines = emptyMap()
+        } finally {
+            reading = false
         }
     }
-    SpaceSectionTitle("当前感受与驱力", "这里读取同一份持续状态。点击变化点查看当时的来源；不由页面重新生成内心。")
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("开启这位助手的内部状态", Modifier.weight(1f))
-        Switch(checked = enabled, enabled = !busy, onCheckedChange = { value ->
-            busy = true
-            coroutine.launch {
-                try { withContext(Dispatchers.IO) { store.configure(role, value) }; enabled = value }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) {
-                    AppLogger.e("InternalStatePanel", "状态开关保存失败", failure)
-                    error = "设置未保存，请稍后重试。"
-                } finally { busy = false }
-            }
-        })
-    }
-    if (!enabled) Text("已暂停计算与注入，定义和历史保留。", style = MaterialTheme.typography.bodySmall)
+    SpaceSectionTitle("原有数值与编辑", "在这里查看原规则的数值和来源，点开记录即可进入编辑。")
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("展开助手愿意公开的私密层", Modifier.weight(1f))
         Switch(checked = reveal, onCheckedChange = { reveal = it })
     }
     Text("收起只影响展示。未获许可的私密状态和历史不会显示。", style = MaterialTheme.typography.bodySmall)
     val states = InternalStateEngine.rows(data, "states")
-    Text("当前", style = MaterialTheme.typography.titleMedium)
+    TextButton(enabled = !reading && editing == null, onClick = { revision++ }) {
+        Text(if (reading) "正在读取原有数值…" else "刷新原有数值")
+    }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf("drive", "sentiment", "emotion", "psychology").forEach { kind ->
             val count = states.count { InternalStateEngine.kind(it) == kind }
@@ -118,7 +102,9 @@ internal fun InternalStateValuesPanel(role: String) {
         }
     }
     val classified = states.filter { InternalStateEngine.kind(it) == category }
-    if (classified.isEmpty()) Text("暂无可见的${stateKindLabel(category)}状态。", style = MaterialTheme.typography.bodySmall)
+    if (!reading && error.isBlank() && classified.isEmpty()) {
+        Text("暂无可见的${stateKindLabel(category)}状态。", style = MaterialTheme.typography.bodySmall)
+    }
     classified.forEach { state ->
         key(state.getString("id"), state.getString("instance_scope")) {
             StateCompactCard(state, timelines[state.getString("id") to state.getString("instance_scope")].orEmpty()) { selectedId = state.getString("id") }
@@ -134,12 +120,11 @@ internal fun InternalStateValuesPanel(role: String) {
             }
         }
     }
-    if (states.isEmpty()) Text("开启后，助手可以根据经历新增状态，无需你填写数值。", style = MaterialTheme.typography.bodySmall)
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     val selected = states.firstOrNull { it.getString("id") == selectedId }
     if (selected != null && editing == null) {
         key(selected.getString("id"), selected.getString("instance_scope")) {
-            StateDetailDialog(selected, data, timelines[selected.getString("id") to selected.getString("instance_scope")].orEmpty(), editable = !busy && data.optString("chat_id").isNotBlank(),
+            StateDetailDialog(selected, data, timelines[selected.getString("id") to selected.getString("instance_scope")].orEmpty(), editable = !reading && data.optString("chat_id").isNotBlank(),
                 edit = {
                     editing = StateEditTarget(JSONObject(selected.toString()), data.getString("chat_id"),
                         data.getLong("semantic_revision"))
