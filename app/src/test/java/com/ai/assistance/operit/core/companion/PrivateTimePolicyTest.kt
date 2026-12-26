@@ -109,7 +109,8 @@ class PrivateTimePolicyTest {
         }
         receipt.getJSONObject("request").getJSONArray("parameters").getJSONObject(0).put("value", "read")
         receipt.getJSONObject("request").put("tool", "mcp_ob_update_note")
-        assertEquals("completed", PrivateTimePolicy.progress(plan(), a) { receipt }.getJSONArray("items").getJSONObject(0).getString("status"))
+        // A plugin name alone cannot establish two independent writes.
+        expectFailure("本次活动") { PrivateTimePolicy.progress(plan(), a) { receipt } }
     }
     @Test fun scheduleEditPreservesProgressAndCannotEraseUnfinishedWork() {
         val old = plan(); PrivateTimePolicy.progress(old, progress("working")) { null }

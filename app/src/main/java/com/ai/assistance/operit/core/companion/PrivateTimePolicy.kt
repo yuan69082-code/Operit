@@ -179,7 +179,7 @@ internal object PrivateTimePolicy {
 
     fun triggerSlot(key: String): String? = noticeSuffix.find(key)?.let { key.substring(0, it.range.first) }
 
-    fun progress(plan: JSONObject, a: JSONObject, record: (JSONObject) -> JSONObject? = { null }, receipt: (String) -> JSONObject?): JSONObject {
+    fun progress(plan: JSONObject, a: JSONObject, evidence: ReviewEvidence? = null, receipt: (String) -> JSONObject?): JSONObject {
         checkPlanVersion(a, plan.getInt("version"))
         val item = plan.getJSONArray("items").objects().firstOrNull { it.getString("id") == a.getString("slot_id") }
             ?: error("slot_id不存在")
@@ -193,9 +193,9 @@ internal object PrivateTimePolicy {
                 "一次只能推进一件事，请先保存并暂停当前活动"
             }
         }
-        if (a.has("review_results")) item.put("review_results", a.getJSONArray("review_results"))
+        val submitted = if (a.has("review_results")) a.getJSONArray("review_results") else null
         if (status == "completed" && item.getString("activity") == "review") {
-            val results = item.optJSONArray("review_results")?.objects().orEmpty()
+            val results = (submitted ?: item.optJSONArray("review_results"))?.objects().orEmpty()
             val selected = item.getJSONArray("targets").let { (0 until it.length()).map(it::getString) }
             SubjectContracts.expect(results.map { it.getString("target") }.toSet() == selected.toSet() && results.size == selected.size,
                 "review_results", "MISSING_TARGET", "每个选中范围须有一份review_results，不能只看完就标整理完成")
@@ -207,9 +207,9 @@ internal object PrivateTimePolicy {
                     val ids = r.optJSONArray("action_ids") ?: JSONArray()
                     val records = r.optJSONArray("record_refs") ?: JSONArray()
                     require(ids.length() + records.length() > 0) { "changed须关联实际整理操作action_ids或已采用内部变更record_refs；只读不算整理" }
+                    val target = r.getString("target")
                     records.objects().forEach { ref ->
-                        val adopted = requireNotNull(record(ref)) { "record_refs引用的已采用内部变更不存在" }
-                        require(adopted.getInt("version") == ref.getInt("version")) { "record_refs版本已变化，先读取当前版本" }
+                        requireNotNull(evidence) { "请核对本次活动的记录和版本" }.checkRecord(item, target, ref)
                     }
                     for (i in 0 until ids.length()) {
                         val action = requireNotNull(receipt(ids.getString(i))) { "整理回执不存在：${ids.getString(i)}" }
@@ -224,12 +224,14 @@ internal object PrivateTimePolicy {
                             !(tool == "companion_life" && operation in setOf("activity", "free_progress", "runtime_wait", "free_config", "ack"))) {
                             "纯读取工具、设置或活动进度不能作为整理操作；保存索引、分类、关联或改稿后引用其回执"
                         }
+                        requireNotNull(evidence) { "请核对本次活动和回执" }.checkAction(item, target, ids.getString(i), action)
                     }
                 }
                 require(r.getString("refinement") in setOf("none", "formed")) { "refinement: none|formed；不强制产出精华" }
                 if (r.getString("refinement") == "formed") SubjectContracts.text(r, "insight")
             }
         }
+        if (submitted != null) item.put("review_results", submitted)
         item.put("status", status).put("progress", note).put("failure_pending", false)
             .put("pause_reason", if (status == "paused") "explicit" else "")
         if (status in setOf("paused", "cancelled", "declined", "completed")) {
@@ -304,7 +306,7 @@ internal object PrivateTimePolicy {
         free_plan: {date,expected_version:无计划用0,items:[{id,start:毫秒,end:毫秒,activity:"explore|review|diary|write|sleep|wander|other",goal,targets:[],checks:[毫秒]}]}。增量添加或按id修改，省略的旧活动完整保留，每15分钟格最多两件。取消先free_progress。睡眠与清醒整理不能重叠，可先整理后睡。
         ${CalendarSurprises.INSTRUCTIONS}
         漫游权限见 wander。free_plan 也可单独传 {date,expected_version,wander:"random"或"now",minutes?:1到1440}，在所选日随机排连续空档或今天立即开始，省略时长沿用用户设置。指定时段用 items 的 activity="wander"，重复用 free_repeat_save 的 rule.activity="wander"。双方均可调整或取消漫游，开始后只可 free_edit 保持 start 调整 end（重复用 occurrence），或 free_progress 停止；不能挤占其他安排。
-        free_progress: {date,expected_version,slot_id,status:"working|paused|completed|cancelled|declined",note,review_results?:[{target,reviewed:"实际看了什么",organization:"changed|not_needed",reason,action_ids:[实际整理操作ID],record_refs?:[{kind:"inner|episode|experience|direction|union",id,version}],refinement:"none|formed",insight?:提炼}]}。暂停/取消后不自动恢复，继续须free_progress working；时段外继续另排。changed须成功的写入/整理回执或实际已采用的内部变更，纯读取不算；本轮未采用的报告不能提前冒充已保存，等采用后再续接登记。not_needed说明理由即可，不由程序评判理由是否重要。
+        free_progress: {date,expected_version,slot_id,status:"working|paused|completed|cancelled|declined",note,review_results?:[{target,reviewed:"实际看了什么",organization:"changed|not_needed",reason,action_ids:[实际整理操作ID],record_refs?:[{kind:"inner|episode|experience|direction|union|dream_understanding",id,version}],refinement:"none|formed",insight?:提炼}]}。暂停/取消后不自动恢复，继续须free_progress working；时段外继续另排。changed逐项目核对本时段activity_ids对应的私域写入回执或已采用变更，目标和版本须相符。历史可作依据，读取、未知结果或无关操作不能登记为新改动。本轮未采用的报告不能提前冒充已保存，等采用后再续接登记。not_needed说明理由即可，不由程序评判理由是否重要。
         sleep_choice: {choice:"decline|defer|sleep",note,until?:延迟到的毫秒}。不想睡可拒绝，defer只约这一次；sleep仍须正常报告采用rest，不伪造睡眠。
         essence_get用offset按1200字符读草稿/当前精华；essence_save: {expected_version,text,source_actions?:[实际读过来源的操作ID],source_records?:[{kind:"inner|episode|experience|direction|union|dream_understanding",id,version}]}保存可修改草稿（两种来源至少一种，可引用已经形成的理解，不能冒称本轮尚未采用的记录已存在）；essence_confirm:{expected_version,confirmed:true}明确确认精华，进入下一轮统一材料预算。精华全文总预算384 token，过长时保留草稿并提示重新提炼，不能静默截断；空草稿确认可停用当前精华，旧版用companion_internal_state get section=category_versions id=private_time_essence:current分页查。精华不是人格改写入口。
     """.trimIndent()
