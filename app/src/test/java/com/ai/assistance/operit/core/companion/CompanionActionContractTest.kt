@@ -33,7 +33,22 @@ class CompanionActionContractTest {
                 PrivateTimePolicy.progress(JSONObject(plan.toString()),progress) { receipt(action) }
             }
         }
-        PrivateTimePolicy.progress(plan,progress) { receipt("save") }
+        // A successful save also needs a real target and a link to this slot.
+        assertThrows(IllegalArgumentException::class.java) { PrivateTimePolicy.progress(plan,progress) { receipt("save") } }
+        val activity = JSONObject("""{"id":"a","owner":"r","source_chat":"c","parent":"private"}""")
+        val part = JSONObject("""{"parent":"a","owner":"r","source_chat":"c","activity_id":"a","kind":"operation",
+            "content":{"status":"completed","action_id":"op"}}""")
+        val proof = ReviewEvidence("r", { kind, id -> when (kind to id) {
+            "activity" to "a" -> activity
+            "activity_part" to "a:tool:op:completed" -> part
+            else -> null
+        } }, { _, _ -> null })
+        val save = receipt("save").put("owner","r").put("parent","private").put("source_chat","c")
+            .put("id","op").put("at",10).put("finished_at",12)
+        save.getJSONObject("request").getJSONArray("parameters").put(JSONObject().put("name","date").put("value","2026-12-27"))
+        save.getJSONObject("receipt").put("text", """{"id":"d","owner":"r","edited_by":"r","date":"2026-12-27","version":1,"updated":11}""")
+        row.put("activity_ids",JSONArray().put("a"))
+        PrivateTimePolicy.progress(plan,progress,proof) { save }
         assertEquals("completed",row.getString("status"))
     }
 
