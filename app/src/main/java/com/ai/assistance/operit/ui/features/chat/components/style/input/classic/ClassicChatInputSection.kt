@@ -61,15 +61,15 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.ai.assistance.operit.data.model.AttachmentInfo
 import com.ai.assistance.operit.data.model.InputProcessingState
 import com.ai.assistance.operit.data.model.ChatMessage
-import com.ai.assistance.operit.core.tools.ToolProgressBus
 import com.ai.assistance.operit.ui.common.animations.SimpleAnimatedVisibility
 import com.ai.assistance.operit.ui.features.chat.components.AttachmentChip
 import com.ai.assistance.operit.ui.features.chat.components.AttachmentSelectorPanel
 import com.ai.assistance.operit.ui.features.chat.components.FullscreenInputDialog
 import com.ai.assistance.operit.ui.features.chat.components.style.input.common.rememberMentionVisualTransformation
-import com.ai.assistance.operit.ui.features.chat.components.SimpleLinearProgressIndicator
+import com.ai.assistance.operit.ui.features.chat.components.style.input.common.LinearIndicator
 import com.ai.assistance.operit.ui.features.chat.components.style.input.common.PendingMessageQueuePanel
 import com.ai.assistance.operit.ui.features.chat.components.style.input.common.PendingQueueMessageItem
+import com.ai.assistance.operit.ui.features.chat.components.style.input.common.chatInputStage
 import com.ai.assistance.operit.ui.features.chat.viewmodel.ChatViewModel
 import com.ai.assistance.operit.ui.floating.FloatingMode
 import com.ai.assistance.operit.ui.theme.isLiquidGlassSupported
@@ -168,7 +168,7 @@ fun ClassicChatInputSection(
     val colorScheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
 
-    val toolProgressEvent by ToolProgressBus.progress.collectAsState()
+    val processingStage = if (showInputProcessingStatus) chatInputStage(inputState) else null
 
     // Token limit calculation
     val currentWindowSize by actualViewModel.currentWindowSize.collectAsState()
@@ -374,63 +374,10 @@ fun ClassicChatInputSection(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
 
-            // Input processing indicator
-            SimpleAnimatedVisibility(
-                visible =
-                    showInputProcessingStatus &&
-                        inputState !is InputProcessingState.Idle &&
-                        inputState !is InputProcessingState.Completed &&
-                        inputState !is InputProcessingState.Error
-            ) {
-                val (progressColor, baseMessage) = when (inputState) {
-                    is InputProcessingState.Connecting -> MaterialTheme.colorScheme.tertiary to inputState.message
-                    is InputProcessingState.ExecutingTool -> MaterialTheme.colorScheme.secondary to context.getString(R.string.executing_tool, inputState.toolName)
-                    is InputProcessingState.ToolProgress -> MaterialTheme.colorScheme.secondary to inputState.message
-                    is InputProcessingState.Processing -> MaterialTheme.colorScheme.primary to inputState.message
-                    is InputProcessingState.ProcessingToolResult -> MaterialTheme.colorScheme.tertiary.copy(
-                        alpha = 0.8f
-                    ) to context.getString(R.string.processing_tool_result, inputState.toolName)
-                    is InputProcessingState.Summarizing -> MaterialTheme.colorScheme.tertiary to inputState.message
-                    is InputProcessingState.Receiving -> MaterialTheme.colorScheme.secondary to inputState.message
-                    else -> MaterialTheme.colorScheme.primary to ""
-                }
-
-                var message = baseMessage
-                var progressValue = when (inputState) {
-                    is InputProcessingState.Processing -> 0.3f
-                    is InputProcessingState.Connecting -> 0.6f
-                    is InputProcessingState.Summarizing -> 0.05f
-                    is InputProcessingState.ToolProgress -> inputState.progress
-                    else -> 1f
-                }
-
-                if (inputState is InputProcessingState.ExecutingTool) {
-                    val event = toolProgressEvent
-                    if (event != null && inputState.toolName.contains(event.toolName)) {
-                        progressValue = event.progress
-                        if (event.message.isNotBlank()) {
-                            message = event.message
-                        }
-                    }
-                }
-
-                if (inputState is InputProcessingState.Summarizing) {
-                    val event = toolProgressEvent
-                    if (event != null && event.toolName == ToolProgressBus.SUMMARY_PROGRESS_TOOL_NAME) {
-                        progressValue = event.progress
-                        if (event.message.isNotBlank()) {
-                            message = event.message
-                        }
-                    }
-                }
-
-                SimpleLinearProgressIndicator(
-                    progress = progressValue,
-                    modifier = Modifier.fillMaxWidth(),
-                    color = progressColor
-                )
-
-                if (message.isNotBlank()) {
+            SimpleAnimatedVisibility(visible = processingStage != null) {
+                val stage = processingStage ?: return@SimpleAnimatedVisibility
+                stage.LinearIndicator(Modifier.fillMaxWidth().height(4.dp))
+                if (stage.message.isNotBlank()) {
                     Row(
                         modifier =
                         Modifier
@@ -442,7 +389,7 @@ fun ClassicChatInputSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = message,
+                            text = stage.message,
                             style = MaterialTheme.typography.bodySmall,
                             color =
                             MaterialTheme.colorScheme.onSurface

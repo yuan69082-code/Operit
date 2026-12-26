@@ -45,11 +45,14 @@ internal fun InternalStatePanel(role: String, onOpenModelSettings: () -> Unit) {
                 SubjectConcernsPanel(role)
             }
             "当前" -> {
-                Text("基础机制已安装，但不等于每种感受已经发生。已承接的原规则继续使用同一份状态；未确认含义的保留原值和窗口范围。")
-                InnerFamilyPanel(role, listOf("drive", "need", "desire", "emotion", "sentiment", "feeling"))
+                var stateRevision by remember(role) { mutableIntStateOf(0) }
+                InternalStateActivationSwitch(role) { stateRevision++ }
+                Text("基础类别和这位助手实际采用的内容分开显示。原有规则继续使用同一份状态，未确认含义的条目保留原值和适用窗口。")
+                InnerFamilyPanel(role, listOf("drive", "need", "desire", "emotion", "sentiment", "feeling"), revision = stateRevision)
                 PrivateFold("原有规则与承接来源") {
                     Text("有效规则和窗口局部状态继续保留。已映射类别共用同一个当前值；尚不明确的含义不会被自动改写。")
-                    PrivateRows(role, "legacy_handoff")
+                    InternalStateValuesPanel(role, configurationRevision = stateRevision)
+                    PrivateRows(role, "legacy_handoff", revision = stateRevision)
                 }
             }
             "人格与自我" -> {
@@ -101,15 +104,15 @@ private fun InitialIdentityReference(role: String) {
 }
 
 @Composable
-private fun InnerFamilyPanel(role: String, families: List<String>) {
+private fun InnerFamilyPanel(role: String, families: List<String>, revision: Int = 0) {
     var family by remember(role, families) { mutableStateOf(families.first()) }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         families.forEach { item -> FilterChip(item == family, { family = item }, label = { Text(innerFamilyNames.getValue(item)) }) }
     }
     Text("已安装的基础类别（不预填主观经历）", style = MaterialTheme.typography.titleMedium)
-    PrivateRows(role, "foundation", family)
+    PrivateRows(role, "foundation", family, revision = revision)
     Text("此助手已经采用的个人内容", style = MaterialTheme.typography.titleMedium)
-    PrivateRows(role, "inner_family", family)
+    PrivateRows(role, "inner_family", family, revision = revision)
 }
 
 @Composable

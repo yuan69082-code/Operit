@@ -1,7 +1,6 @@
 package com.ai.assistance.operit.ui.features.chat.viewmodel
 
 import android.content.Intent
-import com.ai.assistance.operit.data.model.AiReference
 import com.ai.assistance.operit.ui.permissions.PermissionLevel
 import java.util.ArrayDeque
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +17,8 @@ class UiStateDelegate {
     // UI状态
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+    private val chatFailures = ChatFailureFeedbackStore()
+    internal val chatFailureFeedback = chatFailures.state
 
     private val _popupMessage = MutableStateFlow<String?>(null)
     val popupMessage: StateFlow<String?> = _popupMessage.asStateFlow()
@@ -43,6 +44,14 @@ class UiStateDelegate {
     /** 清除错误消息 */
     fun clearError() {
         _errorMessage.value = null
+    }
+
+    internal fun showChatFailure(chatId: String, kind: ChatFailureKind, detail: String) {
+        chatFailures.report(chatId, kind, detail)
+    }
+
+    internal fun clearChatReplyFailure(chatId: String) {
+        chatFailures.clearReply(chatId)
     }
 
     /** 显示弹出消息 */

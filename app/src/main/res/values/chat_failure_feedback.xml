@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_feedback_reply_failed">本轮回复失败</string>
+    <string name="chat_feedback_group_member_failed">有成员回复失败</string>
+    <string name="chat_feedback_send_incomplete">消息未能交接</string>
+    <string name="chat_feedback_workspace_failed">工作区更新失败</string>
+    <string name="chat_feedback_summary_failed">对话回顾未完成</string>
+    <string name="chat_feedback_action_incomplete">会话操作未完成</string>
+    <string name="chat_feedback_show_detail">查看详情</string>
+    <string name="chat_feedback_hide_detail">收起详情</string>
+</resources>

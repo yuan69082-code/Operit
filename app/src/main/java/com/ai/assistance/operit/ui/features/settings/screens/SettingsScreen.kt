@@ -19,7 +19,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.core.tools.defaultTool.standard.CookiePrivacyManager
 import com.ai.assistance.operit.data.model.FunctionType
@@ -157,14 +159,14 @@ fun SettingsScreen(
                 ) {
                         CompactSettingsItem(
                                 title = stringResource(id = R.string.settings_model_parameters),
-                                subtitle = stringResource(id = R.string.settings_model_params_subtitle),
+                                subtitle = stringResource(id = R.string.settings_model_parameters_desc),
                                 icon = Icons.Default.Api,
                                 onClick = navigateToModelConfig
                         )
                         
                         CompactSettingsItem(
                                 title = stringResource(id = R.string.settings_functional_model),
-                                subtitle = stringResource(id = R.string.settings_functional_model_subtitle),
+                                subtitle = stringResource(id = R.string.settings_functional_model_desc),
                                 icon = Icons.Default.Tune,
                                 onClick = navigateToFunctionalConfig
                         )
@@ -347,6 +349,7 @@ private fun SettingsSection(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                                 text = title,
+                                modifier = Modifier.semantics { heading() },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -378,8 +381,9 @@ private fun CompactSettingsItem(
         Row(
                 modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable { onClick() }
+                        .clickable(role = Role.Button, onClick = onClick)
                         .padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically
         ) {
@@ -396,16 +400,12 @@ private fun CompactSettingsItem(
                         Text(
                                 text = title,
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                fontWeight = FontWeight.Medium
                         )
                         Text(
                                 text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                 }
                 

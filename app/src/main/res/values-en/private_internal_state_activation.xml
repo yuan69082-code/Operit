@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="private_internal_state_local_label">Internal state on this device</string>
+    <string name="private_internal_state_saving">Saving this setting…</string>
+    <string name="private_internal_state_save_failed">Could not confirm the save. Reopen the app to check this setting.</string>
+    <string name="private_internal_state_enabled">On for this assistant</string>
+    <string name="private_internal_state_paused">Off. Existing state and history are kept.</string>
+</resources>

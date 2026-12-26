@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_feedback_reply_failed">Reply failed</string>
+    <string name="chat_feedback_group_member_failed">A group member could not reply</string>
+    <string name="chat_feedback_send_incomplete">Message could not be handed off</string>
+    <string name="chat_feedback_workspace_failed">Workspace update failed</string>
+    <string name="chat_feedback_summary_failed">Conversation summary incomplete</string>
+    <string name="chat_feedback_action_incomplete">Conversation action incomplete</string>
+    <string name="chat_feedback_show_detail">View details</string>
+    <string name="chat_feedback_hide_detail">Hide details</string>
+</resources>

@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.ui.features.settings.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -151,18 +152,21 @@ internal fun AutonomyEventActions(role: String, item: JSONObject, onChanged: () 
     var message by remember(role, date, slot) { mutableStateOf("") }
     var busy by remember(role, date, slot) { mutableStateOf(false) }
     var error by remember(role, date, slot) { mutableStateOf("") }
-    var notice by remember(role, date, slot) { mutableStateOf("") }
-    fun perform(action: () -> Unit) {
+    fun perform(resumeRequest: Boolean = false, action: () -> Unit) {
         if (busy) return
         busy = true; error = ""
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { action() }
+                if (resumeRequest) Toast.makeText(context, "续做请求已保存，实际进展见活动记录。", Toast.LENGTH_SHORT).show()
                 editing = null; onChanged()
                 try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
                 catch (failure: Exception) { AppLogger.w("AutonomyEvent", "事件操作已保存，后台服务刷新失败", failure) }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { AppLogger.e("AutonomyEvent", "事件操作未保存", failure); error = failure.message.orEmpty() }
+            catch (failure: Exception) {
+                AppLogger.e("AutonomyEvent", "事件操作未保存", failure)
+                error = if (resumeRequest) "续做请求未确认保存，请刷新日程核对。" else failure.message.orEmpty()
+            }
             finally { busy = false }
         }
     }
@@ -175,12 +179,11 @@ internal fun AutonomyEventActions(role: String, item: JSONObject, onChanged: () 
         }) { Text("编辑内容") }
         if (open && !wander && item.getString("activity") != "sleep" &&
             (item.optString("status") in setOf("paused", "failed") || item.getLong("end") <= System.currentTimeMillis())) {
-            TextButton(enabled = !busy, onClick = { perform {
+            TextButton(enabled = !busy, onClick = { perform(resumeRequest = true) {
                 CalendarRecovery(context).request(role, date, slot)
-            }; notice = "提醒保存后会核对原进度续做；当前忙时先排队。" }) { Text("提醒续做") }
+            } }) { Text("提醒续做") }
         }
     }
-    if (notice.isNotBlank() && error.isBlank()) Text(notice, style = MaterialTheme.typography.bodySmall)
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     editing?.let { original ->
         val user = original.optString("author") == "user" && !original.optBoolean("surprise")
