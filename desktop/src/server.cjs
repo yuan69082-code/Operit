@@ -103,6 +103,10 @@ function createSharedServer(options = {}) {
     const user = store.message(chat, 'user', input.message, { attachments });
     // Commit a user turn once, then keep the reply lease until its producer actually stops.
     chat.modelMessages.push(userModel); store.save();
+    const turnStart = chat.modelMessages.length;
+    function replaceTurnHistory(messages) {
+      chat.modelMessages.splice(turnStart, chat.modelMessages.length - turnStart, ...messages);
+    }
     const assistant = store.message(chat, 'assistant', '', { streaming: true, role_name: config.name, model_name: config.model });
     const abort = new AbortController(); busy.set(chat.id, abort);
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -112,17 +116,23 @@ function createSharedServer(options = {}) {
     send('start'); send('user_message', { message: user });
     let lastSave = Date.now();
     try {
-      const result = await transport({ config, history: chat.modelMessages, tools, signal: abort.signal,
+      const result = await transport({ config, history: chat.modelMessages.slice(), tools, signal: abort.signal,
+        onToolCheckpoint: generated => {
+          assistant.toolHistoryStart = turnStart;
+          replaceTurnHistory(generated);
+          store.save();
+        },
         onDelta: async delta => { assistant.content_raw += delta; send('assistant_delta', { message: assistant, delta });
           if (Date.now() - lastSave > 250) { store.save(); lastSave = Date.now(); } },
         onTool: async (name, result) => { if (input.return_tool_status) console.info('pc.tool.complete', name, result.error ? 'error' : 'ok'); }
       });
       assistant.content_raw = result.text;
-      chat.modelMessages.push(...result.generated);
+      replaceTurnHistory(result.generated);
+      store.finishToolStatus(chat, assistant, input.return_tool_status && '电脑工具记录');
       assistant.streaming = false; store.save(); send('assistant_done', { message: assistant });
     } catch (error) {
       console.error('shared.reply', error.message);
-      assistant.streaming = false; assistant.error = error.message; store.save();
+      store.interruptReply(chat, assistant, error.message); store.save();
       send('error', { error: error.message });
     } finally {
       busy.delete(chat.id); res.off('close', disconnected); res.end();
