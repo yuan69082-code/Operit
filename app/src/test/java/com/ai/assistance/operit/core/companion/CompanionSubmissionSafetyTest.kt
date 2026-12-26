@@ -110,6 +110,39 @@ class CompanionSubmissionSafetyTest {
         assertEquals(before.toString(), store.read(key).toString())
     }
 
+    @Test fun repeatedEditNeedsAnExplicitScopeBeforeTheToolReportsSuccess() {
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        val day = java.time.LocalDate.now(zone).plusDays(2)
+        val at = day.atTime(10, 15).atZone(zone).toInstant().toEpochMilli()
+        val time = PrivateTime(context)
+        time.configure(role, JSONObject().put("expected_version", 0).put("enabled", true)
+            .put("start", "00:00").put("end", "00:00").put("zone", zone.id))
+        CalendarRepeats(context).save(role, 0, JSONObject().put("frequency", "daily").put("from", day.toString())
+            .put("start", "10:15").put("end", "10:30").put("zone", zone.id).put("message", "共读"), at - 60_000)
+        fun plan() = time.status(role, day.toString(), false).getJSONObject("plan")
+        val before = plan()
+        val slot = before.getJSONArray("items").getJSONObject(0)
+        val edit = JSONObject().put("date", day.toString()).put("slot_id", slot.getString("id"))
+            .put("expected_version", before.getInt("version")).put("start", at + 3_600_000).put("end", at + 4_500_000)
+        val result = call("companion_life", "free_edit", "details" to edit.toString())
+        assertFalse(result.success)
+        assertTrue(result.error, result.mayCorrectInput)
+        val receipt = JSONObject(result.result.toString())
+        assertFalse(receipt.getBoolean("saved"))
+        assertEquals(listOf("occurrence", "following"), receipt.getJSONArray("choices").let { listOf(it.getString(0), it.getString(1)) })
+        assertEquals(before.toString(), plan().toString())
+        call("companion_life", "free_edit", "details" to edit.put("scope", "occurrence").toString()).json()
+        assertEquals(at + 3_600_000, plan().getJSONArray("items").objects().single { it.optString("status") != "cancelled" }.getLong("start"))
+    }
+
+    @Test fun toolHelpDescribesPairedNotesAndAllSupportedMemoryBindings() {
+        val notes = call("companion_study", "help").json().getString("guide")
+        assertTrue(notes.contains("配对设备"))
+        val maintenance = com.ai.assistance.operit.core.memory.DailyMemoryTool.contract().getString("maintenance")
+        val kinds = maintenance.substringAfter("state_refs:[{kind:").substringBefore(",id,version").split("|").toSet()
+        assertEquals(com.ai.assistance.operit.core.memory.DailyMemoryBindings.kinds, kinds)
+    }
+
     @Test fun formsRequireActualTargetsAndUseExistingVersions() {
         for ((tool, operation) in listOf("companion_todo" to "comment","companion_todo" to "submit",
             "companion_life" to "activity","companion_life" to "dream")) {
