@@ -46,6 +46,25 @@ data class ThemePreferenceValues(
     fun withFloat(name: String, value: Float): ThemePreferenceValues =
         copy(floats = floats + (name to value))
 
+    /** Apply just the fields edited between two snapshots. Optional native keys can be removed. */
+    fun withChangesFrom(before: ThemePreferenceValues, after: ThemePreferenceValues): ThemePreferenceValues {
+        fun <T : Any> merge(current: Map<String, T>, old: Map<String, T>, new: Map<String, T>): Map<String, T> {
+            val result = current.toMutableMap()
+            for (key in old.keys + new.keys) {
+                if (old[key] == new[key]) continue
+                val value = new[key]
+                if (value == null) result.remove(key) else result[key] = value
+            }
+            return result
+        }
+        return ThemePreferenceValues(
+            merge(strings, before.strings, after.strings),
+            merge(booleans, before.booleans, after.booleans),
+            merge(ints, before.ints, after.ints),
+            merge(floats, before.floats, after.floats),
+        )
+    }
+
     companion object {
         fun defaultVisual(): ThemePreferenceValues =
             ThemePreferenceValues(

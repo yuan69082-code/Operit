@@ -1098,13 +1098,42 @@ class UserPreferencesManager private constructor(private val context: Context) {
     suspend fun mutateThemeForPrompt(
         target: ActivePrompt,
         transform: (ThemePreferenceValues) -> ThemePreferenceValues,
-    ) {
-        context.userPreferencesDataStore.edit { preferences ->
-            val prefix = themePrefixForPrompt(target)
+    ): ThemePreferenceValues {
+        val prefix = themePrefixForPrompt(target)
+        val saved = context.userPreferencesDataStore.edit { preferences ->
             val values = transform(readThemePreferenceValues(preferences, prefix))
             writeVisualThemeValues(preferences, prefix, values)
             writeThemeTargetMetadata(preferences, prefix, values)
         }
+        return readThemePreferenceValues(saved, prefix)
+    }
+
+    private fun studioReceiptKey(target: ActivePrompt) =
+        stringPreferencesKey("theme_studio_receipt_" + themePrefixForPrompt(target))
+
+    internal suspend fun themeStudioReceipt(target: ActivePrompt): String? =
+        context.userPreferencesDataStore.data.first()[studioReceiptKey(target)]
+
+    /** The latest studio operation commits with its appearance. Its small receipt
+     * can finish updating the released theme library after a process interruption. */
+    internal suspend fun updateThemeStudio(
+        target: ActivePrompt,
+        prepare: (ThemePreferenceValues) -> Pair<ThemePreferenceValues, String>,
+    ) {
+        context.userPreferencesDataStore.edit { preferences ->
+            val prefix = themePrefixForPrompt(target)
+            val current = readThemePreferenceValues(preferences, prefix)
+            val (next, receipt) = prepare(current)
+            if (next != current) {
+                writeVisualThemeValues(preferences, prefix, next)
+                writeThemeTargetMetadata(preferences, prefix, next)
+            }
+            preferences[studioReceiptKey(target)] = receipt
+        }
+    }
+
+    internal suspend fun confirmThemeStudioReceipt(target: ActivePrompt, receipt: String) {
+        context.userPreferencesDataStore.edit { it[studioReceiptKey(target)] = receipt }
     }
 
     suspend fun resetVisualThemeForPrompt(

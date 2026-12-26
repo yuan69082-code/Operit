@@ -15,7 +15,8 @@ internal class ThemeEditorSession(
 ) {
     private val _values = MutableStateFlow(initialValues)
     private val _hasUnsavedChanges = MutableStateFlow(false)
-    private var baselineValues = initialValues
+    var baselineValues = initialValues
+        private set
     private var resetRequested = false
     private val stagedAssetUris = mutableSetOf<String>()
     private var inFlightSavedValues: ThemePreferenceValues? = null
@@ -127,6 +128,9 @@ internal class ThemeEditorSession(
     }
 
     fun markSaved(savedValues: ThemePreferenceValues) {
+        // Rebase edits made while the DataStore commit was in flight.
+        val submitted = checkNotNull(inFlightSavedValues)
+        _values.value = savedValues.withChangesFrom(submitted, currentValues)
         stagedAssetUris.removeAll(savedValues.strings.values)
         inFlightSavedValues = null
         baselineValues = savedValues

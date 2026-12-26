@@ -299,19 +299,26 @@ internal fun ThemeSettingsContentEditor(
         if (isSaving) return
         val target = state.target
         val savedValues = draft.currentValues
+        val original = draft.baselineValues
         val resetRequested = draft.isResetRequested
         isSaving = true
         draft.beginSave(savedValues)
         scope.launch {
             try {
-                if (sharedAppearance) {
+                val committed = if (sharedAppearance) {
                     preferencesManager.saveSharedAppearance(savedValues)
+                    savedValues
                 } else if (resetRequested) {
                     activePromptManager.resetThemeDraft(target, savedValues)
+                    savedValues
                 } else {
-                    activePromptManager.commitThemeDraft(target, savedValues)
+                    activePromptManager.runThemeTransition {
+                        preferencesManager.mutateThemeForPrompt(target) { latest ->
+                            latest.withChangesFrom(original, savedValues)
+                        }
+                    }
                 }
-                draft.markSaved(savedValues)
+                draft.markSaved(committed)
                 showSaveSuccessMessage = true
                 finishPendingAction(allowNavigation = true)
             } catch (e: CancellationException) {
