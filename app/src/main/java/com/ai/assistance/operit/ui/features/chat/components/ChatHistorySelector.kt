@@ -2485,7 +2485,8 @@ private fun HistorySearchPreview(
         history.title.contains(keyword, ignoreCase = true) -> stringResource(R.string.chat_history_search_title_match)
         else -> stringResource(R.string.chat_history_search_folder_match, history.group.orEmpty())
     }
-    val timestamp = match?.preview?.timestamp ?: history.updatedAt
+    val timestamp: Long = match?.preview?.timestamp
+        ?: history.updatedAt.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
     val date = remember(timestamp) {
         if (timestamp > 0L) {
             java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
