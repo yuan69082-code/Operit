@@ -339,8 +339,10 @@ fun ChatArea(
         if (!isLoadingDisplayWindow && returnToLatestRequested) {
             returnToLatestRequested = false
             if (!hasNewerDisplayHistory) {
-                onAutoScrollToBottomChange?.invoke(true)
-                pendingJumpToMessageTimestamp = lastMessage?.timestamp
+                // Latest is a position. Multiple messages can share the last timestamp.
+                pendingJumpToMessageTimestamp = null
+                if (onAutoScrollToBottomChange != null) onAutoScrollToBottomChange(true)
+                else scrollState.animateScrollToEnd()
             }
         }
     }
@@ -356,13 +358,11 @@ fun ChatArea(
         }
     }
 
-    val lastMessageContentLength = lastMessage?.content?.length
     LaunchedEffect(
         autoScrollToBottom,
         messagesCount,
         hasNewerDisplayHistory,
         isLoadingDisplayWindow,
-        lastMessageContentLength,
         locatorTarget,
     ) {
         if (locatorTarget != null) return@LaunchedEffect
@@ -373,8 +373,6 @@ fun ChatArea(
                 onShowLatestDisplayWindow != null
         ) {
             onShowLatestDisplayWindow.invoke()
-        } else if (autoScrollToBottom && messagesCount > 0) {
-            pendingJumpToMessageTimestamp = lastMessage?.timestamp
         }
     }
 
@@ -646,6 +644,7 @@ fun ChatArea(
         if (showReturnToLatest && onShowLatestDisplayWindow != null) {
             FilledTonalButton(
                 onClick = {
+                    pendingJumpToMessageTimestamp = null
                     returnToLatestRequested = true
                     onShowLatestDisplayWindow()
                 },
