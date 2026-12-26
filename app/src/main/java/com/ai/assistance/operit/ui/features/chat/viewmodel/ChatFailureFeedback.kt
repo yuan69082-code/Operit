@@ -41,11 +41,19 @@ internal class ChatFailureFeedbackStore {
 internal fun conversationFailureFeedback(
     inputState: InputProcessingState,
     notice: ChatFailureFeedback?,
-): List<ChatFailureFeedback> = when (notice?.kind) {
+    pendingQueueState: PendingMessageQueueState? = null,
+): List<ChatFailureFeedback> = buildList {
     // A group report can describe a single failed member while the rest of the round continues.
-    ChatFailureKind.REPLY, ChatFailureKind.GROUP_MEMBER -> listOf(notice)
-    else -> listOfNotNull(
-        (inputState as? InputProcessingState.Error)?.let { ChatFailureFeedback(ChatFailureKind.REPLY, it.message) },
-        notice,
-    )
+    if (notice?.kind == ChatFailureKind.REPLY || notice?.kind == ChatFailureKind.GROUP_MEMBER) {
+        add(notice)
+    } else {
+        if (inputState is InputProcessingState.Error) {
+            add(ChatFailureFeedback(ChatFailureKind.REPLY, inputState.message))
+        }
+        if (notice != null) add(notice)
+    }
+
+    pendingQueueState?.sendFailures?.entries?.lastOrNull()?.let { (messageId, detail) ->
+        add(ChatFailureFeedback(ChatFailureKind.SEND, detail, messageId))
+    }
 }

@@ -284,7 +284,6 @@ val actualViewModel: ChatViewModel = viewModel ?: viewModel { ChatViewModel(cont
     val currentChatId by actualViewModel.currentChatId.collectAsState()
     val isLoading = currentChatId?.let(activeInputChatIds::contains) == true
     val inputProcessingState = currentChatId?.let(inputStates::get) ?: InputProcessingState.Idle
-    val failureFeedback = conversationFailureFeedback(inputProcessingState, currentChatId?.let(failureNotices::get))
     val hasNewerDisplayHistory by actualViewModel.hasNewerDisplayHistory.collectAsState()
     val isLoadingDisplayWindow by actualViewModel.isLoadingDisplayWindow.collectAsState()
     val popupMessage by actualViewModel.popupMessage.collectAsState()
@@ -1130,7 +1129,7 @@ val actualViewModel: ChatViewModel = viewModel ?: viewModel { ChatViewModel(cont
                                 enableEnterToSend = enableEnterToSend,
                                 isLoading = isLoading,
                                 inputState = inputProcessingState,
-                                failureFeedback = failureFeedback,
+                                failureNotice = currentChatId?.let(failureNotices::get),
                                 hasBackgroundImage = effectiveHasBackgroundImage,
                                 chatInputTransparent = chatInputTransparent,
                                 chatInputFloating = chatInputFloating,
@@ -1539,7 +1538,7 @@ private fun ChatInputBottomBar(
     enableEnterToSend: Boolean,
     isLoading: Boolean,
     inputState: InputProcessingState,
-    failureFeedback: List<ChatFailureFeedback>,
+    failureNotice: ChatFailureFeedback?,
     hasBackgroundImage: Boolean,
     chatInputTransparent: Boolean,
     chatInputFloating: Boolean,
@@ -1614,6 +1613,7 @@ private fun ChatInputBottomBar(
     val pendingQueueStates by actualViewModel.pendingMessageQueueStates.collectAsState()
     val pendingQueueState =
         currentChatId?.let { chatId -> pendingQueueStates[chatId] } ?: PendingMessageQueueState()
+    val failureFeedback = conversationFailureFeedback(inputState, failureNotice, pendingQueueState)
     val pendingQueueMessages = pendingQueueState.messages
     val isPendingQueueExpanded = pendingQueueState.isExpanded
     val waifuMergeBuffer = remember(currentChatId) { mutableStateListOf<String>() }

@@ -398,6 +398,7 @@ class MessageCoordinationDelegate(
                     EnhancedAIService.getChatInstance(context, targetChat).currentInputBoundary() else null
                 coroutineScope.launch {
                     val inbox = com.ai.assistance.operit.core.companion.SubjectMessageInbox(context)
+                    var hasDurableReceipt = false
                     try {
                         val (row, originals) = withContext(Dispatchers.IO) {
                             if (turnOptions.queuedMessageId != null) {
@@ -415,6 +416,7 @@ class MessageCoordinationDelegate(
                         }
                         // The receipt is durable before either a summary or a running tool yields.
                         // A duplicate acknowledgement must not start or interrupt another turn.
+                        hasDurableReceipt = true
                         turnOptions.onUserMessagePersisted?.invoke()
                         if (row.getString("status") != "queued") return@launch
                         val accepted = turnOptions.copy(subjectInboxId = inputId, subjectDispatch = true, subjectInputTimestamp = row.getLong("timestamp"),
@@ -448,8 +450,13 @@ class MessageCoordinationDelegate(
                     catch (failure: Exception) {
                         AppLogger.e(TAG, "Accepted input dispatch failed", failure)
                         turnOptions.onUserMessageRejected?.invoke(failure.message ?: "发送失败")
-                        uiStateDelegate.showChatFailure(targetChat, ChatFailureKind.SEND,
-                            "消息接收或发送失败，已保存的输入可在首页核对。${failure.javaClass.simpleName}")
+                        if (hasDurableReceipt && turnOptions.queuedMessageId != null) {
+                            uiStateDelegate.showChatFailure(targetChat, ChatFailureKind.ACTION,
+                                "消息已保存，后续处理未完成。可在首页核对。")
+                        } else {
+                            showSendFailure(targetChat, turnOptions,
+                                "消息接收或发送失败，已保存的输入可在首页核对。${failure.javaClass.simpleName}")
+                        }
                     }
                 }
                 return
@@ -470,7 +477,7 @@ class MessageCoordinationDelegate(
                     turnOptions.onUserMessageRejected?.invoke(failure.message.orEmpty())
                     if (failure is CancellationException) throw failure
                     AppLogger.e(TAG, "Queue handoff failed", failure)
-                    uiStateDelegate.showChatFailure(chat, ChatFailureKind.SEND, "消息未交接，原文仍在待发送列表。")
+                    showSendFailure(chat, turnOptions, "消息未交接，原文仍在待发送列表。")
                 }
             }
             return
@@ -691,6 +698,12 @@ class MessageCoordinationDelegate(
         }
     }
 
+    private fun showSendFailure(chatId: String, options: ChatTurnOptions, detail: String) {
+        // Queue rejections are rendered by the matching handoff callback.
+        if (options.queuedMessageId != null && options.onUserMessageRejected != null) return
+        uiStateDelegate.showChatFailure(chatId, ChatFailureKind.SEND, detail)
+    }
+
     /**
      * 内部发送消息的逻辑
      */
@@ -802,7 +815,7 @@ class MessageCoordinationDelegate(
             rejectBeforeClaim(turnOptions, roleCardIdOverride, chatId, e)
             turnOptions.onCompanionFailure?.invoke(e)
             turnOptions.onUserMessageRejected?.invoke(e.message ?: "无法确定聊天所属助手")
-            uiStateDelegate.showChatFailure(chatId, ChatFailureKind.SEND, e.message ?: "无法确定聊天所属助手")
+            showSendFailure(chatId, turnOptions, e.message ?: "无法确定聊天所属助手")
             return
         }
         if (com.ai.assistance.operit.core.engine.EngineWindow.associated(context, roleCardId)) {
@@ -852,7 +865,7 @@ class MessageCoordinationDelegate(
             if (e is CancellationException) throw e
             rejectBeforeClaim(turnOptions, roleCardId, chatId, e)
             turnOptions.onUserMessageRejected?.invoke(e.message ?: "无法读取模型配置")
-            uiStateDelegate.showChatFailure(chatId, ChatFailureKind.SEND,
+            showSendFailure(chatId, turnOptions,
                 e.message ?: context.getString(R.string.role_card_chat_model_binding_parse_failed)
             )
             return
