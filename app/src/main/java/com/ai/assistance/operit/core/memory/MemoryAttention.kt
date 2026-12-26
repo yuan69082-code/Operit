@@ -93,6 +93,33 @@ internal class AttentionReader(private val db: SupportSQLiteDatabase) {
         return listOf(anchor) + next
     }
 
+    /** Keep the strongest match. Only rotate the other slot after this private
+     * chat really received both versions. Do not use mere search hits as reads. */
+    internal fun companionMatch(actor: String, chat: String, text: String, matches: List<JSONObject>, now: Long): JSONObject {
+        val second = matches[1]
+        if (text.any { it in "“”「」『』《》\"" }) return second
+        val keys = MemoryAttention.terms(text)
+        if (keys.size <= 1 || text.trim() == second.getString("title").substringBefore("〔历史 ")) return second
+        fun version(row: JSONObject) = row.getString("uuid") to row.getInt("version")
+        val anchor = version(matches.first())
+        val recent = turns.recent(actor, chat, now).map { turn ->
+            turn.getJSONArray("rows").memoryRows().filter { it.optString("lane") == "related" && it.has("uuid") }
+                .map { it.getString("uuid") to it.optInt("revision") }
+        }.filter { anchor in it }
+        if (recent.none { version(second) in it }) return second
+        // Never rotate an explicitly linked update or disagreement out of a pair.
+        if (db.query("""SELECT 1 FROM dm_edge WHERE actor=? AND type IN ('updates','contradicts') AND
+                ((source=? AND version=? AND target=?) OR (source=? AND version=? AND target=?)) LIMIT 1""",
+                arrayOf<Any>(actor, anchor.first, anchor.second, second.getString("uuid"),
+                    second.getString("uuid"), second.getInt("version"), anchor.first)).use { it.moveToFirst() }) return second
+        fun age(row: JSONObject) = recent.indexOfFirst { version(row) in it }.let { if (it < 0) recent.size else it }
+        val eligible = matches.drop(2).filter { row ->
+            val body = row.getString("title") + " " + row.getJSONArray("tags").toString() + " " + row.getString("text")
+            row.optDouble("semantic_similarity", 0.0) >= 0.62 || keys.count { body.contains(it, true) } >= 2
+        }
+        return (listOf(second) + eligible).maxBy(::age)
+    }
+
     suspend fun read(context: Context, actor: String, chat: String, input: String, wake: Boolean, persist: Boolean): List<JSONObject> {
         val now = System.currentTimeMillis()
         val opportunity = com.ai.assistance.operit.core.companion.ActivityNotes.current(chat)?.takeIf { it.role == actor }?.opportunity
@@ -102,7 +129,8 @@ internal class AttentionReader(private val db: SupportSQLiteDatabase) {
         var response: JSONObject? = null
         if (continued.isNotEmpty()) direct.addAll(continued)
         else if (MemoryAttention.shouldSearch(text)) {
-            response = index.recall(context, actor, text, automatic = true, network = persist)
+            response = index.recall(context, actor, text, automatic = true, network = persist,
+                attentionChat = if (!wake && persist) chat else null)
             val found = response.getJSONArray("items").memoryRows()
             val keys = MemoryAttention.terms(text)
             val matched = found.filter { it.optString("selection_reason") == "keyword_or_semantic" &&
@@ -121,7 +149,9 @@ internal class AttentionReader(private val db: SupportSQLiteDatabase) {
                     index.row(actor, uuid)?.put("story_edge", relation)
                 }
             }
-            direct.addAll(matched.drop(1).take(2))
+            if (matched.size > 2 && !wake && !MemoryAttention.detail(text) && MemoryAttention.regular(input)) {
+                direct.add(companionMatch(actor, chat, text, matched, now))
+            } else direct.addAll(matched.drop(1).take(2))
         }
         val detailed = continued.isNotEmpty() || MemoryAttention.detail(text)
         val selected = mutableListOf<JSONObject>()
@@ -136,6 +166,7 @@ internal class AttentionReader(private val db: SupportSQLiteDatabase) {
                 chars -= serialized.length
             }
         }
+        val excerptKeys = if (continued.isEmpty()) MemoryAttention.terms(text) else emptyList()
         val anchor = direct.firstOrNull()
         val used = direct.distinctBy { it.getString("uuid") }.take(if (detailed) 4 else 2)
         for ((i, row) in used.withIndex()) {
@@ -148,7 +179,7 @@ internal class AttentionReader(private val db: SupportSQLiteDatabase) {
                 !detailed -> 88
                 i == 0 && used.size > 1 -> 180
                 else -> 320
-            })
+            }, excerptKeys)
             if (i > 0 && anchor != null && row.has("story_edge"))
                 item.put("related_to", anchor.getString("title").take(80)).put("relation", row.getString("story_edge"))
             if (i == 0) {
@@ -162,7 +193,36 @@ internal class AttentionReader(private val db: SupportSQLiteDatabase) {
         return selected
     }
 
-    internal fun material(actor: String, source: JSONObject, lane: String, reason: String, length: Int): JSONObject {
+    // Imported identifiers can exceed the entire preview. Keep the historical
+    // warning and select a verbatim window. Full metadata stays behind the locator.
+    private fun excerpt(raw: String, length: Int, keys: List<String>): String {
+        if (raw.length <= length) return raw
+        fun slice(value: String, start: Int, size: Int): String {
+            val left = if (start > 0 && value[start].isLowSurrogate()) start - 1 else start
+            val end = minOf(value.length, left + size)
+            return value.substring(left, if (end > left && value[end - 1].isHighSurrogate()) end - 1 else end)
+        }
+        val header = raw.substringBefore('\n')
+        val warning = "旧记录的陈述，不是今天新发生或新确认的事实。"
+        val legacy = header.startsWith("历史迁入，原编号 ") && header.endsWith(warning) && header.length < raw.length
+        val prefix = if (legacy) header.length + 1 else 0
+        val body = raw.substring(prefix)
+        val hit = keys.sortedByDescending { it.length }.firstNotNullOfOrNull { key ->
+            body.indexOf(key, ignoreCase = true).takeIf { it >= 0 }?.let { it until it + key.length }
+        }
+        if (length - prefix >= minOf(24, body.length) && (hit == null || prefix + hit.last < length))
+            return slice(raw, 0, length)
+        val label = if (legacy) {
+            val precision = listOf("原文仅记日期，时刻不详；", "原日期不详；", "").first { header.endsWith(it + warning) }
+            "历史迁入，…；$precision$warning\n"
+        } else ""
+        val room = length - label.length
+        if (room <= 0) return slice(raw, 0, length)
+        val start = ((hit?.first ?: 0) - room / 3).coerceIn(0, (body.length - room).coerceAtLeast(0))
+        return label + slice(body, start, room)
+    }
+
+    internal fun material(actor: String, source: JSONObject, lane: String, reason: String, length: Int, keys: List<String> = emptyList()): JSONObject {
         val uuid = source.getString("uuid")
         val version = source.getInt("version")
         val points = db.query("""SELECT p.point,s.chat,s.at FROM dm_point p
@@ -177,7 +237,7 @@ internal class AttentionReader(private val db: SupportSQLiteDatabase) {
         }
         return JSONObject().put("id", "material:daily:$actor:$uuid:$version").put("type", "memory_record")
             .put("owner", actor).put("status", "retrieved").put("memory_lane", lane).put("why", reason)
-            .put("title", source.getString("title")).put("text", source.getString("text").take(length))
+            .put("title", source.getString("title")).put("text", excerpt(source.getString("text"), length, keys))
             .put("kind", source.getString("kind")).put("at", source.getLong("source_at"))
             .put("state", source.getString("state")).put("recorded_at", source.getLong("recorded_at")).put("evidence_keys", points)
             .put("excerpt", true).put("not_new_occurrence", true)

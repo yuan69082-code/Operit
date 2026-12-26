@@ -238,48 +238,111 @@ internal class DailyMemoryIndex(private val db: SupportSQLiteDatabase) {
             .put("meaning", "按来源时间展示各自经历；最新自述不抹除旧经历，updates/contradicts表示明确发展或分歧，不自动作医学或事实确认。")
     }
 
-    /** Exact cosine over disk pages, with an explicit scan budget. This bounds RAM
-     * without lossy quantization or silently claiming a complete semantic search. */
+    /** Read only row identifiers until the bounded shortlist is settled. FTS4 must
+     * drive the join, otherwise SQLite can repeat MATCH for every row of an actor. */
+    private fun lexical(actor: String, terms: List<String>, from: Long, until: Long, automatic: Boolean,
+                        scores: MutableMap<String, Double>): Boolean {
+        if (terms.isEmpty()) return false
+        fun ids(match: String, limit: Int) = db.query("""
+            SELECT s.id FROM dm_fts CROSS JOIN dm_search s ON s.id=dm_fts.docid
+            CROSS JOIN dm_record r ON r.actor=s.actor AND r.uuid=s.uuid AND r.version=s.version
+            WHERE dm_fts MATCH ? AND s.actor=? AND s.at BETWEEN ? AND ?
+            ORDER BY s.at DESC,s.id DESC LIMIT ?
+        """, arrayOf<Any>(match, actor, from, until, limit)).use { c ->
+            buildList { while (c.moveToNext()) add(c.getLong(0)) }
+        }
+        val recent = ids(terms.joinToString(" OR ") { "\"$it\"" }, 97)
+        if (recent.isEmpty()) return false
+        val limited = recent.size > 96
+        // A common word can bury the exact subject before scoring. Intersect the
+        // indexed words of the main phrase, keeping at least 84 recent slots.
+        val focused = if (automatic && limited && terms.size > 1) {
+            val phrase = terms.maxBy { it.length }
+            val parts = terms.filter { it.length == 2 && phrase.contains(it) }
+            val keys = if (parts.size >= 2) parts else terms
+            ids(keys.joinToString(" ") { "\"$it\"" }, 12)
+        } else emptyList()
+        val chosen = (focused + recent).distinct().take(96)
+        val marks = chosen.joinToString { "?" }
+        db.query("""SELECT s.uuid,s.title,s.body,r.retention,s.tags FROM dm_search $visible
+            WHERE s.actor=? AND s.id IN ($marks) AND s.at BETWEEN ? AND ? ORDER BY s.at DESC,s.id DESC""",
+            arrayOf<Any>(actor, *chosen.toTypedArray(), from, until)).use { c ->
+            while (c.moveToNext()) {
+                val title = c.getString(1)
+                val body = c.getString(2)
+                val tags = c.getString(4)
+                val score = 2.0 * terms.count { title.contains(it, true) || tags.contains(it, true) } +
+                    terms.count { body.contains(it, true) }
+                scores[c.getString(0)] = score * if (c.getString(3) == "cold") 0.2 else 1.0
+            }
+        }
+        return limited
+    }
+
     internal suspend fun search(actor: String, input: String, queryVector: FloatArray? = null, model: String = "",
                                 semanticStatus: String = "not_configured", limit: Int = 6, from: Long = 0, until: Long = Long.MAX_VALUE,
-                                automatic: Boolean = false): JSONObject {
+                                automatic: Boolean = false, attentionChat: String? = null): JSONObject {
         require(input.length <= 2000 && limit in 1..12 && from <= until)
         require(queryVector == null || queryVector.size in 1..VECTOR_DIMENSIONS && queryVector.all { it.isFinite() })
         val terms = if (automatic) MemoryAttention.terms(input) else tokens(input).take(16)
         val similarity = mutableMapOf<String, Double>()
         val scores = linkedMapOf<String, Double>()
-        var lexicalLimited = false
-        if (terms.isNotEmpty()) {
-            val match = terms.joinToString(" OR ") { "\"$it\"" }
-            db.query("SELECT s.uuid,s.title,s.body,r.retention,s.tags FROM dm_search $visible JOIN dm_fts ON s.id=dm_fts.rowid WHERE dm_fts MATCH ? AND s.actor=? AND s.at BETWEEN ? AND ? ORDER BY s.at DESC LIMIT 97",
-                arrayOf<Any>(match, actor, from, until)).use { c ->
-                var count = 0
-                while (c.moveToNext()) {
-                    if (++count > 96) { lexicalLimited = true; break }
-                    val title = c.getString(1).lowercase(Locale.ROOT); val text = c.getString(2).lowercase(Locale.ROOT)
-                    scores[c.getString(0)] = (terms.count { title.contains(it) || c.getString(4).contains(it, true) } * 2.0 + terms.count { text.contains(it) }.toDouble()) * if (c.getString(3) == "cold") 0.2 else 1.0
-                }
-            }
-        }
+        val lexicalLimited = lexical(actor, terms, from, until, automatic, scores)
         var scanned = 0; var semanticComplete = true
         if (queryVector != null) {
             val top = PriorityQueue<Pair<String, Double>>(compareBy { it.second })
             val started = System.nanoTime()
-            var after = ""
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                var read = 0
-                db.query("SELECT s.uuid,s.vector,r.retention FROM dm_search $visible WHERE s.actor=? AND s.model=? AND s.vector IS NOT NULL AND s.uuid>? AND s.at BETWEEN ? AND ? ORDER BY s.uuid LIMIT 64",
-                    arrayOf<Any>(actor, model, after, from, until)).use { c ->
+            val key = if (automatic && !attentionChat.isNullOrBlank()) ScanKey(
+                actor, attentionChat, model, queryVector.size, from, until, DailyMemoryContract.hash(input)
+            ) else null
+            val prior = key?.let { ScanWindows.read(db, it) }
+            var after = prior?.after.orEmpty()
+            val seeds = prior?.best.orEmpty()
+            val marks = seeds.joinToString { "?" }
+            val base = """SELECT s.uuid,s.vector,r.retention FROM dm_search $visible
+                WHERE s.actor=? AND s.model=? AND s.vector IS NOT NULL AND s.at BETWEEN ? AND ?"""
+            val args = arrayOf<Any>(actor, model, from, until, *seeds.toTypedArray())
+            fun page(sql: String, params: Array<Any>, advance: Boolean): Int {
+                val before = scanned
+                db.query(sql, params).use { c ->
                     while (c.moveToNext()) {
-                        read++; scanned++; after = c.getString(0)
+                        scanned++
+                        val id = c.getString(0)
+                        if (advance) after = id
                         val value = cosine(queryVector, c.getBlob(1))
-                        if (value >= 0.35) { top.add(after to value * if (c.getString(2) == "cold") 0.2 else 1.0); if (top.size > 16) top.remove() }
+                        if (value >= 0.35) {
+                            top.add(id to value * if (c.getString(2) == "cold") 0.2 else 1.0)
+                            if (top.size > 16) top.remove()
+                        }
                     }
                 }
-                if (read < 64) break
-                if (scanned >= 8192 || System.nanoTime() - started > 250_000_000) { semanticComplete = false; break }
+                return scanned - before
             }
+            // Re-evaluate prior leaders against the current published heads. Their
+            // reads count against the same 8192 vectors and 250 ms as the new pages.
+            currentCoroutineContext().ensureActive()
+            if (seeds.isNotEmpty()) page("$base AND s.uuid IN ($marks)", args, false)
+            val skip = if (seeds.isEmpty()) "" else " AND s.uuid NOT IN ($marks)"
+            val next = "$base$skip AND s.uuid>? ORDER BY s.uuid LIMIT ?"
+            var reachedEnd = false
+            var fromStart = after.isEmpty()
+            while (scanned < 8192 && System.nanoTime() - started < 250_000_000L) {
+                currentCoroutineContext().ensureActive()
+                val size = minOf(64, 8192 - scanned)
+                val read = page(next, args + after + size, true)
+                if (read == 0 && !fromStart && after == prior?.after) {
+                    after = ""
+                    fromStart = true
+                    continue
+                }
+                if (read < size) {
+                    reachedEnd = true
+                    break
+                }
+            }
+            semanticComplete = reachedEnd && fromStart
+            if (key != null) ScanWindows.update(db, key, if (semanticComplete) null else
+                ScanWindow(if (reachedEnd) "" else after, top.map { it.first }, started))
             top.forEach { (id, score) ->
                 similarity[id] = score
                 scores[id] = (scores[id] ?: 0.0) + score * 3.0
@@ -298,11 +361,11 @@ internal class DailyMemoryIndex(private val db: SupportSQLiteDatabase) {
             }
         }
         val ranked = scores.entries.sortedByDescending { it.value }
-        val order = (ranked.filter { it.key in direct }.take((limit - 2).coerceAtLeast(1)) +
+        val order = if (automatic) ranked else (ranked.filter { it.key in direct }.take((limit - 2).coerceAtLeast(1)) +
             ranked.filter { it.key !in direct }.take(2) + ranked).distinctBy { it.key }
         val chosen = order.asSequence().mapNotNull { (id, score) -> row(actor, id)?.takeIf { it.getLong("source_at") in from..until }?.put("score", score)
             ?.apply { similarity[id]?.let { put("semantic_similarity", it) } }
-            ?.put("selection_reason", if (id in direct) "keyword_or_semantic" else "one_hop_association") }.take(limit).toList()
+            ?.put("selection_reason", if (automatic || id in direct) "keyword_or_semantic" else "one_hop_association") }.take(limit).toList()
         val coverage = if (automatic) JSONObject.NULL else db.query("SELECT count(*),sum(CASE WHEN s.model=? AND s.vector IS NOT NULL THEN 1 ELSE 0 END) FROM dm_search $visible WHERE s.actor=?",
             arrayOf<Any>(model, actor)).use { it.moveToFirst(); JSONObject().put("published", it.getLong(0)).put("vectors_for_current_model", it.getLong(1)) }
         return JSONObject().put("items", JSONArray(chosen)).put("lexical_limited", lexicalLimited)
@@ -311,7 +374,7 @@ internal class DailyMemoryIndex(private val db: SupportSQLiteDatabase) {
     }
 
     suspend fun recall(context: Context, actor: String, input: String, limit: Int = 6, from: Long = 0, until: Long = Long.MAX_VALUE,
-                       automatic: Boolean = false, network: Boolean = true): JSONObject = withContext(Dispatchers.IO) {
+                       automatic: Boolean = false, network: Boolean = true, attentionChat: String? = null): JSONObject = withContext(Dispatchers.IO) {
         val config = MemorySearchSettingsPreferences(context, store.profile(actor)).loadCloudEmbedding()
         var status = "not_configured"
         val vector = if (!network || !config.isReady() || input.isBlank()) null else try {
@@ -321,6 +384,23 @@ internal class DailyMemoryIndex(private val db: SupportSQLiteDatabase) {
             com.ai.assistance.operit.util.AppLogger.w("DailyMemory", "Query embedding unavailable: ${e.javaClass.simpleName}")
             status = "unavailable_keyword_only"; null
         }
-        search(actor, input.take(2000), vector, fingerprint(config), status, limit, from, until, automatic)
+        search(actor, input.take(2000), vector, fingerprint(config), status, limit, from, until, automatic, attentionChat)
+    }
+}
+
+// A cursor is only a hint for repeated ordinary requests in this process. Never
+// persist a query, a vector, a score or a read receipt for an unfinished scan.
+private data class ScanKey(val actor: String, val chat: String, val model: String, val dimensions: Int,
+                           val from: Long, val until: Long, val digest: String)
+private data class ScanWindow(val after: String, val best: List<String>, val started: Long)
+private object ScanWindows {
+    private val cursors = java.util.WeakHashMap<SupportSQLiteDatabase, LinkedHashMap<ScanKey, ScanWindow>>()
+    @Synchronized fun read(db: SupportSQLiteDatabase, key: ScanKey) = cursors[db]?.get(key)
+        ?.takeIf { System.nanoTime() - it.started < 86_400_000_000_000L }
+    @Synchronized fun update(db: SupportSQLiteDatabase, key: ScanKey, window: ScanWindow?) {
+        val rows = cursors.getOrPut(db) { linkedMapOf() }
+        rows.remove(key)
+        if (window != null) rows[key] = window
+        if (rows.size > 8) rows.remove(rows.keys.first())
     }
 }
