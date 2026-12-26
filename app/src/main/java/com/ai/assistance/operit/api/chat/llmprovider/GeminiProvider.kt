@@ -36,7 +36,6 @@ import java.net.URL
 import java.net.UnknownHostException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.awaitCancellation
@@ -227,11 +226,12 @@ open class GeminiProvider(
     class HttpStatusException(
         message: String,
         override val statusCode: Int,
-        val retryAfterMs: Long? = null,
+        override val retryAfterMs: Long? = null,
         cause: Throwable? = null
     ) : IOException(message, cause), HttpStatusCodeException
 
-    private class PromptBlockedException(message: String) : IOException(message)
+    // An explicit prompt rejection is final even when a route wraps this IOException.
+    internal class PromptBlockedException(message: String) : IOException(message)
 
     // Token计数
     private val tokenCacheManager = TokenCacheManager()
@@ -396,6 +396,7 @@ open class GeminiProvider(
     private data class GeminiResponseState(
         var isInThinkingMode: Boolean = false,
         var hasBusinessOutput: Boolean = false,
+        val counters: ProviderTokenCounters = ProviderTokenCounters(),
     )
 
     private fun encodeGeminiThoughtSignature(signature: String): String {
@@ -1174,9 +1175,9 @@ open class GeminiProvider(
         AppLogger.w(TAG, "$errorText，将在 ${retryDelayMs}ms 后进行第 $newRetryCount 次重试...", exception)
         if (!shouldSuppressKeyPoolRateLimitNotice(apiKeyProvider, exception, TAG)) {
             onNonFatalError(buildRetryMessage(errorText, newRetryCount) +
-                context.getString(R.string.gemini_retry_wait_seconds, (retryDelayMs + 999) / 1000))
+                context.getString(R.string.gemini_retry_wait_seconds, (retryDelayMs - 1) / 1000 + 1))
         }
-        delay(retryDelayMs)
+        LlmRetryPolicy.awaitRetry(retryDelayMs) { isManuallyCancelled }
         return newRetryCount
     }
 
@@ -1974,34 +1975,15 @@ open class GeminiProvider(
 
             // 提取实际的token使用数据：必须先于 candidates/content 的提前返回执行，
             // 否则“无 candidates 但带 usageMetadata”的响应（如 prompt 被拦截）会漏记用量。
-            var serverUsageApplied = false
-            val usageMetadata = json.optJSONObject("usageMetadata")
-            if (usageMetadata != null) {
-                val promptTokenCount = usageMetadata.optLong("promptTokenCount", 0L)
-                val cachedContentTokenCount = usageMetadata.optLong("cachedContentTokenCount", -1L)
-                val candidatesTokenCount = usageMetadata.optLong("candidatesTokenCount", 0L)
-
-                val hasServerUsage =
-                    usageMetadata.has("promptTokenCount") ||
-                        usageMetadata.has("cachedContentTokenCount") ||
-                        usageMetadata.has("candidatesTokenCount")
-                if (hasServerUsage) {
-                    serverUsageApplied = true
-                    // 更新实际的token计数
-                    val actualInputTokens = (promptTokenCount - cachedContentTokenCount.coerceAtLeast(0L)).coerceAtLeast(0)
-                    tokenCacheManager.updateActualTokens(actualInputTokens, cachedContentTokenCount)
-                    tokenCacheManager.setOutputTokens(candidatesTokenCount)
-
-                    logDebug("API实际Token使用: 输入=$actualInputTokens, 缓存=$cachedContentTokenCount, 输出=$candidatesTokenCount")
-
-                    // 更新回调，使用实际的token统计
-                    onTokensUpdated(
-                        tokenCacheManager.totalInputTokenCount,
-                        tokenCacheManager.cachedInputTokenCount,
-                        tokenCacheManager.outputTokenCount
-                    )
-                    usage = ProviderUsageNormalizer.gemini(usageMetadata)
-                }
+            usage = ProviderUsageNormalizer.gemini(json.optJSONObject("usageMetadata"))
+            val serverUsageApplied = usage?.outputTokens != null
+            if (usage != null) {
+                responseState.counters.update(tokenCacheManager, usage)
+                onTokensUpdated(
+                    tokenCacheManager.totalInputTokenCount,
+                    tokenCacheManager.cachedInputTokenCount,
+                    tokenCacheManager.outputTokenCount
+                )
             }
 
             // 提取候选项

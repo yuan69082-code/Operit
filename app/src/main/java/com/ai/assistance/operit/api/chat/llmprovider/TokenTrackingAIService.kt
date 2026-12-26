@@ -7,6 +7,7 @@ import com.ai.assistance.operit.data.model.ModelOption
 import com.ai.assistance.operit.data.model.ModelParameter
 import com.ai.assistance.operit.data.model.TokenUsageRecordEntity
 import com.ai.assistance.operit.data.model.ToolPrompt
+import com.ai.assistance.operit.data.stats.ProviderUsageNormalizer
 import com.ai.assistance.operit.data.stats.ProviderUsageSnapshot
 import com.ai.assistance.operit.data.stats.TokenUsageRepository
 import com.ai.assistance.operit.util.AppLogger
@@ -256,7 +257,7 @@ class TokenTrackingAIService(
         fun onUsage(usage: ProviderUsageSnapshot, attempt: Int) {
             synchronized(lock) {
                 val key = attempt.coerceAtLeast(1)
-                attempts[key] = merge(attempts[key], usage)
+                attempts[key] = ProviderUsageNormalizer.merge(attempts[key], usage)
             }
         }
 
@@ -287,15 +288,7 @@ class TokenTrackingAIService(
             require(separator > 0 && separator < providerModel.lastIndex) {
                 "provider:model is required for token usage events"
             }
-            // 推理不再作为独立统计列落库；provider 明确将其独立于 output 上报时，
-            // 先并入持久化 output，保持总量与费用口径完整。
-            val reportedOutputTokens = snapshot.outputTokens
-            val persistedOutputTokens = when {
-                reportedOutputTokens != null && snapshot.reasoningIncludedInOutput == false ->
-                    snapshot.reasoningTokens?.let { saturatedAdd(reportedOutputTokens, it) }
-                reportedOutputTokens != null -> reportedOutputTokens
-                else -> null
-            }
+            val persistedOutputTokens = snapshot.billableOutputTokens
             if (snapshot.uncachedInputTokens == null &&
                 snapshot.cachedInputTokens == null &&
                 snapshot.cacheWriteTokens == null &&
@@ -320,21 +313,6 @@ class TokenTrackingAIService(
         }
 
         fun markPersisted(): Boolean = !cancelled.get() && finished.compareAndSet(false, true)
-
-        private fun merge(
-            previous: ProviderUsageSnapshot?,
-            update: ProviderUsageSnapshot,
-        ): ProviderUsageSnapshot {
-            if (previous == null || update.completeSnapshot) return update
-            return update.copy(
-                uncachedInputTokens = update.uncachedInputTokens ?: previous.uncachedInputTokens,
-                cachedInputTokens = update.cachedInputTokens ?: previous.cachedInputTokens,
-                cacheWriteTokens = update.cacheWriteTokens ?: previous.cacheWriteTokens,
-                totalInputTokens = update.totalInputTokens ?: previous.totalInputTokens,
-                outputTokens = update.outputTokens ?: previous.outputTokens,
-                reasoningTokens = update.reasoningTokens ?: previous.reasoningTokens,
-            )
-        }
     }
 
     companion object {
@@ -363,8 +341,5 @@ class TokenTrackingAIService(
                 }
             }
         }
-
-        private fun saturatedAdd(left: Long, right: Long): Long =
-            if (Long.MAX_VALUE - left < right) Long.MAX_VALUE else left + right
     }
 }

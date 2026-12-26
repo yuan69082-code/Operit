@@ -16,7 +16,8 @@ data class ModelPricingDefaults(
     val outputPricePerMillion: Double,
     val cachedInputPricePerMillion: Double,
     val pricePerRequest: Double,
-    val currency: PricingCurrency
+    val currency: PricingCurrency,
+    val cacheWritePricePerMillion: Double = inputPricePerMillion,
 )
 
 object DefaultModelPricingCollect {
@@ -206,7 +207,15 @@ object DefaultModelPricingCollect {
 
     fun getDefaultPricing(providerModel: String): ModelPricingDefaults {
         val normalized = providerModel.trim().lowercase()
-        scrapedModelDefaults[normalized]?.let { return it }
+        scrapedModelDefaults[normalized]?.let { defaults ->
+            // 仅适用 Anthropic 直连的公开参考价。按模型名查找时不能把同名中转也改成这个价格。
+            // 历史记录仅有合计写量，按默认 5 分钟估算，使用其他 TTL 的配置可以自设写入单价。
+            return when (normalized) {
+                "anthropic:claude-sonnet-4-6" ->
+                    defaults.copy(cachedInputPricePerMillion = 0.30, cacheWritePricePerMillion = 3.75)
+                else -> defaults
+            }
+        }
 
         val (provider, model) = splitProviderModel(providerModel)
 

@@ -10,6 +10,7 @@ import com.ai.assistance.operit.data.model.ApiProviderType
 import com.ai.assistance.operit.data.model.ModelOption
 import com.ai.assistance.operit.data.model.ModelParameter
 import com.ai.assistance.operit.data.model.ToolPrompt
+import com.ai.assistance.operit.data.stats.ProviderUsageNormalizer
 import com.ai.assistance.operit.api.chat.llmprovider.EndpointCompleter
 import com.ai.assistance.operit.util.ChatUtils
 import com.ai.assistance.operit.util.HttpLogSanitizer
@@ -72,7 +73,8 @@ open class ClaudeProvider(
     class HttpStatusException(
         message: String,
         override val statusCode: Int,
-        cause: Throwable? = null
+        cause: Throwable? = null,
+        override val retryAfterMs: Long? = null,
     ) : IOException(message, cause), HttpStatusCodeException
 
     // 添加token计数器
@@ -146,105 +148,7 @@ open class ClaudeProvider(
         AppLogger.d("AIService", "取消标志已设置，流读取将立即被中断")
     }
 
-    private data class AnthropicUsageCounts(
-        val actualInputTokens: Long,
-        val cachedInputTokens: Long,
-        val totalInputTokens: Long,
-        val outputTokens: Long,
-        val cacheCreationInputTokens: Long
-    )
-
-    private fun sumNumericFields(jsonObject: JSONObject?): Long {
-        jsonObject ?: return 0L
-
-        var total = 0L
-        val keys = jsonObject.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            when (val value = jsonObject.opt(key)) {
-                is Number -> total += value.toLong()
-                is JSONObject -> total += sumNumericFields(value)
-            }
-        }
-        return total
-    }
-
-    private fun parseAnthropicUsage(
-        usage: JSONObject?,
-        openAiCompatible: Boolean,
-    ): AnthropicUsageCounts? {
-        usage ?: return null
-        if (openAiCompatible) return parseOpenAiCompatibleUsage(usage)
-
-        // 评审 P1-5：显式全零 payload 也是“已观察到的 usage”——按字段存在判断，
-        // 不能按 “>0” 过滤；P2-1：Long 解析，旧 UI 计数边界饱和 Int。
-        val hasAny =
-            usage.has("input_tokens") || usage.has("prompt_tokens") ||
-                usage.has("cache_read_input_tokens") || usage.has("cached_tokens") ||
-                usage.has("cache_creation_input_tokens") || usage.has("cache_creation") ||
-                usage.has("output_tokens") || usage.has("completion_tokens")
-        if (!hasAny) return null
-
-        val cachedInputTokens = when {
-            usage.has("cache_read_input_tokens") -> usage.optLong("cache_read_input_tokens", 0L)
-            usage.optJSONObject("input_tokens_details") != null ->
-                usage.optJSONObject("input_tokens_details")?.optLong("cached_tokens", -1L) ?: -1L
-            else -> usage.optLong("cached_tokens", -1L)
-        }.coerceAtLeast(-1L)
-
-        val cacheCreationInputTokens = when {
-            usage.has("cache_creation_input_tokens") -> usage.optLong("cache_creation_input_tokens", 0L)
-            usage.optJSONObject("cache_creation") != null ->
-                sumNumericFields(usage.optJSONObject("cache_creation"))
-            else -> 0L
-        }.coerceAtLeast(0L)
-
-        val actualInputTokens = if (usage.has("input_tokens")) {
-            usage.optLong("input_tokens", 0L).coerceAtLeast(0L) + cacheCreationInputTokens
-        } else {
-            (usage.optLong("prompt_tokens", 0L).coerceAtLeast(0L) - cachedInputTokens.coerceAtLeast(0L))
-                .coerceAtLeast(0L) + cacheCreationInputTokens
-        }
-
-        val totalInputTokens = actualInputTokens + cachedInputTokens.coerceAtLeast(0L)
-        val outputTokens =
-            usage.optLong("output_tokens", usage.optLong("completion_tokens", 0L)).coerceAtLeast(0L)
-
-        return AnthropicUsageCounts(
-            actualInputTokens = actualInputTokens,
-            cachedInputTokens = cachedInputTokens,
-            totalInputTokens = totalInputTokens,
-            outputTokens = outputTokens,
-            cacheCreationInputTokens = cacheCreationInputTokens
-        )
-    }
-
-    private fun parseOpenAiCompatibleUsage(usage: JSONObject): AnthropicUsageCounts? {
-        val hasAny =
-            usage.has("prompt_tokens") || usage.has("input_tokens") ||
-                usage.has("completion_tokens") || usage.has("output_tokens")
-        if (!hasAny) return null
-
-        val totalInputTokens =
-            usage.optLong("prompt_tokens", usage.optLong("input_tokens", 0L)).coerceAtLeast(0L)
-        val cachedInputTokens =
-            usage.optJSONObject("prompt_tokens_details")
-                ?.optLong("cached_tokens", -1L)
-                ?: usage.optJSONObject("input_tokens_details")
-                    ?.optLong("cached_tokens", -1L)
-                ?: usage.optLong("cached_tokens", -1L)
-        val outputTokens =
-            usage.optLong("completion_tokens", usage.optLong("output_tokens", 0L)).coerceAtLeast(0L)
-        return AnthropicUsageCounts(
-            actualInputTokens = (totalInputTokens - cachedInputTokens.coerceAtLeast(0L)).coerceAtLeast(0L),
-            cachedInputTokens = cachedInputTokens.coerceAtLeast(-1L),
-            totalInputTokens = totalInputTokens,
-            outputTokens = outputTokens,
-            cacheCreationInputTokens = 0L,
-        )
-    }
-
-    private suspend fun applyAnthropicUsage(
+    private suspend fun ProviderTokenCounters.applyAnthropicUsage(
         usage: JSONObject?,
         onTokensUpdated: suspend (input: Long, cachedInput: Long, output: Long) -> Unit,
         source: String,
@@ -254,45 +158,20 @@ open class ClaudeProvider(
         completeSnapshot: Boolean = false,
         openAiCompatible: Boolean = false,
     ): Boolean {
-        val parsed = parseAnthropicUsage(usage, openAiCompatible) ?: return false
-
-        if (completeSnapshot || usage?.has("input_tokens") == true || usage?.has("prompt_tokens") == true ||
-            usage?.has("cache_read_input_tokens") == true) {
-            tokenCacheManager.updateActualTokens(parsed.actualInputTokens, parsed.cachedInputTokens)
-        }
-
-        if (overwriteOutputTokens) {
-            tokenCacheManager.setOutputTokens(parsed.outputTokens)
-        }
-
-        AppLogger.d(
-            "AIService",
-            "Claude[$source]实际Token: 输入=${parsed.totalInputTokens}, 缓存=${parsed.cachedInputTokens}, 输出=${parsed.outputTokens}, cache_creation=${parsed.cacheCreationInputTokens}"
-        )
-
+        val normalized = if (openAiCompatible) {
+            ProviderUsageNormalizer.openAiChatCompletions(usage, completeSnapshot, providerType.name)
+        } else {
+            ProviderUsageNormalizer.anthropic(usage, completeSnapshot)
+        } ?: return false
+        update(tokenCacheManager, normalized, overwriteOutputTokens)
+        AppLogger.d("AIService", "Claude[$source] input=${normalized.totalInputTokens}, " +
+            "read=${normalized.cachedInputTokens}, write=${normalized.cacheWriteTokens}, output=${normalized.outputTokens}")
         onTokensUpdated(
             tokenCacheManager.totalInputTokenCount,
             tokenCacheManager.cachedInputTokenCount,
             tokenCacheManager.outputTokenCount
         )
-        val normalizedUsage =
-            if (openAiCompatible) {
-                com.ai.assistance.operit.data.stats.ProviderUsageNormalizer.openAiChatCompletions(
-                    usage,
-                    completeSnapshot,
-                )
-            } else {
-                com.ai.assistance.operit.data.stats.ProviderUsageNormalizer.anthropic(
-                    usage,
-                    completeSnapshot,
-                )
-            }
-        onUsageReported?.invoke(
-            // 流式 start/delta 是部分更新（省略字段保留旧值）；非流式最终响应是
-            // 完整快照中 null 表示明确未知，覆盖该 attempt 的旧值。
-            normalizedUsage ?: return true,
-            attemptNumber
-        )
+        onUsageReported?.invoke(normalized, attemptNumber)
         return true
     }
 
@@ -1314,12 +1193,12 @@ open class ClaudeProvider(
 
         // A terminal failure must retain its streamed text; only a replacement request discards it.
         onRetryAccepted()
-        val retryDelayMs = LlmRetryPolicy.nextDelayMs(newRetryCount)
+        val retryDelayMs = LlmRetryPolicy.nextDelayMs(newRetryCount, exception)
         AppLogger.w("AIService", "【Claude】$errorText，将在 ${retryDelayMs}ms 后进行第 $newRetryCount 次重试...", exception)
         if (!shouldSuppressKeyPoolRateLimitNotice(apiKeyProvider, exception, "AIService")) {
             onNonFatalError(buildRetryMessage(errorText, newRetryCount))
         }
-        delay(retryDelayMs)
+        LlmRetryPolicy.awaitRetry(retryDelayMs) { isManuallyCancelled }
         return newRetryCount
     }
 
@@ -1436,6 +1315,7 @@ open class ClaudeProvider(
             }
 
             val currentAttempt = ++outboundAttempt
+            val counters = ProviderTokenCounters()
             var streamCompletionConfirmed = !stream
             val call = try {
                 if (retryCount > 0) {
@@ -1478,7 +1358,10 @@ open class ClaudeProvider(
                             if (response.code in 400..499) {
                                 throw HttpStatusException(
                                     context.getString(R.string.openai_error_api_request_failed_with_status, response.code, errorBody),
-                                    statusCode = response.code
+                                    statusCode = response.code,
+                                    retryAfterMs = GeminiRetryDelay.retryAfterMillis(
+                                        response.header("Retry-After"), System.currentTimeMillis()
+                                    )
                                 )
                             }
                             throw IOException(context.getString(R.string.openai_error_api_request_failed_with_status, response.code, errorBody))
@@ -1535,7 +1418,7 @@ open class ClaudeProvider(
                                 ) {
                                     streamCompletionConfirmed = true
                                 }
-                                applyAnthropicUsage(
+                                counters.applyAnthropicUsage(
                                     usage = jsonResponse.optJSONObject("usage"),
                                     onTokensUpdated = onTokensUpdated,
                                     source = "openai_compatible_jsonl",
@@ -1570,7 +1453,7 @@ open class ClaudeProvider(
                                 receivedContent.append(resultText)
                                 tokenCacheManager.addOutputTokens(ChatUtils.estimateTokenCount(resultText))
                             }
-                            val usageApplied = applyAnthropicUsage(
+                            val usageApplied = counters.applyAnthropicUsage(
                                 usage = json.optJSONObject("usage"),
                                 onTokensUpdated = onTokensUpdated,
                                 source = "non_streaming_json",
@@ -1608,7 +1491,7 @@ open class ClaudeProvider(
                                 receivedContent.append(resultText)
                                 tokenCacheManager.addOutputTokens(ChatUtils.estimateTokenCount(resultText))
                             }
-                            val usageApplied = applyAnthropicUsage(
+                            val usageApplied = counters.applyAnthropicUsage(
                                 usage = json.optJSONObject("usage"),
                                 onTokensUpdated = onTokensUpdated,
                                 source = "non_streaming_response",
@@ -1692,7 +1575,7 @@ open class ClaudeProvider(
                                 ) {
                                     streamCompletionConfirmed = true
                                 }
-                                applyAnthropicUsage(
+                                counters.applyAnthropicUsage(
                                     usage = jsonResponse.optJSONObject("usage"),
                                     onTokensUpdated = onTokensUpdated,
                                     source = "openai_compatible_streaming",
@@ -1709,7 +1592,7 @@ open class ClaudeProvider(
                                 "ping" -> {
                                 }
                                 "message_start" -> {
-                                    applyAnthropicUsage(
+                                    counters.applyAnthropicUsage(
                                         usage = jsonResponse.optJSONObject("message")?.optJSONObject("usage"),
                                         onTokensUpdated = onTokensUpdated,
                                         source = "message_start",
@@ -1863,7 +1746,7 @@ open class ClaudeProvider(
                                     }
                                 }
                                 "message_delta" -> {
-                                    applyAnthropicUsage(
+                                    counters.applyAnthropicUsage(
                                         usage = jsonResponse.optJSONObject("usage"),
                                         onTokensUpdated = onTokensUpdated,
                                         source = "message_delta",
@@ -1932,7 +1815,7 @@ open class ClaudeProvider(
                                     receivedContent.append(resultText)
                                     tokenCacheManager.addOutputTokens(ChatUtils.estimateTokenCount(resultText))
                                 }
-                                val usageApplied = applyAnthropicUsage(
+                                val usageApplied = counters.applyAnthropicUsage(
                                     usage = wholeJson.optJSONObject("usage"),
                                     onTokensUpdated = onTokensUpdated,
                                     source = "buffered_json_fallback",
@@ -1987,7 +1870,7 @@ open class ClaudeProvider(
                                     ) {
                                         streamCompletionConfirmed = true
                                     }
-                                    applyAnthropicUsage(
+                                    counters.applyAnthropicUsage(
                                         usage = obj.optJSONObject("usage"),
                                         onTokensUpdated = onTokensUpdated,
                                         source = "openai_compatible_jsonl",

@@ -91,14 +91,8 @@ internal fun TokenStatsStackedBarChart(
     tooltipCard: Boolean = true,
     stackSelector: (TokenStatsTrendBucket) -> List<Pair<Double, Color>>,
     stackLabels: (TokenStatsTrendBucket) -> List<String>,
-    /**
-     * tooltip/无障碍里的“合计”数值。默认 = 堆叠分量之和（诊断口径）；调用方可
-     * 传入 canonical 合计（如 totalTokens）使展示总 Token 与聚合器口径一致，
-     * 堆叠分量仍作为诊断明细展示。
-     */
-    stackTotalSelector: (TokenStatsTrendBucket) -> Double = { bucket ->
-        stackSelector(bucket).sumOf { it.first }
-    },
+    // 仅用查询层确认的总量。数据不完整时不能把空堆叠求和为 0。
+    stackTotalSelector: (TokenStatsTrendBucket) -> Double?,
     unknownNote: (TokenStatsTrendBucket) -> String? = { null },
 ) {
     if (buckets.isEmpty()) {
@@ -142,17 +136,12 @@ internal fun TokenStatsStackedBarChart(
                             chartLabel,
                             bucketTimeLabel(selected.bucketStartMs, granularity, zone),
                             positionText,
-                            formatValue(stackTotalSelector(selected)),
+                            stackTotalSelector(selected)?.let(formatValue) ?: "–",
                         )
-                        val rows = stacks.mapIndexedNotNull { index, (value, _) ->
-                            val label = stackLabels(selected).getOrNull(index) ?: ""
-                            if (value > 0.0 || label.isNotEmpty()) {
-                                "${label.ifEmpty { "" }} ${formatValue(value)}".trim()
-                            } else {
-                                null
-                            }
+                        val rows = stacks.zip(stackLabels(selected)) { (value, _), label ->
+                            "$label ${formatValue(value)}"
                         }
-                        contentDescription = chartAccessibilityDescription(summary, rows)
+                        contentDescription = chartAccessibilityDescription(summary, rows + listOfNotNull(unknownNote(selected)))
                         stateDescription = positionText
                         role = Role.Image
                         customActions = listOf(
@@ -236,18 +225,13 @@ internal fun TokenStatsStackedBarChart(
                 title = bucketTimeLabel(selected.bucketStartMs, granularity, zone),
                 rows =
                     if (tooltipCard) {
-                        stacks.mapIndexedNotNull { index, (value, color) ->
-                            val label = stackLabels(selected).getOrNull(index) ?: ""
-                            if (value > 0.0 || label.isNotEmpty()) {
-                                Triple(color, label, formatValue(value))
-                            } else {
-                                null
-                            }
+                        stacks.zip(stackLabels(selected)) { (value, color), label ->
+                            Triple(color, label, formatValue(value))
                         }
                     } else {
                         emptyList()
                     },
-                total = formatValue(stackTotalSelector(selected)),
+                total = stackTotalSelector(selected)?.let(formatValue) ?: "–",
                 unknownNote = unknownNote(selected),
                 style = style,
                 card = tooltipCard,
@@ -315,9 +299,9 @@ internal fun TokenStatsLineChart(
                             chartLabel,
                             bucketTimeLabel(selected.bucketStartMs, granularity, zone),
                             positionText,
-                            if (value == null) "" else formatValue(value),
+                            value?.let(formatValue) ?: "–",
                         )
-                        contentDescription = chartAccessibilityDescription(summary, emptyList())
+                        contentDescription = chartAccessibilityDescription(summary, listOfNotNull(unknownNote(selected)))
                         stateDescription = positionText
                         role = Role.Image
                         customActions = listOf(
@@ -419,7 +403,7 @@ internal fun TokenStatsLineChart(
                     } else {
                         emptyList()
                     },
-                total = if (value == null) null else formatValue(value),
+                total = value?.let(formatValue) ?: "–",
                 unknownNote = unknownNote(selected),
                 style = style,
                 card = tooltipCard,
@@ -488,7 +472,7 @@ internal fun TokenStatsAreaChart(
                             chartLabel,
                             bucketTimeLabel(selected.bucketStartMs, granularity, zone),
                             positionText,
-                            if (value == null) "" else formatValue(value),
+                            value?.let(formatValue) ?: "–",
                         )
                         contentDescription = chartAccessibilityDescription(summary, emptyList())
                         stateDescription = positionText
@@ -537,24 +521,18 @@ internal fun TokenStatsAreaChart(
                             )
                         }
                     }
-                    val lastPoint = points.lastOrNull { it != null }
-                    if (lastPoint != null) {
-                        // 面积填充：有效点连成折线后闭合到底部，纵向渐变（顶部
-                        // 主色低透明度 → 底部透明）
+                    // 在无完整用量的桶处同时断开面积和折线。
+                    if (points.any { it != null }) {
                         val area = Path().apply {
-                            var started = false
-                            points.forEach { point ->
+                            points.forEachIndexed { index, point ->
                                 if (point != null) {
-                                    if (!started) {
-                                        moveTo(point.x, chartBottomPx)
-                                        started = true
-                                    }
+                                    if (points.getOrNull(index - 1) == null) moveTo(point.x, chartBottomPx)
                                     lineTo(point.x, point.y)
+                                    if (points.getOrNull(index + 1) == null) {
+                                        lineTo(point.x, chartBottomPx)
+                                        close()
+                                    }
                                 }
-                            }
-                            if (started) {
-                                lineTo(lastPoint.x, chartBottomPx)
-                                close()
                             }
                         }
                         drawPath(
@@ -614,7 +592,7 @@ internal fun TokenStatsAreaChart(
             val value = valueSelector(selected)
             Text(
                 text = "${bucketTimeLabel(selected.bucketStartMs, granularity, zone)} · " +
-                    (value?.let(formatValue) ?: "--"),
+                    (value?.let(formatValue) ?: "–"),
                 style = MaterialTheme.typography.bodySmall,
                 color = style.labelColor,
                 maxLines = 1,
@@ -690,7 +668,6 @@ private fun ChartTooltip(
                     text = it,
                     style = MaterialTheme.typography.labelSmall,
                     color = style.labelColor,
-                    maxLines = 1,
                 )
             }
         }
