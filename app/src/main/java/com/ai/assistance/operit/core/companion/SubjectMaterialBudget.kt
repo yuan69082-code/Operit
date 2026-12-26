@@ -14,6 +14,7 @@ import kotlin.math.ceil
 internal object SubjectMaterialBudget {
     const val DEFAULT_TOKENS = 2048
     const val MAX_TOKENS = 16384
+    private const val RECALL_TOKENS = 3000L
     // Includes the fixed Internal State header, operit_state and request-context envelopes.
     const val ENVELOPE_RESERVE = 128
     fun estimate(text: String): Long {
@@ -31,6 +32,16 @@ internal object SubjectMaterialBudget {
     }
 
     private data class Lane(val path: String, val target: JSONArray, val rows: List<Any>)
+
+    // Keep the authored brief and current progress/waiting intact. The detail link still
+    // opens the complete concern, and the shortened projection never grants a detail read.
+    private fun briefConcern(row: JSONObject): JSONObject {
+        if (!row.optBoolean("excerpt") || row.opt("full_concern_read") != false) return row
+        val view = JSONObject(row.getString("text"))
+        for (key in listOf("importance", "focus", "development", "situation")) view.remove(key)
+        return JSONObject(row.toString()).put("text", view.toString()).put("excerpt", true)
+    }
+
     /** Complete objects only. Selection changes no persisted state, focus or priority. */
     fun select(source: JSONObject, requested: Int = DEFAULT_TOKENS, decisions: JSONArray? = null,
                singleWakeId: String? = null): JSONObject {
@@ -108,7 +119,7 @@ internal object SubjectMaterialBudget {
                 val memoryCost = (0 until lane.target.length()).map { lane.target.getJSONObject(it) }
                     .filter { it.has("memory_lane") || it.optString("selection_reason") == "STANDING_CONCERN" }
                     .sumOf { estimate(it.toString()) }
-                if (memoryCost + estimate(row.toString()) > 3000L) return
+                if (memoryCost + estimate(row.toString()) > RECALL_TOKENS) return
             }
             lane.target.put(row)
             count(lane)
@@ -172,11 +183,33 @@ internal object SubjectMaterialBudget {
         // Constantly held concerns enter as compact life projections, once, within the
         // existing budget. A projection is not a full-detail read and schedules nothing.
         lanes.firstOrNull { it.path == "retrieved_materials" }?.let { materials ->
-            materials.rows.forEachIndexed { index, row ->
-                if (row is JSONObject && row.optString("selection_reason") == "STANDING_CONCERN") {
-                    include(materials, row)
-                    prioritized += materials.path to index
+            val notes = materials.rows.mapIndexedNotNull { index, row ->
+                if (row is JSONObject && row.optString("selection_reason") == "STANDING_CONCERN")
+                    IndexedValue(index, row) else null
+            }
+            // A large envelope still has one shared recall cap. Only a direct match
+            // already chosen by the reader can justify reducing a standing projection.
+            val match = materials.rows.indexOfFirst { row -> row is JSONObject &&
+                row.optString("type") == "memory_record" && row.optString("status") == "retrieved" &&
+                row.optString("memory_lane") == "related" &&
+                row.optString("selection_reason") == "CURRENT_INPUT_RELEVANCE" && !row.has("related_to") }
+            val compressed = mutableMapOf<Int, JSONObject>()
+            if (match >= 0 && notes.isNotEmpty() && limit > RECALL_TOKENS) {
+                val direct = materials.rows[match]
+                var total = estimate(direct.toString()) + notes.sumOf { estimate(it.value.toString()) }
+                for ((index, row) in notes.asReversed()) {
+                    if (total <= RECALL_TOKENS) break
+                    val brief = briefConcern(row)
+                    total -= estimate(row.toString()) - estimate(brief.toString())
+                    compressed[index] = brief
                 }
+                // Keep all original projections if even their briefs cannot share the
+                // cap. A match must never evict a pinned concern or a control record.
+                if (total > RECALL_TOKENS) compressed.clear()
+            }
+            for ((index, row) in notes) {
+                include(materials, compressed[index] ?: row)
+                prioritized += materials.path to index
             }
         }
         // Confirmed essence is a small, explicit choice inside the SAME budget. It is not

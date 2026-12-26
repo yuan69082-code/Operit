@@ -216,25 +216,48 @@ internal class PrivateTime(private val context: Context) {
         WanderCalendarPolicy.validate(items + neighbors, WanderCalendarPolicy.project(day, rules, items), items.first { it.getString("id") == changedId })
     }
 
+    private fun InternalStateArchive.reviewRequest(activity: String, frame: String): JSONObject? {
+        var offset = 0
+        while (true) {
+            val parts = categoryPage("activity_part", offset, 9, activity)
+            parts.take(8).firstOrNull { it.optString("kind") == "request" &&
+                it.optJSONObject("content")?.optString("frame_id") == frame }?.let { return it }
+            if (parts.size <= 8) return null
+            offset += 8
+        }
+    }
+
     fun progress(role: String, a: JSONObject): JSONObject = synchronized(PrivateTime::class.java) {
         require(!a.has("surprise")) { "请用 free_plan 新建惊喜，不能把进度设为惊喜" }
         val date = a.getString("date")
-        // Read receipts before the plan write transaction, avoiding a second SQLite transaction
-        // inside the first one. Their completed outcome is immutable.
+        // Only a completed review asserts a change. A partial draft must never block a pause or cancellation.
         val receipts = mutableMapOf<String, JSONObject?>()
-        val records = mutableMapOf<String, JSONObject?>()
-        val priorResults = plan(role, date)?.getJSONArray("items")?.objects()?.firstOrNull { it.getString("id") == a.getString("slot_id") }?.optJSONArray("review_results")
-        (a.optJSONArray("review_results") ?: priorResults)?.objects()?.forEach { r ->
-            r.optJSONArray("action_ids")?.let { ids -> for (i in 0 until ids.length()) receipts[ids.getString(i)] = store.actionRead(role, ids.getString(i)) }
-            r.optJSONArray("record_refs")?.objects()?.forEach { ref ->
-                val kind = ref.getString("kind"); val id = ref.getString("id")
-                require(kind in setOf("inner", "episode", "experience", "direction", "union")) { "record_refs.kind未知" }
-                records["$kind:$id"] = if (kind == "inner") InnerStructure.record(InternalStateStore(context).read(role), id)
-                    else store.activityRead(role, kind, id)
+        val memories = mutableMapOf<String, JSONObject>()
+        val memory by lazy { com.ai.assistance.operit.core.memory.DailyMemoryStore(context) }
+        if (a.optString("status") == "completed") {
+            val slot = plan(role, date)?.getJSONArray("items")?.objects()?.firstOrNull { it.getString("id") == a.getString("slot_id") }
+            if (slot?.optString("activity") == "review") {
+                val changes = (a.optJSONArray("review_results") ?: slot.optJSONArray("review_results"))?.objects()
+                    .orEmpty().filter { it.optString("organization") == "changed" }
+                // Materialize the report journal and read the other database before taking the calendar transaction.
+                if (changes.any { (it.optJSONArray("record_refs")?.length() ?: 0) > 0 }) store.readPrivateCategories(role)
+                for (change in changes) {
+                    val ids = change.optJSONArray("action_ids") ?: continue
+                    for (i in 0 until ids.length()) {
+                        val id = ids.getString(i)
+                        val action = store.actionRead(role, id)?.takeIf { it.optString("parent") == "private" && it.optString("owner") == role }
+                        receipts[id] = action
+                        if (change.optString("target") == "memory" && action != null) ReviewEvidence.memoryId(action)?.let { uuid ->
+                            memory.record(role, uuid)?.let { memories[uuid] = it }
+                        }
+                    }
+                }
             }
         }
+        val memoryScope = if (memories.isEmpty()) role else memory.identityScope(role)
         val row = store.activityTransaction(role) { archive ->
-            saveProgress(archive, role, a, records, receipts)
+            val proof = ReviewEvidence(role, archive::categoryRow, { activity, frame -> archive.reviewRequest(activity, frame) }, memories, memoryScope)
+            saveProgress(archive, role, a, proof, receipts)
         }
         progressSaved(role, date)
         val item = row.getJSONArray("items").objects().first { it.getString("id") == a.getString("slot_id") }
@@ -245,7 +268,7 @@ internal class PrivateTime(private val context: Context) {
     }
 
     internal fun saveProgress(archive: InternalStateArchive, role: String, a: JSONObject,
-                              records: Map<String, JSONObject?> = emptyMap(), receipts: Map<String, JSONObject?> = emptyMap(),
+                              proof: ReviewEvidence? = null, receipts: Map<String, JSONObject?> = emptyMap(),
                               activity: String? = null): JSONObject {
         val date = a.getString("date")
         val current = requireNotNull(archive.categoryRow("private_time_plan", date)) { "当天没有计划" }
@@ -276,7 +299,7 @@ internal class PrivateTime(private val context: Context) {
                 .put("status", "cancelled").put("note", "已取消")
         } else a
         val saved = archive.activityWrite("private_time_plan", date, "calendar") {
-            PrivateTimePolicy.progress(current, input, { ref -> records["${ref.getString("kind")}:${ref.getString("id")}"] }) { id -> receipts[id] }
+            PrivateTimePolicy.progress(current, input, proof) { id -> receipts[id] }
                 .put("updated_at", System.currentTimeMillis())
         }
         val item = requireNotNull(slot)

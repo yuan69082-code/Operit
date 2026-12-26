@@ -85,7 +85,13 @@ internal class NaturalMemory(private val db: SupportSQLiteDatabase) {
             InnerFoundations.drives.filter { (drives?.optJSONObject(it.id)?.optDouble("value") ?: 0.0) >= 0.5 }
                 .take(2).forEach { add(it.name, "当前驱力", 2) }
             payload.optJSONArray("thoughts")?.memoryRows()?.take(2)?.forEach { add(it.optString("text"), "正在关注的念头", 2) }
-            add(text, "眼前的话题或事物", 6)
+            // Keep the final noun of the main CJK phrase within the same six cue
+            // slots, even when its overlapping bigrams exhaust the prefix.
+            val topic = MemoryAttention.terms(text)
+            val tail = topic.maxByOrNull { it.length }?.takeLast(2)
+            val chosen = if (topic.size > 6 && tail != null && tail in topic && tail !in topic.take(6))
+                topic.take(5) + tail else topic.take(6)
+            chosen.forEach { words.putIfAbsent(it, "眼前的话题或事物") }
             return words
         }
     }
@@ -98,12 +104,13 @@ internal class NaturalMemory(private val db: SupportSQLiteDatabase) {
         val candidates = linkedSetOf<String>()
         if (keys.isNotEmpty()) {
             val match = keys.joinToString(" OR ") { "\"$it\"" }
-            db.query("""SELECT s.uuid FROM dm_fts JOIN dm_search s ON s.id=dm_fts.rowid
+            db.query("""SELECT s.uuid FROM dm_fts CROSS JOIN dm_search s ON s.id=dm_fts.docid
                 WHERE dm_fts MATCH ? AND s.actor=? AND s.at<? LIMIT 24""",
                 arrayOf<Any>(match, actor, now - DAY)).use { c -> while (c.moveToNext()) candidates.add(c.getString(0)) }
         }
         // A bounded seek gives a chance to old and self-authored records with no shared word.
-        val range = db.query("SELECT min(id),max(id) FROM dm_search WHERE actor=?", arrayOf<Any>(actor)).use { c ->
+        val range = db.query("""SELECT (SELECT min(id) FROM dm_search WHERE actor=?),
+            (SELECT max(id) FROM dm_search WHERE actor=?)""", arrayOf<Any>(actor, actor)).use { c ->
             c.moveToFirst()
             if (c.isNull(0)) return null
             c.getLong(0) to c.getLong(1)
@@ -122,11 +129,16 @@ internal class NaturalMemory(private val db: SupportSQLiteDatabase) {
         for (id in candidates - exclude - seen) {
             val row = index.row(actor, id) ?: continue
             val at = row.getLong("source_at")
-            if (at <= 0 || at > now - DAY || row.getString("retention") == "cold") continue
-            val past = Instant.ofEpochMilli(at).atZone(zone)
+            if (at < 0 || at > now - DAY || row.getString("retention") == "cold") continue
             val text = row.getString("title") + " " + row.getJSONArray("tags") + " " + row.getString("text")
             val hits = keys.filter { text.contains(it, true) }
             if (mode == "relevant" && hits.isEmpty()) continue
+            // Previous imports may lack a timestamp. Only offer an older verified
+            // import against a real cue. Its registration date is not the event date.
+            if (at == 0L && (hits.isEmpty() || row.getLong("recorded_at") !in 1..(now - DAY) ||
+                !db.query("""SELECT 1 FROM dm_point p JOIN dm_source s ON s.actor=p.actor AND s.id=p.source
+                    WHERE p.actor=? AND p.uuid=? AND p.version=? AND s.author='legacy_record' LIMIT 1""",
+                    arrayOf<Any>(actor, id, row.getInt("version"))).use { it.moveToFirst() })) continue
             val reasons = hits.map { cues.getValue(it) }.distinct().take(2).toMutableList()
             if (mode == "rotation") return row.put("cue", "轮换到近期未浮现的旧事")
             if (mode == "random") {
@@ -135,17 +147,21 @@ internal class NaturalMemory(private val db: SupportSQLiteDatabase) {
                 continue
             }
             var value = hits.size.coerceAtMost(3) * 1.2 + random.nextDouble() * 1.5
-            if (past.month == today.month && past.dayOfMonth == today.dayOfMonth) {
-                value += 2.5
-                reasons.add("往年同日")
-            } else if ((past.monthValue % 12) / 3 == (today.monthValue % 12) / 3) {
-                value += 0.6
-                reasons.add("相近季节")
-            }
-            val distance = abs(today.hour - past.hour)
-            if (distance <= 1 || distance >= 23) {
-                value += 0.5
-                reasons.add("相近时段")
+            if (at > 0L) {
+                val past = Instant.ofEpochMilli(at).atZone(zone)
+                if (past.month == today.month && past.dayOfMonth == today.dayOfMonth) {
+                    value += 2.5
+                    reasons.add("往年同日")
+                } else if ((past.monthValue % 12) / 3 == (today.monthValue % 12) / 3) {
+                    value += 0.6
+                    reasons.add("相近季节")
+                }
+                val distance = abs(today.hour - past.hour)
+                val dayOnly = row.getString("text").substringBefore('\n').contains("原文仅记日期，时刻不详；")
+                if (!dayOnly && (distance <= 1 || distance >= 23)) {
+                    value += 0.5
+                    reasons.add("相近时段")
+                }
             }
             if (row.getString("kind") == "self_experience" && row.getDouble("importance") >= 0.75) {
                 value += 0.9

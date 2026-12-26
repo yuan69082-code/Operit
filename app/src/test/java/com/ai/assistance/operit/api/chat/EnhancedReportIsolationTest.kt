@@ -72,6 +72,7 @@ class EnhancedReportIsolationTest {
         lateinit var handler: AIToolHandler
         var calls = 0
         var repairCalls = 0
+        var repairLease: MultiServiceManager.ServiceLease? = null
         var executions = 0
         val providerCancellations = AtomicInteger()
         var onProviderCancellation: () -> Unit = {}
@@ -149,7 +150,9 @@ class EnhancedReportIsolationTest {
                 // Normal user turns query these suspend Boolean methods before preparing
                 // history. Mockito sees Object and returns null unless explicitly stubbed.
                 "hasImageRecognitionConfigured", "hasAudioRecognitionConfigured", "hasVideoRecognitionConfigured" -> false
-                else -> Mockito.RETURNS_DEFAULTS.answer(call)
+                else -> if (call.method.name.startsWith("acquireRoute") &&
+                    call.arguments.firstOrNull() == com.ai.assistance.operit.api.chat.enhance.RouteUse.REPAIR)
+                    repairLease else Mockito.RETURNS_DEFAULTS.answer(call)
             } }
             val realComposer = field("conversationService") as ConversationService
             val composer = Mockito.mock(ConversationService::class.java) { call -> when (call.method.name) {
@@ -558,6 +561,41 @@ class EnhancedReportIsolationTest {
         } finally { f.close() }
     }
 
+    @Test fun cancellingDuringPrivateRepairReachesTheIndependentLeaseAndReleasesIt(): Unit = runBlocking {
+        val f = Fixture(RuntimeEnvironment.getApplication()); f.init()
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val released = CompletableDeferred<Unit>()
+        val cancellations = AtomicInteger()
+        try {
+            f.output = { _, _ -> emit("已发出的正文。<operit_state_report>{") }
+            val repair = Mockito.mock(AIService::class.java) { call -> when (call.method.name) {
+                "getProviderModel" -> "OPENAI:private"
+                "sendMessage" -> stream<String> {
+                    started.complete(Unit)
+                    cancelled.await()
+                    throw CancellationException("private repair cancelled")
+                }
+                "cancelStreaming" -> { cancellations.incrementAndGet(); cancelled.complete(Unit); null }
+                else -> Mockito.RETURNS_DEFAULTS.answer(call)
+            } }
+            f.repairLease = MultiServiceManager.ServiceLease({ released.complete(Unit) },
+                repair, ModelConfigData("private", "独立纠错"), emptyList())
+            val request = launch { f.send() }
+            try {
+                withTimeout(30_000) { started.await() }
+                f.service.cancelConversation()
+                assertEquals(1, cancellations.get())
+                withTimeout(30_000) { released.await(); request.join() }
+                f.service.cancelConversation()
+                assertEquals(1, cancellations.get())
+                assertNull(f.savedReport(f.frames.last()))
+                assertEquals(1, f.calls)
+                assertEquals(0, f.executions)
+            } finally { cancelled.complete(Unit); request.cancelAndJoin() }
+        } finally { f.close() }
+    }
+
     @Test fun subtaskFailureDoesNotReplaceForegroundInputState(): Unit = runBlocking {
         val f = Fixture(RuntimeEnvironment.getApplication()); f.init()
         try {
@@ -680,6 +718,42 @@ class EnhancedReportIsolationTest {
             assertEquals("保留正文。", repeated.first.trim())
             assertNull(f.savedReport(f.frames.last()))
             assertEquals(9, f.repairCalls); assertEquals(1, f.executions)
+        } finally { f.close() }
+    }
+
+    @Test fun alternatingPrivateRejectionsDoNotReplayACompletedToolOrBlockANewTurn(): Unit = runBlocking {
+        val f = Fixture(RuntimeEnvironment.getApplication()); f.init()
+        try {
+            f.output = { n, _ ->
+                if (n == 1) emit("<tool name=\"sleep\"><param name=\"duration_ms\">0</param></tool>")
+                else emit("工具完成后的正文。<operit_state_report>{")
+            }
+            f.repairOutput = { _, attempt ->
+                assertTrue(attempt <= 4)
+                "<operit_state_report>{\"draft\":${attempt % 2}"
+            }
+            val first = f.send()
+            assertNull(first.second)
+            assertTrue(first.first.contains("工具完成后的正文。"))
+            assertFalse(first.first.contains("draft"))
+            assertNull(f.savedReport(f.frames.last()))
+            assertEquals(2, f.calls)
+            assertEquals(4, f.repairCalls)
+            assertEquals(1, f.executions)
+
+            f.output = { _, _ -> emit("下一轮。<operit_state_report>{") }
+            f.repairOutput = { _, attempt ->
+                assertTrue(attempt <= 8)
+                if (attempt == 8) Fixture.report(f.frames.last())
+                else "<operit_state_report>{\"draft\":${attempt % 2}"
+            }
+            val next = f.send()
+            assertNull(next.second)
+            assertEquals("下一轮。", next.first.trim())
+            assertNotNull(f.savedReport(f.frames.last()))
+            assertEquals(3, f.calls)
+            assertEquals(8, f.repairCalls)
+            assertEquals(1, f.executions)
         } finally { f.close() }
     }
 
