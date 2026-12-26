@@ -51,9 +51,42 @@ internal class CalendarRecovery(private val context: Context) {
             .put("attempts", 0).put("ready_at", item.getLong("end")).put("reason", "离线期间漏做，等待空档"), "pending")
     }
 
+    private fun pausedRow(prior: JSONObject?, root: String, date: String, item: JSONObject): JSONObject {
+        val row = prior ?: JSONObject().put("id", root).put("date", date).put("slot_id", item.getString("id"))
+            .put("item", JSONObject(item.toString())).put("source", item.optString("reservation_source")).put("attempts", 0)
+        return row.put("active_date", date).put("active_id", item.getString("id"))
+            .put("ready_at", Long.MAX_VALUE).put("reason", "已暂停，进度保留；可提醒后续做")
+    }
+
+    /** In the plan transaction. Reuse the existing attempt and receipt indexes. Only
+     * a real turn ending or the idle sweep may calculate a new recovery time. */
+    internal fun progress(archive: InternalStateArchive, date: String, item: JSONObject) {
+        val status = item.getString("status")
+        if (status !in setOf("working", "paused") || item.getString("activity") == "sleep") return
+        val root = item.optString("recovery_root").ifBlank { "$date:${item.getString("id")}" }
+        val prior = archive.categoryRow("calendar_recovery", root)
+        val wander = item.optString("activity") == "wander"
+        if (status == "paused") {
+            if (wander) {
+                if (prior != null) archive.activityWrite("calendar_recovery", root, "done") {
+                    prior.put("parent", "done").put("reason", "本次漫游不再续接")
+                }
+            } else archive.activityWrite("calendar_recovery", root, "paused") {
+                pausedRow(prior, root, date, item).put("parent", "paused")
+            }
+        } else if (prior != null && (prior.optString("parent") in setOf("paused", "pending") ||
+                wander && prior.optString("parent") == "done")) {
+            archive.activityWrite("calendar_recovery", root, "running") {
+                prior.put("parent", "running").put("active_date", date).put("active_id", item.getString("id"))
+                    .put("reason", "正在原时段继续").put("continue_work", false)
+            }
+        }
+    }
+
     /** Called after the actual turn, including cancellation; completed text is not completed work. */
     fun finished(role: String, date: String, item: JSONObject, now: Long): Unit = synchronized(PrivateTime::class.java) {
         if (item.getString("activity") == "sleep") return // Rest/wake decisions own sleep; a completed sleep must not be replayed.
+        if (time.awaitingContinuation(role, item, now)) return
         val root = item.optString("recovery_root").ifBlank { "$date:${item.getString("id")}" }
         val prior = store.activityRead(role, "calendar_recovery", root)
         val wander = item.optString("activity") == "wander"
@@ -66,10 +99,7 @@ internal class CalendarRecovery(private val context: Context) {
         val explicit = deliberatePause(item)
         if (explicit && item.optString("status") !in PrivateTimePolicy.terminal) {
             if (prior?.optString("parent") in setOf("pending", "running") && manualResumeAllowed(requireNotNull(prior), item)) return
-            val paused = prior ?: JSONObject().put("id", root).put("date", date).put("slot_id", item.getString("id"))
-                .put("item", JSONObject(item.toString())).put("source", item.optString("reservation_source")).put("attempts", 0)
-            write(role, paused.put("active_date", date).put("active_id", item.getString("id"))
-                .put("ready_at", Long.MAX_VALUE).put("reason", "已暂停，进度保留；可提醒后续做"), "paused")
+            write(role, pausedRow(prior, root, date, item), "paused")
             return
         }
         if (item.optString("status") in PrivateTimePolicy.terminal) {

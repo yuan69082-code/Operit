@@ -146,10 +146,19 @@ internal class SubjectLife(private val context: Context) {
             SubjectContracts.integer(details, "expected_version", "details.expected_version") == version
         ) { "活动进度已变化，请读取后再决定" }
         ActivityCheckpoint.decide(row, choice, note, details, System.currentTimeMillis())
-        if (choice == "continue") PrivateTime(context).continueActivity(role, id, note)
-        return store.activityWrite(role, "life_activity", id, row.getString("parent")) { old ->
-            check(existing(old).getInt("version") == version) { "活动进度已变化，请读取后再决定" }
-            row
+        return synchronized(PrivateTime::class.java) {
+            val time = PrivateTime(context)
+            val progress = time.activityProgress(role, id, choice, note)
+            // Keep the original version across the lock wait. A competing end or a
+            // failed checkpoint must leave neither a working slot nor a recovery ticket.
+            val saved = store.activityTransaction(role) { archive ->
+                val current = existing(archive.categoryRow("life_activity", id))
+                check(current.getInt("version") == version) { "活动进度已变化，请读取后再决定" }
+                if (progress != null) time.saveProgress(archive, role, progress, activity = id)
+                archive.activityWrite("life_activity", id, row.getString("parent")) { row }
+            }
+            if (progress != null) time.progressSaved(role, progress.getString("date"))
+            saved
         }
     }
 
@@ -232,7 +241,9 @@ internal class SubjectLife(private val context: Context) {
             val activityId = activity.getString("id")
             val ticket = "resume:$activityId:${activity.getInt("version")}"
             val slot = PrivateTime(context).slot(role, ticket)?.second ?: continue
-            if (now in slot.getLong("start") until slot.getLong("end") && slot.optString("status") == "working")
+            val latest = PrivateTimePolicy.latestActivity(slot)
+            if (now in slot.getLong("start") until slot.getLong("end") && slot.optString("status") == "working" &&
+                (latest == null || latest == activityId) && com.ai.assistance.operit.data.sync.CloudChatSync.get(context).runsSharedWork(role))
                 return claim(role, chat, ticket,
                     "按刚才明确选择继续原时间表活动，先按本次活动ID核对life_activity与activity_part/action回执，不能重放已完成步骤；原时段结束即暂停。",
                     activityId, wander = slot.optString("activity") == "wander")
@@ -253,8 +264,9 @@ internal class SubjectLife(private val context: Context) {
         if (events.isEmpty()) {
             PrivateTime(context).dailyPlan(role, now) { id, text -> claim(role, chat, id, text) }?.let { return it }
         }
+        // A removed or moved reservation cannot turn into an unrestricted wake.
         val resume = ready.firstOrNull { activity ->
-            PrivateTime(context).slot(role, "resume:${activity.getString("id")}:${activity.getInt("version")}") == null
+            PrivateTime(context).activityTrigger(role, activity.getString("id"))?.startsWith("free:") != true
         }
         if (resume != null) return claim(role, chat, "resume:${resume.getString("id")}:${resume.getInt("version")}",
             "续接同一活动。已执行的工具与回执必须先核对，未知结果不能盲目重放。原方向与新的决定保存在life_activity原记录；未进入本轮预算时须按ID读取，不假定已读。\n" +
