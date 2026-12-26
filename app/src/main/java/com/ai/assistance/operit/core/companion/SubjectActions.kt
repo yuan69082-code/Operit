@@ -19,7 +19,8 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
 
     data class Claim(val id: String, val execute: Boolean, val replay: ToolResult?)
 
-    suspend fun claim(id: String, tool: AITool, declaration: String?, activityId: String? = null): Claim = withContext(Dispatchers.IO) {
+    suspend fun claim(id: String, tool: AITool, declaration: String?, activityId: String? = null,
+                      protectUncertainQuery: Boolean = false): Claim = withContext(Dispatchers.IO) {
         val state = InternalStateStore(context)
         check(state.enabled(frame.roleId)) { "指定主体内部状态已关闭" }
         val parent = if (state.requireRecipient(frame.roleId, frame.chatId)) "group:${frame.chatId}" else "private"
@@ -73,7 +74,7 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
         }
         // The request frame changes on resume. Bind a mutating step to its original
         // receipt in the same transaction as the claim, before any executor runs.
-        val track = activityId != null && parent == "private" && !read &&
+        val track = activityId != null && parent == "private" && (!read || protectUncertainQuery) &&
             !(tool.name == "companion_life" && operation == "activity")
         val row = if (!track) store.actionWrite(frame.roleId, id, register)
         else store.activityTransaction(frame.roleId) { archive ->
@@ -84,7 +85,12 @@ internal class SubjectActions(private val context: Context, val frame: InternalS
             val prior = ActivityCheckpoint.previous(activity, step, declared?.optString("retry_of")) {
                 archive.find("action_history", it)
             }
-            if (prior != null && prior.getString("id") != id) {
+            // An external tool owns the meaning of its action argument. A query-shaped
+            // call may have written before returning an error. Keep its uncertain receipt,
+            // while allowing a successful query to obtain a fresh result on a later run.
+            val completedQuery = read && prior?.optString("status") == "completed" &&
+                prior.optJSONObject("receipt")?.optBoolean("success") == true
+            if (prior != null && prior.getString("id") != id && !completedQuery) {
                 val existing = archive.find("action_history", id)
                 if (existing != null) return@activityTransaction register(existing)
                 return@activityTransaction prior

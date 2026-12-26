@@ -577,7 +577,14 @@ object ToolExecutionManager {
             } else {
                 // Stable position in this persisted request frame; contents are separately bound.
                 val id = com.ai.assistance.operit.core.companion.InnerStructure.hash("${actions.frame.id}:$subjectRound:$index")
-                val claim = actions.claim(id, resolveToolTarget(clean.tool).tool, declaration, activity?.id)
+                val target = resolveToolTarget(clean.tool).tool
+                // A qualified target can be registered lazily after permission checks.
+                // Inspect the existing registration without activating a package here.
+                val protectUncertainQuery = activity != null && ':' in target.name &&
+                    toolHandler.getToolExecutor(target.name).let {
+                        it == null || it is com.ai.assistance.operit.core.tools.mcp.MCPToolExecutor
+                    }
+                val claim = actions.claim(id, target, declaration, activity?.id, protectUncertainQuery)
                 actionIds[index] = claim.id
                 if (claim.execute) eligible.add(IndexedValue(index, clean.copy(hostInvocationId = id)))
                 else orderedResults.complete(index, requireNotNull(claim.replay))
