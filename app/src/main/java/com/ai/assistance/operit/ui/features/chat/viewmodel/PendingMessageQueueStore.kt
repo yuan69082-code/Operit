@@ -11,6 +11,7 @@ internal data class PendingMessageQueueState(
     val isExpanded: Boolean = true,
     val wasBlocked: Boolean = false,
     val suppressNextAutoDequeue: Boolean = false,
+    val sendFailures: Map<Long, String> = emptyMap(),
 )
 
 internal class PendingMessageQueueStore {
@@ -46,7 +47,10 @@ internal class PendingMessageQueueStore {
         val message = state.messages[messageIndex]
         rejected.remove(chatId to messageId)
         updateState(chatId) {
-            it.copy(messages = it.messages.filterNot { item -> item.id == messageId })
+            it.copy(
+                messages = it.messages.filterNot { item -> item.id == messageId },
+                sendFailures = it.sendFailures - messageId,
+            )
         }
         message
     }
@@ -58,7 +62,7 @@ internal class PendingMessageQueueStore {
         Handoff(chatId, item).also { handingOff[chatId] = it }
     }
 
-    fun finish(attempt: Handoff, accepted: Boolean): Boolean = synchronized(lock) {
+    fun finish(attempt: Handoff, accepted: Boolean, failureDetail: String? = null): Boolean = synchronized(lock) {
         val chat = attempt.chatId
         if (handingOff[chat] !== attempt) return@synchronized false
         handingOff.remove(chat)
@@ -68,7 +72,17 @@ internal class PendingMessageQueueStore {
             val remaining = if (accepted) state.messages.filterNot { it.id == attempt.message.id } else state.messages
             // A durable inbox may acknowledge while the model is still busy or asleep,
             // without another idle transition. Rejections await explicit action.
-            state.copy(messages = remaining, wasBlocked = accepted && remaining.isNotEmpty())
+            val messageId = attempt.message.id
+            val sendFailures = when {
+                accepted -> state.sendFailures - messageId
+                failureDetail != null -> (state.sendFailures - messageId) + (messageId to failureDetail)
+                else -> state.sendFailures
+            }
+            state.copy(
+                messages = remaining,
+                wasBlocked = accepted && remaining.isNotEmpty(),
+                sendFailures = sendFailures,
+            )
         }
         true
     }

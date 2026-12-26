@@ -1873,7 +1873,9 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 onUserMessagePersisted = {
                     if (pendingMessageQueueStore.finish(attempt, accepted = true)) viewModelScope.launch { onAccepted() }
                 },
-                onUserMessageRejected = { rejectQueueHandoff(attempt) }
+                onUserMessageRejected = { detail ->
+                    pendingMessageQueueStore.finish(attempt, accepted = false, failureDetail = detail)
+                }
             )
         )
     }
