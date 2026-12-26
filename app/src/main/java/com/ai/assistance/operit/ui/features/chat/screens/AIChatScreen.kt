@@ -103,8 +103,11 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.data.preferences.ActivePromptManager
 import com.ai.assistance.operit.data.model.ActivePrompt
+import com.ai.assistance.operit.ui.features.chat.components.ChatFailureNotice
+import com.ai.assistance.operit.ui.features.chat.viewmodel.ChatFailureFeedback
 import com.ai.assistance.operit.ui.features.chat.viewmodel.ChatHistoryDisplayMode
 import com.ai.assistance.operit.ui.features.chat.viewmodel.PendingMessageQueueState
+import com.ai.assistance.operit.ui.features.chat.viewmodel.conversationFailureFeedback
 import com.ai.assistance.operit.ui.theme.LocalThemePreferenceSnapshot
 import com.ai.assistance.operit.ui.theme.getTextColorForBackground
 import com.ai.assistance.operit.plugins.chatview.ChatViewEvent
@@ -258,10 +261,10 @@ val actualViewModel: ChatViewModel = viewModel ?: viewModel { ChatViewModel(cont
     val modelName by actualViewModel.modelName.collectAsState()
     val chatHistory by actualViewModel.chatHistory.collectAsState()
     // 仅对当前会话显示处理中状态（影响“停止/发送”按钮）
-    val isLoading by actualViewModel.currentChatIsLoading.collectAsState()
+    val activeInputChatIds by actualViewModel.activeStreamingChatIds.collectAsState()
     val errorMessage by actualViewModel.errorMessage.collectAsState()
-    // 按会话隔离的输入处理状态（用于进度条文案）
-    val inputProcessingState by actualViewModel.currentChatInputProcessingState.collectAsState()
+    val inputStates by actualViewModel.inputProcessingStatesByChatId.collectAsState()
+    val failureNotices by actualViewModel.chatFailureFeedback.collectAsState()
 
     val featureStates by actualViewModel.featureToggles.collectAsState()
     val enableThinkingMode by actualViewModel.enableThinkingMode.collectAsState() // 收集思考模式状态
@@ -279,6 +282,8 @@ val actualViewModel: ChatViewModel = viewModel ?: viewModel { ChatViewModel(cont
     val showChatHistorySelector by actualViewModel.showChatHistorySelector.collectAsState()
     val chatHistories by actualViewModel.chatHistories.collectAsState()
     val currentChatId by actualViewModel.currentChatId.collectAsState()
+    val isLoading = currentChatId?.let(activeInputChatIds::contains) == true
+    val inputProcessingState = currentChatId?.let(inputStates::get) ?: InputProcessingState.Idle
     val hasNewerDisplayHistory by actualViewModel.hasNewerDisplayHistory.collectAsState()
     val isLoadingDisplayWindow by actualViewModel.isLoadingDisplayWindow.collectAsState()
     val popupMessage by actualViewModel.popupMessage.collectAsState()
@@ -447,6 +452,7 @@ val actualViewModel: ChatViewModel = viewModel ?: viewModel { ChatViewModel(cont
         "chat_history_display_mode_assistant_v1",
         ChatHistoryDisplayMode.CURRENT_CHARACTER_ONLY
     )
+    var historySearchAllChats by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var autoSwitchCharacterCard by rememberLocal(
         "chat_history_auto_switch_character_card",
         false
@@ -1123,6 +1129,7 @@ val actualViewModel: ChatViewModel = viewModel ?: viewModel { ChatViewModel(cont
                                 enableEnterToSend = enableEnterToSend,
                                 isLoading = isLoading,
                                 inputState = inputProcessingState,
+                                failureNotice = currentChatId?.let(failureNotices::get),
                                 hasBackgroundImage = effectiveHasBackgroundImage,
                                 chatInputTransparent = chatInputTransparent,
                                 chatInputFloating = chatInputFloating,
@@ -1207,12 +1214,15 @@ val actualViewModel: ChatViewModel = viewModel ?: viewModel { ChatViewModel(cont
                                 ChatHistorySelectorPanel(
                                     actualViewModel = actualViewModel,
                                     chatHistories = displayedChatHistories,
+                                    allChatHistories = chatHistories,
                                     currentChatId = currentChatId ?: "",
                                     showChatHistorySelector = showChatHistorySelector,
                                     historyListState = historyListState,
                                     onChatScreenGestureConsumed = onChatScreenGestureConsumedChange,
                                     searchQuery = chatHistorySearchQuery,
                                     onSearchQueryChange = actualViewModel::onChatHistorySearchQueryChange,
+                                    searchAllChats = historySearchAllChats ?: (historyDisplayMode != ChatHistoryDisplayMode.CURRENT_CHARACTER_ONLY),
+                                    onSearchScopeChange = { historySearchAllChats = it },
                                     activePrompt = activePrompt,
                                     historyDisplayMode = historyDisplayMode,
                                     onDisplayModeChange = { historyDisplayMode = it },
@@ -1528,6 +1538,7 @@ private fun ChatInputBottomBar(
     enableEnterToSend: Boolean,
     isLoading: Boolean,
     inputState: InputProcessingState,
+    failureNotice: ChatFailureFeedback?,
     hasBackgroundImage: Boolean,
     chatInputTransparent: Boolean,
     chatInputFloating: Boolean,
@@ -1602,6 +1613,7 @@ private fun ChatInputBottomBar(
     val pendingQueueStates by actualViewModel.pendingMessageQueueStates.collectAsState()
     val pendingQueueState =
         currentChatId?.let { chatId -> pendingQueueStates[chatId] } ?: PendingMessageQueueState()
+    val failureFeedback = conversationFailureFeedback(inputState, failureNotice, pendingQueueState)
     val pendingQueueMessages = pendingQueueState.messages
     val isPendingQueueExpanded = pendingQueueState.isExpanded
     val waifuMergeBuffer = remember(currentChatId) { mutableStateListOf<String>() }
@@ -1945,6 +1957,9 @@ private fun ChatInputBottomBar(
             com.ai.assistance.operit.ui.features.settings.screens.GameHouseStrip(gameRole, currentChatId, onOpenGames)
         }
         com.ai.assistance.operit.ui.features.chat.components.VoiceMessageOutboxRows(actualViewModel, currentChatId)
+        if (currentChatId != null) {
+            failureFeedback.forEach { feedback -> ChatFailureNotice(currentChatId, feedback) }
+        }
         Box {
     if (inputStyle == UserPreferencesManager.INPUT_STYLE_AGENT) {
         AgentChatInputSection(

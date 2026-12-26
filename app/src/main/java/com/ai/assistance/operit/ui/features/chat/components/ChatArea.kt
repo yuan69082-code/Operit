@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -50,6 +51,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -285,6 +287,7 @@ fun ChatArea(
     var viewportHeightPx by remember { mutableStateOf(0) }
 
     var pendingJumpToMessageTimestamp by remember(currentChatId) { mutableStateOf<Long?>(null) }
+    var returnToLatestRequested by remember(currentChatId) { mutableStateOf(false) }
     val displayedMessages by rememberUpdatedState(chatHistory)
     var located by remember(currentChatId) { mutableStateOf<ChatLocatorTarget?>(null) }
     val locatedIndex = remember(currentChatId, located, chatHistory) {
@@ -298,6 +301,7 @@ fun ChatArea(
     }
     LaunchedEffect(currentChatId, locatorTarget) {
         val target = locatorTarget ?: return@LaunchedEffect
+        returnToLatestRequested = false
         pendingJumpToMessageTimestamp = null
         onAutoScrollToBottomChange?.invoke(false)
         try {
@@ -323,6 +327,7 @@ fun ChatArea(
     LaunchedEffect(currentChatId, collectionJump) {
         val jump = collectionJump ?: return@LaunchedEffect
         if (jump.first == currentChatId) {
+            returnToLatestRequested = false
             onAutoScrollToBottomChange?.invoke(false)
             onRevealMessageForLocator(jump.second, null)
             pendingJumpToMessageTimestamp = jump.second
@@ -330,6 +335,17 @@ fun ChatArea(
         }
     }
     val lastMessage = chatHistory.lastOrNull()
+    LaunchedEffect(hasNewerDisplayHistory, isLoadingDisplayWindow) {
+        if (!isLoadingDisplayWindow && returnToLatestRequested) {
+            returnToLatestRequested = false
+            if (!hasNewerDisplayHistory) {
+                // Latest is a position. Multiple messages can share the last timestamp.
+                pendingJumpToMessageTimestamp = null
+                if (onAutoScrollToBottomChange != null) onAutoScrollToBottomChange(true)
+                else scrollState.animateScrollToEnd()
+            }
+        }
+    }
 
     var hasLastAiMessageStartedStreaming by remember(lastMessage?.timestamp) {
         mutableStateOf(lastMessage?.run { sender == "ai" && content.isNotBlank() } == true)
@@ -342,13 +358,11 @@ fun ChatArea(
         }
     }
 
-    val lastMessageContentLength = lastMessage?.content?.length
     LaunchedEffect(
         autoScrollToBottom,
         messagesCount,
         hasNewerDisplayHistory,
         isLoadingDisplayWindow,
-        lastMessageContentLength,
         locatorTarget,
     ) {
         if (locatorTarget != null) return@LaunchedEffect
@@ -359,8 +373,6 @@ fun ChatArea(
                 onShowLatestDisplayWindow != null
         ) {
             onShowLatestDisplayWindow.invoke()
-        } else if (autoScrollToBottom && messagesCount > 0) {
-            pendingJumpToMessageTimestamp = lastMessage?.timestamp
         }
     }
 
@@ -438,6 +450,7 @@ fun ChatArea(
             showLoadingIndicator &&
             chatStyle == ChatStyle.BUBBLE &&
             lastMessage?.sender == "ai"
+    val showReturnToLatest = hasNewerDisplayHistory && onShowLatestDisplayWindow != null && !isMultiSelectMode
     Box(
         modifier =
             modifier
@@ -451,8 +464,12 @@ fun ChatArea(
             identity = currentChatId,
             state = scrollState,
             modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(start = horizontalPadding, end = horizontalPadding,
-                top = topPadding, bottom = bottomPadding),
+            contentPadding = PaddingValues(
+                start = horizontalPadding,
+                end = horizontalPadding,
+                top = topPadding,
+                bottom = bottomPadding + if (showReturnToLatest) 56.dp else 0.dp,
+            ),
             header = { Column {
             ThemePreviewNotice(currentChatId)
             if (hasOlderDisplayHistory) {
@@ -464,6 +481,7 @@ fun ChatArea(
                             .clickable {
                                 onAutoScrollToBottomChange?.invoke(false)
                                 if (!isLoadingDisplayWindow) {
+                                    returnToLatestRequested = false
                                     onLoadOlderDisplayWindow?.invoke()
                                 }
                             }
@@ -553,6 +571,7 @@ fun ChatArea(
                             .fillMaxWidth()
                             .clickable {
                                 if (!isLoadingDisplayWindow) {
+                                    returnToLatestRequested = false
                                     onLoadNewerDisplayWindow?.invoke()
                                 }
                             }
@@ -610,6 +629,7 @@ fun ChatArea(
             viewportHeightPx = viewportHeightPx,
             autoScrollToBottom = autoScrollToBottom,
             hasNewerDisplayHistory = hasNewerDisplayHistory,
+            showScrollToBottomButton = !showReturnToLatest,
             loadLocatorEntries = loadMessageLocatorEntries,
             onRequestLatestMessages = onShowLatestDisplayWindow,
             onAutoScrollToBottomChange = onAutoScrollToBottomChange,
@@ -621,6 +641,24 @@ fun ChatArea(
                     .offset(y = (-56).dp)
                     .padding(end = 10.dp),
         )
+        if (showReturnToLatest && onShowLatestDisplayWindow != null) {
+            FilledTonalButton(
+                onClick = {
+                    pendingJumpToMessageTimestamp = null
+                    returnToLatestRequested = true
+                    onShowLatestDisplayWindow()
+                },
+                enabled = !isLoadingDisplayWindow && locatorTarget == null,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomPadding + 8.dp),
+            ) {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(
+                    if (returnToLatestRequested && isLoadingDisplayWindow) R.string.chat_history_opening_latest
+                    else R.string.chat_history_return_latest
+                ))
+            }
+        }
     }
 }
 

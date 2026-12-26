@@ -115,7 +115,7 @@ internal class DailyMemoryMaintenance(private val db: SupportSQLiteDatabase) {
         val receipt = store.receipt(actor, operation)
         if (receipt.optString("state") == "saved") return complete(context, actor, id, request, receipt.getJSONObject("result"))
         if (original.getString("choice").isNotBlank() && receipt.optString("status") != "not_prepared") {
-            val result = DailyMemoryPublisher(context).save(actor, store.operationRequest(actor, operation))
+            val result = DailyMemoryPublisher(context).saveRecordedRequest(actor, store.operationRequest(actor, operation))
             return complete(context, actor, id, request, result)
         }
         val current = DailyMemoryIndex(db).detail(actor, uuid, 0, currentEvidenceOnly = true)
@@ -143,7 +143,7 @@ internal class DailyMemoryMaintenance(private val db: SupportSQLiteDatabase) {
             .put("layer", when (choice) { "promote" -> layer + 1; "demote" -> layer - 1; else -> layer })
             .put("retention", if (choice == "archive") "cold" else "active")
         db.execSQL("UPDATE dm_maintenance SET choice=? WHERE actor=? AND id=?", arrayOf<Any>(request, actor, id))
-        val saved = DailyMemoryPublisher(context).save(actor, JSONObject().put("operation_id", operation).put("memory", memory)
+        val saved = DailyMemoryPublisher(context).saveRecordedRequest(actor, JSONObject().put("operation_id", operation).put("memory", memory)
             .put("evidence", points).put("target_uuid", uuid).put("expected_version", expected).put("reason", reason).put("change", "explanation"))
         return complete(context, actor, id, request, saved)
     }

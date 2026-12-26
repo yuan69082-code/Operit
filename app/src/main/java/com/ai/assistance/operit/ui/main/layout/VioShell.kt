@@ -19,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -77,10 +79,17 @@ internal fun VioShell(
         }
         tab = destination
     }
+    fun openDetail(screen: Screen) {
+        if (screen == currentScreen) {
+            // Back from a root detail hides the route but keeps it mounted.
+            origin = tab
+            tab = VioTab.DETAIL
+        } else {
+            onOpenScreen(screen)
+        }
+    }
     fun openDestination(item: NavItem) {
-        origin = tab
-        tab = VioTab.DETAIL
-        onOpenScreen(ScreenRouteRegistry.defaultScreenForNavItem(item))
+        openDetail(ScreenRouteRegistry.defaultScreenForNavItem(item))
     }
     var previousScreen by remember { mutableStateOf(currentScreen) }
     LaunchedEffect(currentScreen) {
@@ -136,13 +145,9 @@ internal fun VioShell(
                         network = if (isNetworkAvailable) networkType else "网络未连接")
                     VioTab.LIFE -> LifePage(
                         onMemory = { openDestination(NavItem.MemoryBase) },
-                        onLedger = {
-                            origin = VioTab.LIFE
-                            tab = VioTab.DETAIL
-                            onOpenScreen(Screen.PersonalLedger)
-                        }
+                        onLedger = { openDetail(Screen.PersonalLedger) }
                     )
-                    VioTab.PRIVATE -> PrivatePage { onOpenScreen(Screen.FunctionalConfig) }
+                    VioTab.PRIVATE -> PrivatePage { openDetail(Screen.FunctionalConfig) }
                     VioTab.CHAT, VioTab.DETAIL -> Unit
                 }
             }
@@ -156,7 +161,7 @@ private fun PageFrame(title: String, subtitle: String, content: @Composable Colu
     Surface(Modifier.fillMaxSize(), color = com.ai.assistance.operit.ui.theme.rootPageColor()) {
         Column(Modifier.statusBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text(title, style = MaterialTheme.typography.headlineLarge)
+            Text(title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
             Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(4.dp))
             content()

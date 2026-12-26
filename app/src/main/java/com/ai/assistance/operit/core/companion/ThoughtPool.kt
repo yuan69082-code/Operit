@@ -63,9 +63,11 @@ object ThoughtPool {
             val key = id ?: UUID.randomUUID().toString()
             val parent = parentId?.let { parentKey ->
                 RecentRecall.branch(requireNotNull(frame) { "分支须读取原念头" },
-                    requireNotNull(archive.categoryRow("thought", parentKey)) { "父念头不存在" })
+                    archive.categoryRow("thought", parentKey) ?: throw InternalStateReportIssue(
+                        "input", "parent_id", "THOUGHT_NOT_FOUND", "父念头不存在，请先读 thoughts 核对编号"))
             }
-            if (id != null) require(archive.categoryRow("thought", key) != null) { "念头不存在" }
+            if (id != null) SubjectContracts.expect(archive.categoryRow("thought", key) != null,
+                "id", "THOUGHT_NOT_FOUND", "念头不存在，请先读 thoughts 核对编号")
             saved = archive.activityWrite("thought", key, choice) { old ->
                 val item = old ?: JSONObject().put("id", key).put("created", now).put("version", 1)
                 item.remove("reinterpreted")

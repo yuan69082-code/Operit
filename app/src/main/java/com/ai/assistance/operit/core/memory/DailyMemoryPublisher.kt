@@ -24,6 +24,13 @@ internal class DailyMemoryPublisher(private val context: Context) {
         return saveLocal(actor, request, null, chat)
     }
 
+    suspend fun saveRecordedRequest(actor: String, request: JSONObject): JSONObject = try {
+        save(actor, request)
+    } catch (issue: DailyMemoryContract.Issue) {
+        // Retry and maintenance use retained data that the caller cannot edit in this invocation.
+        throw IllegalStateException("这次提交沿用已登记的内容，请核对原任务和 receipt，再决定是否处理。", issue)
+    }
+
     internal suspend fun receive(actor: String, packet: JSONObject): JSONObject {
         val store = DailyMemoryStore(context)
         val sources = packet.getJSONArray("sources")
@@ -41,9 +48,24 @@ internal class DailyMemoryPublisher(private val context: Context) {
         val store = DailyMemoryStore(context)
         require(if (replica == null) store.enabled(actor) else store.config(actor) != null) { "本助手尚未启用当日记忆" }
         val op = DailyMemoryContract.text(submitted, "operation_id", 160)
+        try {
+            publish(actor, op, submitted, replica, chat, store)
+        } catch (issue: DailyMemoryContract.Issue) {
+            // An invalid changed payload may reuse an operation that committed before this call.
+            // Keep this check under the publication lock, alongside prepare and finish.
+            val receipt = store.receipt(actor, op)
+            if (receipt.optString("status") == "not_prepared" || receipt.optString("state") == "failed_uncommitted") throw issue
+            throw IllegalStateException("该 operation_id 已有记录，请先用 receipt 核对原操作和当前状态，保留已提交内容。", issue)
+        }
+    }
+
+    private suspend fun publish(actor: String, op: String, submitted: JSONObject, replica: JSONObject?,
+                                chat: String?, store: DailyMemoryStore): JSONObject {
         val e = DailyMemoryContract.array(submitted, "evidence", 1)
-        val sources = (0 until e.length()).map { DailyMemoryContract.text(e.getJSONObject(it), "source", 200) }.distinct()
-            .associateWith { store.source(actor, it) }
+        val sources = (0 until e.length()).map { index ->
+            val point = e.optJSONObject(index) ?: throw DailyMemoryContract.Issue("evidence[$index]", "需要对象")
+            DailyMemoryContract.text(point, "source", 200)
+        }.distinct().associateWith { store.source(actor, it) }
         val reflecting = submitted.has("reflection")
         val replay = reflecting && store.receipt(actor, op).optString("state") in setOf("saved", "prepared", "needs_review")
         val request = if (reflecting) {
@@ -77,22 +99,28 @@ internal class DailyMemoryPublisher(private val context: Context) {
         val kind = DailyMemoryContract.choice(memory, "kind", DailyMemoryContract.kinds)
         val layer = DailyMemoryContract.integer(memory, "layer", 1, 3)
         val weight = memory.opt("importance")
-        require(weight is Number && weight.toDouble().isFinite() && weight.toDouble() in 0.0..1.0) { "memory.importance 需要0..1的数字" }
-        require(memory.opt("protected") is Boolean) { "memory.protected 需要true或false" }
+        if (weight !is Number || !weight.toDouble().isFinite() || weight.toDouble() !in 0.0..1.0)
+            throw DailyMemoryContract.Issue("memory.importance", "需要0..1的数字")
+        if (memory.opt("protected") !is Boolean)
+            throw DailyMemoryContract.Issue("memory.protected", "需要true或false")
         DailyMemoryContract.choice(memory, "state", setOf("active", "resolved", "uncertain"))
-        require(memory.getBoolean("protected") || kind != "account" && (kind != "commitment" || memory.getString("state") == "resolved")) {
-            "memory.protected：账目与未确认解决的约定须保护；到期不等于已经解决"
+        if (!memory.getBoolean("protected") && (kind == "account" || kind == "commitment" && memory.getString("state") != "resolved"))
+            throw DailyMemoryContract.Issue("memory.protected", "账目与未确认解决的约定须保护；到期不等于已经解决")
+        val tagItems = memory.optJSONArray("tags")
+        if (tagItems == null || tagItems.length() > 8) throw DailyMemoryContract.Issue("memory.tags", "需要最多8个主题词组成的数组")
+        val tags = (0 until tagItems.length()).map { index ->
+            val tag = tagItems.opt(index)
+            if (tag !is String || tag.isBlank() || tag.length > 40)
+                throw DailyMemoryContract.Issue("memory.tags[$index]", "需要1..40字符的主题词")
+            tag
         }
-        val tags = DailyMemoryContract.array(memory, "tags", max = 8).let { a -> (0 until a.length()).map {
-            val tag = a.opt(it); require(tag is String && tag.isNotBlank() && tag.length <= 40) { "memory.tags 须为最多8个短主题词" }; tag
-        } }
-        val points = DailyMemoryContract.points(request.getJSONArray("evidence"), sources)
-        if (reflecting && !replay) store.unchangedReflection(actor, points.first().id, request)?.let { return@withLock it }
+        val points = DailyMemoryContract.points(DailyMemoryContract.array(request, "evidence", 1), sources)
+        if (reflecting && !replay) store.unchangedReflection(actor, points.first().id, request)?.let { return it }
         val receiptKey = "daily:" + DailyMemoryContract.hash("$actor:$op")
         val repository = MemoryRepository(context, store.profile(actor))
         // A successful retry must work even if its target has since acquired a newer version.
         val prepared = store.prepare(actor, op, request)
-        if (prepared.getString("state") == "saved") return@withLock JSONObject(prepared.getString("result"))
+        if (prepared.getString("state") == "saved") return JSONObject(prepared.getString("result"))
         try {
             if (!repository.extractionApplied(receiptKey)) {
                 val target = request.optString("target_uuid").takeIf { it.isNotBlank() }?.let { id ->
@@ -168,7 +196,7 @@ internal class DailyMemoryPublisher(private val context: Context) {
             store.finish(actor, op, row.uuid, version, points, result)
             if (!receipt.getBoolean("index_ready")) store.queueIndex(actor, op, receiptKey)
         }
-        result
+        return result
     }
 
     suspend fun repairNextIndex(actor: String) {

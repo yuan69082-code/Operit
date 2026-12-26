@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_history_search_input">Search titles, folders, or messages</string>
+    <string name="chat_history_search_current_contact">Current contact</string>
+    <string name="chat_history_search_all_chats">All chats</string>
+    <string name="chat_history_search_in_progress">Searching messages…</string>
+    <string name="chat_history_search_body_failed">Message search is unavailable. You can still search titles and folders.</string>
+    <string name="chat_history_search_empty_current">No matches for this contact. Search all chats to look further.</string>
+    <string name="chat_history_search_empty_all">No matches in any chat.</string>
+    <string name="chat_history_search_title_match">Title match</string>
+    <string name="chat_history_search_folder_match">Folder match · %1$s</string>
+    <string name="chat_history_search_updated">Updated %1$s</string>
+    <string name="chat_history_open_chat">Open chat</string>
+    <string name="chat_history_open_match">Jump to matching message</string>
+    <string name="chat_history_return_latest">Back to latest</string>
+    <string name="chat_history_opening_latest">Opening latest messages…</string>
+    <plurals name="chat_history_search_results">
+        <item quantity="one">%1$d matching chat</item>
+        <item quantity="other">%1$d matching chats</item>
+    </plurals>
+    <plurals name="chat_history_search_body_matches">
+        <item quantity="one">%1$d matching message</item>
+        <item quantity="other">%1$d matching messages</item>
+    </plurals>
+</resources>

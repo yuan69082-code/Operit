@@ -8,15 +8,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.core.companion.AppRestart
 import com.ai.assistance.operit.core.companion.AutonomousRuntimeControl
+import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.*
 import org.json.JSONObject
+import java.text.DateFormat
+import java.util.Date
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AutonomousRuntimePanel(role: String) {
     val context = LocalContext.current
     val control = remember { AutonomousRuntimeControl(context) }
     val scope = rememberCoroutineScope()
     var snapshot by remember(role) { mutableStateOf(JSONObject()) }
+    var statusError by remember(role) { mutableStateOf(false) }
     var error by remember(role) { mutableStateOf("") }
     var idle by remember(role) { mutableStateOf(false) }
     var minutes by remember(role) { mutableStateOf("30") }
@@ -28,9 +33,15 @@ internal fun AutonomousRuntimePanel(role: String) {
             daily = it.optInt("daily_limit", 12).toString()
         }
         while (isActive) {
-            try { snapshot = withContext(Dispatchers.IO) { control.status(role) } }
+            try {
+                snapshot = withContext(Dispatchers.IO) { control.status(role) }
+                statusError = false
+            }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { error = "运行状态读取失败：${failure.javaClass.simpleName}" }
+            catch (failure: Exception) {
+                if (!statusError) AppLogger.w("AutonomousRuntimePanel", "读取运行状态失败", failure)
+                statusError = true
+            }
             delay(2000)
         }
     }
@@ -40,7 +51,9 @@ internal fun AutonomousRuntimePanel(role: String) {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { action() }
-                snapshot = withContext(Dispatchers.IO) { control.status(role) }; error = ""
+                snapshot = withContext(Dispatchers.IO) { control.status(role) }
+                statusError = false
+                error = ""
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { error = failure.message.orEmpty() }
             finally { busy = false }
@@ -48,15 +61,29 @@ internal fun AutonomousRuntimePanel(role: String) {
     }
     SpaceSectionTitle("运行设置", "总开关控制本机所有助手的后台自主活动；普通聊天仍可使用。空闲接续按当前助手设置。")
     RoomSwitch("允许后台自主运行", snapshot.optBoolean("enabled", true)) { value -> change { control.enable(value) } }
-    Text(snapshot.optString("state", "读取中") + " " + snapshot.optString("reason"))
+    if (statusError) {
+        Text("暂时未能读取后台运行状态。", color = MaterialTheme.colorScheme.error)
+    } else {
+        val state = snapshot.optString("state", "读取中")
+        Text("后台运行 · $state", style = MaterialTheme.typography.titleSmall)
+        if (state == "已暂停") {
+            val until = snapshot.optLong("pause_until")
+            Text(if (snapshot.has("pause_until") && snapshot.isNull("pause_until")) "已手动暂停，等待手动恢复。"
+                else "暂停至 ${DateFormat.getDateTimeInstance().format(Date(until))}。", style = MaterialTheme.typography.bodySmall)
+        }
+        snapshot.optString("reason").takeIf { it.isNotBlank() }?.let { reason ->
+            val label = if (state == "异常暂停") "暂停原因" else "最近运行说明"
+            Text("$label · $reason", style = MaterialTheme.typography.bodySmall)
+        }
+    }
     snapshot.optJSONObject("last_process_exit")?.takeIf { it.optLong("at") > 0 }?.let { exit ->
-        val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(exit.getLong("at")))
+        val time = DateFormat.getDateTimeInstance().format(Date(exit.getLong("at")))
         Text("上次退出 · $time · ${exit.getString("label")}", style = MaterialTheme.typography.bodySmall)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(enabled = !busy, onClick = { change { control.pause() } }) { Text("暂停") }
-        OutlinedButton(enabled = !busy, onClick = { change { control.pause(System.currentTimeMillis() + 3600000) } }) { Text("暂停1小时") }
-        OutlinedButton(enabled = !busy, onClick = { change { control.resume() } }) { Text("恢复") }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(enabled = !busy, onClick = { change { control.pause() } }) { Text("暂停本机后台活动") }
+        OutlinedButton(enabled = !busy, onClick = { change { control.pause(System.currentTimeMillis() + 3600000) } }) { Text("暂停本机后台活动 1 小时") }
+        OutlinedButton(enabled = !busy, onClick = { change { control.resume() } }) { Text("恢复本机后台活动") }
     }
     RoomSwitch("退出或闪退后自动恢复并唤醒此助手", snapshot.optBoolean("restart_enabled")) { enabled ->
         change { AppRestart.configure(context.applicationContext, role, enabled) }

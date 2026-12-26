@@ -68,14 +68,23 @@ class AssistantRoom(private val context: Context, val role: String) {
         return store.read("diary:$role:$id")
     }
 
+    internal class DiaryWriteDenied(reason: String) : IllegalStateException(reason)
+
+    internal class StaleDiaryVersion : IllegalStateException("日记已更新，请重新打开后再编辑")
+
     suspend fun saveDiary(id: String?, date: String, title: String, text: String, chat: String, ai: Boolean, expected: Long?): JSONObject = mutex.withLock {
-        if (ai) check(read().optBoolean("ai_diary", false)) { "用户尚未开启助手自主写日记" }
-        LocalDate.parse(date)
-        require(title.length in 1..160 && text.length in 1..12000) { "标题须为1–160字，日记须为1–12000字" }
+        if (ai && !read().optBoolean("ai_diary", false)) throw DiaryWriteDenied("用户尚未开启助手自主写日记")
+        try {
+            LocalDate.parse(date)
+        } catch (_: java.time.format.DateTimeParseException) {
+            throw InternalStateReportIssue("input", "date", "DATE_FORMAT", "日记日期格式为 YYYY-MM-DD")
+        }
+        SubjectContracts.expect(title.length in 1..160, "title", "TEXT_LENGTH", "日记标题须为1–160字")
+        SubjectContracts.expect(text.length in 1..12000, "text", "TEXT_LENGTH", "日记正文须为1–12000字")
         val entryId = id ?: UUID.randomUUID().toString()
         val old = if (id == null) null else diary(id)
-        if (old != null) check(expected == old.optLong("version")) { "日记已更新，请重新打开后再编辑" }
-        if (ai && old != null) check(old.optString("author") == role) { "不能将用户写下的记录改作自己的日记" }
+        if (old != null && expected != old.optLong("version")) throw StaleDiaryVersion()
+        if (ai && old != null && old.optString("author") != role) throw DiaryWriteDenied("不能将用户写下的记录改作自己的日记")
         val now = System.currentTimeMillis()
         val entry = JSONObject().put("id", entryId).put("owner", role).put("author", old?.getString("author") ?: if (ai) role else "user")
             .put("date", date).put("title", title).put("text", text).put("created", old?.getLong("created") ?: now)

@@ -5,13 +5,19 @@ import com.ai.assistance.operit.core.tools.mcp.McpRuntimeCallResult
 import com.ai.assistance.operit.core.tools.mcp.McpRuntimeDescriptor
 import com.ai.assistance.operit.core.tools.mcp.McpRuntimeSession
 import com.ai.assistance.operit.core.tools.mcp.McpRuntimeTool
+import com.ai.assistance.operit.core.tools.mcp.McpToolNotDispatchedException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.sse.SSE
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.headers
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.content.OutgoingContent
+import io.ktor.utils.io.ByteReadChannel
 import io.modelcontextprotocol.kotlin.sdk.client.Client
 import io.modelcontextprotocol.kotlin.sdk.client.SseClientTransport
 import io.modelcontextprotocol.kotlin.sdk.client.StreamableHttpClientTransport
@@ -23,8 +29,11 @@ import io.modelcontextprotocol.kotlin.sdk.types.PaginatedRequestParams
 import io.modelcontextprotocol.kotlin.sdk.types.Tool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /** Remote MCP runtime backed directly by the Kotlin SDK and Ktor. */
 class RemoteMcpRuntimeSession(
@@ -38,6 +47,7 @@ class RemoteMcpRuntimeSession(
     }
 
     private val httpClient = HttpClient(OkHttp) {
+        install(OneShotToolPosts)
         install(HttpTimeout) {
             connectTimeoutMillis = CONNECT_TIMEOUT_MILLIS
             requestTimeoutMillis = REMOTE_RESULT_TIMEOUT_MILLIS
@@ -115,12 +125,19 @@ class RemoteMcpRuntimeSession(
         arguments: Map<String, Any?>
     ): McpRuntimeCallResult {
         return try {
-            val response = requireClient().callTool(name = name, arguments = arguments)
+            val activeClient = client
+            if (activeClient == null || !connected) {
+                throw McpToolNotDispatchedException("Remote MCP plugin $pluginId is not connected")
+            }
+            val response = withContext(McpToolDispatch) {
+                activeClient.callTool(name = name, arguments = arguments)
+            }
             val responseJson = JSONObject(McpJson.encodeToString(CallToolResult.serializer(), response))
             McpRuntimeCallResult(
                 success = response.isError != true,
                 result = responseJson,
-                errorMessage = responseJson.optString("content").takeIf { response.isError == true }
+                errorMessage = responseJson.optString("content").takeIf { response.isError == true },
+                toolReportedError = response.isError == true
             )
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -155,6 +172,27 @@ private fun McpRuntimeDescriptor.Remote.applyHeaders(builder: HttpRequestBuilder
         headers.forEach { (name, value) ->
             remove(name)
             append(name, value)
+        }
+    }
+}
+
+// The SDK uses POST for both discovery and execution. Mark only the calling coroutine
+// so concurrent discovery requests and the SSE receive stream keep their retry policy.
+private object McpToolDispatch : AbstractCoroutineContextElement(Key) {
+    object Key : CoroutineContext.Key<McpToolDispatch>
+}
+
+private val OneShotToolPosts = createClientPlugin("OneShotMcpToolPosts") {
+    transformRequestBody { request, body, _ ->
+        if (request.method != HttpMethod.Post || body !is String || currentCoroutineContext()[McpToolDispatch.Key] == null) {
+            return@transformRequestBody null
+        }
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        // Ktor's OkHttp engine maps ReadChannelContent to RequestBody.isOneShot() == true.
+        object : OutgoingContent.ReadChannelContent() {
+            override val contentType = ContentType.Application.Json
+            override val contentLength = bytes.size.toLong()
+            override fun readFrom() = ByteReadChannel(bytes)
         }
     }
 }

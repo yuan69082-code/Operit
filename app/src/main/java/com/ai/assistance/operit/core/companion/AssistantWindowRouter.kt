@@ -27,9 +27,9 @@ object AssistantWindowRouter {
     fun selected(context: Context, role: String, chat: String) {
         if (role.isBlank() || role.startsWith("unassigned:")) return
         val prefs = CompanionStore(context).preferences
-        if (prefs.getString(key(role), null) == chat) return
-        // Cancel work using the old context before publishing the new destination.
-        CompanionRuntime.noteUserInteraction()
+        val previous = prefs.getString(key(role), null)
+        if (previous == chat) return
+        CompanionRuntime.noteWindowChange(role, previous)
         val recent = JSONArray(prefs.getString(recentKey(role), "[]"))
         val order = listOf(chat) + (0 until recent.length()).map { recent.getString(it) }.filter { it != chat }
         prefs.edit().putString(key(role), chat).putString(recentKey(role), JSONArray(order).toString()).apply()

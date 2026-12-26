@@ -16,6 +16,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
@@ -48,7 +51,6 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PushPin
@@ -63,6 +65,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -96,9 +99,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,6 +113,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.data.model.ChatHistory
+import com.ai.assistance.operit.data.model.ChatOwnership
 import com.ai.assistance.operit.data.model.CharacterCard
 import com.ai.assistance.operit.data.model.CharacterGroupCard
 import com.ai.assistance.operit.data.model.ActivePrompt
@@ -427,6 +435,7 @@ private fun HistoryQuickScroller(
 
 @OptIn(
     ExperimentalFoundationApi::class,
+    ExperimentalLayoutApi::class,
     ExperimentalMaterial3Api::class
 )
 @Composable
@@ -442,12 +451,15 @@ fun ChatHistorySelector(
         onUpdateGroupName: (oldName: String, newName: String, characterCardName: String?) -> Unit,
         onDeleteGroup: (groupName: String, deleteChats: Boolean, characterCardName: String?) -> Unit,
         chatHistories: List<ChatHistory>,
+        allChatHistories: List<ChatHistory>,
         currentId: String?,
         activeStreamingChatIds: Set<String> = emptySet(),
         lazyListState: LazyListState? = null,
         onBack: (() -> Unit)? = null,
         searchQuery: String,
         onSearchQueryChange: (String) -> Unit,
+        searchAllChats: Boolean,
+        onSearchScopeChange: (Boolean) -> Unit,
         historyDisplayMode: ChatHistoryDisplayMode,
         onDisplayModeChange: (ChatHistoryDisplayMode) -> Unit,
         autoSwitchCharacterCard: Boolean,
@@ -470,8 +482,6 @@ fun ChatHistorySelector(
     var groupToDelete by remember { mutableStateOf<GroupTarget?>(null) }
     var hasLongPressedGroup by rememberLocal("has_long_pressed_group", defaultValue = false)
     
-    // 搜索相关状态
-    var showSearchBox by remember { mutableStateOf(searchQuery.isNotBlank()) }
     val keyword = searchQuery.trim()
     // A result for the previous text must not remain tappable during debounce.
     var contentMatches by remember(keyword) { mutableStateOf<Map<String, ChatContentMatch>>(emptyMap()) }
@@ -588,14 +598,18 @@ fun ChatHistorySelector(
             isSearching = false
         }
     }
-    val filteredHistories = remember(chatHistories, keyword, contentMatches) {
-        if (keyword.isEmpty()) chatHistories
-        else chatHistories.filter { history ->
-            history.id in contentMatches || history.title.contains(keyword, ignoreCase = true) ||
-                history.group?.contains(keyword, ignoreCase = true) == true
+    val filteredHistories = remember(chatHistories, allChatHistories, activePrompt, searchAllChats, keyword, contentMatches) {
+        if (keyword.isEmpty()) {
+            chatHistories
+        } else {
+            allChatHistories.filter { history ->
+                (searchAllChats || ChatOwnership.belongsTo(history, activePrompt)) &&
+                    (history.id in contentMatches || history.title.contains(keyword, ignoreCase = true) ||
+                        history.group?.contains(keyword, ignoreCase = true) == true)
+            }
         }
     }
-    LaunchedEffect(keyword, isSearching) {
+    LaunchedEffect(keyword, isSearching, searchAllChats) {
         if (keyword.isNotEmpty()) actualLazyListState.scrollToItem(0)
     }
     val groupIdsInFilteredHistories = remember(filteredHistories) {
@@ -830,14 +844,17 @@ fun ChatHistorySelector(
     }
 
     if (chatItemActionTarget != null) {
-        val resolvedTargetChat = remember(chatItemActionTarget, chatHistories) {
+        val resolvedTargetChat = remember(chatItemActionTarget, allChatHistories) {
             val target = chatItemActionTarget
             if (target == null) {
                 null
             } else {
-                chatHistories.firstOrNull { it.id == target.id } ?: target
+                allChatHistories.firstOrNull { it.id == target.id } ?: target
             }
         }
+        val searchResultIds = filteredHistories.mapTo(mutableSetOf()) { it.id }
+        val reorderableHistories = chatHistories.filter { it.id in searchResultIds }
+        val targetOrderIndex = reorderableHistories.indexOfFirst { it.id == resolvedTargetChat?.id }
         Dialog(onDismissRequest = { chatItemActionTarget = null }) {
             Card(
                 modifier = Modifier
@@ -924,18 +941,15 @@ fun ChatHistorySelector(
                             .semantics {
                                 contentDescription = context.getString(R.string.move_up)
                             }
-                            .clickable {
+                            .clickable(enabled = targetOrderIndex > 0) {
                                 val targetChat = chatItemActionTarget!!
-                                val currentIndex = filteredHistories.indexOfFirst { it.id == targetChat.id }
-                                if (currentIndex > 0) {
-                                    val newHistories = filteredHistories.toMutableList()
-                                    newHistories.removeAt(currentIndex)
-                                    newHistories.add(currentIndex - 1, targetChat)
-                                    val reorderedHistories = newHistories.mapIndexed { index, history ->
-                                        history.copy(displayOrder = index.toLong())
-                                    }
-                                    onUpdateChatOrderAndGroup(reorderedHistories, targetChat, targetChat.group)
+                                val newHistories = reorderableHistories.toMutableList()
+                                newHistories.removeAt(targetOrderIndex)
+                                newHistories.add(targetOrderIndex - 1, targetChat)
+                                val reorderedHistories = newHistories.mapIndexed { index, history ->
+                                    history.copy(displayOrder = index.toLong())
                                 }
+                                onUpdateChatOrderAndGroup(reorderedHistories, targetChat, targetChat.group)
                                 chatItemActionTarget = null
                             },
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
@@ -973,18 +987,15 @@ fun ChatHistorySelector(
                             .semantics {
                                 contentDescription = context.getString(R.string.move_down)
                             }
-                            .clickable {
+                            .clickable(enabled = targetOrderIndex in 0 until reorderableHistories.lastIndex) {
                                 val targetChat = chatItemActionTarget!!
-                                val currentIndex = filteredHistories.indexOfFirst { it.id == targetChat.id }
-                                if (currentIndex >= 0 && currentIndex < filteredHistories.size - 1) {
-                                    val newHistories = filteredHistories.toMutableList()
-                                    newHistories.removeAt(currentIndex)
-                                    newHistories.add(currentIndex + 1, targetChat)
-                                    val reorderedHistories = newHistories.mapIndexed { index, history ->
-                                        history.copy(displayOrder = index.toLong())
-                                    }
-                                    onUpdateChatOrderAndGroup(reorderedHistories, targetChat, targetChat.group)
+                                val newHistories = reorderableHistories.toMutableList()
+                                newHistories.removeAt(targetOrderIndex)
+                                newHistories.add(targetOrderIndex + 1, targetChat)
+                                val reorderedHistories = newHistories.mapIndexed { index, history ->
+                                    history.copy(displayOrder = index.toLong())
                                 }
+                                onUpdateChatOrderAndGroup(reorderedHistories, targetChat, targetChat.group)
                                 chatItemActionTarget = null
                             },
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
@@ -1803,20 +1814,6 @@ fun ChatHistorySelector(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = {
-                            showSearchBox = !showSearchBox
-                            if (!showSearchBox) onSearchQueryChange("")
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            if (showSearchBox) Icons.Default.SearchOff else Icons.Default.Search,
-                            contentDescription = stringResource(R.string.search),
-                            tint = if (showSearchBox) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(
                         onClick = { showSettingsDialog = true },
                         modifier = Modifier.size(36.dp)
                     ) {
@@ -1880,45 +1877,57 @@ fun ChatHistorySelector(
             }
         }
 
-        // 搜索框
-        if (showSearchBox) {
-            OutlinedTextField(
-                value = searchQuery,
-                shape = com.ai.assistance.operit.ui.theme.StudioComponents.shape("history_search", androidx.compose.foundation.shape.RoundedCornerShape(4.dp)),
-                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = com.ai.assistance.operit.ui.theme.StudioComponents.color("history_search", Color.Transparent),
-                    unfocusedContainerColor = com.ai.assistance.operit.ui.theme.StudioComponents.color("history_search", Color.Transparent)),
-                onValueChange = onSearchQueryChange,
-                label = { Text(stringResource(R.string.search)) },
-                placeholder = { Text(stringResource(R.string.search_chat_history_hint)) },
-                leadingIcon = {
-                    if (isSearching) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(Icons.Default.Search, contentDescription = null)
+        val searchShape = com.ai.assistance.operit.ui.theme.StudioComponents.shape("history_search", RoundedCornerShape(4.dp))
+        val searchColor = com.ai.assistance.operit.ui.theme.StudioComponents.color("history_search", Color.Transparent)
+        OutlinedTextField(
+            value = searchQuery,
+            shape = searchShape,
+            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = searchColor,
+                unfocusedContainerColor = searchColor,
+            ),
+            onValueChange = onSearchQueryChange,
+            label = {
+                Text(stringResource(R.string.chat_history_search_input), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
+            leadingIcon = {
+                if (isSearching) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Default.Search, contentDescription = null)
+                }
+            },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchQueryChange("") }) {
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.clear_search))
                     }
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotBlank() && !isSearching) {
-                        IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(Icons.Default.SearchOff, contentDescription = stringResource(R.string.clear_search))
-                        }
-                    }
-                },
-                modifier = Modifier.inspectRender("history_search", com.ai.assistance.operit.ui.theme.StudioComponents.color("history_search", Color.Transparent), shape = com.ai.assistance.operit.ui.theme.StudioComponents.shape("history_search", androidx.compose.foundation.shape.RoundedCornerShape(4.dp)))
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                singleLine = true
+                }
+            },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                .inspectRender("history_search", searchColor, shape = searchShape),
+            singleLine = true,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = !searchAllChats,
+                onClick = { onSearchScopeChange(false) },
+                label = { Text(stringResource(R.string.chat_history_search_current_contact)) },
+            )
+            FilterChip(
+                selected = searchAllChats,
+                onClick = { onSearchScopeChange(true) },
+                label = { Text(stringResource(R.string.chat_history_search_all_chats)) },
             )
         }
 
         Spacer(modifier = Modifier.height(8.dp))
         var showSwipeHint by rememberLocal(key = "show_swipe_hint", defaultValue = true)
 
-        if (showSwipeHint) {
+        if (showSwipeHint && keyword.isEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1941,16 +1950,19 @@ fun ChatHistorySelector(
                 )
             }
         }
-        if (keyword.isNotEmpty() && !isSearching) {
+        if (keyword.isNotEmpty()) {
             Text(
                 text = when {
-                    searchFailed -> "正文搜索失败，仅显示标题和分组匹配"
-                    filteredHistories.isEmpty() -> "没找到匹配的对话"
-                    else -> "找到 ${filteredHistories.size} 个窗口 · 点正文匹配项可定位最近一条"
+                    isSearching -> stringResource(R.string.chat_history_search_in_progress)
+                    searchFailed -> stringResource(R.string.chat_history_search_body_failed)
+                    filteredHistories.isEmpty() && !searchAllChats -> stringResource(R.string.chat_history_search_empty_current)
+                    filteredHistories.isEmpty() -> stringResource(R.string.chat_history_search_empty_all)
+                    else -> pluralStringResource(R.plurals.chat_history_search_results, filteredHistories.size, filteredHistories.size)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (searchFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
         HorizontalDivider()
@@ -2281,7 +2293,7 @@ fun ChatHistorySelector(
                                         .padding(vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (historyDisplayMode == ChatHistoryDisplayMode.BY_CHARACTER_CARD) {
+                                    if (keyword.isEmpty() && historyDisplayMode == ChatHistoryDisplayMode.BY_CHARACTER_CARD) {
                                         Box(
                                             modifier = Modifier
                                                 .width(32.dp)
@@ -2322,16 +2334,22 @@ fun ChatHistorySelector(
                                                     val match = contentMatches[item.history.id]
                                                     val titlePreview = item.history.title.take(20)
                                                     val groupName = item.history.group ?: ungroupedText
+                                                    val openHistory = { onSelectChat(item.history.id, match?.preview) }
+                                                    val openLabel = stringResource(if (match == null) R.string.chat_history_open_chat else R.string.chat_history_open_match)
                                                     Row(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
                                                             .padding(horizontal = 10.dp)
-                                                            .semantics(mergeDescendants = false) {
-                                                                contentDescription = "$titlePreview, $groupName"
+                                                            .semantics(mergeDescendants = keyword.isNotEmpty()) {
+                                                                if (keyword.isEmpty()) contentDescription = "$titlePreview, $groupName"
+                                                                onClick(label = openLabel) {
+                                                                    openHistory()
+                                                                    true
+                                                                }
                                                             }
                                                             .pointerInput(item.history, keyword, match) {
                                                                 detectTapGestures(
-                                                                    onTap = { onSelectChat(item.history.id, match?.preview) },
+                                                                    onTap = { openHistory() },
                                                                     onLongPress = { chatItemActionTarget = item.history }
                                                                 )
                                                             },
@@ -2356,9 +2374,7 @@ fun ChatHistorySelector(
                                                             Spacer(modifier = Modifier.width(8.dp))
                                                         }
                                                         Column(
-                                                            modifier = Modifier
-                                                                .weight(1f)
-                                                                .semantics { contentDescription = "" }
+                                                            modifier = Modifier.weight(1f)
                                                         ) {
                                                             Text(
                                                                 text = item.history.title,
@@ -2369,12 +2385,19 @@ fun ChatHistorySelector(
                                                             )
 
                                                             if (keyword.isNotEmpty()) {
-                                                                HistorySearchPreview(item.history, keyword, match, isSearching, searchFailed)
+                                                                val groupId = item.history.characterGroupId
+                                                                val ownerName = if (groupId.isNullOrBlank()) {
+                                                                    item.history.characterCardName?.takeIf { it.isNotBlank() }
+                                                                } else {
+                                                                    groupNameById[groupId]
+                                                                }
+                                                                HistorySearchPreview(item.history, ownerName, keyword, match)
                                                             }
 
                                                             // 如果是分支，在右侧显示分支图标和父对话标题
                                                             if (item.history.parentChatId != null) {
-                                                                val parentChat = chatHistories.find { it.id == item.history.parentChatId }
+                                                                val parentHistories = if (keyword.isEmpty()) chatHistories else allChatHistories
+                                                                val parentChat = parentHistories.find { it.id == item.history.parentChatId }
                                                                 if (parentChat != null) {
                                                                     Spacer(modifier = Modifier.height(2.dp))
                                                                     Row(
@@ -2452,26 +2475,29 @@ fun ChatHistorySelector(
 
 @Composable
 private fun HistorySearchPreview(
-    history: ChatHistory, keyword: String, match: ChatContentMatch?, searching: Boolean, failed: Boolean,
+    history: ChatHistory,
+    ownerName: String?,
+    keyword: String,
+    match: ChatContentMatch?,
 ) {
-    val label = when {
-        match != null -> {
-            val date = remember(match.preview.timestamp) {
-                java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.getDefault())
-                    .format(java.util.Date(match.preview.timestamp))
-            }
-            "正文 ${match.count} 条 · $date"
-        }
-        searching -> "正在查找正文…"
-        failed -> "正文未检索"
-        history.title.contains(keyword, ignoreCase = true) -> "仅标题匹配"
-        else -> "分组匹配 · ${history.group}"
+    val sourceLabel = when {
+        match != null -> pluralStringResource(R.plurals.chat_history_search_body_matches, match.count, match.count)
+        history.title.contains(keyword, ignoreCase = true) -> stringResource(R.string.chat_history_search_title_match)
+        else -> stringResource(R.string.chat_history_search_folder_match, history.group.orEmpty())
     }
+    val timestamp: Long = match?.preview?.timestamp
+        ?: history.updatedAt.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+    val date = remember(timestamp) {
+        if (timestamp > 0L) {
+            java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                .format(java.util.Date(timestamp))
+        } else null
+    }
+    val dateLabel = if (date != null && match == null) stringResource(R.string.chat_history_search_updated, date) else date
     Text(
-        text = listOfNotNull(history.characterCardName?.takeIf { it.isNotBlank() }, label, "#${history.id.take(6)}")
-            .joinToString(" · "),
+        text = listOfNotNull(ownerName, sourceLabel, dateLabel).joinToString(" · "),
         style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.primary
+        color = MaterialTheme.colorScheme.primary,
     )
     if (match != null) {
         val snippet = match.preview.previewContent

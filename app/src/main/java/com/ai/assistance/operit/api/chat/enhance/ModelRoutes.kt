@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.api.chat.enhance
 
 import android.content.Context
+import com.ai.assistance.operit.api.chat.llmprovider.GeminiProvider
 import com.ai.assistance.operit.api.chat.llmprovider.HttpStatusCodeException
 import com.ai.assistance.operit.data.preferences.AssistantScope
 import java.io.IOException
@@ -68,9 +69,12 @@ internal class ModelRoutes(context: Context, private val owner: String) {
     fun earliest(order: List<RouteTarget>, now: Long = System.currentTimeMillis()): Long =
         order.map(::until).filter { it > now }.minOrNull() ?: 0L
 
-    fun cool(target: RouteTarget, now: Long) {
-        prefs.edit().putLong(health(target), now + 600_000L).apply()
+    fun cool(target: RouteTarget, now: Long, retryAfterMs: Long = 0L) {
+        val wait = maxOf(COOLDOWN_MS, retryAfterMs).coerceAtMost(Long.MAX_VALUE - now.coerceAtLeast(0L))
+        prefs.edit().putLong(health(target), now + wait).apply()
     }
+
+    companion object { const val COOLDOWN_MS = 600_000L }
 }
 
 internal class RoutesExhausted(val retryAt: Long, cause: Throwable?) : IllegalStateException(
@@ -85,6 +89,7 @@ internal object RoutePolicy {
         if (emitted) return Decision.STOP
         val causes = generateSequence<Throwable>(error) { it.cause }.take(8).toList()
         if (causes.any { it is CancellationException && it !is TimeoutCancellationException }) return Decision.STOP
+        if (causes.any { it is GeminiProvider.PromptBlockedException }) return Decision.STOP
         val status = causes.filterIsInstance<HttpStatusCodeException>().firstOrNull()?.statusCode
         return when {
             status in setOf(401, 402, 403) -> Decision.NEXT
@@ -99,7 +104,7 @@ internal object RoutePolicy {
     // The transport owns this budget. A schema rejection is handled after collection,
     // never by replaying the chat, its tools, or an already emitted stream.
     suspend fun run(
-        targets: List<RouteTarget>, ready: suspend (RouteTarget) -> Boolean, cool: (RouteTarget) -> Unit,
+        targets: List<RouteTarget>, ready: suspend (RouteTarget) -> Boolean, cool: (RouteTarget, Long) -> Unit,
         emitted: () -> Boolean, notice: suspend (String) -> Unit, pause: suspend (Long) -> Unit,
         earliest: () -> Long = { 0L }, send: suspend (RouteTarget) -> Unit
     ) {
@@ -118,11 +123,21 @@ internal object RoutePolicy {
                     if (decision == Decision.STOP) throw error
                     failure = error
                     val again = decision == Decision.RETRY && attempt < 3
-                    if (!again) cool(target)
-                    val next = if (again) "准备重试" else "暂停 10 分钟"
+                    // The delegate disables its own retry loop. Honor its 429 header here,
+                    // including the last attempt's cooldown, without changing route priority.
+                    val retryAfter = generateSequence<Throwable>(error) { it.cause }.take(8)
+                        .filterIsInstance<HttpStatusCodeException>()
+                        .firstOrNull { it.statusCode == 429 }?.retryAfterMs ?: 0L
+                    val delayMs = maxOf(attempt * 1000L, retryAfter)
+                    if (!again) cool(target, retryAfter)
+                    val next = when {
+                        again -> "${(delayMs - 1) / 1000 + 1} 秒后重试"
+                        retryAfter > ModelRoutes.COOLDOWN_MS -> "按服务端要求暂停 ${(retryAfter - 1) / 1000 + 1} 秒"
+                        else -> "暂停 10 分钟"
+                    }
                     notice("路线 ${index + 1} · ${target.model} 第 $attempt/3 次请求失败，$next")
                     if (!again) break
-                    pause(attempt * 1000L)
+                    pause(delayMs)
                 }
             }
         }

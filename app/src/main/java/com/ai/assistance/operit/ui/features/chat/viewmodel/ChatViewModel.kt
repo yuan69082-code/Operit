@@ -268,6 +268,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
 
     // 会话隔离：仅当“当前聊天ID == 正在流式的聊天ID”时，才显示处理中/停止按钮
     val activeStreamingChatIds: StateFlow<Set<String>> by lazy { chatRuntimeHolder.activeStreamingChatIds }
+    internal val inputProcessingStatesByChatId by lazy { chatRuntimeHolder.inputProcessingStateByChatId }
     val currentChatIsLoading: StateFlow<Boolean> by lazy {
         kotlinx.coroutines.flow.combine(
             chatHistoryDelegate.currentChatId,
@@ -300,6 +301,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
 
     // UI状态相关
     val errorMessage: StateFlow<String?> by lazy { uiStateDelegate.errorMessage }
+    internal val chatFailureFeedback by lazy { uiStateDelegate.chatFailureFeedback }
     val popupMessage: StateFlow<String?> by lazy { uiStateDelegate.popupMessage }
     val toastEvent: StateFlow<ChatToastEvent?> by lazy { uiStateDelegate.toastEvent }
     val masterPermissionLevel: StateFlow<PermissionLevel> by lazy {
@@ -666,9 +668,11 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 try {
                     prepareWorkspaceServerForCurrentChat(chatId)
                     refreshWebView()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     AppLogger.e(TAG, "切换聊天后更新工作区服务失败", e)
-                    uiStateDelegate.showErrorMessage(
+                    uiStateDelegate.showChatFailure(chatId, ChatFailureKind.WORKSPACE,
                         context.getString(R.string.chat_update_workspace_server_failed, e.message ?: "")
                     )
                 }
@@ -1115,13 +1119,14 @@ class ChatViewModel(private val context: Context) : ViewModel() {
 
     fun regenerateSingleAiMessage(index: Int) {
         viewModelScope.launch {
+            val chatId = currentChatId.value ?: return@launch
             try {
                 messageCoordinationDelegate.regenerateSingleAiMessage(index)
             } catch (e: CancellationException) {
                 AppLogger.d(TAG, "单条重新生成已取消")
             } catch (e: Exception) {
                 AppLogger.e(TAG, "单条重新生成失败", e)
-                uiStateDelegate.showErrorMessage(
+                uiStateDelegate.showChatFailure(chatId, ChatFailureKind.ACTION,
                     context.getString(R.string.chat_regenerate_single_failed, e.message ?: ""),
                 )
             }
@@ -1868,7 +1873,9 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                 onUserMessagePersisted = {
                     if (pendingMessageQueueStore.finish(attempt, accepted = true)) viewModelScope.launch { onAccepted() }
                 },
-                onUserMessageRejected = { rejectQueueHandoff(attempt) }
+                onUserMessageRejected = { detail ->
+                    pendingMessageQueueStore.finish(attempt, accepted = false, failureDetail = detail)
+                }
             )
         )
     }
@@ -2040,12 +2047,8 @@ class ChatViewModel(private val context: Context) : ViewModel() {
     fun showErrorMessage(message: String) = uiStateDelegate.showErrorMessage(message)
     fun clearError() = uiStateDelegate.clearError()
     fun dismissErrorDialog() {
+        // An application notice never owns the execution currently visible on screen.
         uiStateDelegate.clearError()
-        val chatId = chatHistoryDelegate.currentChatId.value
-        if (chatId != null) {
-            messageProcessingDelegate.setInputProcessingStateForChat(chatId, InputProcessingState.Idle)
-            EnhancedAIService.getChatInstance(context, chatId)?.setInputProcessingState(InputProcessingState.Idle)
-        }
     }
     fun popupMessage(message: String) = uiStateDelegate.showPopupMessage(message)
     fun clearPopupMessage() = uiStateDelegate.clearPopupMessage()
@@ -2110,29 +2113,20 @@ class ChatViewModel(private val context: Context) : ViewModel() {
     /** Handles a file or image attachment selected by the user */
     fun handleAttachment(filePath: String) {
         viewModelScope.launch {
+            val chatId = currentChatId.value ?: return@launch
+            val attachmentStage = InputProcessingState.Processing(context.getString(R.string.chat_processing_attachment))
+            messageProcessingDelegate.setInputProcessingStateForChat(chatId, attachmentStage)
             try {
-                // 获取当前会话ID并绑定
-                val currentChatId = chatHistoryDelegate.currentChatId.value
-                if (currentChatId == null) return@launch
-                
-                // 显示附件处理进度
-                messageProcessingDelegate.setInputProcessingStateForChat(
-                    currentChatId,
-                    InputProcessingState.Processing(context.getString(R.string.chat_processing_attachment))
-                )
-
                 attachmentDelegate.handleAttachment(filePath)
-
-                // 清除附件处理进度显示
-                messageProcessingDelegate.setInputProcessingStateForChat(currentChatId, InputProcessingState.Idle)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 AppLogger.e(TAG, "处理附件失败", e)
-                // 修改: 使用错误弹窗而不是 Toast 显示附件处理错误
-                uiStateDelegate.showErrorMessage(context.getString(R.string.chat_attachment_processing_failed, e.message ?: ""))
-                // 发生错误时也需要清除进度显示
-                val currentChatId = chatHistoryDelegate.currentChatId.value
-                if (currentChatId != null) {
-                    messageProcessingDelegate.setInputProcessingStateForChat(currentChatId, InputProcessingState.Idle)
+                uiStateDelegate.showChatFailure(chatId, ChatFailureKind.ACTION,
+                    context.getString(R.string.chat_attachment_processing_failed, e.message ?: ""))
+            } finally {
+                if (messageProcessingDelegate.inputProcessingStateByChatId.value[chatId] === attachmentStage) {
+                    messageProcessingDelegate.setInputProcessingStateForChat(chatId, InputProcessingState.Idle)
                 }
             }
         }
@@ -2678,9 +2672,11 @@ class ChatViewModel(private val context: Context) : ViewModel() {
         viewModelScope.launch {
             try {
                 prepareWorkspaceServerForCurrentChat(chatId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 AppLogger.e(TAG, "更新Web服务器工作空间失败", e)
-                uiStateDelegate.showErrorMessage(
+                uiStateDelegate.showChatFailure(chatId, ChatFailureKind.WORKSPACE,
                     context.getString(R.string.chat_update_workspace_server_failed, e.message ?: "")
                 )
             }

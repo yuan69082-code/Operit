@@ -139,7 +139,11 @@ object CompanionContext {
                             .put("body_read", false).put("not_new_occurrence", true)
                             .put("locator", item))
                     }
-                    instructions.append("title_index_only只表示取得旧日回声标题，正文尚未读取；按locator.from使用原companion_library/companion_reading/companion_diary get查原文，不将标题当全文或亲历。\n")
+                }
+                // Search varies even between consecutive turns. Keep the rule before history
+                // stable and the retrieved titles in the current request's material budget.
+                if (internalEnabled && wakeId == null) {
+                    instructions.append("若有title_index_only，仅取得旧日回声标题，正文尚未读取。按locator.from使用companion_library/companion_reading/companion_diary get查原文，不将标题当全文或亲历。\n")
                 }
                 instructions.append("[近期实际活动]来自已保存记录，非模型自述。saved不代表用户已读；空回复不能否定其后已保存的补答。节选不完整，companion_room message用details.message_id和offset按页查聊天原文；不据此猜测新的经历。companion_study activity可查近期书房事实，note用id=书目ID/details.note_id=回复ID读原文；notes可追溯批注线程。\n")
                 val activity = JSONObject()

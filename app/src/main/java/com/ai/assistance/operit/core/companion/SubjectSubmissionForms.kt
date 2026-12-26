@@ -2,6 +2,7 @@ package com.ai.assistance.operit.core.companion
 
 import android.content.Context
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
+import com.ai.assistance.operit.core.companion.PrivateTimePolicy.objects
 import com.ai.assistance.operit.core.memory.DailyMemoryContract
 import com.ai.assistance.operit.core.memory.DailyMemoryIndex
 import com.ai.assistance.operit.core.memory.DailyMemoryMaintenance
@@ -28,7 +29,7 @@ internal object SubjectSubmissionForms {
                 if(parameter.name=="action") parameter.copy(description=parameter.description+"；form按operation取得待填小表和规则") else parameter
             } + listOf(
                 ToolParameterSchema(name="operation",type="string",description="action=form时选择本工具的具体操作；不填返回表目录",required=false),
-                ToolParameterSchema(name="details",type="string",description="form可选JSON：family/date/situation；原操作按其契约填写",required=false)
+                ToolParameterSchema(name="details",type="string",description="form 可选 JSON 字段有 family、date、situation。重复日程可选 frequency 取得对应字段。原操作按其契约填写",required=false)
             ).filter { extra -> p.parametersStructured.orEmpty().none { it.name==extra.name } })
     }
     private fun obj(vararg keys: String) = JSONObject().apply { keys.forEach { put(it,JSONObject.NULL) } }
@@ -308,6 +309,27 @@ internal object SubjectSubmissionForms {
         }
         return sheet(template, DailyMemoryContract.writingGuide, "save")
     }
+
+    private fun repeatRuleTemplate(existing: JSONObject?, target: String?, options: JSONObject): JSONObject {
+        val rule = obj("from", "start", "end", "zone", "frequency", "message").put("id", target ?: id())
+        if (existing != null) {
+            for (key in listOf("from", "start", "end", "zone", "message", "until", "activity")) {
+                if (existing.has(key)) rule.put(key, existing.get(key))
+            }
+        }
+        val frequency = if (options.has("frequency")) SubjectContracts.choice(options, "frequency",
+            setOf("daily", "weekly", "interval", "monthly", "yearly", "dates"), "details.frequency")
+        else existing?.getString("frequency")
+        if (frequency != null) rule.put("frequency", frequency)
+        val original = existing?.takeIf { it.getString("frequency") == frequency }
+        when (frequency) {
+            "weekly" -> rule.put("days", original?.getJSONArray("days") ?: JSONArray())
+            "interval" -> rule.put("every", original?.getInt("every") ?: JSONObject.NULL)
+            "dates" -> rule.put("dates", original?.getJSONArray("dates") ?: JSONArray())
+        }
+        return rule
+    }
+
     private fun life(context: Context, actor: String, op: String?, target: String?, options: JSONObject): JSONObject {
         val names=listOf("free_config","free_plan","free_progress","free_edit","free_edit_content","free_resume","free_repeat_save","free_repeat_delete","ack","activity","dream","runtime_wait","sleep_choice","essence_save","essence_confirm")
         if(op==null) return JSONObject().put("operations",JSONArray(names))
@@ -341,10 +363,25 @@ internal object SubjectSubmissionForms {
         }
         val template=when(op) {
             "free_config" -> obj("enabled","start","end","zone").put("expected_version",status.optJSONObject("configuration")?.optInt("version") ?: 0)
-            "free_plan" -> JSONObject().put("date",status.opt("date") ?: JSONObject.NULL).put("expected_version",plan?.optInt("version") ?: 0)
-                .put("items",JSONArray().put(if (options.opt("surprise") == true) {
+            "free_plan" -> {
+                val existing = target?.let { key ->
+                    plan?.getJSONArray("items")?.objects()?.firstOrNull { it.getString("id") == key }
+                }
+                val item = if (options.opt("surprise") == true) {
                     obj("start","end","goal").put("activity","other").put("surprise",true)
-                } else obj("start","end","activity","goal").put("id",target ?: id()).put("targets",JSONArray()).put("checks",JSONArray())))
+                } else if (existing != null) {
+                    SubjectContracts.expect(!existing.optBoolean("surprise"), "operation", "SURPRISE_EDIT",
+                        "请用 free_edit_content 编辑惊喜内容，或用 free_edit 改时间。")
+                    // Only fields accepted by free_plan belong in the editable sheet.
+                    JSONObject().apply {
+                        for (key in listOf("id", "start", "end", "activity", "goal")) put(key, existing.get(key))
+                        put("targets", existing.optJSONArray("targets") ?: JSONArray())
+                        put("checks", existing.optJSONArray("checks") ?: JSONArray())
+                    }
+                } else obj("start","end","activity","goal").put("id",target ?: id()).put("targets",JSONArray()).put("checks",JSONArray())
+                JSONObject().put("date",status.opt("date") ?: JSONObject.NULL).put("expected_version",plan?.optInt("version") ?: 0)
+                    .put("items", JSONArray().put(item))
+            }
             "free_progress" -> obj("status","note").put("date",status.opt("date") ?: JSONObject.NULL).put("expected_version",requireNotNull(plan) { "先读取目标日期计划" }.getInt("version"))
                 .put("slot_id",requireNotNull(target))
             "free_edit" -> obj("start","end","scope").put("date",status.getString("date"))
@@ -352,8 +389,12 @@ internal object SubjectSubmissionForms {
             "free_edit_content" -> obj("goal").put("date",status.getString("date"))
                 .put("slot_id",requireNotNull(target)).put("expected_version",requireNotNull(plan) { "先读取原日期计划" }.getInt("version"))
             "free_resume" -> JSONObject().put("date",status.getString("date")).put("slot_id",requireNotNull(target))
-            "free_repeat_save" -> JSONObject().put("expected_version",CalendarRepeats(context).read(actor).getInt("version"))
-                .put("rule",obj("from","start","end","zone","frequency","message").put("id",target ?: id()))
+            "free_repeat_save" -> {
+                val saved = CalendarRepeats(context).read(actor)
+                val existing = target?.let { key -> saved.getJSONArray("rules").objects().firstOrNull { it.getString("id") == key } }
+                JSONObject().put("expected_version", saved.getInt("version"))
+                    .put("rule", repeatRuleTemplate(existing, target, options))
+            }
             "free_repeat_delete" -> JSONObject().put("expected_version",CalendarRepeats(context).read(actor).getInt("version")).put("id",requireNotNull(target))
             "ack" -> JSONObject().put("ids",JSONArray())
             "activity" -> {
@@ -377,6 +418,13 @@ internal object SubjectSubmissionForms {
             else->error("未知生活表操作")
         }
         val rules = when(op) {
+            "free_plan" -> "只改已有安排的目标文字，请用 free_edit_content，填 date、slot_id、expected_version、goal。" +
+                "整项编辑已填入已知的回顾范围 targets 和检查时间 checks，旧记录未保存的数组显示 []。明确清空时填 []，回顾活动须至少保留一个 target。" +
+                "如指定的 id 不在所选日期，提交会按这个 id 新建。原意是修改时，先用 free_status 核对日期和 id。\n" + PrivateTimePolicy.help
+            "free_repeat_save" -> "rule.from 与可选 until 填 YYYY-MM-DD，start、end 填本地时间，zone 与时间表一致，message 填叫醒留言。" +
+                "frequency 选 daily、weekly、interval、monthly、yearly 或 dates。" +
+                "weekly 填星期数字数组 days，如 [1,4] 表示周一和周四，取 1 至 7 且不重复。interval 填整数 every，取 1 至 3650 天。" +
+                "dates 填日期数组 dates，含 1 至 366 个不重复的 YYYY-MM-DD，在起止日期内。取表时可传 details.frequency 显示对应字段，修改原规则请传顶层 id。"
             "activity" -> "choice=checkpoint|continue|pause|end，note 写本次决定。仅执行中可 checkpoint。可附 motivation、progress、obstacle、next_step 各最多600字。先核对原回执。"
             "dream" -> "choice=resume|retry_step|end，note 写本次决定。只可在同一次睡眠中续接未完成步骤。"
             "ack" -> "ids 填本轮实际读取并已处理的1至64个暂存事件编号，不可重复。"

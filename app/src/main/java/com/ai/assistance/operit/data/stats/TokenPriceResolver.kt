@@ -77,7 +77,7 @@ object TokenPriceResolver {
             cacheWritePricePerMillion =
                 user?.cacheWritePricePerMillion
                     ?: user?.inputPricePerMillion
-                    ?: defaults.inputPricePerMillion,
+                    ?: defaults.cacheWritePricePerMillion,
             outputPricePerMillion = user?.outputPricePerMillion ?: defaults.outputPricePerMillion,
             pricePerRequest = user?.pricePerRequest ?: defaults.pricePerRequest,
             source = if (user?.hasAnyUserSetting() == true) PricingSource.USER else PricingSource.BUILT_IN,

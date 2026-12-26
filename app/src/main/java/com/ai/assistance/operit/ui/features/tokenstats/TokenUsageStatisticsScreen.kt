@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CalendarToday
@@ -207,10 +209,11 @@ private fun TokenStatsPageContent(
         // 2. 周期总览：总 Token + 总费用 + 连续天数 + 面积趋势
         item {
             TokenStatsOverviewCard(
-                tokensText = range?.summary?.totalTokens?.knownSum
-                    ?.let { formatTokenCount(it, state.tokenDisplayUnit) } ?: "–",
-                costText = range?.summary?.cost?.knownAmount
-                    ?.let { formatLifetimeMoney(it, state.targetCurrency) } ?: "–",
+                tokensText = range?.summary?.totalTokens?.displayTokens(state.tokenDisplayUnit) ?: "–",
+                costText = range?.summary?.cost?.displayEstimate(state.targetCurrency, compact = true) ?: "–",
+                hasMissingData = range?.summary?.let {
+                    !it.totalTokens.isFullyKnown || it.cost.unknownContributionCount > 0L
+                } == true,
                 tokenDisplayUnit = state.tokenDisplayUnit,
                 tokenUnitToggleDescription = tokenUnitToggleDescription,
                 onToggleTokenDisplayUnit = viewModel::toggleTokenDisplayUnit,
@@ -229,15 +232,14 @@ private fun TokenStatsPageContent(
         // 3. 2×2 核心指标：峰值 Token / 总请求、缓存率 / 输出
         item {
             TokenStatsMetricGrid(
-                peakTokens = activityStats?.let {
+                peakTokens = activityStats?.takeIf { range?.summary?.totalTokens?.isFullyKnown == true }?.let {
                     formatTokenCount(it.peakTokens, state.tokenDisplayUnit)
                 } ?: "–",
                 requests = range?.summary?.requests?.let { formatCount(it) } ?: "–",
                 cacheRate = range?.summary?.cacheRate?.let {
                     String.format(Locale.getDefault(), "%.1f%%", it * 100.0)
                 } ?: "–",
-                output = range?.summary?.output?.knownSum
-                    ?.let { formatTokenCount(it, state.tokenDisplayUnit) } ?: "–",
+                output = range?.summary?.output?.displayTokens(state.tokenDisplayUnit) ?: "–",
                 tokenUnitToggleDescription = tokenUnitToggleDescription,
                 onToggleTokenDisplayUnit = viewModel::toggleTokenDisplayUnit,
             )
@@ -251,7 +253,7 @@ private fun TokenStatsPageContent(
             )
         }
 
-        // 5. Token 构成：缓存读取 / 未缓存输入 / 输出三条进度条
+        // 5. Token 构成：缓存读取 / 缓存写入 / 普通输入 / 输出
         item {
             TokenStatsCompositionCard(
                 summary = range?.summary,
@@ -489,10 +491,10 @@ private fun TokenStatsTrendCard(
                     val chartTitle = stringResource(R.string.token_stats_chart_cost)
                     TokenStatsTrendMetricSummary(
                         title = chartTitle,
-                        summary = formatLifetimeMoney(range.summary.cost.knownAmount, currency),
+                        summary = range.summary.cost.displayEstimate(currency, compact = true),
                         onClick = { detailMetric = selectedMetric },
                     )
-                    val unknownCostTemplate = stringResource(R.string.token_stats_unknown_cost)
+                    val unknownCost = stringResource(R.string.token_stats_missing_estimate)
                     TokenStatsLineChart(
                         style = style,
                         buckets = range.buckets,
@@ -505,10 +507,12 @@ private fun TokenStatsTrendCard(
                         maxLabels = 3,
                         showRefValues = true,
                         tooltipCard = false,
-                        valueSelector = { it.totals.cost.knownAmount },
+                        valueSelector = { bucket ->
+                            val cost = bucket.totals.cost
+                            cost.knownAmount.takeIf { cost.unknownContributionCount == 0L }
+                        },
                         unknownNote = { bucket ->
-                            val unknown = bucket.totals.cost.unknownContributionCount
-                            if (unknown > 0L) String.format(unknownCostTemplate, unknown) else null
+                            if (bucket.totals.cost.unknownContributionCount > 0L) unknownCost else null
                         },
                     )
                 }
@@ -540,13 +544,11 @@ private fun TokenStatsTrendCard(
                     val outputLabel = stringResource(R.string.token_stats_token_output)
                     val cachedLabel = stringResource(R.string.token_stats_token_cached)
                     val uncachedLabel = stringResource(R.string.token_stats_token_uncached)
-                    val unknownPartsTemplate = stringResource(R.string.token_stats_unknown_parts)
+                    val writeLabel = stringResource(R.string.token_stats_token_write)
+                    val unknownParts = stringResource(R.string.token_stats_missing_breakdown)
                     TokenStatsTrendMetricSummary(
                         title = chartTitle,
-                        summary = formatTokenCount(
-                            range.summary.totalTokens.knownSum,
-                            tokenDisplayUnit,
-                        ),
+                        summary = range.summary.totalTokens.displayTokens(tokenDisplayUnit),
                         onClick = { detailMetric = selectedMetric },
                     )
                     TokenStatsStackedBarChart(
@@ -562,19 +564,30 @@ private fun TokenStatsTrendCard(
                         showRefValues = true,
                         tooltipCard = false,
                         stackSelector = { bucket ->
-                            listOf(
-                                bucket.totals.uncachedInput.knownSum.toDouble() to colors.componentColors[0],
-                                bucket.totals.cachedInput.knownSum.toDouble() to colors.componentColors[1],
-                                bucket.totals.output.knownSum.toDouble() to colors.componentColors[2],
-                            )
+                            val totals = bucket.totals
+                            when {
+                                totals.hasCompleteBreakdown -> listOf(
+                                    totals.uncachedInput.knownSum.toDouble() to colors.componentColors[0],
+                                    totals.cachedInput.knownSum.toDouble() to colors.componentColors[1],
+                                    totals.cacheWrite.knownSum.toDouble() to colors.componentColors[2],
+                                    totals.output.knownSum.toDouble() to colors.componentColors[3],
+                                )
+                                totals.totalTokens.isFullyKnown -> listOf(
+                                    totals.totalTokens.knownSum.toDouble() to colors.cardWeakContent,
+                                )
+                                else -> emptyList()
+                            }
                         },
-                        stackLabels = { listOf(uncachedLabel, cachedLabel, outputLabel) },
-                        stackTotalSelector = { bucket ->
-                            bucket.totals.totalTokens.knownSum.toDouble()
+                        stackLabels = { bucket ->
+                            if (bucket.totals.hasCompleteBreakdown) {
+                                listOf(uncachedLabel, cachedLabel, writeLabel, outputLabel)
+                            } else {
+                                emptyList()
+                            }
                         },
+                        stackTotalSelector = { bucket -> bucket.totals.totalTokens.exactValue },
                         unknownNote = { bucket ->
-                            val unknown = bucket.totals.totalTokens.unknownEventCount
-                            if (unknown > 0L) String.format(unknownPartsTemplate, unknown) else null
+                            if (!bucket.totals.hasCompleteBreakdown) unknownParts else null
                         },
                     )
                 }
@@ -690,13 +703,13 @@ private fun TokenStatsChartDetailDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 when (metric) {
                     ChartDetailMetric.COST -> range.displayModels.forEach { model ->
-                        if (model.totals.cost.knownAmount > 0.0) {
+                        if (model.totals.requests > 0L) {
                             TokenStatsDetailRow(
                                 model.displayName,
-                                formatMoney(model.totals.cost.knownAmount, currency),
+                                model.totals.cost.displayEstimate(currency),
                                 accent,
                             )
                         }
@@ -711,28 +724,25 @@ private fun TokenStatsChartDetailDialog(
                         }
                     }
                     ChartDetailMetric.TOKENS -> {
-                        // canonical 总 Token 为权威合计；缓存/非缓存/输出仍是诊断分量
-                        TokenStatsDetailRow(
-                            stringResource(R.string.token_stats_tokens_total),
-                            formatTokenCount(range.summary.totalTokens.knownSum, tokenDisplayUnit),
-                            accent,
-                        )
-                        TokenStatsDetailRow(
-                            stringResource(R.string.token_stats_token_cached),
-                            formatTokenCount(range.summary.cachedInput.knownSum, tokenDisplayUnit),
-                            accent,
-                        )
-                        TokenStatsDetailRow(
-                            stringResource(R.string.token_stats_token_uncached),
-                            formatTokenCount(range.summary.uncachedInput.knownSum, tokenDisplayUnit),
-                            accent,
-                        )
-                        TokenStatsDetailRow(
-                            stringResource(R.string.token_stats_token_output),
-                            formatTokenCount(range.summary.output.knownSum, tokenDisplayUnit),
-                            accent,
-                        )
+                        val totals = range.summary
+                        listOf(
+                            R.string.token_stats_tokens_total to totals.totalTokens,
+                            R.string.token_stats_token_cached to totals.cachedInput,
+                            R.string.token_stats_token_write to totals.cacheWrite,
+                            R.string.token_stats_token_uncached to totals.uncachedInput,
+                            R.string.token_stats_token_output to totals.output,
+                        ).forEach { (label, aggregate) ->
+                            TokenStatsDetailRow(
+                                stringResource(label),
+                                aggregate.displayTokens(tokenDisplayUnit),
+                                accent,
+                            )
+                        }
+                        if (!totals.hasCompleteBreakdown) TokenStatsMissingDataNote()
                     }
+                }
+                if (metric == ChartDetailMetric.COST && range.summary.cost.unknownContributionCount > 0L) {
+                    TokenStatsMissingDataNote()
                 }
             }
         },

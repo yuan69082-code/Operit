@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_history_search_input">搜索标题、分组或正文</string>
+    <string name="chat_history_search_current_contact">当前好友或群聊</string>
+    <string name="chat_history_search_all_chats">全部对话</string>
+    <string name="chat_history_search_in_progress">正在查找消息正文…</string>
+    <string name="chat_history_search_body_failed">正文搜索暂时失败，仍可按标题和分组匹配。</string>
+    <string name="chat_history_search_empty_current">当前好友或群聊没有匹配项。可切换到全部对话。</string>
+    <string name="chat_history_search_empty_all">全部对话中没有匹配项。</string>
+    <string name="chat_history_search_title_match">标题匹配</string>
+    <string name="chat_history_search_folder_match">分组匹配 · %1$s</string>
+    <string name="chat_history_search_updated">更新于 %1$s</string>
+    <string name="chat_history_open_chat">打开对话</string>
+    <string name="chat_history_open_match">定位匹配消息</string>
+    <string name="chat_history_return_latest">回到最新消息</string>
+    <string name="chat_history_opening_latest">正在打开最新消息…</string>
+    <plurals name="chat_history_search_results">
+        <item quantity="other">找到 %1$d 个对话</item>
+    </plurals>
+    <plurals name="chat_history_search_body_matches">
+        <item quantity="other">正文匹配 %1$d 条</item>
+    </plurals>
+</resources>

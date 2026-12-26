@@ -286,9 +286,10 @@ class InternalStateStore(private val context: Context) {
         kotlinx.coroutines.Dispatchers.IO + com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(
             com.ai.assistance.operit.data.preferences.AssistantScope.callerId())) { requireRecipient(role, chat) }
 
-    suspend fun configure(role: String, enable: Boolean) {
+    /** A local state toggle must not implicitly enable the assistant's tool catalog. */
+    suspend fun configure(role: String, enable: Boolean, selectTool: Boolean = true) {
         require(role.isNotBlank())
-        if (enable) CharacterCardManager.getInstance(context).setToolSelected(role, "builtin", "companion_internal_state", true)
+        if (enable && selectTool) CharacterCardManager.getInstance(context).setToolSelected(role, "builtin", "companion_internal_state", true)
         // Disabled time is paused. Turning back on must not replay the unobserved interval.
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             if (enabled(role) == enable) return@withContext

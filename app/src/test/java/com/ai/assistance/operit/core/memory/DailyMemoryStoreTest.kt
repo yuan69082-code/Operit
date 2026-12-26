@@ -125,9 +125,18 @@ class DailyMemoryStoreTest {
         assertEquals(61, batch.size)
         assertEquals(1, batch.first().getInt("expected_version"))
         assertEquals(3, batch.last().getInt("expected_version"))
-        assertThrows(IllegalArgumentException::class.java) { DailyMemoryTool.discardRequests(details.put("decision", "publish")) }
-        ids.put("draft-1")
-        assertThrows(IllegalArgumentException::class.java) { DailyMemoryTool.discardRequests(details.put("decision", "discard")) }
+        fun rejectedField() = assertThrows(DailyMemoryContract.Issue::class.java) {
+            DailyMemoryTool.discardRequests(details)
+        }.field
+        details.put("decision", "publish")
+        assertEquals("decision", rejectedField())
+        details.put("decision", "discard")
+        ids.put(JSONObject().put("draft_id", "draft-1").put("expected_version", 2))
+        assertEquals("draft_ids[61]", rejectedField())
+        ids.put(61, JSONObject().put("draft_id", "other"))
+        assertEquals("draft_ids[61].expected_version", rejectedField())
+        ids.put(61, JSONObject.NULL)
+        assertEquals("draft_ids[61]", rejectedField())
     }
 
     @Test fun ownersCannotReadOrOverwriteEachOthersSources() {

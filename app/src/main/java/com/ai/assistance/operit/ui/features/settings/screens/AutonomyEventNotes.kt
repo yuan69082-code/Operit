@@ -82,6 +82,14 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onR
             if (user) SelectionContainer { Text(item.getString("goal"), style = MaterialTheme.typography.bodyLarge, lineHeight = 29.sp) }
             else AutonomyPlanAnnotations(role, item, onReservationChanged)
             if (user && item.optString("message") != item.getString("goal")) SelectionContainer { Text(item.optString("message")) }
+            autonomyEventEvidence(item)?.let { evidence ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    evidence.pause?.let { Text("暂停原因 · $it") }
+                    evidence.progress?.let { SelectionContainer { Text("记录的进展 · $it") } }
+                    evidence.failure?.let { Text("已记录的未完成原因 · $it", color = MaterialTheme.colorScheme.error) }
+                    if (evidence.resumeSaved) Text("续做请求已保存，实际进展见活动记录。", style = MaterialTheme.typography.bodySmall)
+                }
+            }
             AutonomyReservationActions(role, item, zone, onReservationChanged)
             AutonomyEventActions(role, item, onReservationChanged)
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
@@ -93,8 +101,6 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onR
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "▴ 收起详细内容" else "▾ 详细内容 · ${heads.size}段活动") }
             if (expanded) {
-                if (item.optString("progress").isNotBlank()) SelectionContainer { Text("实际进展：${item.getString("progress")}") }
-                if (item.optString("failure").isNotBlank()) Text("未完成原因：${item.getString("failure")}", color = MaterialTheme.colorScheme.error)
                 if (item.has("review_results")) SelectionContainer { Text(item.getJSONArray("review_results").toString(2), style = MaterialTheme.typography.bodySmall) }
                 heads.forEach { head -> key(head.getString("id")) { ActivityNoteCard(role, head, showPreview = false, displayZone = zone) } }
                 if (heads.isEmpty()) Text("尚无关联的活动记录。没有记录不表示已经完成。", style = MaterialTheme.typography.bodySmall)

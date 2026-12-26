@@ -11,6 +11,7 @@ import com.ai.assistance.operit.data.model.ApiProviderType
 import com.ai.assistance.operit.data.model.ModelOption
 import com.ai.assistance.operit.data.model.ModelParameter
 import com.ai.assistance.operit.data.model.ToolPrompt
+import com.ai.assistance.operit.data.stats.ProviderUsageNormalizer
 import com.ai.assistance.operit.api.chat.llmprovider.EndpointCompleter
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.util.ChatMarkupRegex
@@ -37,7 +38,6 @@ import java.net.UnknownHostException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.*
@@ -121,7 +121,8 @@ open class OpenAIProvider(
     class HttpStatusException(
         message: String,
         override val statusCode: Int,
-        cause: Throwable? = null
+        cause: Throwable? = null,
+        override val retryAfterMs: Long? = null,
     ) : IOException(message, cause), HttpStatusCodeException
 
     // Token缓存管理器
@@ -147,22 +148,19 @@ open class OpenAIProvider(
         onUsageReported: (suspend (com.ai.assistance.operit.data.stats.ProviderUsageSnapshot, attempt: Int) -> Unit)? = null,
         attemptNumber: Int = 1
     ) {
-        val parsed = OpenAIResponsesPayloadAdapter.parseUsageCounts(usage) ?: return
-        tokenCacheManager.updateActualTokens(parsed.actualInputTokens, parsed.cachedInputTokens)
-        tokenCacheManager.setOutputTokens(parsed.outputTokens)
+        val snapshot = if (useResponsesApi) {
+            ProviderUsageNormalizer.openAiResponses(usage, providerId = providerType.name)
+        } else {
+            ProviderUsageNormalizer.openAiChatCompletions(usage, providerId = providerType.name)
+        } ?: return
+        // Chat and Responses report a complete snapshot, including on a final empty choices chunk.
+        ProviderTokenCounters().update(tokenCacheManager, snapshot)
         onTokensUpdated(
-            parsed.totalInputTokens,
-            parsed.cachedInputTokens,
+            tokenCacheManager.totalInputTokenCount,
+            tokenCacheManager.cachedInputTokenCount,
             tokenCacheManager.outputTokenCount
         )
-        onUsageReported?.invoke(
-            if (useResponsesApi) {
-                com.ai.assistance.operit.data.stats.ProviderUsageNormalizer.openAiResponses(usage)
-            } else {
-                com.ai.assistance.operit.data.stats.ProviderUsageNormalizer.openAiChatCompletions(usage)
-            } ?: return,
-            attemptNumber
-        )
+        onUsageReported?.invoke(snapshot, attemptNumber)
     }
 
     private fun buildOpenAiErrorDetail(error: JSONObject, fallback: String): String {
@@ -1669,12 +1667,12 @@ open class OpenAIProvider(
 
         // A terminal failure must retain its streamed text; only a replacement request discards it.
         onRetryAccepted()
-        val retryDelayMs = LlmRetryPolicy.nextDelayMs(newRetryCount)
+        val retryDelayMs = LlmRetryPolicy.nextDelayMs(newRetryCount, exception)
         AppLogger.w("AIService", "【发送消息】$errorText，将在 ${retryDelayMs}ms 后进行第 $newRetryCount 次重试...", exception)
         if (!shouldSuppressKeyPoolRateLimitNotice(apiKeyProvider, exception, "AIService")) {
             onNonFatalError(buildRetryMessage(errorText, newRetryCount))
         }
-        delay(retryDelayMs)
+        LlmRetryPolicy.awaitRetry(retryDelayMs) { isManuallyCancelled }
 
         return newRetryCount
     }
@@ -3325,7 +3323,10 @@ open class OpenAIProvider(
                             if (response.code in 400..499) {
                                 throw HttpStatusException(
                                     context.getString(R.string.openai_error_api_request_failed_with_status, response.code, errorBody),
-                                    statusCode = response.code
+                                    statusCode = response.code,
+                                    retryAfterMs = GeminiRetryDelay.retryAfterMillis(
+                                        response.header("Retry-After"), System.currentTimeMillis()
+                                    )
                                 )
                             }
                             throw IOException(context.getString(R.string.openai_error_api_request_failed_with_status, response.code, errorBody))

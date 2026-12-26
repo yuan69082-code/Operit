@@ -30,6 +30,7 @@ data class TokenStatsTotals(
     val requests: Long,
     val uncachedInput: TokenStatsTokenAggregate,
     val cachedInput: TokenStatsTokenAggregate,
+    val cacheWrite: TokenStatsTokenAggregate,
     val totalInput: TokenStatsTokenAggregate,
     val output: TokenStatsTokenAggregate,
     val totalTokens: TokenStatsTokenAggregate,

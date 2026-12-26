@@ -1,5 +1,7 @@
 package com.ai.assistance.operit.api.chat.llmprovider
 
+import kotlinx.coroutines.delay
+
 internal object LlmRetryPolicy {
     const val MAX_RETRY_ATTEMPTS = 5
     private const val RETRY_BASE_DELAY_MS = 1_000L
@@ -28,9 +30,24 @@ internal object LlmRetryPolicy {
         }
     }
 
-    fun nextDelayMs(retryAttempt: Int): Long {
+    fun nextDelayMs(retryAttempt: Int, error: Exception? = null): Long {
         val normalizedAttempt = retryAttempt.coerceAtLeast(1)
         val exponent = (normalizedAttempt - 1).coerceAtMost(4)
-        return (RETRY_BASE_DELAY_MS * (1L shl exponent)).coerceAtMost(RETRY_MAX_DELAY_MS)
+        val backoff = (RETRY_BASE_DELAY_MS * (1L shl exponent)).coerceAtMost(RETRY_MAX_DELAY_MS)
+        val retryAfter = generateSequence<Throwable>(error) { it.cause }.take(8)
+            .filterIsInstance<HttpStatusCodeException>()
+            .firstOrNull { it.statusCode == 429 }?.retryAfterMs
+        return maxOf(backoff, retryAfter ?: 0L)
+    }
+
+    // cancelStreaming() can run after the HTTP call has closed. Give the existing
+    // cancellation check a chance to exit even during a long Retry-After window.
+    suspend fun awaitRetry(delayMs: Long, cancelled: () -> Boolean) {
+        var remaining = delayMs
+        while (remaining > 0 && !cancelled()) {
+            val step = minOf(remaining, 1_000L)
+            delay(step)
+            remaining -= step
+        }
     }
 }

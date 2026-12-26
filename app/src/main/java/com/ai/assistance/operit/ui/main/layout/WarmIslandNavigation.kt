@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ai.assistance.operit.ui.theme.LocalWarmIslandAppearance
@@ -52,7 +53,8 @@ internal fun WarmIslandNavigation(selected: VioTab, onSelect: (VioTab) -> Unit) 
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ReliefNavigationIcon(item.icon, active)
                 Text(item.label, color = if (active) colors.onSurface else colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelSmall, fontSize = 11.sp, maxLines = 1)
+                    style = MaterialTheme.typography.labelSmall, fontSize = 11.sp,
+                    maxLines = 2, textAlign = TextAlign.Center)
             }
         }
     }

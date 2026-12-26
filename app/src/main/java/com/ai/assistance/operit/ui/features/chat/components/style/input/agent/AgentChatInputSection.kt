@@ -52,7 +52,6 @@ import androidx.compose.material.icons.rounded.TipsAndUpdates
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -116,13 +115,14 @@ import com.ai.assistance.operit.api.chat.llmprovider.ThinkingQualityControl
 import com.ai.assistance.operit.api.chat.llmprovider.ThinkingQualityMapping
 import com.ai.assistance.operit.api.chat.llmprovider.ThinkingQualityMappingRegistry
 import com.ai.assistance.operit.api.chat.library.MemoryAutoSaveScheduler
-import com.ai.assistance.operit.core.tools.ToolProgressBus
 import com.ai.assistance.operit.data.model.AttachmentInfo
 import com.ai.assistance.operit.data.model.ChatMessage
 import com.ai.assistance.operit.data.model.CharacterCardChatModelBindingMode
 import com.ai.assistance.operit.data.model.CharacterCardMemoryProfileBindingMode
 import com.ai.assistance.operit.data.model.FunctionType
 import com.ai.assistance.operit.data.model.InputProcessingState
+import com.ai.assistance.operit.ui.features.chat.components.style.input.common.CircularIndicator
+import com.ai.assistance.operit.ui.features.chat.components.style.input.common.chatInputStage
 import com.ai.assistance.operit.data.model.ModelConfigSummary
 import com.ai.assistance.operit.data.model.MemorySpace
 import com.ai.assistance.operit.data.model.getModelByIndex
@@ -326,7 +326,6 @@ fun AgentChatInputSection(
     val colorScheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
 
-    val toolProgressEvent by ToolProgressBus.progress.collectAsState()
     val currentModelName by actualViewModel.modelName.collectAsState()
     val configMappingWithIndex by
         functionalConfigManager.functionConfigMappingWithIndexFlow.collectAsState(initial = emptyMap())
@@ -544,64 +543,7 @@ fun AgentChatInputSection(
         }
     }
 
-    val showProcessingStatus =
-        showInputProcessingStatus &&
-            inputState !is InputProcessingState.Idle &&
-            inputState !is InputProcessingState.Completed &&
-            inputState !is InputProcessingState.Error
-
-    val (processingProgressColor, processingMessage, processingProgressValue) =
-        if (showProcessingStatus) {
-            val (progressColor, baseMessage) =
-                when (inputState) {
-                    is InputProcessingState.Connecting -> MaterialTheme.colorScheme.tertiary to inputState.message
-                    is InputProcessingState.ExecutingTool ->
-                        MaterialTheme.colorScheme.secondary to
-                            context.getString(R.string.executing_tool, inputState.toolName)
-                    is InputProcessingState.ToolProgress -> MaterialTheme.colorScheme.secondary to inputState.message
-                    is InputProcessingState.Processing -> MaterialTheme.colorScheme.primary to inputState.message
-                    is InputProcessingState.ProcessingToolResult ->
-                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.8f) to
-                            context.getString(R.string.processing_tool_result, inputState.toolName)
-                    is InputProcessingState.Summarizing -> MaterialTheme.colorScheme.tertiary to inputState.message
-                    is InputProcessingState.Receiving -> MaterialTheme.colorScheme.secondary to inputState.message
-                    else -> MaterialTheme.colorScheme.primary to ""
-                }
-
-            var message = baseMessage
-            var progressValue =
-                when (inputState) {
-                    is InputProcessingState.Processing -> 0.3f
-                    is InputProcessingState.Connecting -> 0.6f
-                    is InputProcessingState.Summarizing -> 0.05f
-                    is InputProcessingState.ToolProgress -> inputState.progress
-                    else -> 1f
-                }
-
-            if (inputState is InputProcessingState.ExecutingTool) {
-                val event = toolProgressEvent
-                if (event != null && inputState.toolName.contains(event.toolName)) {
-                    progressValue = event.progress
-                    if (event.message.isNotBlank()) {
-                        message = event.message
-                    }
-                }
-            }
-
-            if (inputState is InputProcessingState.Summarizing) {
-                val event = toolProgressEvent
-                if (event != null && event.toolName == ToolProgressBus.SUMMARY_PROGRESS_TOOL_NAME) {
-                    progressValue = event.progress
-                    if (event.message.isNotBlank()) {
-                        message = event.message
-                    }
-                }
-            }
-
-            Triple(progressColor, message, progressValue.coerceIn(0f, 1f))
-        } else {
-            Triple(MaterialTheme.colorScheme.primary, "", 0f)
-        }
+    val processingStage = if (showInputProcessingStatus) chatInputStage(inputState) else null
 
     val floatingContainerModifier =
         if (chatInputFloating) {
@@ -670,9 +612,10 @@ fun AgentChatInputSection(
             )
 
             SimpleAnimatedVisibility(
-                visible = showProcessingStatus,
+                visible = processingStage != null,
             ) {
-                if (processingMessage.isNotBlank()) {
+                val stage = processingStage ?: return@SimpleAnimatedVisibility
+                if (stage.message.isNotBlank()) {
                     Row(
                         modifier =
                             Modifier
@@ -681,7 +624,7 @@ fun AgentChatInputSection(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = processingMessage,
+                            text = stage.message,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
                             modifier = Modifier.weight(1f),
@@ -976,15 +919,7 @@ fun AgentChatInputSection(
                             modifier = Modifier.size(40.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (showProcessingStatus) {
-                                CircularProgressIndicator(
-                                    progress = { processingProgressValue },
-                                    modifier = Modifier.fillMaxSize(),
-                                    color = processingProgressColor,
-                                    trackColor = processingProgressColor.copy(alpha = 0.2f),
-                                    strokeWidth = 2.dp,
-                                )
-                            }
+                            processingStage?.CircularIndicator(Modifier.fillMaxSize())
 
                             Box(
                                 modifier =
@@ -1274,15 +1209,7 @@ fun AgentChatInputSection(
                                 modifier = Modifier.size(40.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (showProcessingStatus) {
-                                    CircularProgressIndicator(
-                                        progress = { processingProgressValue },
-                                        modifier = Modifier.fillMaxSize(),
-                                        color = processingProgressColor,
-                                        trackColor = processingProgressColor.copy(alpha = 0.2f),
-                                        strokeWidth = 2.dp,
-                                    )
-                                }
+                                processingStage?.CircularIndicator(Modifier.fillMaxSize())
 
                                 Box(
                                     modifier =
