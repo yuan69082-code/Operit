@@ -70,6 +70,21 @@ class PrivateTimeAppointmentTest {
         assertEquals(start, read().slot("morning").getLong("start"))
     }
 
+    @Test fun userWakeShortcutAndAssistantContactKeepTheirOwnAuthors() {
+        time.reserve(role, start, "主体打算联系", "other", "own", source = "contact")
+        time.reserve(role, start, "用户选择唤醒", "other", "invite", source = "contact", userMessage = "一分钟后唤醒一次")
+        val plan = PrivateTime(context).status(role, date, false).getJSONObject("plan")
+        val own = plan.slot("own")
+        val invite = plan.slot("invite")
+        assertEquals("assistant", own.getString("author"))
+        assertFalse(own.has("message"))
+        assertFalse(PrivateTimePolicy.userMayEdit(own))
+        assertEquals("user", invite.getString("author"))
+        assertEquals("一分钟后唤醒一次", invite.getString("message"))
+        assertTrue(PrivateTimePolicy.userMayEdit(invite))
+        assertEquals("invite", PrivateTimePolicy.due(plan, start, invitationsOnly = true)?.slotId)
+    }
+
     @Test fun editPersistsKeepsTheMessageAndOtherPlansAndOnlyDispatchesAtTheNewTime() {
         val before = save(item("move"), item("untouched", start + 3 * 3_600_000))
         val untouched = before.slot("untouched").toString()

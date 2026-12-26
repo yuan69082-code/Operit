@@ -16,6 +16,8 @@ import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
 
+private const val WAKE_ONCE = "一分钟后唤醒一次"
+
 @Composable
 internal fun CompanionActivityPanel(store: CompanionStore, role: String) {
     val scope = rememberCoroutineScope()
@@ -42,13 +44,13 @@ internal fun CompanionActivityPanel(store: CompanionStore, role: String) {
                 withContext(Dispatchers.IO) {
                     check(PrivateTime(store.context).unified(role)) { "请先启用时间表" }
                     PrivateTime(store.context).reserve(role, System.currentTimeMillis() + 60_000,
-                        "用户希望一分钟后醒来看看；可联系，也可保持安静。", "other", source = "contact")
+                        "用户希望一分钟后醒来看看；可联系，也可保持安静。", "other", source = "contact", userMessage = WAKE_ONCE)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { scheduleError = failure.message.orEmpty() }
             finally { scheduling = false }
         }
-    }) { Icon(Icons.Default.Schedule, null); Spacer(Modifier.width(8.dp)); Text("一分钟后唤醒一次") }
+    }) { Icon(Icons.Default.Schedule, null); Spacer(Modifier.width(8.dp)); Text(WAKE_ONCE) }
     if (scheduleError.isNotBlank()) Text(scheduleError, color = MaterialTheme.colorScheme.error)
     ActivityNotesPanel(role)
     TextButton(onClick = { technical = !technical }) { Text(if (technical) "收起技术记录" else "技术记录与旧活动日志") }

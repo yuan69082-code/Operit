@@ -467,7 +467,8 @@ internal class PrivateTime(private val context: Context) {
 
     fun unified(role: String) = config(role)?.optBoolean("enabled") == true
 
-    fun reserve(role: String, at: Long, purpose: String, activity: String, id: String = java.util.UUID.randomUUID().toString(), source: String = "calendar"): JSONObject {
+    fun reserve(role: String, at: Long, purpose: String, activity: String, id: String = java.util.UUID.randomUUID().toString(),
+                source: String = "calendar", userMessage: String? = null): JSONObject {
         val c = requireNotNull(config(role)) { "请先启用时间表" }
         val date = Instant.ofEpochMilli(at).atZone(ZoneId.of(c.getString("zone"))).toLocalDate()
         val existing = plan(role, date.toString())
@@ -476,9 +477,11 @@ internal class PrivateTime(private val context: Context) {
             .minOfOrNull { it.getLong("start") } else null
         val end = minOf(at + 15 * 60_000L, date.plusDays(1).atStartOfDay(ZoneId.of(c.getString("zone"))).toInstant().toEpochMilli(), nextReserved ?: Long.MAX_VALUE)
         if (existing?.getJSONArray("items")?.objects()?.any { it.getString("id") == id } == true) return JSONObject(existing.toString()).put("calendar", true)
+        val item = JSONObject().put("id", id).put("start", at).put("end", end)
+            .put("activity", activity).put("goal", purpose).put("checks", JSONArray()).put("targets", JSONArray())
+        if (userMessage != null) item.put("message", userMessage)
         return savePlan(role, JSONObject().put("date", date.toString()).put("expected_version", plan(role, date.toString())?.optInt("version") ?: 0)
-            .put("items", JSONArray().put(JSONObject().put("id", id).put("start", at).put("end", end)
-                .put("activity", activity).put("goal", purpose).put("checks", JSONArray()).put("targets", JSONArray()))), source = source).put("calendar", true)
+            .put("items", JSONArray().put(item)), manual = userMessage != null, source = source).put("calendar", true)
     }
 
     fun cancelReservations(role: String, source: String): JSONObject {

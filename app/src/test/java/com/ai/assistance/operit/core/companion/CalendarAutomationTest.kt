@@ -54,9 +54,10 @@ class CalendarAutomationTest {
         .put("message", "每日读取资料").put("every", 1).put("days", JSONArray(listOf(1)))
 
     @Test fun assistantCanCreateRepeatsWithoutImpersonatingAUser() = runBlocking {
-        kotlinx.coroutines.withContext(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(role)) {
+        val saved = kotlinx.coroutines.withContext(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(role)) {
             CalendarRepeats(context).save(role, 0, rule(), at - minute)
         }
+        assertEquals("assistant", saved.getJSONArray("rules").getJSONObject(0).getString("author"))
         val item = plan().getJSONArray("items").getJSONObject(0)
         assertEquals("assistant", item.getString("author"))
         assertFalse(item.has("message"))
@@ -65,9 +66,13 @@ class CalendarAutomationTest {
 
     @Test fun repeatingMoveAsksForScopeThenMovesOnlyTheChosenOccurrence() {
         val repeats = CalendarRepeats(context)
-        repeats.save(role, 0, rule(), at - minute)
+        val saved = repeats.save(role, 0, rule(), at - minute)
+        assertEquals("user", saved.getJSONArray("rules").getJSONObject(0).getString("author"))
         val original = plan()
-        val id = original.getJSONArray("items").getJSONObject(0).getString("id")
+        val occurrence = original.getJSONArray("items").getJSONObject(0)
+        assertEquals("user", occurrence.getString("author"))
+        assertEquals("每日读取资料", occurrence.getString("message"))
+        val id = occurrence.getString("id")
         val a = JSONObject().put("date", date).put("slot_id", id).put("expected_version", original.getInt("version"))
             .put("start", at + 86_400_000).put("end", at + 86_400_000 + 15 * minute)
         val changes = CalendarAppointmentChanges(context)
