@@ -8,6 +8,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.core.companion.AssistantWindowRouter
 import com.ai.assistance.operit.core.companion.CompanionStore
+import com.ai.assistance.operit.core.companion.InternalStateStore
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -26,16 +27,6 @@ private val reasons = mapOf(
     "ACTIVE_CONCERN" to "近期挂心", "UNRESOLVED" to "尚未解决", "AUTONOMOUS_CHOICE" to "自由时间",
     "USER_INPUT_CITED" to "引用了你的话", "COMPLETED_RECEIPT" to "操作成功"
 )
-private val sources = mapOf(
-    "dream_process" to "梦境", "dream" to "梦境", "dream_understanding" to "梦醒理解", "thought" to "念头",
-    "episode" to "事件", "experience" to "经历", "decision" to "决定", "direction" to "方向",
-    "action" to "行动", "activity_part" to "活动随记", "inner" to "内部状态", "memory" to "记忆"
-)
-private fun citation(ref: JSONObject): String {
-    val kind = ref.getString("kind")
-    return (sources[kind] ?: kind) + " · " + ref.getString("id").takeLast(8) + "  第" + ref.getLong("version") + "版"
-}
-
 @Composable
 internal fun RecentRecallPanel(role: String) {
     val context = LocalContext.current
@@ -43,6 +34,8 @@ internal fun RecentRecallPanel(role: String) {
     var revision by remember(role) { mutableIntStateOf(0) }
     var filter by remember(role) { mutableStateOf<String?>(null) }
     var rows by remember(role) { mutableStateOf(emptyList<JSONObject>()) }
+    var readChat by remember(role) { mutableStateOf<String?>(null) }
+    var selection by remember(role) { mutableStateOf<Pair<String, PrivateRecordReference>?>(null) }
     var message by remember(role) { mutableStateOf("") }
     val fmt = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault()) }
     LaunchedEffect(role, offset, revision, filter) {
@@ -50,12 +43,15 @@ internal fun RecentRecallPanel(role: String) {
         rows = emptyList()
         try {
             val source = filter
-            rows = withContext(Dispatchers.IO) {
+            val (chat, page) = withContext(Dispatchers.IO) {
                 val chat = requireNotNull(AssistantWindowRouter.chat(context, role)) { "请先为这位助手建立私聊窗口" }
+                check(!InternalStateStore(context).requireRecipient(role, chat))
                 val store = CompanionStore(context)
-                if (source == null) store.recentRecall(role, chat, offset)
-                else store.recallPage(role, chat, source, offset)
+                chat to if (source == null) store.recentRecall(role, chat, offset)
+                    else store.recallPage(role, chat, source, offset)
             }
+            readChat = chat
+            rows = page
             message = if (rows.isEmpty()) "这个窗口还没有回想记录。" else ""
         } catch (cancel: CancellationException) {
             throw cancel
@@ -74,14 +70,30 @@ internal fun RecentRecallPanel(role: String) {
         HorizontalDivider()
         Text(fmt.format(Instant.ofEpochMilli(row.getLong("at"))) + "   " + (events[kind] ?: kind) +
             reason?.let { " · $it" }.orEmpty(), style = MaterialTheme.typography.labelLarge)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOfNotNull(origin, target).forEach { ref ->
-                val source = ref.getString("kind") + ":" + ref.getString("id")
-                TextButton(onClick = { filter = source; offset = 0 }, enabled = filter != source, modifier = Modifier.weight(1f)) {
-                    Text((if (ref === origin) "来源  " else "后续  ") + citation(ref))
+        listOfNotNull(origin, target).forEach { other ->
+            val sourceKind = other.getString("kind")
+            val sourceId = other.getString("id")
+            val sourceKey = "$sourceKind:$sourceId"
+            val label = if (other === origin) "来源" else "后续"
+            val type = privateReferenceNames[sourceKind] ?: "记录"
+            val pointer = PrivateRecordReference.read(role, other)
+            Column(Modifier.fillMaxWidth()) {
+                Text("$label · $type · 第 ${other.getLong("version")} 版", style = MaterialTheme.typography.bodySmall)
+                val chat = readChat
+                if (pointer != null && chat != null) {
+                    TextButton(onClick = { selection = chat to pointer }) { Text("查看${label}这版原件") }
+                } else {
+                    Text("这里没有可打开的原件。", style = MaterialTheme.typography.bodySmall)
+                }
+                if (filter != sourceKey) {
+                    TextButton(onClick = { filter = sourceKey; offset = 0 }) { Text("筛选这条${label}的回想") }
                 }
             }
         }
+        if (target == null) Text("这条记录没有附上后续变化。", style = MaterialTheme.typography.bodySmall)
+    }
+    selection?.let { (chat, pointer) ->
+        PrivateReferencedRecord(role, chat, pointer) { selection = null }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         TextButton(enabled = offset > 0, onClick = { offset -= 8 }) { Text("上一页") }
