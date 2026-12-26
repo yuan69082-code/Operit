@@ -220,6 +220,70 @@ class DailyMemoryStoreTest {
         assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
     }
 
+    @Test fun fiveRejectedDraftsRotateUntilDeferredAndTheOriginalBatchResumesOnce() = runBlocking {
+        source()
+        source("other", actor = "b")
+        val id = requireNotNull(store.nextBatch("a", now)).getString("id")
+        var calls = 0
+        var uploads = 0
+        val failed = DailyMemoryCollector.collect(store, "a", now,
+            beforeSave = { _, _ -> error("invalid drafts cannot be uploaded") }) {
+            assertTrue(++calls <= 14)
+            reply(event().put("private-field-${calls % 5}", "private-value")).toString()
+        }
+        assertEquals(14, calls)
+        assertTrue(failed.getBoolean("retry_pending"))
+        assertEquals(id, failed.getString("batch"))
+        assertFalse(failed.getString("error").contains("private"))
+        val waiting = store.batches("a", 0).getJSONArray("items").getJSONObject(0)
+        assertFalse(waiting.getString("error").contains("private"))
+        assertEquals(1, waiting.getInt("attempts"))
+        assertNull(store.nextBatch("a", now))
+        assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
+        assertTrue(DailyMemoryCollector.collect(store, "b", now) { reply(event("other")).toString() }.getBoolean("saved"))
+
+        val later = now + 31 * 60_000L
+        val resumed = DailyMemoryCollector.collect(store, "a", later,
+            beforeSave = { _, valid -> uploads++; valid }) { reply(event()).toString() }
+        assertEquals(id, resumed.getString("batch"))
+        assertEquals(1, uploads)
+        assertEquals(1, store.pool("a", null, 0).getJSONArray("items").length())
+        assertTrue(DailyMemoryCollector.collect(store, "a", later) { error("already saved") }.getBoolean("idle"))
+    }
+
+    @Test fun twoFiveDraftRoundsStillAllowSuccessfulEleventhReply() = runBlocking {
+        source()
+        var calls = 0
+        val result = DailyMemoryCollector.collect(store, "a", now) {
+            assertTrue(++calls <= 11)
+            if (calls == 11) reply(event()).toString()
+            else reply(event().put("evidence", JSONArray().put(point(quote = "错引${calls % 5}")))).toString()
+        }
+        assertEquals(11, calls)
+        assertTrue(result.getBoolean("saved"))
+        assertEquals(1, result.getInt("draft_count"))
+    }
+
+    @Test fun protocolMetadataAndExplanationDoNotMakeTheSameBadJsonNew() = runBlocking {
+        source()
+        val bad = reply(event().put("evidence", JSONArray().put(point(quote = "错引")))).toString()
+        var calls = 0
+        val result = DailyMemoryCollector.collect(store, "a", now) {
+            assertTrue(++calls <= 5)
+            "说明$calls\n$bad<meta provider=\"openai:responses_reasoning\">ABC$calls</meta>"
+        }
+        assertEquals(5, calls)
+        assertTrue(result.getBoolean("retry_pending"))
+        val later = DailyMemoryCollector.collect(store, "a", now + 31 * 60_000L) {
+            assertEquals(6, ++calls)
+            "<meta provider=\"gemini:thought_signature\">QUJD</meta>"
+        }
+        assertEquals(6, calls)
+        assertEquals(result.getString("batch"), later.getString("batch"))
+        assertTrue(later.getBoolean("retry_pending"))
+        assertEquals(0, store.pool("a", null, 0).getJSONArray("items").length())
+    }
+
     @Test fun hostLocatesUniqueLiteralQuotesWithoutAskingTheModelToCountUtf16() {
         source(text = "😀今天喝牛奶")
         val available = mapOf("one" to store.source("a", "one"))
