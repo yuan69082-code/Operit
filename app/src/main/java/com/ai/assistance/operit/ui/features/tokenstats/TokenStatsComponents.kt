@@ -104,14 +104,6 @@ internal object TokenStatsSpacing {
 
 // ==== 通用格式 ====
 
-/** 金额：符号 + 4 位小数（图表/明细统一）。 */
-internal fun formatMoney(amount: Double, currency: PricingCurrency): String =
-    "${currency.symbol}${String.format(Locale.US, "%.4f", amount)}"
-
-/** 总览/排名卡费用使用紧凑的两位小数。 */
-internal fun formatLifetimeMoney(amount: Double, currency: PricingCurrency): String =
-    "${currency.symbol}${String.format(Locale.US, "%.2f", amount)}"
-
 internal fun formatCount(value: Long): String = String.format(Locale.US, "%,d", value)
 
 internal fun formatRequestCount(value: Long): String = formatCount(value)
@@ -262,6 +254,7 @@ internal fun TokenStatsSegmentedControl(
 internal fun TokenStatsOverviewCard(
     tokensText: String,
     costText: String,
+    hasMissingData: Boolean,
     tokenDisplayUnit: TokenStatsDisplayUnit,
     tokenUnitToggleDescription: String,
     onToggleTokenDisplayUnit: () -> Unit,
@@ -326,7 +319,7 @@ internal fun TokenStatsOverviewCard(
                 }
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
-                        text = stringResource(R.string.settings_total_cost),
+                        text = stringResource(R.string.token_stats_metric_cost),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.cardSupportingContent,
                         modifier = Modifier.alignByBaseline(),
@@ -347,6 +340,12 @@ internal fun TokenStatsOverviewCard(
                 }
             }
 
+            Text(
+                text = stringResource(R.string.token_stats_estimate_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.cardSupportingContent,
+            )
+            if (hasMissingData) TokenStatsMissingDataNote()
             TokenStatsAreaChart(
                 style = tokenStatsChartStyle(),
                 buckets = buckets,
@@ -355,7 +354,7 @@ internal fun TokenStatsOverviewCard(
                 formatValue = { formatTokenCount(it.toLong(), tokenDisplayUnit) },
                 emptyText = stringResource(R.string.token_stats_no_data_in_range),
                 chartLabel = stringResource(R.string.token_stats_chart_tokens),
-                valueSelector = { it.totals.totalTokens.knownSum.toDouble() },
+                valueSelector = { it.totals.totalTokens.exactValue },
             )
         }
     }
@@ -474,21 +473,26 @@ internal fun TokenStatsMetricGrid(
 
 // ==== Token 构成 ====
 
+@Composable
+internal fun TokenStatsMissingDataNote() {
+    Text(
+        text = stringResource(R.string.token_stats_missing_data),
+        style = MaterialTheme.typography.labelSmall,
+        color = LocalTokenStatsColors.current.unknownHint,
+    )
+}
+
 /** 构成行：名称 + 横向进度条 + 数值 + 百分比（零值保留、进度为 0）。 */
 @Composable
 private fun TokenStatsCompositionRow(
     label: String,
-    aggregate: TokenStatsTokenAggregate,
-    total: Long,
+    aggregate: TokenStatsTokenAggregate?,
+    summary: TokenStatsTotals?,
     tokenDisplayUnit: TokenStatsDisplayUnit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalTokenStatsColors.current
-    val fraction = if (total > 0L) {
-        (aggregate.knownSum.toDouble() / total).coerceIn(0.0, 1.0)
-    } else {
-        0.0
-    }
+    val fraction = aggregate?.let { summary?.compositionShare(it) }
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -500,7 +504,7 @@ private fun TokenStatsCompositionRow(
             color = colors.cardSupportingContent,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(76.dp),
+            modifier = Modifier.width(88.dp),
         )
         Box(
             modifier = Modifier
@@ -509,23 +513,25 @@ private fun TokenStatsCompositionRow(
                 .clip(RoundedCornerShape(3.dp))
                 .background(colors.innerContainer),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction.toFloat())
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(colors.cardAccent),
-            )
+            if (fraction != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction.toFloat())
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(colors.cardAccent),
+                )
+            }
         }
         Text(
-            text = formatTokenCount(aggregate.knownSum, tokenDisplayUnit),
+            text = aggregate?.displayTokens(tokenDisplayUnit) ?: "–",
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium,
             color = colors.cardContent,
             maxLines = 1,
         )
         Text(
-            text = formatPercentage(fraction * 100.0),
+            text = fraction?.let { formatPercentage(it * 100.0) } ?: "–",
             style = MaterialTheme.typography.labelSmall,
             color = colors.cardWeakContent,
             maxLines = 1,
@@ -535,7 +541,7 @@ private fun TokenStatsCompositionRow(
     }
 }
 
-/** Token 构成卡：缓存读取 / 未缓存输入 / 输出 三条进度条。 */
+/** 构成占比分母包括输出，区别于仅以输入为分母的缓存读占比。 */
 @Composable
 internal fun TokenStatsCompositionCard(
     summary: TokenStatsTotals?,
@@ -548,25 +554,20 @@ internal fun TokenStatsCompositionCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             TokenStatsCardTitle(stringResource(R.string.token_stats_composition))
-            val total = summary?.totalTokens?.knownSum ?: 0L
-            TokenStatsCompositionRow(
-                label = stringResource(R.string.token_stats_token_cached),
-                aggregate = summary?.cachedInput ?: TokenStatsTokenAggregate(0L, 0L, 0L, 0L),
-                total = total,
-                tokenDisplayUnit = tokenDisplayUnit,
+            Text(
+                text = stringResource(R.string.token_stats_composition_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = LocalTokenStatsColors.current.cardSupportingContent,
             )
-            TokenStatsCompositionRow(
-                label = stringResource(R.string.token_stats_token_uncached),
-                aggregate = summary?.uncachedInput ?: TokenStatsTokenAggregate(0L, 0L, 0L, 0L),
-                total = total,
-                tokenDisplayUnit = tokenDisplayUnit,
-            )
-            TokenStatsCompositionRow(
-                label = stringResource(R.string.token_stats_token_output),
-                aggregate = summary?.output ?: TokenStatsTokenAggregate(0L, 0L, 0L, 0L),
-                total = total,
-                tokenDisplayUnit = tokenDisplayUnit,
-            )
+            listOf(
+                R.string.token_stats_token_cached to summary?.cachedInput,
+                R.string.token_stats_token_write to summary?.cacheWrite,
+                R.string.token_stats_token_uncached to summary?.uncachedInput,
+                R.string.token_stats_token_output to summary?.output,
+            ).forEach { (label, aggregate) ->
+                TokenStatsCompositionRow(stringResource(label), aggregate, summary, tokenDisplayUnit)
+            }
+            if (summary != null && !summary.hasCompleteBreakdown) TokenStatsMissingDataNote()
         }
     }
 }
@@ -601,18 +602,13 @@ private fun TokenStatsRankBadge(rank: Int) {
 private fun TokenStatsModelRankRow(
     rank: Int,
     model: TokenStatsDisplayModelBreakdown,
-    totalTokens: Long,
+    totalTokens: Long?,
     currency: PricingCurrency,
     tokenDisplayUnit: TokenStatsDisplayUnit,
 ) {
     val colors = LocalTokenStatsColors.current
     val tokens = knownTokenSum(model.totals)
-    val fraction = if (totalTokens > 0L) {
-        (tokens.toDouble() / totalTokens).coerceIn(0.0, 1.0)
-    } else {
-        0.0
-    }
-    val percentage = (fraction * 100).roundToInt()
+    val fraction = totalTokens?.takeIf { it > 0L }?.let { tokens.toDouble() / it }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -630,17 +626,21 @@ private fun TokenStatsModelRankRow(
             )
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = stringResource(
-                        R.string.token_stats_lifetime_model_value,
-                        formatTokenCount(tokens, tokenDisplayUnit),
-                        percentage,
-                    ),
+                    text = if (fraction == null) {
+                        model.totals.totalTokens.displayTokens(tokenDisplayUnit)
+                    } else {
+                        stringResource(
+                            R.string.token_stats_lifetime_model_value,
+                            formatTokenCount(tokens, tokenDisplayUnit),
+                            (fraction * 100).roundToInt(),
+                        )
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.cardContent,
                     maxLines = 1,
                 )
                 Text(
-                    text = formatLifetimeMoney(model.totals.cost.knownAmount, currency),
+                    text = model.totals.cost.displayEstimate(currency, compact = true),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.cardAccent,
                     maxLines = 1,
@@ -656,7 +656,7 @@ private fun TokenStatsModelRankRow(
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(fraction.toFloat())
+                    .fillMaxWidth(fraction?.toFloat() ?: 0f)
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(colors.cardAccent),
@@ -683,7 +683,7 @@ internal fun TokenStatsModelRankSection(
         }
     val totalTokens = sortedModels.fold(0L) { total, model ->
         TokenCostCalculator.saturatedAdd(total, knownTokenSum(model.totals))
-    }
+    }.takeIf { sortedModels.all { model -> model.totals.totalTokens.isFullyKnown } }
 
     TokenStatsCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -1067,7 +1067,7 @@ private fun TokenStatsConfigurationRow(
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
-                    text = formatMoney(totals.cost.knownAmount, currency),
+                    text = totals.cost.displayEstimate(currency),
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
                     color = colors.cardAccent,
@@ -1120,86 +1120,34 @@ private fun TokenStatsConfigurationRow(
                     color = colors.cardSupportingContent,
                     softWrap = true,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.token_stats_token_uncached),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.cardSupportingContent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = formatTokenCount(
-                                totals.uncachedInput.knownSum,
-                                tokenDisplayUnit,
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.token_stats_token_cached),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.cardSupportingContent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = formatTokenCount(
-                                totals.cachedInput.knownSum,
-                                tokenDisplayUnit,
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.token_stats_token_output),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.cardSupportingContent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = formatTokenCount(totals.output.knownSum, tokenDisplayUnit),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
+                listOf(
+                    R.string.token_stats_token_uncached to totals.uncachedInput,
+                    R.string.token_stats_token_cached to totals.cachedInput,
+                    R.string.token_stats_token_write to totals.cacheWrite,
+                    R.string.token_stats_token_output to totals.output,
+                ).chunked(2).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        row.forEach { (label, aggregate) ->
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.cardSupportingContent,
+                                )
+                                Text(
+                                    text = aggregate.displayTokens(tokenDisplayUnit),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
-                if (totals.uncachedInput.unknownEventCount > 0L ||
-                    totals.cachedInput.unknownEventCount > 0L ||
-                    totals.output.unknownEventCount > 0L
-                ) {
-                    Text(
-                        text = stringResource(
-                            R.string.token_stats_unknown_parts,
-                            totals.uncachedInput.unknownEventCount +
-                                totals.cachedInput.unknownEventCount +
-                                totals.output.unknownEventCount,
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.unknownHint,
-                        maxLines = 1,
-                    )
-                }
-                if (totals.cost.unknownContributionCount > 0L) {
-                    Text(
-                        text = stringResource(R.string.token_stats_unknown_cost, totals.cost.unknownContributionCount),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.unknownHint,
-                        maxLines = 1,
-                    )
-                }
+                if (totals.hasMissingData) TokenStatsMissingDataNote()
                 Row(modifier = Modifier.fillMaxWidth()) {
                     TextButton(
                         onClick = {

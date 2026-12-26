@@ -41,7 +41,7 @@ data class TokenStatsColors(
     val heatmapLevels: List<Color>,
     // 多模型调色板：主色 / 次色透明度交替，保证可区分
     val modelPalette: List<Color>,
-    // Token 堆叠分量（未缓存 / 缓存 / 输出）
+    // Token 堆叠分量（普通输入 / 缓存读取 / 缓存写入 / 输出）
     val componentColors: List<Color>,
     val unknownHint: Color,
 )
@@ -117,6 +117,7 @@ fun tokenStatsColors(): TokenStatsColors {
         componentColors = listOf(
             cardAccent.copy(alpha = 0.42f),
             cardAccent.copy(alpha = 0.68f),
+            secondaryAccent,
             cardAccent,
         ),
         unknownHint = scheme.onSurfaceVariant,

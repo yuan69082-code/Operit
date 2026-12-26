@@ -3789,7 +3789,13 @@
     <string name="token_stats_unknown_part_suffix">未知 %1$d</string>
     <string name="token_stats_token_uncached">未缓存输入</string>
     <string name="token_stats_token_cached">缓存读取</string>
-    <string name="token_stats_cache_rate">缓存率</string>
+    <string name="token_stats_cache_rate">缓存读占比</string>
+    <string name="token_stats_token_write">缓存写入</string>
+    <string name="token_stats_composition_hint">缓存读占比按总输入计算。下方占比按输入和输出的总和计算，缓存写入仅统计单独计价的部分。</string>
+    <string name="token_stats_missing_breakdown">分项不完整，仅显示已确认的总量。</string>
+    <string name="token_stats_estimate_hint">按当前单价估算已记录的成功请求。实际费用以服务商账单为准。</string>
+    <string name="token_stats_missing_data">– 表示数据不足，带 * 的数值仅含已知部分。</string>
+    <string name="token_stats_missing_estimate">用量或单价不完整，无法估算这段时间的总费用。</string>
     <string name="token_stats_token_output">输出</string>
     <string name="token_stats_date_range">日期范围</string>
     <string name="token_stats_range_analysis">范围分析</string>
@@ -3807,10 +3813,10 @@
     <string name="token_stats_currency">总计币种</string>
     <string name="token_stats_currency_cny">CNY</string>
     <string name="token_stats_currency_usd">USD</string>
-    <string name="token_stats_chart_cost">费用趋势</string>
+    <string name="token_stats_chart_cost">预估费用趋势</string>
     <string name="token_stats_chart_requests">请求趋势</string>
     <string name="token_stats_chart_tokens">Token趋势</string>
-    <string name="token_stats_metric_cost">费用</string>
+    <string name="token_stats_metric_cost">预估费用</string>
     <string name="token_stats_metric_requests">请求</string>
     <string name="token_stats_metric_tokens">Token</string>
     <string name="token_stats_unit_millions">M</string>
@@ -8485,7 +8491,7 @@
     <string name="token_activity_tap_hint">点击方格查看详细数据</string>
     <string name="token_activity_less">少</string>
     <string name="token_activity_more">多</string>
-    <string name="token_stats_detail_cost">费用明细</string>
+    <string name="token_stats_detail_cost">预估费用明细</string>
     <string name="token_stats_detail_requests">请求明细</string>
     <string name="token_stats_detail_tokens">Token 明细</string>
     <string name="token_stats_detail_close">关闭</string>

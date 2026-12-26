@@ -3865,7 +3865,13 @@
     <string name="token_stats_unknown_part_suffix">unknown %1$d</string>
     <string name="token_stats_token_uncached">Uncached input</string>
     <string name="token_stats_token_cached">Cache read</string>
-    <string name="token_stats_cache_rate">Cache rate</string>
+    <string name="token_stats_cache_rate">Read / input</string>
+    <string name="token_stats_token_write">Cache write</string>
+    <string name="token_stats_composition_hint">Cache read share uses all input tokens. The shares below use input and output combined. Cache writes count only when priced separately.</string>
+    <string name="token_stats_missing_breakdown">Incomplete breakdown. Only confirmed totals are shown.</string>
+    <string name="token_stats_estimate_hint">Estimates use current rates for recorded successful requests. Check your provider’s bill for actual charges.</string>
+    <string name="token_stats_missing_data">– means insufficient data. * marks a subtotal of known values.</string>
+    <string name="token_stats_missing_estimate">Missing usage or pricing prevents a full estimate for this period.</string>
     <string name="token_stats_token_output">Output</string>
     <string name="token_stats_date_range">Date range</string>
     <string name="token_stats_range_analysis">Range analysis</string>
@@ -3885,10 +3891,10 @@
     <string name="token_stats_currency">Total currency</string>
     <string name="token_stats_currency_cny">CNY</string>
     <string name="token_stats_currency_usd">USD</string>
-    <string name="token_stats_chart_cost">Cost Trend</string>
+    <string name="token_stats_chart_cost">Estimated cost trend</string>
     <string name="token_stats_chart_requests">Request Trend</string>
     <string name="token_stats_chart_tokens">Token Trend</string>
-    <string name="token_stats_metric_cost">Cost</string>
+    <string name="token_stats_metric_cost">Est. cost</string>
     <string name="token_stats_metric_requests">Requests</string>
     <string name="token_stats_metric_tokens">Token</string>
     <string name="token_stats_no_data_in_range">No data in this range</string>
@@ -8479,7 +8485,7 @@
     <string name="token_activity_tap_hint">Tap a cell to view details</string>
     <string name="token_activity_less">Less</string>
     <string name="token_activity_more">More</string>
-    <string name="token_stats_detail_cost">Spending breakdown</string>
+    <string name="token_stats_detail_cost">Estimated cost breakdown</string>
     <string name="token_stats_detail_requests">Request breakdown</string>
     <string name="token_stats_detail_tokens">Token breakdown</string>
     <string name="token_stats_detail_close">Close</string>
