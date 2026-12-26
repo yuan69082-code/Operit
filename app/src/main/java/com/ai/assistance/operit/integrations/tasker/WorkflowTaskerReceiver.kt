@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import com.ai.assistance.operit.util.AppLogger
+import com.ai.assistance.operit.core.workflow.WorkflowSchedulerInitializer
 import com.ai.assistance.operit.data.repository.WorkflowRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,15 +83,7 @@ class WorkflowBootReceiver : BroadcastReceiver() {
         
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val repository = WorkflowRepository(context.applicationContext)
-                val result = repository.getAllWorkflows()
-                
-                result.getOrNull()?.forEach { workflow ->
-                    if (workflow.enabled) {
-                        repository.scheduleWorkflow(workflow.id)
-                        AppLogger.d(TAG, "Rescheduled workflow: ${workflow.name}")
-                    }
-                }
+                WorkflowSchedulerInitializer.restore(context)
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Error rescheduling workflows after boot", e)
             } finally {

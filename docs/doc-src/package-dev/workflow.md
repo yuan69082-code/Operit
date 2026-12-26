@@ -56,6 +56,16 @@ Tools.Workflow
 - 提取节点：`source`、`mode`、`expression`、`group`、`defaultValue` 等
 - 逻辑节点：通过 `type: 'logic'` 与操作符表达
 
+### 预约触发器
+
+`triggerType: 'schedule'` 使用 `triggerConfig` 里的字符串值。一次预约可传 `schedule_type: 'specific_time'` 和设备本地时间，例如 `specific_time: '2028-02-29 09:30:00'`。日期无效或已经过去时，原预约继续有效。系统拒绝提交时，保存会返回错误并保留原配置。
+
+每周一零点可传 `schedule_type: 'cron'`、`cron_expression: '0 0 * * 1'`、`repeat: 'true'`。工作日早九点使用 `0 9 * * 1-5`，周五之后的下一次是下周一。工作流运行时暂未就绪会沿用原重试策略。手机休眠可能延迟唤醒，晚到周末的工作日任务会转到下一个工作日。
+
+对 cron 设置 `repeat: 'false'` 会保存这一次选定的绝对时间。重启后继续等待原预约，过期后重新点击预约可以安排下一次。
+
+旧的步长表达式保留原起点。例如 10:07 新建 `*/15 * * * *`，首次是 10:22。WorkManager 的固定重复周期至少为 15 分钟。与旧版一样，`*/1` 到 `*/14` 的分钟步长（例如 `*/3 * * * *`）即使设置了重复，也只预约下一次，重启后不重新计时。可以显式设置预约的 `enabled: 'false'` 来停用它。
+
 ### `Workflow.ParameterValueInput`
 
 输入值既可以是：

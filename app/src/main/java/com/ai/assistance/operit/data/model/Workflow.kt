@@ -1,5 +1,7 @@
 package com.ai.assistance.operit.data.model
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -8,21 +10,24 @@ import java.util.UUID
  * 代表一个完整的自动化工作流程
  */
 @Serializable
+@OptIn(ExperimentalSerializationApi::class)
 data class Workflow(
     val id: String,
     var name: String = "",
     var description: String = "",
     var nodes: List<WorkflowNode> = emptyList(),
     var connections: List<WorkflowNodeConnection> = emptyList(),
-    val createdAt: Long = System.currentTimeMillis(),
-    var updatedAt: Long = System.currentTimeMillis(),
+    @EncodeDefault val createdAt: Long = System.currentTimeMillis(),
+    @EncodeDefault var updatedAt: Long = System.currentTimeMillis(),
     var enabled: Boolean = true,
     // 执行统计信息
     var lastExecutionTime: Long? = null,  // 上次执行时间
     var lastExecutionStatus: ExecutionStatus? = null,  // 上次执行状态
     var totalExecutions: Int = 0,  // 总执行次数
     var successfulExecutions: Int = 0,  // 成功执行次数
-    var failedExecutions: Int = 0  // 失败执行次数
+    var failedExecutions: Int = 0,  // 失败执行次数
+    // The accepted absolute occurrence of a one-shot cron survives WorkManager history pruning.
+    val scheduledCronAt: Long? = null,
 )
 
 /**
