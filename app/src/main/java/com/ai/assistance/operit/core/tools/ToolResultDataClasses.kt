@@ -550,7 +550,10 @@ data class FileOperationData(
         val env: String = "android",
         val path: String,
         val successful: Boolean,
-        val details: String
+        val details: String,
+        // Older receipts have no confirmed destination or observation about a change.
+        val destination: String? = null,
+        val changed: Boolean? = null
 ) : ToolResultData() {
     override fun toString(): String {
         return "[$env] $details"
