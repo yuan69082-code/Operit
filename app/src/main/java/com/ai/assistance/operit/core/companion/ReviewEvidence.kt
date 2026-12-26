@@ -58,10 +58,13 @@ internal class ReviewEvidence(
         val request = action.getJSONObject("request")
         val tool = request.getString("tool")
         val parameters = request.getJSONArray("parameters")
-        fun arg(name: String): String? {
+        fun arg(name: String, exact: Boolean = false): String? {
             for (i in 0 until parameters.length()) {
                 val p = parameters.getJSONObject(i)
-                if (p.optString("name") == name) return p.optString("value").trim().takeIf { it.isNotEmpty() }
+                if (p.optString("name") == name) {
+                    val value = p.optString("value")
+                    return (if (exact) value else value.trim()).takeIf { it.isNotBlank() }
+                }
             }
             return null
         }
@@ -85,7 +88,14 @@ internal class ReviewEvidence(
                 "apply_file" -> if (arg("type") == "create") "create" else "apply"
                 else -> "apply"
             }
-            val path = if (tool == "move_file" || tool == "copy_file") arg("source") else arg("path")
+            if (file.opt("changed") == false) return null
+            val path = if (tool == "move_file" || tool == "copy_file") {
+                val from = arg("source", exact = true) ?: return null
+                val to = arg("destination", exact = true) ?: return null
+                // Older source-only receipts remain readable but cannot prove which target changed.
+                if (from == to || file.opt("destination") != to || file.opt("changed") != true) return null
+                from
+            } else arg("path")
             return "files".takeIf { path != null && file.optBoolean("successful") &&
                 file.optString("path") == path && file.optString("operation") == expected }
         }

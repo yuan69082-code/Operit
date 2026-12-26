@@ -31,6 +31,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.net.HttpURLConnection
 import java.net.URL
@@ -2342,7 +2343,7 @@ open class StandardFileSystemTools(protected val context: Context) {
             if (!sourceFile.exists()) return failure("Source file does not exist: $sourcePath")
 
             val directoryEntry = sourceFile.isDirectory && !Files.isSymbolicLink(sourceFile.toPath())
-            if (sourceFile == destFile || directoryEntry && !Files.isSymbolicLink(destFile.toPath()) && sameFile(sourceFile, destFile)) {
+            if (sourceFile == destFile || sameFile(sourceFile, destFile)) {
                 return unchangedFileOperation(tool, "move", sourcePath, destPath)
             }
             if (directoryEntry && insideSourceDirectory(destFile, sourceFile.canonicalFile.toPath())) {
@@ -2354,8 +2355,13 @@ open class StandardFileSystemTools(protected val context: Context) {
             if (destParent != null && !destParent.exists()) destParent.mkdirs()
             if (!sourceFile.renameTo(destFile)) {
                 // A partially copied tree is not a reason to remove any of the original.
-                val directory = sourceFile.isDirectory
-                copyCompleted = if (directory) copyDirectory(sourceFile, destFile) else {
+                val copiedEntries = mutableListOf<File>()
+                copyCompleted = if (directoryEntry) {
+                    copyDirectory(sourceFile, destFile, moveEntries = copiedEntries)
+                } else if (Files.isSymbolicLink(sourceFile.toPath())) {
+                    Files.copy(sourceFile.toPath(), destFile.toPath(), LinkOption.NOFOLLOW_LINKS)
+                    true
+                } else {
                     // rename may fail before a copy onto an alias of the original.
                     if (sameFile(sourceFile, destFile)) return failure("Copy would overwrite the source. Check both paths.")
                     sourceFile.inputStream().use { input ->
@@ -2364,14 +2370,16 @@ open class StandardFileSystemTools(protected val context: Context) {
                     destFile.exists() && destFile.length() == sourceFile.length()
                 }
                 if (!copyCompleted) return failure("Could not confirm the complete copy to $destPath. Check both paths.")
-                val removed = if (directory) sourceFile.deleteRecursively() else sourceFile.delete()
+                // Never re-walk a tree for cleanup. A directory link can point outside it,
+                // and a new child that arrived after the copy must stay at the source.
+                val removed = copiedEntries.all { it.delete() } && sourceFile.delete()
                 if (!removed) return failure("Check the remaining source before deciding what to do next.")
             }
 
             val detail = if (copyCompleted) "Successfully moved $sourcePath to $destPath (via copy and delete)"
                 else "Successfully moved $sourcePath to $destPath"
             ToolResult(tool.name, true, FileOperationData(operation = "move", path = sourcePath, successful = true,
-                details = detail, destination = destPath, changed = if (copyCompleted) true else null), error = "")
+                details = detail, destination = destPath, changed = true), error = "")
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error moving file", e)
             failure("Error moving file: ${e.message}")
@@ -2407,22 +2415,42 @@ open class StandardFileSystemTools(protected val context: Context) {
     }
 
     /** A merged destination may already contain a link back to the tree that will be removed. */
-    private fun copyDirectory(sourceDir: File, destDir: File, sourceRoot: Path = sourceDir.canonicalFile.toPath()): Boolean {
+    private fun copyDirectory(
+        sourceDir: File, destDir: File, sourceRoot: Path = sourceDir.canonicalFile.toPath(),
+        moveEntries: MutableList<File>? = null, onWrite: () -> Unit = {}
+    ): Boolean {
         try {
             if (insideSourceDirectory(destDir, sourceRoot)) return false
-            if (!destDir.isDirectory && !destDir.mkdirs()) return false
+            if (!destDir.isDirectory) {
+                if (!destDir.mkdirs()) return false
+                onWrite()
+            }
             val children = sourceDir.listFiles() ?: return false
             for (file in children) {
                 val destFile = File(destDir, file.name)
-                if (file.isDirectory) {
-                    if (!copyDirectory(file, destFile, sourceRoot)) return false
+                if (moveEntries != null && Files.isSymbolicLink(file.toPath())) {
+                    Files.copy(file.toPath(), destFile.toPath(), LinkOption.NOFOLLOW_LINKS)
+                } else if (file.isDirectory) {
+                    if (!copyDirectory(file, destFile, sourceRoot, moveEntries, onWrite)) return false
                 } else {
                     if (Files.isSymbolicLink(destFile.toPath()) && insideSourceDirectory(destFile, sourceRoot)) return false
-                    if (sameFile(file, destFile)) continue
-                    file.inputStream().use { input ->
-                        destFile.outputStream().use { output -> input.copyTo(output) }
+                    if (!sameFile(file, destFile)) {
+                        // Truncating an existing destination can also truncate a different
+                        // source child via a hard link. Replace the entry after the copy.
+                        if (destFile.isDirectory) return false
+                        val staged = if (destFile.isFile) File.createTempFile(".operit-copy-", null, destDir) else null
+                        try {
+                            file.inputStream().use { input ->
+                                (staged ?: destFile).outputStream().use { output -> input.copyTo(output) }
+                            }
+                            if (staged != null && !staged.renameTo(destFile)) return false
+                        } finally {
+                            staged?.delete()
+                        }
+                        onWrite()
                     }
                 }
+                moveEntries?.add(file)
             }
             return true
         } catch (e: Exception) {
@@ -2858,7 +2886,8 @@ open class StandardFileSystemTools(protected val context: Context) {
 
             if (sourceFile.isDirectory) {
                 if (recursive) {
-                    val success = copyDirectory(sourceFile, destFile)
+                    var changed = false
+                    val success = copyDirectory(sourceFile, destFile) { changed = true }
                     if (success) {
                         return ToolResult(
                             toolName = tool.name,
@@ -2869,7 +2898,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                                 path = sourcePath,
                                 successful = true,
                                 details =
-                                "Successfully copied directory $sourcePath to $destPath"
+                                "Successfully copied directory $sourcePath to $destPath",
+                                destination = destPath, changed = changed
                             ),
                             error = ""
                         )
@@ -2925,7 +2955,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                             path = sourcePath,
                             successful = true,
                             details =
-                            "Successfully copied file $sourcePath to $destPath"
+                            "Successfully copied file $sourcePath to $destPath",
+                            destination = destPath, changed = true
                         ),
                         error = ""
                     )

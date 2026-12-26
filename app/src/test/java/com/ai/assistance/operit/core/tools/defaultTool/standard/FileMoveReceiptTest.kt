@@ -45,6 +45,68 @@ class FileMoveReceiptTest {
         }
     }
 
+    @Test fun mergeMovesTheLinkAndNeverDeletesTheOutsideTree() {
+        val outside = temp.newFolder("unrelated")
+        val only = outside.resolve("only").also { it.writeText("original") }
+        val source = temp.newFolder("draft")
+        val target = temp.newFolder("published")
+        target.resolve("existing").writeText("keep")
+        val link = Files.createSymbolicLink(source.resolve("alias").toPath(), outside.toPath())
+        val moved = target.resolve("alias").toPath()
+        try {
+            val result = move(source, target)
+            assertTrue("the linked folder is outside the move", only.isFile)
+            assertEquals("original", only.readText())
+            assertTrue(result.success)
+            assertFalse(source.exists())
+            assertEquals(outside.toPath(), Files.readSymbolicLink(moved))
+            assertEquals("keep", target.resolve("existing").readText())
+        } finally {
+            Files.deleteIfExists(link)
+            if (Files.isSymbolicLink(moved)) Files.delete(moved)
+        }
+    }
+
+    @Test fun movingOntoAHardLinkAndCopyingAnAlreadyLinkedTreeAreNoOps() {
+        val source = temp.newFolder("source")
+        val target = temp.newFolder("target")
+        val note = source.resolve("original").also { it.writeText("one") }
+        val other = Files.createLink(target.resolve("original").toPath(), note.toPath()).toFile()
+        for (result in listOf(move(note, other), copy(source, target))) {
+            assertTrue(result.success)
+            assertFalse(JSONObject(result.result.toJson()).getBoolean("changed"))
+        }
+        assertEquals("one", note.readText())
+        assertEquals("one", other.readText())
+    }
+
+    @Test fun completedTransfersNameTheActualDestination() {
+        val original = temp.newFile("original").also { it.writeText("source") }
+        val saved = temp.root.resolve("copy")
+        val renamed = temp.root.resolve("renamed")
+        for ((result, dest) in listOf(copy(original, saved) to saved, move(original, renamed) to renamed)) {
+            assertTrue(result.success)
+            assertEquals("source", dest.readText())
+            val data = JSONObject(result.result.toJson())
+            assertEquals(dest.path, data.getString("destination"))
+            assertTrue(data.getBoolean("changed"))
+        }
+    }
+
+    @Test fun mergingCrossLinkedNamesDoesNotOverwriteAnotherOriginal() {
+        val source = temp.newFolder("draft")
+        val target = temp.newFolder("published")
+        val first = source.resolve("one").also { it.writeText("one") }
+        val second = source.resolve("two").also { it.writeText("two") }
+        Files.createLink(target.resolve("one").toPath(), second.toPath())
+        Files.createLink(target.resolve("two").toPath(), first.toPath())
+        assertTrue(move(source, target).success)
+        assertFalse(source.exists())
+        assertEquals("one", target.resolve("one").readText())
+        assertEquals("two", target.resolve("two").readText())
+        assertEquals(setOf("one", "two"), target.list()!!.toSet())
+    }
+
     @Test fun mergeMoveKeepsHardLinkedDestinationFileWhenRemovingSource() {
         val source = temp.newFolder("draft")
         val destination = temp.newFolder("published")
