@@ -11,6 +11,7 @@ import com.ai.assistance.operit.data.model.ApiProviderType
 import com.ai.assistance.operit.data.model.ModelOption
 import com.ai.assistance.operit.data.model.ModelParameter
 import com.ai.assistance.operit.data.model.ToolPrompt
+import com.ai.assistance.operit.data.stats.ProviderUsageNormalizer
 import com.ai.assistance.operit.api.chat.llmprovider.EndpointCompleter
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.util.ChatMarkupRegex
@@ -147,22 +148,19 @@ open class OpenAIProvider(
         onUsageReported: (suspend (com.ai.assistance.operit.data.stats.ProviderUsageSnapshot, attempt: Int) -> Unit)? = null,
         attemptNumber: Int = 1
     ) {
-        val parsed = OpenAIResponsesPayloadAdapter.parseUsageCounts(usage) ?: return
-        tokenCacheManager.updateActualTokens(parsed.actualInputTokens, parsed.cachedInputTokens)
-        tokenCacheManager.setOutputTokens(parsed.outputTokens)
+        val snapshot = if (useResponsesApi) {
+            ProviderUsageNormalizer.openAiResponses(usage, providerId = providerType.name)
+        } else {
+            ProviderUsageNormalizer.openAiChatCompletions(usage, providerId = providerType.name)
+        } ?: return
+        // Chat and Responses report a complete snapshot, including on a final empty choices chunk.
+        ProviderTokenCounters().update(tokenCacheManager, snapshot)
         onTokensUpdated(
-            parsed.totalInputTokens,
-            parsed.cachedInputTokens,
+            tokenCacheManager.totalInputTokenCount,
+            tokenCacheManager.cachedInputTokenCount,
             tokenCacheManager.outputTokenCount
         )
-        onUsageReported?.invoke(
-            if (useResponsesApi) {
-                com.ai.assistance.operit.data.stats.ProviderUsageNormalizer.openAiResponses(usage)
-            } else {
-                com.ai.assistance.operit.data.stats.ProviderUsageNormalizer.openAiChatCompletions(usage)
-            } ?: return,
-            attemptNumber
-        )
+        onUsageReported?.invoke(snapshot, attemptNumber)
     }
 
     private fun buildOpenAiErrorDetail(error: JSONObject, fallback: String): String {
