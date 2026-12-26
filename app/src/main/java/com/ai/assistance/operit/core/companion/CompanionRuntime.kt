@@ -7,6 +7,7 @@ import com.ai.assistance.operit.core.awareness.PhoneAwarenessStore
 import com.ai.assistance.operit.api.chat.AIForegroundService
 import com.ai.assistance.operit.api.chat.ChatRuntimeHolder
 import com.ai.assistance.operit.api.chat.ChatRuntimeSlot
+import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ChatMessage
 import com.ai.assistance.operit.data.model.ChatMessageDisplayMode
 import com.ai.assistance.operit.data.model.ChatTurnOptions
@@ -199,18 +200,18 @@ object CompanionRuntime {
         return admitted
     }
 
-    fun beforeTool(context: Context, chatId: String?, tool: String, action: String? = null, section: String? = null): String? {
-        if (chatId == null || owned.get()?.chatId != chatId) return null
-        val active = owned.get()
-        val failedActivity = active != null && calendarFailures.containsKey(active.triggerId)
+    fun beforeTool(context: Context, chatId: String?, tool: String, action: String? = null, section: String? = null,
+                   target: AITool? = null): String? {
+        if (chatId == null) return null
+        val active = owned.get()?.takeIf { it.chatId == chatId } ?: return null
+        val failedActivity = calendarFailures.containsKey(active.triggerId)
         if (failedActivity && tool !in setOf("companion_life", "companion_internal_state", "companion_bug", "companion_note"))
             return "本次活动已报错，停止继续执行原操作。可保存进度、记录错误并用最后的正文说明结果；本轮回复不会被取消，稍后再决定是否重试。"
-        if (active != null) {
-            val slot = PrivateTime(context).slot(active.role, active.triggerId)?.second
-            if (slot != null && (System.currentTimeMillis() >= slot.getLong("end") || slot.optString("status") in PrivateTimePolicy.terminal + setOf("paused", "failed")) &&
-                tool !in setOf("companion_life", "companion_internal_state", "companion_bug"))
-                return "时段已结束或活动已暂停/结束，停止原活动。仅核对并保存进度，后续需另约，不自动顺延。"
-        }
+        val current = PrivateTime(context).slot(active.role, active.triggerId)
+        val slot = current?.second
+        if (slot != null && (System.currentTimeMillis() >= slot.getLong("end") || slot.optString("status") in PrivateTimePolicy.terminal + setOf("paused", "failed")) &&
+            tool !in setOf("companion_life", "companion_internal_state", "companion_bug"))
+            return "时段已结束或活动已暂停/结束，停止原活动。仅核对并保存进度，后续需另约，不自动顺延。"
         if (!AutonomousRuntimeControl(context).allowed()) return "自主运行已关闭或暂停，本次工具未执行。停止活动并保留现有进展。"
         resumedExploration?.let { (role, _) ->
             if (!ExplorationStore(context).enabled(role)) return "自主探索已关闭，本次操作未执行。"
@@ -221,19 +222,28 @@ object CompanionRuntime {
         // Return an ordinary tool denial. Throwing here escapes the execution coroutine
         // before its tool error handling and reaches Android's application crash handler.
         val wander = wanderSlot(context, chatId)
-        if (active?.wander == true && wander == null) return "漫游已撤销"
+        if (active.wander && wander == null) return "漫游已撤销"
         if (wander != null) {
             toolTimeDenial(context, chatId, tool, action = action, section = section)?.let { return it }
         }
-        if (wander == null && !failedActivity && !toolBudget.admit(tool, action)) return "本次主动活动已用完12次普通工具调用，此工具未执行。不要重试普通工具，请用最后的正文结束本轮。" + when {
-            explorationDecision != null -> "如需继续，可用 companion_explore schedule 安排下次探索，或用 pause 暂缓。"
-            phoneDecision || softwareDecision -> "本次是事件唤醒，无需修改下一次主动联系安排。"
-            else -> "遵循本轮原有的安排要求；companion_schedule 的收尾入口仍可用，不要为绕过额度新建任务。"
+        val ref = ActivityNotes.current(chatId)?.takeIf { it.role == active.role && InternalStateStore(context).enabled(it.role) }
+        if (wander == null && !failedActivity && !toolBudget.admit(tool, action, target, current, ref?.id)) {
+            return buildString {
+                append("本次主动活动已用完12次普通工具调用，此工具未执行。不要重试普通工具。")
+                if (target != null && ref != null) {
+                    if (slot != null) append("仍可用 companion_life free_progress 如实保存当前时段进度。")
+                    append("可用 companion_life activity 记录本次活动的进度或决定。")
+                }
+                append("可直接用最后的正文结束本轮。")
+                append(when {
+                    explorationDecision != null -> "如需继续，可用 companion_explore schedule 安排下次探索，或用 pause 暂缓。"
+                    phoneDecision || softwareDecision -> "本次是事件唤醒，无需修改下一次主动联系安排。"
+                    else -> "遵循本轮原有的安排要求；companion_schedule 的收尾入口仍可用，不要为绕过额度新建任务。"
+                })
+            }
         }
         CompanionStore(context).log(chatId, "工具", tool)
-        ActivityNotes.current(chatId)?.let { ref ->
-            if (InternalStateStore(context).enabled(ref.role)) SubjectLife(context).checkpoint(ref, "", "executing", toolsUsed = toolBudget.used)
-        }
+        if (ref != null) SubjectLife(context).checkpoint(ref, "", "executing", toolsUsed = toolBudget.used)
         return null
     }
 
@@ -1130,7 +1140,7 @@ object CompanionRuntime {
             ${if (wander == null) "你拥有正常聊天中已授权的工具，可以查询当前应用、屏幕或其他内容，以实际工具结果为准。" else ""}
             $focusInstruction$choiceInstruction
             ${if (wander == null) "未授权的操作仍需按正常权限执行。通话可使用正常的 request_voice_call 工具，拒接或无人应答后可自行决定是否再次拨打、发文字或不回复，已有来电或通话时须等其结束。" else ""}
-            ${wander?.description() ?: "本轮最多12次工具调用。"}${if (calendarExploration) "探索按安排的时段结束，不另设分钟上限。" else if (!lifeAdmission) "限时"+(if (phoneRole != null || softwareRole != null) 3 else 5)+"分钟。" else ""}$scheduleInstruction
+            ${wander?.description() ?: "本轮最多12次普通工具调用，用完仍可如实记录已有活动和时段进度。"}${if (calendarExploration) "探索按安排的时段结束，不另设分钟上限。" else if (!lifeAdmission) "限时"+(if (phoneRole != null || softwareRole != null) 3 else 5)+"分钟。" else ""}$scheduleInstruction
             ${if (wander?.share == false) "本轮不发送消息，用 <companion_quiet/> 收尾。" else "先使用真正需要的工具；最后的公开表达决定：若发消息，用 <companion_message>这里仅写给她的新消息</companion_message>；若不发，用 <companion_quiet/>。" + if (wander == null) "安静不省略另行要求的内部状态报告或私人随记。" else ""}
             ${if (phoneRole != null || softwareRole != null) "关注档位由你自己定：觉得现在要更紧或可以松一点，就用 phone_awareness action=gear 调（level/hours/reason）；不想改就不用调用。底线在的时候往下降要写理由。\n            " else ""}$openInstruction
             ${if (wander != null) "" else "无论发不发消息，都另用 <companion_note>…</companion_note> 写给下次的自己：这次醒来注意到了什么、此刻什么心情、真正想继续、转向或放下什么，以及为什么这样决定。若本轮涉及联系她，再写想不想开口及真实原因；不要为了给软件一个理由而编造动机。它会藏在你们的聊天里，只有你能看到，她看不到；用你自己的话写，不写流水账。"}

@@ -1,6 +1,8 @@
 package com.ai.assistance.operit.core.companion
 
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
+import com.ai.assistance.operit.data.model.AITool
+import com.ai.assistance.operit.data.model.ToolParameter
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -41,6 +43,30 @@ class CompanionToolBudgetTest {
         assertFalse(budget.admit("companion_life", "free_progress"))
         assertEquals(12, budget.used)
         assertEquals("", ToolExecutionManager.wakeDenialResult("read_file", "已达上限").result.toString())
+    }
+
+    @Test fun exhaustedActivityCanStillSaveActualProgressWithoutAnotherOrdinaryTool() {
+        val budget = CompanionToolBudget()
+        budget.reset(11)
+        assertTrue(budget.admit("companion_life", "free_status"))
+        val slot = "2026-12-26" to JSONObject().put("id", "A")
+        fun submit(action: String, id: String, date: String = slot.first, tool: String = "companion_life"): Boolean {
+            val details = JSONObject().put("date", date).put("slot_id", id).put("status", "paused").put("note", "稍后再读")
+            val target = AITool(tool, listOf(ToolParameter("action", action), ToolParameter("id", id),
+                ToolParameter("details", details.toString())))
+            return budget.admit(tool, action, target, slot, "original")
+        }
+        assertTrue(submit("free_progress", "A"))
+        assertTrue(submit("activity", "original"))
+        assertFalse(submit("activity", "another"))
+        assertFalse(submit("free_progress", "A", "2026-12-27"))
+        assertFalse(submit("free_progress", "B"))
+        assertFalse(budget.admit("companion_life", "free_status"))
+        assertFalse(submit("free_plan", "A"))
+        assertFalse(submit("free_resume", "A"))
+        assertFalse(submit("activity", "original", tool = "companion_study"))
+        assertFalse(budget.admit("write_file", null))
+        assertEquals(12, budget.used)
     }
 
     @Test fun wakeCanStillArrangeOrPauseItsOwnExplorationAfterLimit() {
