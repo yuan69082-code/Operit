@@ -1,6 +1,5 @@
 package com.ai.assistance.operit.ui.features.workflow.components
 
-import android.annotation.SuppressLint
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import androidx.compose.foundation.clickable
@@ -17,15 +16,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.R
-import java.text.SimpleDateFormat
+import com.ai.assistance.operit.core.workflow.WorkflowScheduler
 import java.util.*
+
+private val intervalUnitMillis = mapOf(
+    "ms" to 1L, "minutes" to 60_000L, "hours" to 3_600_000L, "days" to 86_400_000L
+)
 
 /**
  * Schedule Configuration Dialog
  * 
  * Provides a user-friendly interface for configuring workflow schedules
  */
-@SuppressLint("RememberReturnType")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScheduleConfigDialog(
@@ -39,42 +41,71 @@ fun ScheduleConfigDialog(
     var scheduleTypeExpanded by remember { mutableStateOf(false) }
     
     // Interval configuration
-    var intervalValue by remember { 
-        mutableStateOf(initialConfig["interval_ms"]?.toLongOrNull()?.let { it / 60000 }?.toString() ?: "15") 
+    val savedInterval = initialConfig["interval_ms"]
+    val savedMillis = savedInterval?.toLongOrNull()
+    val useMillis = savedInterval != null && (savedMillis == null || savedMillis % 60_000L != 0L)
+    var intervalValue by remember {
+        mutableStateOf(when {
+            useMillis -> savedInterval.orEmpty()
+            savedMillis != null -> (savedMillis / 60_000L).toString()
+            initialScheduleType == "interval" && initialConfig.isNotEmpty() -> ""
+            else -> "15"
+        })
     }
-    var intervalUnit by remember { mutableStateOf("minutes") }
+    var intervalUnit by remember { mutableStateOf(if (useMillis) "ms" else "minutes") }
     var intervalUnitExpanded by remember { mutableStateOf(false) }
+    val factor = intervalUnitMillis.getValue(intervalUnit)
+    val maxInterval = Long.MAX_VALUE / factor
+    val intervalMs = intervalValue.toLongOrNull()?.takeIf { it in 1..maxInterval }?.times(factor)
     
-    // Specific time configuration - 使用 Calendar 来管理日期和时间
-    val calendar = remember { Calendar.getInstance() }
-    
-    // 尝试从初始配置解析日期时间
-    remember(initialConfig) {
-        initialConfig["specific_time"]?.let { dateTimeStr ->
-            try {
-                val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-                sdf.parse(dateTimeStr)?.let { date ->
-                    calendar.time = date
-                }
-            } catch (e: Exception) {
-                // 解析失败，使用默认时间
-            }
-        }
+    val savedTime = initialConfig["specific_time"]
+    val zone = remember { TimeZone.getDefault() }
+    val savedTimestamp = remember(savedTime, zone) { savedTime?.let { WorkflowScheduler.parseDateTime(it, zone) } }
+    // A new schedule starts at today's date and time. A malformed saved value needs an explicit selection.
+    val calendar = remember(savedTimestamp, zone) {
+        Calendar.getInstance(zone).apply { if (savedTimestamp != null) timeInMillis = savedTimestamp }
     }
-    
     var selectedYear by remember { mutableIntStateOf(calendar.get(Calendar.YEAR)) }
     var selectedMonth by remember { mutableIntStateOf(calendar.get(Calendar.MONTH)) }
     var selectedDay by remember { mutableIntStateOf(calendar.get(Calendar.DAY_OF_MONTH)) }
     var selectedHour by remember { mutableIntStateOf(calendar.get(Calendar.HOUR_OF_DAY)) }
     var selectedMinute by remember { mutableIntStateOf(calendar.get(Calendar.MINUTE)) }
+    val sameMinute = selectedHour == calendar.get(Calendar.HOUR_OF_DAY) && selectedMinute == calendar.get(Calendar.MINUTE)
+    val selectedSecond = if (savedTimestamp != null && sameMinute) calendar.get(Calendar.SECOND) else 0
+    var pickedDate by remember { mutableStateOf(false) }
+    var pickedTime by remember { mutableStateOf(false) }
+    val hasPickerDefaults = savedTime == null || savedTimestamp != null
+    val datePart = if (pickedDate || hasPickerDefaults) {
+        String.format(Locale.ROOT, "%04d-%02d-%02d", selectedYear, selectedMonth + 1, selectedDay)
+    } else null
+    val timePart = if (pickedTime || hasPickerDefaults) {
+        String.format(Locale.ROOT, "%02d:%02d:%02d", selectedHour, selectedMinute, selectedSecond)
+    } else null
+    val specificTime = when {
+        savedTime != null && !pickedDate && !pickedTime -> savedTime
+        datePart != null && timePart != null -> "$datePart $timePart"
+        else -> null
+    }
+    val validTime = remember(specificTime, savedTime, savedTimestamp, zone) {
+        if (specificTime == savedTime) savedTimestamp != null
+        else specificTime?.let { WorkflowScheduler.parseDateTime(it, zone) } != null
+    }
     
     // Cron configuration
     var cronExpression by remember { mutableStateOf(initialConfig["cron_expression"] ?: "0 0 * * *") }
     var cronPresetExpanded by remember { mutableStateOf(false) }
     
     // Common settings
-    var repeat by remember { mutableStateOf(initialConfig["repeat"]?.toBoolean() ?: true) }
-    var enabled by remember { mutableStateOf(initialConfig["enabled"]?.toBoolean() ?: true) }
+    var repeatValue by remember { mutableStateOf(initialConfig["repeat"] ?: "true") }
+    var enabledValue by remember { mutableStateOf(initialConfig["enabled"] ?: "true") }
+    val repeat = repeatValue.lowercase(Locale.ROOT).toBooleanStrictOrNull()
+    val enabled = enabledValue.lowercase(Locale.ROOT).toBooleanStrictOrNull()
+    val fieldsValid = when (scheduleType) {
+        "interval" -> intervalMs != null && repeat != null
+        "specific_time" -> validTime
+        "cron" -> repeat != null
+        else -> true
+    }
     
     val scheduleTypes = mapOf(
         "interval" to stringResource(R.string.workflow_schedule_type_interval),
@@ -86,7 +117,7 @@ fun ScheduleConfigDialog(
         "minutes" to stringResource(R.string.workflow_interval_unit_minutes),
         "hours" to stringResource(R.string.workflow_interval_unit_hours),
         "days" to stringResource(R.string.workflow_interval_unit_days)
-    )
+    ) + (if (useMillis) mapOf("ms" to "ms") else emptyMap())
     
     val cronPresets = mapOf(
         "0 0 * * *" to stringResource(R.string.workflow_cron_preset_daily_midnight),
@@ -159,6 +190,7 @@ fun ScheduleConfigDialog(
                                 value = intervalValue,
                                 onValueChange = { intervalValue = it },
                                 label = { Text(stringResource(R.string.workflow_interval_value_label)) },
+                                isError = intervalMs == null,
                                 modifier = Modifier.weight(1f),
                                 singleLine = true
                             )
@@ -192,6 +224,15 @@ fun ScheduleConfigDialog(
                                 }
                             }
                         }
+
+                        if (intervalMs == null) {
+                            val label = stringResource(R.string.workflow_interval_value_label)
+                            Text(
+                                stringResource(R.string.context_validation_error_positive_integer, label) + " (1–$maxInterval)",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                         
                         Text(
                             text = stringResource(R.string.workflow_schedule_min_interval_hint),
@@ -218,6 +259,7 @@ fun ScheduleConfigDialog(
                                             selectedYear = year
                                             selectedMonth = month
                                             selectedDay = dayOfMonth
+                                            pickedDate = true
                                         },
                                         selectedYear,
                                         selectedMonth,
@@ -226,7 +268,7 @@ fun ScheduleConfigDialog(
                                 }
                         ) {
                             OutlinedTextField(
-                                value = String.format("%04d-%02d-%02d", selectedYear, selectedMonth + 1, selectedDay),
+                                value = datePart ?: stringResource(R.string.workflow_select_date),
                                 onValueChange = {},
                                 readOnly = true,
                                 label = { Text(stringResource(R.string.workflow_date_label)) },
@@ -260,6 +302,7 @@ fun ScheduleConfigDialog(
                                         { _, hourOfDay, minute ->
                                             selectedHour = hourOfDay
                                             selectedMinute = minute
+                                            pickedTime = true
                                         },
                                         selectedHour,
                                         selectedMinute,
@@ -268,7 +311,7 @@ fun ScheduleConfigDialog(
                                 }
                         ) {
                             OutlinedTextField(
-                                value = String.format("%02d:%02d", selectedHour, selectedMinute),
+                                value = timePart ?: stringResource(R.string.workflow_select_time),
                                 onValueChange = {},
                                 readOnly = true,
                                 label = { Text(stringResource(R.string.workflow_time_label)) },
@@ -292,20 +335,14 @@ fun ScheduleConfigDialog(
                         
                         Spacer(modifier = Modifier.height(8.dp))
                         
-                        // 显示完整的日期时间
-                        val fullDateTime = String.format(
-                            "%04d-%02d-%02d %02d:%02d:00",
-                            selectedYear,
-                            selectedMonth + 1,
-                            selectedDay,
-                            selectedHour,
-                            selectedMinute
-                        )
-                        Text(
-                            text = stringResource(R.string.workflow_schedule_execute_time_format, fullDateTime),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        (specificTime ?: savedTime)?.let {
+                            val label = stringResource(R.string.workflow_schedule_execute_time_format, it)
+                            Text(
+                                text = if (validTime) label else "$label (" + stringResource(R.string.mcp_config_invalid_tag) + ")",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (validTime) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
                     
                     "cron" -> {
@@ -384,10 +421,11 @@ fun ScheduleConfigDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(stringResource(R.string.workflow_repeat_label))
+                    val label = stringResource(R.string.workflow_repeat_label)
+                    Text(if (repeat == null) "$label ($repeatValue)" else label)
                     Switch(
-                        checked = repeat,
-                        onCheckedChange = { repeat = it }
+                        checked = repeat != false,
+                        onCheckedChange = { repeatValue = it.toString() }
                     )
                 }
                 
@@ -395,43 +433,31 @@ fun ScheduleConfigDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(stringResource(R.string.workflow_schedule_enabled_label))
+                    val label = stringResource(R.string.workflow_schedule_enabled_label)
+                    Text(if (enabled == null) "$label ($enabledValue)" else label)
                     Switch(
-                        checked = enabled,
-                        onCheckedChange = { enabled = it }
+                        checked = enabled != false,
+                        onCheckedChange = { enabledValue = it.toString() }
                     )
                 }
             }
         },
         confirmButton = {
             TextButton(
+                enabled = enabled == false || (enabled == true && fieldsValid),
                 onClick = {
                     val config = mutableMapOf<String, String>()
                     config["schedule_type"] = scheduleType
-                    config["enabled"] = enabled.toString()
-                    config["repeat"] = repeat.toString()
+                    config["enabled"] = enabledValue
+                    config["repeat"] = repeatValue
                     
                     when (scheduleType) {
                         "interval" -> {
-                            val value = intervalValue.toLongOrNull() ?: 15
-                            val multiplier = when (intervalUnit) {
-                                "hours" -> 60
-                                "days" -> 60 * 24
-                                else -> 1 // minutes
-                            }
-                            config["interval_ms"] = (value * multiplier * 60 * 1000).toString()
+                            val interval = if (intervalMs == savedMillis || intervalMs == null) savedInterval else intervalMs.toString()
+                            interval?.let { config["interval_ms"] = it }
                         }
                         "specific_time" -> {
-                            // 构造日期时间字符串
-                            val dateTimeStr = String.format(
-                                "%04d-%02d-%02d %02d:%02d:00",
-                                selectedYear,
-                                selectedMonth + 1,
-                                selectedDay,
-                                selectedHour,
-                                selectedMinute
-                            )
-                            config["specific_time"] = dateTimeStr
+                            (if (validTime) specificTime else savedTime)?.let { config["specific_time"] = it }
                         }
                         "cron" -> {
                             if (cronExpression.isNotBlank()) {

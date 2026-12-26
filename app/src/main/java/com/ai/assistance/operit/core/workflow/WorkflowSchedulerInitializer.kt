@@ -27,28 +27,24 @@ object WorkflowSchedulerInitializer {
         
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val repository = WorkflowRepository(context.applicationContext)
-                val result = repository.getAllWorkflows()
-                
-                result.getOrNull()?.let { workflows ->
-                    var scheduledCount = 0
-                    
-                    workflows.forEach { workflow ->
-                        if (workflow.enabled) {
-                            val success = repository.scheduleWorkflow(workflow.id)
-                            if (success) {
-                                scheduledCount++
-                                AppLogger.d(TAG, "Scheduled workflow: ${workflow.name} (${workflow.id})")
-                            }
-                        }
-                    }
-                    
-                    AppLogger.d(TAG, "Workflow scheduler initialized. Scheduled $scheduledCount workflows.")
-                } ?: run {
-                    AppLogger.w(TAG, "Failed to get workflows during initialization")
-                }
+                restore(context)
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Error initializing workflow scheduler", e)
+            }
+        }
+    }
+
+    internal suspend fun restore(context: Context) {
+        val repository = WorkflowRepository(context.applicationContext)
+        for (workflow in repository.getAllWorkflows().getOrThrow()) {
+            if (!workflow.enabled || WorkflowScheduler.trigger(workflow) == null) continue
+            try {
+                repository.scheduleWorkflow(workflow.id, keepExisting = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A past one-shot or invalid imported schedule must not interrupt its neighbours.
+                AppLogger.w(TAG, "Could not restore schedule ${workflow.id}: ${e.message}")
             }
         }
     }

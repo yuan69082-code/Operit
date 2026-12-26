@@ -1,37 +1,29 @@
 package com.ai.assistance.operit.core.workflow
 
 import android.content.Context
-import com.ai.assistance.operit.util.AppLogger
 import androidx.work.*
 import com.ai.assistance.operit.data.model.TriggerNode
 import com.ai.assistance.operit.data.model.Workflow
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import java.text.ParsePosition
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-/**
- * WorkflowScheduler manages scheduling workflows using WorkManager
- * 
- * Supports three scheduling types:
- * - interval: Fixed interval execution (e.g., every 15 minutes)
- * - specific_time: One-time execution at a specific time
- * - cron: Cron-based scheduling (simplified implementation)
- */
-class WorkflowScheduler(private val context: Context) {
+internal class StaleWorkflowScheduleException : Exception("Workflow schedule has changed")
 
+/** WorkManager owns each schedule under the same unique name used by older releases. */
+class WorkflowScheduler(
+    private val context: Context,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val zone: () -> TimeZone = TimeZone::getDefault,
+) {
     companion object {
-        private const val TAG = "WorkflowScheduler"
-        private const val WORK_NAME_PREFIX = "workflow_"
-        private const val RETRY_BACKOFF_DELAY_MINUTES = 1L
-        
-        // Schedule types
         const val SCHEDULE_TYPE_INTERVAL = "interval"
         const val SCHEDULE_TYPE_SPECIFIC_TIME = "specific_time"
         const val SCHEDULE_TYPE_CRON = "cron"
-        
-        // Config keys
         const val CONFIG_SCHEDULE_TYPE = "schedule_type"
         const val CONFIG_INTERVAL_MS = "interval_ms"
         const val CONFIG_SPECIFIC_TIME = "specific_time"
@@ -39,435 +31,178 @@ class WorkflowScheduler(private val context: Context) {
         const val CONFIG_REPEAT = "repeat"
         const val CONFIG_END_TIME = "end_time"
         const val CONFIG_ENABLED = "enabled"
-        
-        // WorkManager data keys
         const val KEY_TRIGGER_NODE_ID = "trigger_node_id"
-    }
+        internal const val KEY_CALENDAR_CRON = "calendar_cron"
+        internal const val KEY_SCHEDULE_IDENTITY = "schedule_identity"
+        private const val IDENTITY_PREFIX = "workflow-schedule:"
+        private const val MIN_PERIOD = 15 * 60_000L
 
-    private val workManager: WorkManager by lazy { 
-        WorkManager.getInstance(context.applicationContext)
-    }
+        internal fun trigger(workflow: Workflow): TriggerNode? =
+            workflow.nodes.filterIsInstance<TriggerNode>().firstOrNull { it.triggerType == "schedule" }
 
-    /**
-     * Schedule a workflow based on its trigger configuration
-     */
-    fun scheduleWorkflow(workflow: Workflow): Boolean {
-        // Find the trigger node
-        val triggerNode = workflow.nodes.filterIsInstance<TriggerNode>()
-            .firstOrNull { it.triggerType == "schedule" }
-
-        if (triggerNode == null) {
-            AppLogger.d(TAG, "No schedule trigger found for workflow: ${workflow.id}")
-            return false
+        internal fun identity(node: TriggerNode, scheduledCronAt: Long? = null): String {
+            val fields = listOf(node.id) + node.triggerConfig.toSortedMap().flatMap { listOf(it.key, it.value) } +
+                listOfNotNull(scheduledCronAt?.toString())
+            val encoded = fields.joinToString("") { "${it.length}:$it" }
+            return IDENTITY_PREFIX + UUID.nameUUIDFromBytes(encoded.toByteArray(Charsets.UTF_8))
         }
 
-        val config = triggerNode.triggerConfig
-        val scheduleType = config[CONFIG_SCHEDULE_TYPE] ?: return false
-        val enabled = config[CONFIG_ENABLED]?.toBoolean() ?: true
+        // Only the explicit false value means "cancel". A typo must leave the current work intact.
+        internal fun enabled(workflow: Workflow): Boolean = workflow.enabled &&
+            trigger(workflow)?.triggerConfig?.let { flag(it, CONFIG_ENABLED, true) } == true
 
-        if (!enabled) {
-            AppLogger.d(TAG, "Schedule is disabled for workflow: ${workflow.id}")
-            return false
-        }
+        internal fun isOneShotCron(node: TriggerNode?): Boolean =
+            node != null && node.triggerConfig[CONFIG_SCHEDULE_TYPE] == SCHEDULE_TYPE_CRON &&
+                !flag(node.triggerConfig, CONFIG_REPEAT, true)
 
-        return when (scheduleType) {
-            SCHEDULE_TYPE_INTERVAL -> scheduleIntervalWorkflow(workflow.id, triggerNode.id, config)
-            SCHEDULE_TYPE_SPECIFIC_TIME -> scheduleOneTimeWorkflow(workflow.id, triggerNode.id, config)
-            SCHEDULE_TYPE_CRON -> scheduleCronWorkflow(workflow.id, triggerNode.id, config)
-            else -> {
-                AppLogger.e(TAG, "Unknown schedule type: $scheduleType")
-                false
+        private fun flag(config: Map<String, String>, key: String, default: Boolean): Boolean =
+            when (config[key]?.lowercase(Locale.ROOT)) {
+                null -> default
+                "true" -> true
+                "false" -> false
+                else -> throw IllegalArgumentException("Invalid schedule parameter: $key")
             }
-        }
-    }
 
-    /**
-     * Schedule workflow with fixed interval
-     */
-    private fun scheduleIntervalWorkflow(workflowId: String, triggerNodeId: String, config: Map<String, String>): Boolean {
-        val intervalMs = config[CONFIG_INTERVAL_MS]?.toLongOrNull() ?: return false
-        val repeat = config[CONFIG_REPEAT]?.toBoolean() ?: true
-
-        if (!repeat) {
-            AppLogger.w(TAG, "Interval scheduling requires repeat=true")
-            return false
-        }
-
-        // Minimum interval is 15 minutes per WorkManager restrictions
-        val intervalMinutes = (intervalMs / 60000).coerceAtLeast(15)
-
-        val constraints = Constraints.Builder()
-            .setRequiresBatteryNotLow(false)
-            .build()
-
-        val workRequest = PeriodicWorkRequestBuilder<WorkflowWorker>(
-            intervalMinutes, TimeUnit.MINUTES
-        )
-            .setConstraints(constraints)
-            .setBackoffCriteria(
-                BackoffPolicy.EXPONENTIAL,
-                RETRY_BACKOFF_DELAY_MINUTES,
-                TimeUnit.MINUTES
-            )
-            .setInputData(
-                workDataOf(
-                    WorkflowWorker.KEY_WORKFLOW_ID to workflowId,
-                    KEY_TRIGGER_NODE_ID to triggerNodeId
-                )
-            )
-            .addTag(workflowId)
-            .build()
-
-        workManager.enqueueUniquePeriodicWork(
-            getWorkName(workflowId),
-            ExistingPeriodicWorkPolicy.REPLACE,
-            workRequest
-        )
-
-        AppLogger.d(TAG, "Scheduled interval workflow: $workflowId, trigger: $triggerNodeId, interval: $intervalMinutes minutes")
-        return true
-    }
-
-    /**
-     * Schedule workflow for specific time
-     */
-    private fun scheduleOneTimeWorkflow(workflowId: String, triggerNodeId: String, config: Map<String, String>): Boolean {
-        val specificTimeStr = config[CONFIG_SPECIFIC_TIME] ?: return false
-        val repeat = config[CONFIG_REPEAT]?.toBoolean() ?: false
-
-        val targetTime = try {
-            parseDateTime(specificTimeStr)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Failed to parse specific_time: $specificTimeStr", e)
-            return false
-        }
-
-        val currentTime = System.currentTimeMillis()
-        val delay = targetTime - currentTime
-
-        if (delay < 0) {
-            AppLogger.w(TAG, "Specific time is in the past: $specificTimeStr")
-            return false
-        }
-
-        val constraints = Constraints.Builder()
-            .setRequiresBatteryNotLow(false)
-            .build()
-
-        val workRequest = OneTimeWorkRequestBuilder<WorkflowWorker>()
-            .setConstraints(constraints)
-            .setBackoffCriteria(
-                BackoffPolicy.EXPONENTIAL,
-                RETRY_BACKOFF_DELAY_MINUTES,
-                TimeUnit.MINUTES
-            )
-            .setInputData(
-                workDataOf(
-                    WorkflowWorker.KEY_WORKFLOW_ID to workflowId,
-                    KEY_TRIGGER_NODE_ID to triggerNodeId
-                )
-            )
-            .setInitialDelay(delay, TimeUnit.MILLISECONDS)
-            .addTag(workflowId)
-            .build()
-
-        workManager.enqueueUniqueWork(
-            getWorkName(workflowId),
-            ExistingWorkPolicy.REPLACE,
-            workRequest
-        )
-
-        AppLogger.d(TAG, "Scheduled one-time workflow: $workflowId, trigger: $triggerNodeId, time: $specificTimeStr, delay: ${delay}ms")
-        return true
-    }
-
-    /**
-     * Schedule workflow using cron expression
-     * 
-     * Simplified cron implementation that calculates next execution time
-     */
-    private fun scheduleCronWorkflow(workflowId: String, triggerNodeId: String, config: Map<String, String>): Boolean {
-        val cronExpression = config[CONFIG_CRON_EXPRESSION] ?: return false
-        val repeat = config[CONFIG_REPEAT]?.toBoolean() ?: true
-
-        val nextExecutionTime = calculateNextCronTime(cronExpression)
-        if (nextExecutionTime == null) {
-            AppLogger.e(TAG, "Failed to calculate next cron time for: $cronExpression")
-            return false
-        }
-
-        val currentTime = System.currentTimeMillis()
-        val delay = nextExecutionTime - currentTime
-
-        if (delay < 0) {
-            AppLogger.w(TAG, "Calculated cron time is in the past")
-            return false
-        }
-
-        val constraints = Constraints.Builder()
-            .setRequiresBatteryNotLow(false)
-            .build()
-
-        if (repeat) {
-            // For repeated cron, we use the interval between executions
-            // This is a simplified approach - ideally we'd reschedule after each execution
-            val intervalMs = calculateCronInterval(cronExpression)
-            if (intervalMs != null && intervalMs >= 15 * 60 * 1000) {
-                val intervalMinutes = intervalMs / 60000
-                val workRequest = PeriodicWorkRequestBuilder<WorkflowWorker>(
-                    intervalMinutes, TimeUnit.MINUTES
-                )
-                    .setConstraints(constraints)
-                    .setBackoffCriteria(
-                        BackoffPolicy.EXPONENTIAL,
-                        RETRY_BACKOFF_DELAY_MINUTES,
-                        TimeUnit.MINUTES
-                    )
-                    .setInputData(
-                        workDataOf(
-                            WorkflowWorker.KEY_WORKFLOW_ID to workflowId,
-                            KEY_TRIGGER_NODE_ID to triggerNodeId
-                        )
-                    )
-                    .setInitialDelay(delay, TimeUnit.MILLISECONDS)
-                    .addTag(workflowId)
-                    .build()
-
-                workManager.enqueueUniquePeriodicWork(
-                    getWorkName(workflowId),
-                    ExistingPeriodicWorkPolicy.REPLACE,
-                    workRequest
-                )
-                AppLogger.d(TAG, "Scheduled cron workflow (periodic): $workflowId, trigger: $triggerNodeId, expression: $cronExpression")
-            } else {
-                // Fallback to one-time for complex cron patterns
-                scheduleOneTimeWorkflowWithDelay(workflowId, triggerNodeId, delay)
-                AppLogger.d(TAG, "Scheduled cron workflow (one-time): $workflowId, trigger: $triggerNodeId, expression: $cronExpression")
-            }
-        } else {
-            scheduleOneTimeWorkflowWithDelay(workflowId, triggerNodeId, delay)
-            AppLogger.d(TAG, "Scheduled cron workflow (one-time): $workflowId, trigger: $triggerNodeId, expression: $cronExpression")
-        }
-
-        return true
-    }
-
-    /**
-     * Helper to schedule one-time work with delay
-     */
-    private fun scheduleOneTimeWorkflowWithDelay(workflowId: String, triggerNodeId: String, delayMs: Long) {
-        val constraints = Constraints.Builder()
-            .setRequiresBatteryNotLow(false)
-            .build()
-
-        val workRequest = OneTimeWorkRequestBuilder<WorkflowWorker>()
-            .setConstraints(constraints)
-            .setBackoffCriteria(
-                BackoffPolicy.EXPONENTIAL,
-                RETRY_BACKOFF_DELAY_MINUTES,
-                TimeUnit.MINUTES
-            )
-            .setInputData(
-                workDataOf(
-                    WorkflowWorker.KEY_WORKFLOW_ID to workflowId,
-                    KEY_TRIGGER_NODE_ID to triggerNodeId
-                )
-            )
-            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
-            .addTag(workflowId)
-            .build()
-
-        workManager.enqueueUniqueWork(
-            getWorkName(workflowId),
-            ExistingWorkPolicy.REPLACE,
-            workRequest
-        )
-    }
-
-    /**
-     * Cancel scheduled workflow
-     */
-    fun cancelWorkflow(workflowId: String) {
-        workManager.cancelUniqueWork(getWorkName(workflowId))
-        AppLogger.d(TAG, "Cancelled workflow schedule: $workflowId")
-    }
-
-    /**
-     * Check if workflow is scheduled
-     */
-    suspend fun isWorkflowScheduled(workflowId: String): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val workInfos = workManager.getWorkInfosForUniqueWork(getWorkName(workflowId)).await()
-            workInfos.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Error checking workflow schedule status", e)
-            false
-        }
-    }
-
-    /**
-     * Get work name for workflow
-     */
-    private fun getWorkName(workflowId: String): String {
-        return "$WORK_NAME_PREFIX$workflowId"
-    }
-
-    /**
-     * Parse datetime string (ISO 8601 or common formats)
-     */
-    private fun parseDateTime(dateTimeStr: String): Long {
-        val formats = listOf(
-            "yyyy-MM-dd'T'HH:mm:ss",
-            "yyyy-MM-dd HH:mm:ss",
-            "yyyy-MM-dd HH:mm",
-            "yyyy-MM-dd"
-        )
-
-        for (format in formats) {
-            try {
-                val sdf = SimpleDateFormat(format, Locale.getDefault())
-                val date = sdf.parse(dateTimeStr)
-                if (date != null) {
-                    return date.time
+        internal fun parseDateTime(value: String, zone: TimeZone = TimeZone.getDefault()): Long? {
+            for (pattern in listOf("yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd")) {
+                val parser = SimpleDateFormat(pattern, Locale.getDefault()).apply {
+                    timeZone = zone
+                    isLenient = false
                 }
-            } catch (e: Exception) {
-                // Try next format
+                val position = ParsePosition(0)
+                val date = parser.parse(value, position)
+                if (date != null && position.index == value.length) return date.time
             }
-        }
-
-        throw IllegalArgumentException("Unsupported datetime format: $dateTimeStr")
-    }
-
-    /**
-     * Calculate next execution time for cron expression
-     * 
-     * Simplified cron parser supporting basic patterns:
-     * - 0 0 * * * (daily at midnight)
-     * - 0 2 * * * (every 2 hours)
-     * - 15 * * * * (every 15 minutes)
-     */
-    private fun calculateNextCronTime(cronExpression: String): Long? {
-        val parts = cronExpression.trim().split("\\s+".toRegex())
-        if (parts.size < 5) {
-            AppLogger.e(TAG, "Invalid cron expression: $cronExpression")
             return null
         }
-
-        val minute = parts[0]
-        val hour = parts[1]
-        val dayOfMonth = parts[2]
-        val month = parts[3]
-        val dayOfWeek = parts[4]
-
-        val calendar = Calendar.getInstance()
-        calendar.add(Calendar.MINUTE, 1) // Start from next minute
-
-        // Simple cron pattern matching
-        return when {
-            // Daily at specific time: "0 0 * * *"
-            minute.matches("\\d+".toRegex()) && hour.matches("\\d+".toRegex()) && 
-            dayOfMonth == "*" && month == "*" && dayOfWeek == "*" -> {
-                calculateDailyTime(minute.toInt(), hour.toInt())
-            }
-            // Every N hours: "0 */N * * *"
-            minute == "0" && hour.startsWith("*/") && 
-            dayOfMonth == "*" && month == "*" && dayOfWeek == "*" -> {
-                val hourInterval = hour.substring(2).toIntOrNull() ?: return null
-                val nextTime = Calendar.getInstance()
-                nextTime.add(Calendar.HOUR_OF_DAY, hourInterval)
-                nextTime.set(Calendar.MINUTE, 0)
-                nextTime.set(Calendar.SECOND, 0)
-                nextTime.timeInMillis
-            }
-            // Every N minutes: "*/N * * * *"
-            minute.startsWith("*/") && hour == "*" && 
-            dayOfMonth == "*" && month == "*" && dayOfWeek == "*" -> {
-                val minuteInterval = minute.substring(2).toIntOrNull() ?: return null
-                val nextTime = Calendar.getInstance()
-                nextTime.add(Calendar.MINUTE, minuteInterval)
-                nextTime.set(Calendar.SECOND, 0)
-                nextTime.timeInMillis
-            }
-            else -> {
-                AppLogger.w(TAG, "Unsupported cron pattern: $cronExpression")
-                null
-            }
-        }
     }
 
-    /**
-     * Calculate next daily execution time
-     */
-    private fun calculateDailyTime(minute: Int, hour: Int): Long {
-        val calendar = Calendar.getInstance()
-        calendar.set(Calendar.HOUR_OF_DAY, hour)
-        calendar.set(Calendar.MINUTE, minute)
-        calendar.set(Calendar.SECOND, 0)
-        calendar.set(Calendar.MILLISECOND, 0)
+    private val workManager by lazy { WorkManager.getInstance(context.applicationContext) }
 
-        // If time has passed today, schedule for tomorrow
-        if (calendar.timeInMillis <= System.currentTimeMillis()) {
-            calendar.add(Calendar.DAY_OF_MONTH, 1)
-        }
+    private data class Timing(val at: Long, val period: Long? = null, val calendarCron: String? = null)
 
-        return calendar.timeInMillis
-    }
-
-    /**
-     * Calculate interval in milliseconds for cron expression
-     * Returns null for complex patterns
-     */
-    private fun calculateCronInterval(cronExpression: String): Long? {
-        val parts = cronExpression.trim().split("\\s+".toRegex())
-        if (parts.size < 5) return null
-
-        val minute = parts[0]
-        val hour = parts[1]
-
-        return when {
-            // Daily
-            minute.matches("\\d+".toRegex()) && hour.matches("\\d+".toRegex()) -> {
-                24 * 60 * 60 * 1000L
+    private fun timing(config: Map<String, String>, from: Long, scheduledCronAt: Long? = null): Timing {
+        return when (val type = config[CONFIG_SCHEDULE_TYPE]) {
+            SCHEDULE_TYPE_INTERVAL -> {
+                val ms = requireNotNull(config[CONFIG_INTERVAL_MS]?.toLongOrNull()) { "Invalid interval_ms" }
+                require(ms > 0 && flag(config, CONFIG_REPEAT, true)) { "Interval must be positive and repeating" }
+                val period = (ms / 60_000L).coerceAtLeast(15) * 60_000L
+                Timing(Math.addExact(from, period), period)
             }
-            // Every N hours
-            minute == "0" && hour.startsWith("*/") -> {
-                val hourInterval = hour.substring(2).toLongOrNull() ?: return null
-                hourInterval * 60 * 60 * 1000
-            }
-            // Every N minutes
-            minute.startsWith("*/") && hour == "*" -> {
-                val minuteInterval = minute.substring(2).toLongOrNull() ?: return null
-                minuteInterval * 60 * 1000
-            }
-            else -> null
-        }
-    }
-
-    /**
-     * Get next execution time for a workflow
-     */
-    fun getNextExecutionTime(workflow: Workflow): Long? {
-        val triggerNode = workflow.nodes.filterIsInstance<TriggerNode>()
-            .firstOrNull { it.triggerType == "schedule" }
-            ?: return null
-
-        val config = triggerNode.triggerConfig
-        val scheduleType = config[CONFIG_SCHEDULE_TYPE] ?: return null
-
-        return when (scheduleType) {
             SCHEDULE_TYPE_SPECIFIC_TIME -> {
-                config[CONFIG_SPECIFIC_TIME]?.let { parseDateTime(it) }
+                val at = requireNotNull(config[CONFIG_SPECIFIC_TIME]?.let { parseDateTime(it, zone()) }) { "Invalid specific_time" }
+                require(at >= from) { "Scheduled time is in the past" }
+                Timing(at)
             }
             SCHEDULE_TYPE_CRON -> {
-                config[CONFIG_CRON_EXPRESSION]?.let { calculateNextCronTime(it) }
+                val expression = requireNotNull(config[CONFIG_CRON_EXPRESSION]) { "Missing cron_expression" }
+                val next = requireNotNull(WorkflowCron.next(expression, from, zone())) { "Invalid or unsupported cron_expression: $expression" }
+                if (!flag(config, CONFIG_REPEAT, true)) {
+                    val at = scheduledCronAt ?: next.atMillis
+                    require(at >= from) { "Scheduled cron occurrence is in the past" }
+                    return Timing(at)
+                }
+                val period = next.fixedIntervalMillis
+                require(period == null || period >= MIN_PERIOD) { "WorkManager periodic schedules require at least 15 minutes" }
+                if (period == null) Timing(next.atMillis, TimeUnit.DAYS.toMillis(1), expression)
+                else Timing(next.atMillis, period)
             }
-            SCHEDULE_TYPE_INTERVAL -> {
-                // For interval, next execution is interval from now
-                val intervalMs = config[CONFIG_INTERVAL_MS]?.toLongOrNull() ?: return null
-                System.currentTimeMillis() + intervalMs
-            }
-            else -> null
+            else -> throw IllegalArgumentException("Unknown schedule_type: $type")
         }
     }
-}
 
+    internal fun validateSchedule(workflow: Workflow) {
+        timing(requireNotNull(trigger(workflow)).triggerConfig, now(), workflow.scheduledCronAt)
+    }
+
+    fun getNextExecutionTime(workflow: Workflow): Long? = try {
+        if (enabled(workflow)) timing(requireNotNull(trigger(workflow)).triggerConfig, now(), workflow.scheduledCronAt).at else null
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: ArithmeticException) {
+        null
+    }
+
+    suspend fun scheduleWorkflow(workflow: Workflow, keepExisting: Boolean = false): Boolean {
+        if (!enabled(workflow)) return false
+        val node = requireNotNull(trigger(workflow))
+        val name = "workflow_" + workflow.id
+        // On restart a due one-shot may already be queued. Keep its identity, backoff and original due time.
+        val identity = identity(node, workflow.scheduledCronAt)
+        val history = if (keepExisting) workManager.getWorkInfosForUniqueWork(name).await() else emptyList()
+        val active = history.filter { !it.state.isFinished }
+        if (active.any { work -> work.tags.none { it.startsWith(IDENTITY_PREFIX) } || identity in work.tags }) return true
+        if (active.isEmpty() && node.triggerConfig[CONFIG_SCHEDULE_TYPE] == SCHEDULE_TYPE_CRON &&
+            !flag(node.triggerConfig, CONFIG_REPEAT, true) && history.any {
+                identity in it.tags && (it.state == WorkInfo.State.SUCCEEDED || it.state == WorkInfo.State.FAILED)
+            }) return false
+        // If the process died between queue acknowledgement and file publication, reconcile the
+        // tagged queue entry with the recovered file. Untagged +438 requests keep their due time.
+        val keep = keepExisting && active.isEmpty()
+        val from = now()
+        val onceAt = if (keepExisting && isOneShotCron(node)) {
+            // For a released definition without a pinned date, reconstruct at most its original
+            // upcoming slot. Recalculating from today's clock would resurrect a completed one-shot.
+            val at = workflow.scheduledCronAt ?: workflow.updatedAt.takeIf { it > 0L }?.let {
+                timing(node.triggerConfig, it).at
+            } ?: return false
+            if (at < from) return false
+            at
+        } else workflow.scheduledCronAt
+        val plan = timing(node.triggerConfig, from, onceAt)
+        val input = Data.Builder().putString(WorkflowWorker.KEY_WORKFLOW_ID, workflow.id).putString(KEY_SCHEDULE_IDENTITY, identity)
+            .putString(KEY_TRIGGER_NODE_ID, node.id).apply {
+                plan.calendarCron?.let { putString(KEY_CALENDAR_CRON, it) }
+            }.build()
+        val delay = plan.at - from
+        if (plan.period == null) {
+            val request = OneTimeWorkRequestBuilder<WorkflowWorker>()
+                .setInputData(input).addTag(workflow.id).addTag(identity)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+                .setInitialDelay(delay, TimeUnit.MILLISECONDS).build()
+            workManager.enqueueUniqueWork(name, if (keep) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE, request).await()
+        } else {
+            val builder = periodicBuilder(workflow.id, input, plan.period)
+            if (plan.calendarCron != null) builder.setNextScheduleTimeOverride(plan.at)
+            else if (node.triggerConfig[CONFIG_SCHEDULE_TYPE] == SCHEDULE_TYPE_CRON) builder.setInitialDelay(delay, TimeUnit.MILLISECONDS)
+            val policy = if (keep) ExistingPeriodicWorkPolicy.KEEP else ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
+            workManager.enqueueUniquePeriodicWork(name, policy, builder.build()).await()
+        }
+        return true
+    }
+
+    private fun periodicBuilder(workflowId: String, input: Data, period: Long) =
+        PeriodicWorkRequestBuilder<WorkflowWorker>(period, TimeUnit.MILLISECONDS)
+            .setInputData(input).addTag(workflowId).addTag(requireNotNull(input.getString(KEY_SCHEDULE_IDENTITY)))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+
+    /** A late weekday wake-up must not run Friday's action on Saturday. */
+    internal fun calendarDueToday(expression: String): Boolean {
+        val current = now()
+        val timeZone = zone()
+        val today = Calendar.getInstance(timeZone).apply {
+            timeInMillis = current
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val first = requireNotNull(WorkflowCron.next(expression, today.timeInMillis - 1, timeZone))
+        return first.atMillis <= current
+    }
+
+    /** Update this running periodic request by UUID; an older worker cannot replace or recreate a newer schedule. */
+    internal suspend fun advanceCalendar(workId: UUID, workflowId: String, input: Data, expression: String) {
+        val next = requireNotNull(WorkflowCron.next(expression, now(), zone()))
+        val request = periodicBuilder(workflowId, input, TimeUnit.DAYS.toMillis(1))
+            .setId(workId).setNextScheduleTimeOverride(next.atMillis).build()
+        check(workManager.updateWork(request).await() != WorkManager.UpdateResult.NOT_APPLIED) { "Calendar schedule was no longer active" }
+    }
+
+    suspend fun cancelWorkflow(workflowId: String) {
+        workManager.cancelUniqueWork("workflow_" + workflowId).await()
+    }
+
+    suspend fun isWorkflowScheduled(workflowId: String): Boolean =
+        workManager.getWorkInfosForUniqueWork("workflow_" + workflowId).await().any { !it.state.isFinished }
+}
