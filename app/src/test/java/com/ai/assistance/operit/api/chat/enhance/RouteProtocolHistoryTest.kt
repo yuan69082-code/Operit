@@ -18,6 +18,27 @@ class RouteProtocolHistoryTest {
     private val b = RouteTarget("b", "same-model")
     private val c = RouteTarget("b", "other-model")
 
+    @Test fun freshPrimaryAfterCooldownIsolatesCompletedRepliesAndKeepsTheCurrentLoop() {
+        val tag = ChatMarkupRegex.openAiResponsesReasoningMetaTag("Qg==")
+        val prior = PromptTurn(PromptTurnKind.ASSISTANT, "prior\n$tag", metadata = mapOf(
+            PromptTurn.SOURCE_PROVIDER_METADATA_KEY to ApiProviderType.OPENAI_RESPONSES.name,
+            PromptTurn.SOURCE_MODEL_METADATA_KEY to a.model
+        ))
+        val foreign = prior.copy(kind = PromptTurnKind.TOOL_CALL, metadata = prior.metadata +
+            (PromptTurn.SOURCE_MODEL_METADATA_KEY to c.model))
+        val current = PromptTurn(PromptTurnKind.TOOL_CALL, "current\n$tag")
+        val receipt = PromptTurn(PromptTurnKind.TOOL_RESULT, "receipt")
+        val history = listOf(prior, foreign, PromptTurn(PromptTurnKind.USER, "next"), current, receipt)
+        fun project(second: RouteTarget) =
+            RouteProtocolHistory(a, listOf(a, second), ApiProviderType.OPENAI_RESPONSES).project(history)
+        assertEquals(listOf(prior.content, "prior", "next", current.content, "receipt"), project(c).map { it.content })
+        val ambiguous = project(b)
+        assertEquals("prior", ambiguous.first().content)
+        assertSame(current, ambiguous[3])
+        assertSame(receipt, ambiguous.last())
+        assertEquals("prior\n$tag", history[1].content)
+    }
+
     @Test fun initiallyCoolingRouteRetainsOnlyUnambiguousSameSourceHistory() {
         val signature = ChatMarkupRegex.geminiThoughtSignatureMetaTag("Qg==")
         val previous = PromptTurn(PromptTurnKind.ASSISTANT, "prior\n$signature", metadata = mapOf(

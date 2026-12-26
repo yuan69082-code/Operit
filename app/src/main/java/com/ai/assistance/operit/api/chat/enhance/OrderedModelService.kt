@@ -31,10 +31,11 @@ internal class RouteProtocolHistory(
     provider: ApiProviderType? = null
 ) {
     private var switched = target != order.first()
-    // When a preferred route is already cooling we may start directly on B.
+    // A fresh primary may inherit completed turns from a route used during cooldown.
+    private val checkPrimaryHistory = provider != null && order.size > 1
     // Persisted turns identify provider and model, but not the account/config ID.
     private var startingProvider = provider?.takeIf {
-        switched && order.count { candidate -> candidate.model == target.model } == 1
+        order.count { candidate -> candidate.model == target.model } == 1
     }
     private val issued = mutableSetOf<ByteString>()
 
@@ -47,14 +48,23 @@ internal class RouteProtocolHistory(
     }
 
     fun project(history: List<PromptTurn>): List<PromptTurn> {
-        if (!switched) return history
-        return history.map { turn ->
-            if (!turn.content.contains("<meta", ignoreCase = true)) return@map turn
+        // Keep the primary's current tool loop intact, as in Gemini's history preparation.
+        // Only a handoff in this execution requires checking its current replies by receipt.
+        val end = if (switched) history.size else {
+            if (!checkPrimaryHistory) return history
+            history.indexOfLast {
+                (it.kind == PromptTurnKind.USER || it.kind == PromptTurnKind.SUMMARY) && it.content.isNotBlank()
+            }
+        }
+        if (end <= 0) return history
+        return history.mapIndexed { index, turn ->
+            if (index >= end || !turn.content.contains("<meta", ignoreCase = true)) return@mapIndexed turn
             val reply = turn.kind == PromptTurnKind.ASSISTANT || turn.kind == PromptTurnKind.TOOL_CALL
+            if (!switched && !reply) return@mapIndexed turn
             if (reply && startingProvider?.let { provider ->
                 turn.metadata[PromptTurn.SOURCE_PROVIDER_METADATA_KEY] == provider.name &&
                     turn.metadata[PromptTurn.SOURCE_MODEL_METADATA_KEY] == target.model
-            } == true) return@map turn
+            } == true) return@mapIndexed turn
             var removed = false
             val text = protocolTag.replace(turn.content) { tag ->
                 if (reply && tag.value.encodeUtf8().sha256() in issued) tag.value
