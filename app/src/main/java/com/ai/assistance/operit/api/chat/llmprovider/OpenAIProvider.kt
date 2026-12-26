@@ -37,7 +37,6 @@ import java.net.UnknownHostException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.*
@@ -121,7 +120,8 @@ open class OpenAIProvider(
     class HttpStatusException(
         message: String,
         override val statusCode: Int,
-        cause: Throwable? = null
+        cause: Throwable? = null,
+        override val retryAfterMs: Long? = null,
     ) : IOException(message, cause), HttpStatusCodeException
 
     // Token缓存管理器
@@ -1669,12 +1669,12 @@ open class OpenAIProvider(
 
         // A terminal failure must retain its streamed text; only a replacement request discards it.
         onRetryAccepted()
-        val retryDelayMs = LlmRetryPolicy.nextDelayMs(newRetryCount)
+        val retryDelayMs = LlmRetryPolicy.nextDelayMs(newRetryCount, exception)
         AppLogger.w("AIService", "【发送消息】$errorText，将在 ${retryDelayMs}ms 后进行第 $newRetryCount 次重试...", exception)
         if (!shouldSuppressKeyPoolRateLimitNotice(apiKeyProvider, exception, "AIService")) {
             onNonFatalError(buildRetryMessage(errorText, newRetryCount))
         }
-        delay(retryDelayMs)
+        LlmRetryPolicy.awaitRetry(retryDelayMs) { isManuallyCancelled }
 
         return newRetryCount
     }
@@ -3325,7 +3325,10 @@ open class OpenAIProvider(
                             if (response.code in 400..499) {
                                 throw HttpStatusException(
                                     context.getString(R.string.openai_error_api_request_failed_with_status, response.code, errorBody),
-                                    statusCode = response.code
+                                    statusCode = response.code,
+                                    retryAfterMs = GeminiRetryDelay.retryAfterMillis(
+                                        response.header("Retry-After"), System.currentTimeMillis()
+                                    )
                                 )
                             }
                             throw IOException(context.getString(R.string.openai_error_api_request_failed_with_status, response.code, errorBody))

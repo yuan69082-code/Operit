@@ -3,6 +3,10 @@ package com.ai.assistance.operit.api.chat.enhance
 import android.app.Application
 import android.content.Context
 import com.ai.assistance.operit.api.chat.llmprovider.AIService
+import com.ai.assistance.operit.api.chat.llmprovider.GeminiProvider
+import com.ai.assistance.operit.core.chat.hooks.PromptTurn
+import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
+import com.ai.assistance.operit.util.ChatMarkupRegex
 import com.ai.assistance.operit.data.model.ModelConfigData
 import com.ai.assistance.operit.data.model.ApiProviderType
 import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput
@@ -13,6 +17,7 @@ import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -126,7 +131,7 @@ class ModelRoutesTest {
         val pauses = mutableListOf<Long>()
         suspend fun execute(now: Long) {
             val cfg = ModelRoutes(context, owner)
-            RoutePolicy.run(cfg.order(RouteUse.CHAT), { cfg.until(it) <= now }, { cfg.cool(it, now) },
+            RoutePolicy.run(cfg.order(RouteUse.CHAT), { cfg.until(it) <= now }, { target, wait -> cfg.cool(target, now, wait) },
                 { false }, { notices.add(it) }, { pauses.add(it) }) { target ->
                 calls.add(target)
                 if (now == 100L && target == a) throw IOException("outer", Http(503))
@@ -152,7 +157,7 @@ class ModelRoutesTest {
             IllegalArgumentException("schema") to false, IOException("partial") to true)) {
             var calls = 0
             try {
-                RoutePolicy.run(listOf(a, b), { true }, { fail() }, { emitted }, { fail() }, { fail() }) {
+                RoutePolicy.run(listOf(a, b), { true }, { _, _ -> fail() }, { emitted }, { fail() }, { fail() }) {
                     calls++
                     throw error
                 }
@@ -204,7 +209,7 @@ class ModelRoutesTest {
         var calls = 0
         repeat(2) {
             try {
-                RoutePolicy.run(listOf(a, b), { it !in cooling }, { cooling.add(it) }, { false }, {}, {}) {
+                RoutePolicy.run(listOf(a, b), { it !in cooling }, { target, _ -> cooling.add(target) }, { false }, {}, {}) {
                     calls++
                     throw Http(429)
                 }
@@ -212,5 +217,92 @@ class ModelRoutesTest {
             } catch (_: IllegalStateException) { }
             assertEquals(6, calls)
         }
+    }
+
+    @Test fun handoffRetainsOnlyActualRespondersMetadataOnTheNextToolSend(): Unit = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val store = ModelRoutes(context, java.util.UUID.randomUUID().toString())
+        val previous = ChatMarkupRegex.geminiThoughtSignatureMetaTag("QQ==")
+        val current = ChatMarkupRegex.geminiThoughtSignatureMetaTag("Qg==")
+        val reasoning = ChatMarkupRegex.openAiResponsesReasoningMetaTag("Qw==")
+        val item = ChatMarkupRegex.openAiResponsesOutputItemMetaTag("RA==")
+        val callText = """<tool name="read_file"><param name="path">fixture</param></tool>"""
+        val sent = mutableListOf<Pair<RouteTarget, List<PromptTurn>>>()
+        var estimate: List<PromptTurn>? = null
+        fun lease(target: RouteTarget): MultiServiceManager.ServiceLease {
+            val service = Mockito.mock(AIService::class.java) { call ->
+                @Suppress("UNCHECKED_CAST")
+                when (call.method.name) {
+                    "calculateInputTokens" -> {
+                        estimate = call.arguments[0] as List<PromptTurn>
+                        123L
+                    }
+                    "sendMessage" -> {
+                        sent.add(target to (call.arguments[1] as List<PromptTurn>))
+                        stream<String> {
+                            when {
+                                target == a || (target == b && sent.size == 4) -> throw Http(402)
+                                target == b && sent.size == 2 -> {
+                                    emit("$callText\n$current")
+                                    emit(reasoning)
+                                    emit(item)
+                                }
+                                else -> emit("ok")
+                            }
+                        }
+                    }
+                    else -> Mockito.RETURNS_DEFAULTS.answer(call)
+                }
+            }
+            return MultiServiceManager.ServiceLease({}, service,
+                ModelConfigData(target.configId, "模拟", modelName = target.model), emptyList())
+        }
+        val service = OrderedModelService(RouteUse.CHAT, store, listOf(a, b, c), a, lease(a)) { lease(it) }
+        try {
+            val base = listOf(PromptTurn(PromptTurnKind.ASSISTANT, "prior\n$previous"))
+            val reply = StringBuilder()
+            service.sendMessage(context, base).collect { reply.append(it) }
+            val result = PromptTurn(PromptTurnKind.TOOL_RESULT, "receipt-1", "read_file")
+            val next = base + PromptTurn(PromptTurnKind.ASSISTANT, reply.toString()) + result
+            assertEquals(123L, service.calculateInputTokens(next))
+            service.sendMessage(context, next).collect {}
+            service.sendMessage(context, next).collect {}
+            assertEquals(listOf(a, b, b, b, c), sent.map { it.first })
+            assertEquals(base, sent[0].second)
+            assertEquals("prior", sent[1].second.single().content)
+            assertEquals(estimate, sent[2].second)
+            assertEquals(listOf("prior", "$callText\n$current$reasoning$item", "receipt-1"),
+                sent[2].second.map { it.content })
+            assertEquals(listOf("prior", callText, "receipt-1"), sent.last().second.map { it.content })
+            assertSame(result, sent.last().second.last())
+        } finally { service.closeAll() }
+    }
+
+    @Test fun cancellationInterruptsServerWaitAndLongCooldownCannotWrap(): Unit = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val store = ModelRoutes(context, java.util.UUID.randomUUID().toString())
+        store.cool(c, 100L, 720_000L)
+        assertEquals(720_100L, store.until(c))
+        store.cool(c, 100L, Long.MAX_VALUE)
+        assertEquals(Long.MAX_VALUE, store.until(c))
+        var count = 0
+        val delegate = Mockito.mock(AIService::class.java) { call ->
+            if (call.method.name == "sendMessage") stream<String> {
+                count++
+                throw GeminiProvider.HttpStatusException("limited", 429, 90_000L)
+            } else Mockito.RETURNS_DEFAULTS.answer(call)
+        }
+        val lease = MultiServiceManager.ServiceLease({}, delegate, ModelConfigData("a", "模拟", modelName = a.model), emptyList())
+        val service = OrderedModelService(RouteUse.CHAT, store, listOf(a, b), a, lease) { error("unexpected switch") }
+        try {
+            withTimeout(3_000L) {
+                service.sendMessage(context, onNonFatalError = { service.cancelStreaming() }).collect {}
+            }
+            fail()
+        } catch (cancelled: CancellationException) {
+            assertFalse(cancelled is kotlinx.coroutines.TimeoutCancellationException)
+            assertEquals(1, count)
+            assertEquals(0L, store.until(a))
+        } finally { service.closeAll() }
     }
 }

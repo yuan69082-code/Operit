@@ -72,7 +72,8 @@ open class ClaudeProvider(
     class HttpStatusException(
         message: String,
         override val statusCode: Int,
-        cause: Throwable? = null
+        cause: Throwable? = null,
+        override val retryAfterMs: Long? = null,
     ) : IOException(message, cause), HttpStatusCodeException
 
     // 添加token计数器
@@ -1314,12 +1315,12 @@ open class ClaudeProvider(
 
         // A terminal failure must retain its streamed text; only a replacement request discards it.
         onRetryAccepted()
-        val retryDelayMs = LlmRetryPolicy.nextDelayMs(newRetryCount)
+        val retryDelayMs = LlmRetryPolicy.nextDelayMs(newRetryCount, exception)
         AppLogger.w("AIService", "【Claude】$errorText，将在 ${retryDelayMs}ms 后进行第 $newRetryCount 次重试...", exception)
         if (!shouldSuppressKeyPoolRateLimitNotice(apiKeyProvider, exception, "AIService")) {
             onNonFatalError(buildRetryMessage(errorText, newRetryCount))
         }
-        delay(retryDelayMs)
+        LlmRetryPolicy.awaitRetry(retryDelayMs) { isManuallyCancelled }
         return newRetryCount
     }
 
@@ -1478,7 +1479,10 @@ open class ClaudeProvider(
                             if (response.code in 400..499) {
                                 throw HttpStatusException(
                                     context.getString(R.string.openai_error_api_request_failed_with_status, response.code, errorBody),
-                                    statusCode = response.code
+                                    statusCode = response.code,
+                                    retryAfterMs = GeminiRetryDelay.retryAfterMillis(
+                                        response.header("Retry-After"), System.currentTimeMillis()
+                                    )
                                 )
                             }
                             throw IOException(context.getString(R.string.openai_error_api_request_failed_with_status, response.code, errorBody))
