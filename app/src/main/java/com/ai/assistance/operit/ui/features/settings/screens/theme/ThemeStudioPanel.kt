@@ -32,7 +32,7 @@ private fun ThemeStudioDialog(target: ActivePrompt, close: () -> Unit) {
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val studio = remember { ThemeStudio(context) }
     val scope = rememberCoroutineScope()
-    var state by remember(target) { mutableStateOf(studio.library(target)) }
+    var state by remember(target) { mutableStateOf(JSONObject()) }
     var name by remember { mutableStateOf("我的皮肤") }
     var hue by remember { mutableFloatStateOf(210f) }
     var seed by remember { mutableIntStateOf(0) }
@@ -61,6 +61,12 @@ private fun ThemeStudioDialog(target: ActivePrompt, close: () -> Unit) {
             catch (e: Exception) { AppLogger.e("ThemeStudio", "Theme action failed", e); status = e.message.orEmpty() }
             finally { busy = false }
         }
+    }
+    val revision by ThemeStudio.revision.collectAsState()
+    LaunchedEffect(target, revision) {
+        try { state = studio.library(target) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { AppLogger.e("ThemeStudio", "Cannot read theme library", failure); status = failure.message.orEmpty() }
     }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) run {
@@ -100,11 +106,12 @@ private fun ThemeStudioDialog(target: ActivePrompt, close: () -> Unit) {
                         }) { Text(family) } }
                     }
                 }
-                if (state.has("preview")) {
-                    Text("试穿中：${state.getJSONObject("preview").optString("name")}")
+                state.optJSONObject("preview")?.let { preview ->
+                    if (preview.has("notice")) Text(preview.getString("notice"))
+                    Text("试穿中：${preview.optString("name")}")
                     Row {
-                        Button(enabled = !busy, onClick = { run { studio.settle(target, true); status = "已保留主题" } }) { Text("保留") }
-                        TextButton(enabled = !busy, onClick = { run { studio.settle(target, false); status = "已取消试穿" } }) { Text("取消试穿") }
+                        Button(enabled = !busy, onClick = { run { status = studio.settle(target, true, preview.optString("id")).optString("notice", "已保留主题") } }) { Text("保留") }
+                        TextButton(enabled = !busy, onClick = { run { status = studio.settle(target, false, preview.optString("id")).optString("notice", "已取消试穿") } }) { Text("取消试穿") }
                     }
                 }
                 Row {
