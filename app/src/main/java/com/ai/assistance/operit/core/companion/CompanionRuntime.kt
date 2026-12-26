@@ -25,6 +25,8 @@ object CompanionRuntime {
     @Volatile private var lastInteraction = SystemClock.elapsedRealtime()
     private val generation = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var decision: Job? = null
+    private data class DecisionWindow(val role: String, val chat: String)
+    private var decisionWindow: DecisionWindow? = null
     @Volatile private var cancellationBarrier: Job? = null
     private class OwnedTurn(val core: ChatServiceCore, val chatId: String, val epoch: Long, val role: String, val wakeId: String, val triggerId: String) {
         var wander = false
@@ -85,6 +87,22 @@ object CompanionRuntime {
         if (turn.chatId != chatId || turn.role != roleId || turn.result.isCompleted) return@synchronized false
         turn.messageInterrupt = true
         true
+    }
+
+    internal fun noteWindowChange(role: String, previous: String?) {
+        synchronized(ownershipLock) {
+            // Preparation and dreams can own the decision before there is a chat stream.
+            // Some sources (e.g. study) only have a destination until evaluation starts.
+            val turn = owned.get()
+            val window = decisionWindow
+            if (turn != null) {
+                if (turn.role != role) return
+            } else if (window != null && decision?.isCompleted == false) {
+                if (window.role.isNotBlank() && window.role != role) return
+                if (window.role.isBlank() && window.chat != previous) return
+            }
+            noteUserInteraction()
+        }
     }
 
     fun noteUserInteraction(messageInterrupt: Boolean = false): Job? = synchronized(ownershipLock) {
@@ -356,7 +374,7 @@ object CompanionRuntime {
                                 continue@dispatch
                             }
                             val epoch = generation.get()
-                            decision = launchEvent(app, epoch, "空闲判断", idleChat, card.id, ticket) {
+                            launchEvent(app, epoch, "空闲判断", idleChat, card.id, ticket) {
                                 try {
                                     withTimeout(300_000) { evaluate(app, idleChat, AutonomousRuntimeControl.idlePrompt, epoch,
                                         taskEvent = true, triggerId = ticket) }
@@ -402,7 +420,7 @@ object CompanionRuntime {
                         if (work != null) {
                             val epoch = generation.get()
                             predictionDecisionRole = work.role.takeIf { work.id.startsWith("prediction:") }
-                            decision = launchEvent(app, epoch, "生活活动", work.chat, work.role, work.id) {
+                            launchEvent(app, epoch, "生活活动", work.chat, work.role, work.id) {
                                 var outcome = "failed"
                                 var attemptError = ""
                                 try {
@@ -494,7 +512,7 @@ object CompanionRuntime {
                         if (batch != null) {
                             val epoch = generation.get()
                             softwareDecision = true
-                            decision = launchEvent(app, epoch, "软件感知", batch.chat, batch.role, "software:${batch.id}") {
+                            launchEvent(app, epoch, "软件感知", batch.chat, batch.role, "software:${batch.id}") {
                                 try {
                                     withTimeout(180_000) { evaluate(app, batch.chat, batch.prompt, epoch,
                                         softwareRole = batch.role, softwareRevision = batch.revision, triggerId = "software:${batch.id}") }
@@ -532,7 +550,7 @@ object CompanionRuntime {
                         if (batch != null) {
                             val epoch = generation.get()
                             phoneDecision = true
-                            decision = launchEvent(app, epoch, "手机感知", batch.chat, batch.role, "phone:${batch.id}") {
+                            launchEvent(app, epoch, "手机感知", batch.chat, batch.role, "phone:${batch.id}") {
                                 try {
                                     withTimeout(180_000) { evaluate(app, batch.chat, batch.prompt, epoch, phoneRole = batch.role, triggerId = "phone:${batch.id}") }
                                     phoneStore.finish(batch.id, "handled", "助手已完成判断；具体决定见唤醒日志")
@@ -566,7 +584,7 @@ object CompanionRuntime {
                         if (work != null) {
                             val current = work.board.claim(work.id, work.event) ?: continue
                             val taskEpoch = generation.get()
-                            decision = launchEvent(app, taskEpoch, "私人事项", work.chat, "", "todo:${work.id}:${work.event}") {
+                            launchEvent(app, taskEpoch, "私人事项", work.chat, "", "todo:${work.id}:${work.event}") {
                                 try {
                                     withTimeout(300_000) { evaluate(app, work.chat, work.board.prompt(current), taskEpoch, taskEvent = true, triggerId = "todo:${work.id}:${work.event}") }
                                     work.board.dispatchState(work.id, work.event, "handled", "本次处理已结束，事项是否完成以状态和实际进展为准")
@@ -596,7 +614,7 @@ object CompanionRuntime {
                         val work = exploration.next()
                         if (work != null) {
                             explorationDecision = work
-                            decision = launchEvent(app, epoch, "自主探索", work.chat, work.role, "explore:${work.ticket}") {
+                            launchEvent(app, epoch, "自主探索", work.chat, work.role, "explore:${work.ticket}") {
                                 var outcome = "failed"
                                 try {
                                     withTimeout(300_000) { evaluate(app, work.chat, work.purpose, epoch, explorationWork = work, triggerId = "explore:${work.ticket}") }
@@ -636,7 +654,7 @@ object CompanionRuntime {
                         }
                         if (work != null) {
                             val epoch = generation.get()
-                            decision = launchEvent(app, epoch, "书房事件", work.chat, "", work.triggerId) {
+                            launchEvent(app, epoch, "书房事件", work.chat, "", work.triggerId) {
                                 try {
                                     if (!work.store.claim(work.book.getString("id"), work.ids)) return@launchEvent
                                     withTimeout(300_000) { evaluate(app, work.chat, work.prompt(), epoch, taskEvent = true, studyEvent = true, triggerId = work.triggerId) }
@@ -677,7 +695,7 @@ object CompanionRuntime {
                         }
                         if (work != null) {
                             val epoch = generation.get()
-                            decision = launchEvent(app, epoch, "通知事件", work.chat, "", work.triggerId) {
+                            launchEvent(app, epoch, "通知事件", work.chat, "", work.triggerId) {
                                 var outcome = "failed"
                                 try {
                                     withTimeout(180_000) {
@@ -749,7 +767,7 @@ object CompanionRuntime {
                         if (schedule.optBoolean("interrupted")) "\n上次判断曾中断。先核对实际工具结果与进度，不重做已完成操作；重新决定是否继续。" else ""
                     val ticket = java.util.UUID.randomUUID().toString()
                     store.update(scheduleKey) { CompanionSchedule.claim(it, ticket, System.currentTimeMillis()); it.remove("interrupted") }
-                    decision = launchEvent(app, epoch, "主动联系", target, "", "schedule:$ticket") {
+                    launchEvent(app, epoch, "主动联系", target, "", "schedule:$ticket") {
                         var completed = false
                         var deferred = false
                         try {
@@ -817,6 +835,12 @@ object CompanionRuntime {
     }
 
     private fun CoroutineScope.launchEvent(context: Context, epoch: Long, source: String,
+        chat: String, role: String, event: String, block: suspend CoroutineScope.() -> Unit): Job = synchronized(ownershipLock) {
+        decisionWindow = DecisionWindow(role, chat)
+        launchOwnedEvent(context, epoch, source, chat, role, event, block).also { decision = it }
+    }
+
+    private fun CoroutineScope.launchOwnedEvent(context: Context, epoch: Long, source: String,
         chat: String, role: String, event: String, block: suspend CoroutineScope.() -> Unit): Job = launch {
         // Includes catch/finally failures. Catching only the body or join lets a child kill the dispatcher.
         try {
