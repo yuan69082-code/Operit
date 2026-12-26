@@ -62,6 +62,20 @@ class DailyMemoryFormsTest {
         return maintenance.status(actor, 0).getJSONArray("items").getJSONObject(0).getString("id")
     }
 
+    @Test fun collectionGuideExplainsWhenReplayedDraftsDeferTheOriginalBatch() {
+        val contract = execute("contract", null)
+        val limits = contract.getJSONObject("limits")
+        val recovery = contract.getString("collection_recovery")
+        val window = limits.getInt("repeat_window")
+        assertEquals("while_progressing", limits.getString("correction_attempts"))
+        assertTrue(recovery.contains("同一批次的一次收集") && recovery.contains("连续${window}份"))
+        assertTrue(recovery.contains("每份的校验错误与上次退回时相同"))
+        assertTrue("retry_collection" in contract.getString("actions").split('|'))
+        assertTrue(recovery.contains("retry_collection") && recovery.contains("顶层 id"))
+        assertTrue(recovery.contains("retry 或 blocked") && recovery.contains("collection_blocked"))
+        assertTrue(recovery.contains("items") && recovery.contains("next_offset"))
+    }
+
     @Test fun itemThenUntargetedFormIsReadOnlyAndTargetedFormUsesTheJobVersion() {
         val id = task()
         val before = execute("maintenance_item", id)
