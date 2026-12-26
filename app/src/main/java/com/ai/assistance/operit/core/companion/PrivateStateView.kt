@@ -7,7 +7,29 @@ import org.json.JSONObject
  * opening a source or technical fold must not publish the old dream/companion_note audience. */
 internal object PrivateStateView {
     private val privateKinds = setOf("dream", "dream_understanding")
-    fun project(value: JSONObject): JSONObject = scrub(value) as JSONObject
+    fun project(value: JSONObject): JSONObject {
+        val visible = scrub(value) as JSONObject
+        // PrivateRows passes a projected item to the native editor. Keep the exact
+        // original digest with that item, without putting the raw candidate in UI state.
+        val items = value.optJSONArray("items") ?: return visible
+        for (i in 0 until items.length()) {
+            val candidate = items.optJSONObject(i) ?: continue
+            if (candidate.has("record") && candidate.has("bindings") && candidate.has("expected_version") &&
+                candidate.has("frame_id")) {
+                visible.getJSONArray("items").getJSONObject(i).put("candidate_hash", InnerStructure.hash(candidate))
+            }
+        }
+        return visible
+    }
+
+    fun concern(role: String, entry: JSONObject, row: JSONObject?): JSONObject {
+        require(row != null && row.optString("owner") == role && entry.optString("owner") == role &&
+            row.optString("parent") == "private" && row.getString("storage_kind") == entry.getString("kind") &&
+            row.getString("id") == entry.getString("target") && row.getInt("version") == entry.getInt("version")) {
+            "便签已变化，请刷新后查看当前详情"
+        }
+        return project(row)
+    }
 
     private fun hidden(value: JSONObject): JSONObject = JSONObject().put("private_original_omitted", true)
         .put("visibility_notice", "原始私密内容保留原可见范围，未在此公开。")
@@ -17,9 +39,14 @@ internal object PrivateStateView {
         is JSONArray -> JSONArray((0 until value.length()).map { scrub(value.get(it)) })
         is JSONObject -> {
             val locator = value.optJSONObject("locator")
+            val snapshot = value.optJSONObject("snapshot")
             if (value.optString("storage_kind") in privateKinds ||
                 value.optString("type") in setOf("dream_not_reality", "subject_dream_understanding") ||
                 locator?.optString("kind") in privateKinds) hidden(value)
+            else if (value.optString("source") == "retrieved_material" && snapshot != null &&
+                (value.optString("hash") != InnerStructure.hash(snapshot) || locator == null ||
+                    InnerStructure.hash(locator) != InnerStructure.hash(snapshot.optJSONObject("locator"))))
+                JSONObject().put("private_original_omitted", true).put("visibility_notice", "来源和保存的版本不一致，未展示原文。")
             else {
                 val request = value.optJSONObject("request")
                 val parameters = request?.optJSONArray("parameters")

@@ -133,7 +133,7 @@ private fun ConcernCard(role: String, entry: JSONObject) {
         if (!expanded) { row = null; return@LaunchedEffect }
         try { row = withContext(Dispatchers.IO) {
             val data = InternalStateStore(context).read(role)
-            CategoryEvents.row(data, entry.getString("kind"), entry.getString("target"))
+            PrivateStateView.concern(role, entry, CategoryEvents.row(data, entry.getString("kind"), entry.getString("target")))
         }; error = "" }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message ?: "详情读取失败" }
@@ -164,7 +164,20 @@ private fun ConcernCard(role: String, entry: JSONObject) {
                         if (content.has("attention_change")) Text("本次明确变更：${content.getString("attention_change")}")
                         Text("版本 ${current.getInt("version")} · 原始来源：" + if (content.optString("original_source", current.optString("source")) == "user_initial_setting") "初始共同设置" else "主体报告")
                     } }
-                    PrivateFold("来源与关联") { SelectionContainer { Text(content.optJSONObject("bindings")?.toString(2).orEmpty() + "\n" + content.optJSONArray("related")?.toString().orEmpty()) } }
+                    PrivateFold("来源与关联") {
+                        SelectionContainer { Column {
+                            val bindings = content.optJSONObject("bindings")
+                            if (bindings != null) for (id in bindings.keys()) {
+                                val binding = bindings.getJSONObject(id)
+                                if (binding.optBoolean("private_original_omitted")) Text(binding.getString("visibility_notice"))
+                                else {
+                                    Text(id, style = MaterialTheme.typography.titleSmall)
+                                    Text(binding.toString(2))
+                                }
+                            }
+                            content.optJSONArray("related")?.let { Text(it.toString(2)) }
+                        } }
+                    }
                     PrivateFold("变化历史") { PrivateRows(role, "category_versions", id = entry.getString("id")) }
                 }
             }
