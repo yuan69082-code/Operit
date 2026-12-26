@@ -30,6 +30,7 @@ import com.ai.assistance.operit.data.model.CharacterCardMemoryProfileBindingMode
 import com.ai.assistance.operit.data.model.ActivePrompt
 import com.ai.assistance.operit.core.tools.ToolProgressBus
 import com.ai.assistance.operit.ui.features.chat.viewmodel.UiStateDelegate
+import com.ai.assistance.operit.ui.features.chat.viewmodel.ChatFailureKind
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.data.preferences.CharacterGroupCardManager
 import com.ai.assistance.operit.data.preferences.ActivePromptManager
@@ -447,7 +448,8 @@ class MessageCoordinationDelegate(
                     catch (failure: Exception) {
                         AppLogger.e(TAG, "Accepted input dispatch failed", failure)
                         turnOptions.onUserMessageRejected?.invoke(failure.message ?: "发送失败")
-                        uiStateDelegate.showErrorMessage("消息接收或发送失败，已保存的输入可在首页重试。${failure.javaClass.simpleName}")
+                        uiStateDelegate.showChatFailure(targetChat, ChatFailureKind.SEND,
+                            "消息接收或发送失败，已保存的输入可在首页核对。${failure.javaClass.simpleName}")
                     }
                 }
                 return
@@ -468,7 +470,7 @@ class MessageCoordinationDelegate(
                     turnOptions.onUserMessageRejected?.invoke(failure.message.orEmpty())
                     if (failure is CancellationException) throw failure
                     AppLogger.e(TAG, "Queue handoff failed", failure)
-                    uiStateDelegate.showErrorMessage("消息未交接，原文仍在待发送列表。")
+                    uiStateDelegate.showChatFailure(chat, ChatFailureKind.SEND, "消息未交接，原文仍在待发送列表。")
                 }
             }
             return
@@ -735,7 +737,7 @@ class MessageCoordinationDelegate(
                 bound != null && com.ai.assistance.operit.data.model.ChatOwnership.belongsTo(bound, activePromptManager.getActivePrompt())
             }
             if (!ownerMatches) {
-                uiStateDelegate.showErrorMessage("助手正在切换，请等聊天加载完成后再发送。")
+                uiStateDelegate.showChatFailure(chatId, ChatFailureKind.SEND, "助手正在切换，请等聊天加载完成后再发送。")
                 return
             }
         }
@@ -800,12 +802,12 @@ class MessageCoordinationDelegate(
             rejectBeforeClaim(turnOptions, roleCardIdOverride, chatId, e)
             turnOptions.onCompanionFailure?.invoke(e)
             turnOptions.onUserMessageRejected?.invoke(e.message ?: "无法确定聊天所属助手")
-            uiStateDelegate.showErrorMessage(e.message ?: "无法确定聊天所属助手")
+            uiStateDelegate.showChatFailure(chatId, ChatFailureKind.SEND, e.message ?: "无法确定聊天所属助手")
             return
         }
         if (com.ai.assistance.operit.core.engine.EngineWindow.associated(context, roleCardId)) {
             if (isAutoContinuation) {
-                uiStateDelegate.showErrorMessage("主体接续由引擎管理")
+                uiStateDelegate.showChatFailure(chatId, ChatFailureKind.SEND, "主体接续由引擎管理")
                 return
             }
             messageProcessingDelegate.sendEngineMessage(
@@ -850,7 +852,7 @@ class MessageCoordinationDelegate(
             if (e is CancellationException) throw e
             rejectBeforeClaim(turnOptions, roleCardId, chatId, e)
             turnOptions.onUserMessageRejected?.invoke(e.message ?: "无法读取模型配置")
-            uiStateDelegate.showErrorMessage(
+            uiStateDelegate.showChatFailure(chatId, ChatFailureKind.SEND,
                 e.message ?: context.getString(R.string.role_card_chat_model_binding_parse_failed)
             )
             return
@@ -1164,6 +1166,7 @@ class MessageCoordinationDelegate(
             try {
                 previous?.join()
                 barrier?.join()
+                uiStateDelegate.clearChatReplyFailure(chatId)
                 groupStore.update(chatId) { it.put("status", "running").remove("decision") }
                 action()
                 if (groupStore.read(chatId).optString("status") == "running") {
@@ -1180,7 +1183,7 @@ class MessageCoordinationDelegate(
                 val detail = failure.message ?: failure.javaClass.simpleName
                 groupStore.log(chatId, "失败", detail)
                 groupStore.update(chatId) { it.put("status", "error").remove("speaker") }
-                uiStateDelegate.showErrorMessage(detail)
+                uiStateDelegate.showChatFailure(chatId, ChatFailureKind.REPLY, detail)
                 messageProcessingDelegate.setInputProcessingStateForChat(chatId, InputProcessingState.Error(detail))
             } finally {
                 groupJobs.remove(chatId, coroutineContext[Job])
@@ -1371,7 +1374,8 @@ class MessageCoordinationDelegate(
                 messageProcessingDelegate.cancelMessageAndWait(chatId)?.join()
                 groupStore.update(chatId) { it.put("last_member_error", "${cards.getValue(actor).name}：${failure.message}") }
                 groupStore.log(chatId, "成员失败", "${cards.getValue(actor).name}：${failure.message}", actor)
-                uiStateDelegate.showErrorMessage("${cards.getValue(actor).name}：${failure.message}")
+                uiStateDelegate.showChatFailure(chatId, ChatFailureKind.GROUP_MEMBER,
+                    "${cards.getValue(actor).name}：${failure.message ?: failure.javaClass.simpleName}")
                 first = false
                 continue
             }
@@ -1997,7 +2001,7 @@ class MessageCoordinationDelegate(
             throw cancelled
         } catch (error: Exception) {
             AppLogger.e(TAG, "等待压缩失败", error)
-            uiStateDelegate.showErrorMessage(error.message.orEmpty())
+            uiStateDelegate.showChatFailure(targetChatId, ChatFailureKind.SUMMARY, error.message.orEmpty())
             return false
         } finally {
             _isSummarizing.value = false
@@ -2178,7 +2182,7 @@ class MessageCoordinationDelegate(
             throw e // 重新抛出取消异常，让协程正确取消
         } catch (e: Exception) {
             AppLogger.e(TAG, "生成总结时出错: ${e.message}", e)
-            uiStateDelegate.showErrorMessage(
+            uiStateDelegate.showChatFailure(currentChatId, ChatFailureKind.SUMMARY,
                 context.getString(
                     R.string.chat_summarize_generation_failed,
                     e.message ?: ""
