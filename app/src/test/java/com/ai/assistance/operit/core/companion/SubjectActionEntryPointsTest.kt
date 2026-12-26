@@ -8,6 +8,8 @@ import com.ai.assistance.operit.core.chat.CurrentRequestContext
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.core.tools.*
+import com.ai.assistance.operit.core.tools.mcp.*
+import com.ai.assistance.operit.core.tools.packTool.PackageManager
 import com.ai.assistance.operit.data.model.*
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
@@ -21,6 +23,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.*
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.util.concurrent.atomic.AtomicInteger
@@ -81,6 +84,66 @@ class SubjectActionEntryPointsTest {
             PromptTurn(PromptTurnKind.TOOL_RESULT, ConversationMarkupManager.buildToolResultMessage(results), "tools")
         return requireNotNull(CurrentRequestContext.internalStateFrame(SubjectToolMaterials.attach(turns,
             System.currentTimeMillis(), results, context)))
+    }
+
+    @Test fun resumedMcpQueryUsesUncertainReceiptButCanRefreshACompletedRead(): Unit = runBlocking {
+        val server = "fixture-notes"
+        val names = listOf("append", "read", "pending").map { "$server:$it" }
+        val counts = mutableMapOf<String, Int>()
+        val session = mock<McpRuntimeSession>()
+        whenever(session.isActive()).thenReturn(true)
+        whenever(session.listTools()).thenReturn(emptyList())
+        whenever(session.callTool(any(), any())).thenAnswer { call ->
+            val method = call.getArgument<String>(0)
+            counts[method] = counts.getOrDefault(method, 0) + 1
+            if (method == "append") McpRuntimeCallResult(false, null, "error after append", toolReportedError = true)
+            else McpRuntimeCallResult(true, JSONObject().put("structuredContent", JSONObject().put("entries", 1)))
+        }
+        val manager = mock<MCPManager>()
+        whenever(manager.getOrCreateSession(server)).thenReturn(session)
+        val packages = mock<PackageManager>()
+        whenever(packages.getAvailableServerPackages()).thenReturn(mapOf(server to MCPServerConfig(server, "", "", emptyList(), emptyMap())))
+        val cards = CharacterCardManager.getInstance(context)
+        cards.setToolSelected(role, "builtin", "use_package", true)
+        cards.setToolSelected(role, "mcp", server, true)
+        for (name in names) {
+            handler.registerTool(name, executor = MCPToolExecutor(context, manager))
+            handler.getToolPermissionSystem().saveToolPermission(name, PermissionLevel.ALLOW)
+        }
+        val life = SubjectLife(context)
+        fun call(name: String) = invocation("$server:$name", mapOf("action" to "get"))
+        suspend fun runSteps(ref: ActivityNotes.Ref, vararg methods: String): List<ToolResult> {
+            val frame = requireNotNull(sections(wake = true).internalStateFrame)
+            return ToolExecutionManager.executeInvocations(methods.map(::call), context, handler, packages,
+                object : StreamCollector<String> { override suspend fun emit(value: String) {} },
+                callerCardId = role, callerChatId = chat, subjectFrame = frame, activityId = ref.id).results
+        }
+        try {
+            val first = ActivityNotes.begin(context, role, chat, "review", "核对记录")
+            val original = try {
+                life.checkpoint(first, "核对记录", "executing")
+                val results = runSteps(first, "append", "read")
+                assertEquals("unknown", results.first().executionStatus)
+                assertTrue(results.last().success)
+                val frame = requireNotNull(sections(wake = true).internalStateFrame)
+                assertTrue(SubjectActions(context, frame).claim("unfinished", call("pending").tool,
+                    null, first.id, protectUncertainQuery = true).execute)
+                life.checkpoint(first, "", "paused", toolsUsed = 2, interruption = "user_message")
+                requireNotNull(results.first().subjectActionId)
+            } finally { ActivityNotes.release(first) }
+            life.chooseActivity(role, first.id, "continue", "继续核对", chat = chat)
+            val resumed = ActivityNotes.begin(context, role, chat, "resume", "继续核对", first.id)
+            try {
+                life.checkpoint(resumed, "继续核对", "executing")
+                val results = runSteps(resumed, "append", "read", "pending")
+                assertEquals(original, results[0].subjectActionId)
+                assertEquals("unknown", results[0].executionStatus)
+                assertTrue(results[1].success)
+                assertEquals("unfinished", results[2].subjectActionId)
+                assertEquals("unknown", results[2].executionStatus)
+                assertEquals(mapOf("append" to 1, "read" to 2), counts)
+            } finally { ActivityNotes.release(resumed) }
+        } finally { names.forEach(handler::unregisterTool) }
     }
 
     @Test fun optionalActionDeclarationRunsNormallyAndBadCapabilityIsActionableWithoutExecution(): Unit = runBlocking {

@@ -20,10 +20,13 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import okhttp3.Call
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.EventListener
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -32,9 +35,11 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -52,6 +57,7 @@ class StandardHttpTools(private val context: Context) {
     )
 
     companion object {
+        private val writeMethods = setOf("POST", "PUT", "PATCH", "DELETE")
         private const val TAG = "HttpTools"
         private const val USER_AGENT =
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
@@ -86,6 +92,7 @@ class StandardHttpTools(private val context: Context) {
 
     // 创建可配置的OkHttpClient
     private fun buildConfigurableClient(
+            dispatch: WriteDispatch,
             connectTimeout: Long = 15,
             readTimeout: Long = 20,
             writeTimeout: Long = 15,
@@ -98,6 +105,7 @@ class StandardHttpTools(private val context: Context) {
     ): OkHttpClient {
         val builder =
                 OkHttpClient.Builder()
+                        .eventListener(dispatch)
                         .connectTimeout(connectTimeout, TimeUnit.SECONDS)
                         .readTimeout(readTimeout, TimeUnit.SECONDS)
                         .writeTimeout(writeTimeout, TimeUnit.SECONDS)
@@ -167,12 +175,42 @@ class StandardHttpTools(private val context: Context) {
         }
     }
 
-    private fun errorResult(toolName: String, message: String): ToolResult {
+    private class WriteDispatch : EventListener() {
+        var started = false
+            private set
+
+        override fun requestHeadersStart(call: Call) {
+            if (call.request().method in writeMethods) started = true
+        }
+
+        fun responseStatus(code: Int): String? =
+            if (started && (code == 202 || code !in 200..299)) "unknown" else null
+    }
+
+    // A request body can otherwise be resent after a 503 or a lost response.
+    // Redirects that switch to GET still follow their normal path.
+    private fun Request.Builder.httpMethod(method: String, body: RequestBody?) {
+        if (method !in writeMethods || body == null && method != "DELETE") {
+            method(method, body)
+            return
+        }
+        // A bodyless DELETE also needs the one-shot flag. No payload bytes are added.
+        val original = body ?: ByteArray(0).toRequestBody()
+        method(method, object : RequestBody() {
+            override fun contentType() = original.contentType()
+            override fun contentLength() = original.contentLength()
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) = original.writeTo(sink)
+        })
+    }
+
+    private fun errorResult(toolName: String, message: String, dispatch: WriteDispatch): ToolResult {
         return ToolResult(
                 toolName = toolName,
                 success = false,
                 result = StringResultData(""),
-                error = message
+                error = if (dispatch.started) "$message。写入结果未知，请先核对目标状态或原回执，勿自动重发。" else message,
+                executionStatus = if (dispatch.started) "unknown" else null
         )
     }
 
@@ -205,7 +243,7 @@ class StandardHttpTools(private val context: Context) {
         )
     }
 
-    private fun prepareHttpRequest(tool: AITool): PreparedHttpRequest {
+    private fun prepareHttpRequest(tool: AITool, dispatch: WriteDispatch): PreparedHttpRequest {
         val url = tool.parameters.find { it.name == "url" }?.value ?: ""
         val methodParam = tool.parameters.find { it.name == "method" }?.value
         val method = methodParam?.uppercase() ?: "GET"
@@ -238,6 +276,7 @@ class StandardHttpTools(private val context: Context) {
         val useCookies = useCookiesParam?.lowercase() != "false"
         val client =
                 buildConfigurableClient(
+                        dispatch,
                         connectTimeout = connectTimeoutParam?.toLongOrNull() ?: 15,
                         readTimeout = readTimeoutParam?.toLongOrNull() ?: 20,
                         writeTimeout = writeTimeoutParam?.toLongOrNull() ?: 15,
@@ -294,9 +333,9 @@ class StandardHttpTools(private val context: Context) {
                         }
                     }
 
-            requestBuilder.method(method, requestBody)
+            requestBuilder.httpMethod(method, requestBody)
         } else {
-            requestBuilder.method(method, null)
+            requestBuilder.httpMethod(method, null)
         }
 
         return PreparedHttpRequest(
@@ -313,10 +352,11 @@ class StandardHttpTools(private val context: Context) {
 
     /** 发送HTTP请求 支持GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS方法，并可自定义请求头、请求体、超时、代理和Cookie设置 */
     suspend fun httpRequest(tool: AITool): ToolResult {
+        val dispatch = WriteDispatch()
         return try {
-            val spec = prepareHttpRequest(tool)
+            val spec = prepareHttpRequest(tool, dispatch)
             val response = spec.client.newCall(spec.request).execute()
-            val responseBody = response.body ?: return errorResult(tool.name, "Response body is empty")
+            val responseBody = response.body ?: return errorResult(tool.name, "Response body is empty", dispatch)
             val bodyBytes = responseBody.bytes()
             val contentType = response.header("Content-Type") ?: ""
             val responseBodyString =
@@ -335,21 +375,24 @@ class StandardHttpTools(private val context: Context) {
                             contentBase64 = android.util.Base64.encodeToString(bodyBytes, android.util.Base64.NO_WRAP),
                             size = bodyBytes.size
                     )
-            ToolResult(toolName = tool.name, success = true, result = httpResponseData, error = "")
+            ToolResult(toolName = tool.name, success = true, result = httpResponseData, error = "",
+                    executionStatus = dispatch.responseStatus(response.code))
         } catch (invalid: ToolInputs.Invalid) {
             ToolInputs.rejected(tool, invalid.message.orEmpty())
         } catch (e: Exception) {
-            errorResult(tool.name, "Error executing HTTP request: ${e.message}")
+            errorResult(tool.name, "Error executing HTTP request: ${e.message}", dispatch)
         }
     }
 
     suspend fun httpRequestStream(tool: AITool): Flow<ToolResult> = flow {
+        val dispatch = WriteDispatch()
+        var response: okhttp3.Response? = null
         try {
-            val spec = prepareHttpRequest(tool)
-            val response = spec.client.newCall(spec.request).execute()
+            val spec = prepareHttpRequest(tool, dispatch)
+            response = spec.client.newCall(spec.request).execute()
             val responseBody = response.body
                     ?: run {
-                        emit(errorResult(tool.name, "Response body is empty"))
+                        emit(errorResult(tool.name, "Response body is empty", dispatch))
                         return@flow
                     }
 
@@ -417,11 +460,16 @@ class StandardHttpTools(private val context: Context) {
                             contentBase64 = android.util.Base64.encodeToString(finalBytes, android.util.Base64.NO_WRAP),
                             size = finalBytes.size
                     )
-            emit(ToolResult(toolName = tool.name, success = true, result = finalResponseData, error = ""))
+            emit(ToolResult(toolName = tool.name, success = true, result = finalResponseData, error = "",
+                    executionStatus = dispatch.responseStatus(response.code)))
         } catch (invalid: ToolInputs.Invalid) {
             emit(ToolInputs.rejected(tool, invalid.message.orEmpty()))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
-            emit(errorResult(tool.name, "Error executing streaming HTTP request: ${e.message}"))
+            emit(errorResult(tool.name, "Error executing streaming HTTP request: ${e.message}", dispatch))
+        } finally {
+            response?.close()
         }
     }
 
@@ -624,6 +672,7 @@ class StandardHttpTools(private val context: Context) {
 
     /** 发送包含文件的多部分表单请求 */
     suspend fun multipartRequest(tool: AITool): ToolResult {
+        val dispatch = WriteDispatch()
         val url = tool.parameters.find { it.name == "url" }?.value ?: ""
         val methodParam = tool.parameters.find { it.name == "method" }?.value
         val method = methodParam?.uppercase() ?: "POST"
@@ -687,6 +736,7 @@ class StandardHttpTools(private val context: Context) {
             // 配置客户端
             val client =
                     buildConfigurableClient(
+                            dispatch,
                             connectTimeout = connectTimeoutParam?.toLongOrNull() ?: 15,
                             readTimeout = readTimeoutParam?.toLongOrNull() ?: 20,
                             writeTimeout = writeTimeoutParam?.toLongOrNull() ?: 15,
@@ -768,7 +818,7 @@ class StandardHttpTools(private val context: Context) {
 
             // 构建multipart请求体
             val requestBody = multipartBodyBuilder.build()
-            requestBuilder.method(method, requestBody)
+            requestBuilder.httpMethod(method, requestBody)
 
             // 执行请求
             val request = requestBuilder.build()
@@ -790,13 +840,7 @@ class StandardHttpTools(private val context: Context) {
             val cookiesMap = responseCookies.associate { it.name to it.value }
 
             val responseBody =
-                    response.body
-                            ?: return ToolResult(
-                                    toolName = tool.name,
-                                    success = false,
-                                    result = StringResultData(""),
-                                    error = "Response body is empty"
-                            )
+                    response.body ?: return errorResult(tool.name, "Response body is empty", dispatch)
 
             var responseBodyString: String? = null
             var responseBodyBase64: String?
@@ -825,15 +869,11 @@ class StandardHttpTools(private val context: Context) {
                             cookies = cookiesMap
                     )
 
-            ToolResult(toolName = tool.name, success = true, result = httpResponseData, error = "")
+            ToolResult(toolName = tool.name, success = true, result = httpResponseData, error = "",
+                    executionStatus = dispatch.responseStatus(response.code))
         } catch (e: Exception) {
             AppLogger.e(TAG, "执行多部分表单请求时出错", e)
-            ToolResult(
-                    toolName = tool.name,
-                    success = false,
-                    result = StringResultData(""),
-                    error = "Error executing multipart form request: ${e.message}"
-            )
+            errorResult(tool.name, "Error executing multipart form request: ${e.message}", dispatch)
         }
     }
 }

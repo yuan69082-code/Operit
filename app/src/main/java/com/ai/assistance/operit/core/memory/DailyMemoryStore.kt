@@ -250,7 +250,7 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         require(offset >= 0)
         return page(rows("SELECT id,day,state,attempts,retry_at,error FROM dm_batch WHERE actor=? AND state!='collected' ORDER BY day,id LIMIT 13 OFFSET ?", actor, offset), offset)
     }
-    fun retryBatch(actor: String, id: String) {
+    fun retryBatch(actor: String, id: String): Unit = transaction {
         require(poolEnabled(actor)) { "今日池已关闭自动新增，仍可整理已有草稿。请勿重复请求收集。" }
         requireNotNull(one("SELECT id FROM dm_batch WHERE actor=? AND id=? AND state IN ('retry','blocked')", actor, id)) { "没有本助手可重试的批次" }
         db.execSQL("UPDATE dm_batch SET state='retry',attempts=0,retry_at=0 WHERE actor=? AND id=?", arrayOf<Any>(actor, id))

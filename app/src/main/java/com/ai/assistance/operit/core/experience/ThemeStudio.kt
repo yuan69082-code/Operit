@@ -40,58 +40,91 @@ class ThemeStudio(private val context: Context) {
         is ActivePrompt.CharacterGroup -> preferences.resolveThemePreferenceSnapshot(characterGroupId = target.id).values
     }
 
-    fun library(target: ActivePrompt): JSONObject = JSONObject(storage.getString(key(target), "{}")!!)
+    private suspend fun read(target: ActivePrompt): JSONObject {
+        val state = JSONObject(storage.getString(key(target), "{}")!!)
+        val pending = preferences.themeStudioReceipt(target)?.let(::JSONObject)
+        if (pending != null) register(target, state, pending)
+        return state
+    }
+
+    suspend fun library(target: ActivePrompt): JSONObject = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        mutex.withLock { read(target) }
+    }
+
+    private fun write(target: ActivePrompt, state: JSONObject) {
+        check(storage.edit().putString(key(target), state.toString()).commit()) { "主题库保存失败" }
+    }
+
+    private suspend fun register(target: ActivePrompt, state: JSONObject, receipt: JSONObject) {
+        val applied = applyReceipt(state, receipt)
+        if (!applied) {
+            if (state.optString("studio_receipt") != receipt.getString("id") || receipt.optBoolean("registered")) return
+            // A failed SharedPreferences commit can leave the same JSON in memory only.
+            // Force a distinct edit and wait for disk before another trial replaces this receipt.
+            state.put("studio_write_retry", UUID.randomUUID().toString())
+        }
+        write(target, state)
+        if (!receipt.optBoolean("registered")) {
+            receipt.put("registered", true)
+            preferences.confirmThemeStudioReceipt(target, receipt.toString())
+        }
+    }
 
     private fun save(target: ActivePrompt, state: JSONObject) {
-        check(storage.edit().putString(key(target), state.toString()).commit()) { "主题库保存失败" }
+        write(target, state)
         revision.value++
     }
 
-    suspend fun preview(target: ActivePrompt, changes: JSONObject, name: String): JSONObject = mutex.withLock {
-        val before = current(target)
-        val next = patch(before, changes)
-        val state = library(target)
-        if (!state.has("preview")) state.put("preview", JSONObject().put("original", encode(before)))
-        val sessions = state.optJSONArray("sessions") ?: JSONArray()
-        if (state.getJSONObject("preview").has("id")) {
-            val previousId = state.getJSONObject("preview").getString("id")
-            for (i in 0 until sessions.length()) if (sessions.getJSONObject(i).getString("id") == previousId) sessions.getJSONObject(i).put("status", "superseded")
+    private suspend fun updatePreview(
+        target: ActivePrompt,
+        state: JSONObject,
+        prepare: (JSONObject, ThemePreferenceValues) -> Pair<ThemePreferenceValues, JSONObject>,
+    ): JSONObject = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        active.runThemeTransition {
+            lateinit var receipt: JSONObject
+            preferences.updateThemeStudio(target) { current ->
+                val prepared = prepare(state, current)
+                receipt = prepared.second.put("parent_receipt", state.opt("studio_receipt"))
+                prepared.first to receipt.toString()
+            }
+            try {
+                register(target, state, receipt)
+            } finally {
+                revision.value++
+            }
+            receipt
         }
-        val id = UUID.randomUUID().toString()
-        sessions.put(JSONObject().put("id", id).put("name", name).put("status", "preview").put("time", System.currentTimeMillis()))
-        state.put("sessions", sessions)
-        state.getJSONObject("preview").put("id", id).put("name", name).put("proposed", encode(next))
-        // Persist original before applying so an interrupted process does not lose the cancel target.
-        save(target, state)
-        active.commitThemeDraft(target, next)
-        JSONObject().put("status", "preview").put("name", name).put("values", encode(next))
     }
 
-    suspend fun settle(target: ActivePrompt, accept: Boolean): JSONObject = mutex.withLock {
-        val state = library(target)
-        val preview = state.getJSONObject("preview")
-        val proposed = decode(preview.getJSONObject("proposed"))
-        check(current(target) == proposed) { "主题已被其他操作修改，请重新试穿，避免覆盖新修改" }
-        if (accept) {
-            val history = state.optJSONArray("history") ?: JSONArray()
-            history.put(record("试穿前", preview.getJSONObject("original")))
-            state.put("history", history)
+    suspend fun preview(target: ActivePrompt, changes: JSONObject, name: String): JSONObject = mutex.withLock {
+        val receipt = updatePreview(target, read(target)) { state, current ->
+            val next = patch(current, changes)
+            next to startPreview(state, current, next, name)
+        }
+        JSONObject().put("status", "preview").put("name", name)
+            .put("values", receipt.getJSONObject("preview").getJSONObject("proposed"))
+            .put("notice", receipt.opt("notice"))
+    }
+
+    suspend fun settle(target: ActivePrompt, accept: Boolean, previewId: String? = null): JSONObject = mutex.withLock {
+        val status = if (accept) "applied" else "cancelled"
+        val state = read(target)
+        val preview = state.optJSONObject("preview")
+        val receipt = if (preview == null) {
+            val last = preferences.themeStudioReceipt(target)?.let(::JSONObject)
+            check(last != null && state.optString("studio_receipt") == last.optString("id") &&
+                previewId != null && last.optString("status") == status && last.optString("previous") == previewId) { "没有对应的待确认试穿" }
+            last
         } else {
-            active.commitThemeDraft(target, decode(preview.getJSONObject("original")))
+            check(previewId == null || preview.optString("id") == previewId) { "试穿已更新，请查看当前主题" }
+            updatePreview(target, state) { document, current -> finishPreview(document, current, accept) }
         }
-        val sessions = state.optJSONArray("sessions")
-        if (sessions != null) for (i in 0 until sessions.length()) {
-            val session = sessions.getJSONObject(i)
-            if (session.getString("id") == preview.optString("id")) session.put("status", if (accept) "applied" else "cancelled")
-        }
-        state.remove("preview")
-        save(target, state)
-        JSONObject().put("status", if (accept) "applied" else "cancelled")
+        JSONObject().put("status", receipt.getString("status")).put("notice", receipt.opt("notice"))
     }
 
     suspend fun saveSkin(target: ActivePrompt, name: String): JSONObject = mutex.withLock {
         require(name.isNotBlank()) { "请填写皮肤名称" }
-        val state = library(target)
+        val state = read(target)
         val skin = record(name, encode(current(target)))
         val skins = state.optJSONArray("skins") ?: JSONArray()
         skins.put(skin)
@@ -144,14 +177,14 @@ class ThemeStudio(private val context: Context) {
 
     suspend fun rename(target: ActivePrompt, id: String, name: String) = mutex.withLock {
         require(name.isNotBlank())
-            val state = library(target)
+            val state = read(target)
             val rows = state.getJSONArray("skins")
             (0 until rows.length()).map { rows.getJSONObject(it) }.first { it.getString("id") == id }.put("name", name)
             save(target, state)
     }
 
     suspend fun delete(target: ActivePrompt, id: String) = mutex.withLock {
-            val state = library(target)
+            val state = read(target)
             val rows = state.getJSONArray("skins")
             val kept = JSONArray()
             for (i in 0 until rows.length()) if (rows.getJSONObject(i).getString("id") != id) kept.put(rows.getJSONObject(i))
@@ -178,6 +211,70 @@ class ThemeStudio(private val context: Context) {
             return ThemePreferenceValues(entries("strings") { o, k -> o.getString(k) },
                 entries("booleans") { o, k -> o.getBoolean(k) }, entries("ints") { o, k -> o.getInt(k) },
                 entries("floats") { o, k -> o.getDouble(k).toFloat() })
+        }
+
+        private const val legacyNotice = "旧版连续试穿没有逐项记录来历，已保留当时外观和手动修改。"
+
+        private fun ambiguousLegacy(state: JSONObject, preview: JSONObject): Boolean {
+            if (preview.has("baseline_for") && preview.optString("baseline_for") == preview.optString("id")) return false
+            val sessions = state.optJSONArray("sessions") ?: return false
+            val index = (0 until sessions.length()).indexOfFirst {
+                sessions.getJSONObject(it).optString("id") == preview.optString("id")
+            }
+            return index > 0 && sessions.getJSONObject(index - 1).optString("status") == "superseded"
+        }
+
+        private fun withoutPreview(current: ThemePreferenceValues, preview: JSONObject): ThemePreferenceValues =
+            decode(preview.getJSONObject("original")).withChangesFrom(decode(preview.getJSONObject("proposed")), current)
+
+        internal fun startPreview(state: JSONObject, current: ThemePreferenceValues, next: ThemePreferenceValues, name: String): JSONObject {
+            val previous = state.optJSONObject("preview")
+            val ambiguous = previous != null && ambiguousLegacy(state, previous)
+            val baseline = if (previous == null || ambiguous) current else withoutPreview(current, previous)
+            val id = UUID.randomUUID().toString()
+            val preview = JSONObject().put("id", id).put("name", name)
+                .put("original", encode(baseline)).put("proposed", encode(next)).put("baseline_for", id)
+                .apply { if (ambiguous) put("notice", legacyNotice) }
+            return JSONObject().put("id", id).put("previous", previous?.optString("id"))
+                .put("status", "superseded").put("preview", preview)
+                .put("session", JSONObject().put("id", id).put("name", name)
+                    .put("status", "preview").put("time", System.currentTimeMillis()))
+                .apply { if (ambiguous) put("notice", legacyNotice) }
+        }
+
+        internal fun finishPreview(state: JSONObject, current: ThemePreferenceValues, accept: Boolean): Pair<ThemePreferenceValues, JSONObject> {
+            val preview = state.getJSONObject("preview")
+            val ambiguous = ambiguousLegacy(state, preview)
+            val baseline = if (ambiguous) current else withoutPreview(current, preview)
+            val receipt = JSONObject().put("id", UUID.randomUUID().toString()).put("previous", preview.optString("id"))
+                .put("status", if (accept) "applied" else "cancelled")
+            if (accept && !ambiguous) receipt.put("history", record("试穿前", encode(baseline)))
+            if (ambiguous) receipt.put("notice", legacyNotice)
+            return (if (accept) current else baseline) to receipt
+        }
+
+        internal fun applyReceipt(state: JSONObject, receipt: JSONObject): Boolean {
+            val id = receipt.getString("id")
+            if (state.optString("studio_receipt") == id) return false
+            // An old client can keep using this same library after a downgrade, and
+            // two backup files can have different ages. Never replay onto another trial.
+            val previous = state.optJSONObject("preview")?.optString("id")
+            if (previous != receipt.opt("previous") || state.opt("studio_receipt") != receipt.opt("parent_receipt")) return false
+            val sessions = state.optJSONArray("sessions") ?: JSONArray()
+            for (i in 0 until sessions.length()) {
+                val row = sessions.getJSONObject(i)
+                if (row.optString("id") == previous) {
+                    row.put("status", receipt.getString("status")).put("notice", receipt.opt("notice"))
+                }
+            }
+            receipt.optJSONObject("session")?.let { state.put("sessions", sessions.put(it)) }
+            receipt.optJSONObject("history")?.let {
+                val history = state.optJSONArray("history") ?: JSONArray()
+                state.put("history", history.put(it))
+            }
+            state.put("preview", receipt.optJSONObject("preview"))
+            state.put("studio_receipt", id)
+            return true
         }
 
         private val colors = setOf("custom_primary_color", "custom_secondary_color", "custom_app_bar_color",

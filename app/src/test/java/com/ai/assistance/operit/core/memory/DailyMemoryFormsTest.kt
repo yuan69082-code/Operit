@@ -62,6 +62,20 @@ class DailyMemoryFormsTest {
         return maintenance.status(actor, 0).getJSONArray("items").getJSONObject(0).getString("id")
     }
 
+    @Test fun collectionGuideExplainsWhenReplayedDraftsDeferTheOriginalBatch() {
+        val contract = execute("contract", null)
+        val limits = contract.getJSONObject("limits")
+        val recovery = contract.getString("collection_recovery")
+        val window = limits.getInt("repeat_window")
+        assertEquals("while_progressing", limits.getString("correction_attempts"))
+        assertTrue(recovery.contains("同一批次的一次收集") && recovery.contains("连续${window}份"))
+        assertTrue(recovery.contains("每份的校验错误与上次退回时相同"))
+        assertTrue("retry_collection" in contract.getString("actions").split('|'))
+        assertTrue(recovery.contains("retry_collection") && recovery.contains("顶层 id"))
+        assertTrue(recovery.contains("retry 或 blocked") && recovery.contains("collection_blocked"))
+        assertTrue(recovery.contains("items") && recovery.contains("next_offset"))
+    }
+
     @Test fun itemThenUntargetedFormIsReadOnlyAndTargetedFormUsesTheJobVersion() {
         val id = task()
         val before = execute("maintenance_item", id)
@@ -208,4 +222,23 @@ class DailyMemoryFormsTest {
         assertNull(SubjectSubmissionFeedback.storageFailureStatus(save, IllegalStateException("grant denied")))
         assertThrows(DailyMemoryContract.Issue::class.java) { DailyMemoryContract.date(JSONObject().put("day", "2026-02-30"), "day") }
     }
+    @Test fun retryCollectionKeepsOriginalBatchWhenResettingTheScheduleFails() {
+        val id = UUID.randomUUID().toString()
+        store.setPool(actor, true, now + 1)
+        db.execSQL("INSERT INTO dm_batch(id,actor,day,sources,state,attempts,retry_at) VALUES(?,?,'fixture','[]','blocked',3,70)",
+            arrayOf<Any>(id, actor))
+        db.execSQL("CREATE TEMP TRIGGER reject_retry_schedule BEFORE UPDATE OF next_collect ON dm_config " +
+            "WHEN OLD.actor='$actor' BEGIN SELECT RAISE(ABORT, 'synthetic schedule failure'); END")
+        try {
+            assertThrows(android.database.sqlite.SQLiteException::class.java) { store.retryBatch(actor, id) }
+            val row = store.batches(actor, 0).getJSONArray("items").getJSONObject(0)
+            assertEquals(id, row.getString("id"))
+            assertEquals("blocked", row.getString("state"))
+            assertEquals(3, row.getInt("attempts"))
+            assertEquals(70, row.getInt("retry_at"))
+        } finally {
+            db.execSQL("DROP TRIGGER reject_retry_schedule")
+        }
+    }
+
 }

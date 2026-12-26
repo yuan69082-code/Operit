@@ -103,6 +103,29 @@ class ReviewEvidenceTest {
         assertThrows(IllegalArgumentException::class.java) { finish(review("files", "file")) }
     }
 
+    @Test fun fileTransfersRequireTheirDestinationAndCannotClaimANoOp() {
+        for (op in listOf("move", "copy")) {
+            val data = JSONObject().put("__type", "com.ai.assistance.operit.core.tools.FileOperationData")
+                .put("operation", op).put("path", "/notes").put("successful", true)
+            fun checkResult(suffix: String, to: String, actual: String?, changed: Boolean?, status: String = "completed") {
+                val id = "$op-$suffix"
+                val row = action(id, "${op}_file", "", "", JSONObject(),
+                    arguments = listOf("source" to "/notes", "destination" to to))
+                row.put("status", status).getJSONObject("receipt").put("data",
+                    data.put("destination", actual).put("changed", changed).toString())
+                if (suffix == "confirmed") assertEquals("completed", finish(review("files", id)).getString("status"))
+                else assertThrows(IllegalArgumentException::class.java) { finish(review("files", id)) }
+            }
+            checkResult("confirmed", "/saved", "/saved", true)
+            checkResult("unchanged", "/alias", "/alias", false)
+            checkResult("same", "/notes", "/notes", true)
+            checkResult("different", "/saved", "/other", true)
+            checkResult("legacy", "/saved", null, null)
+            checkResult("partial", "/saved", "/saved", true, "partial")
+            checkResult("unknown", "/saved", "/saved", true, "unknown")
+        }
+    }
+
     @Test fun readingAddReturningThePriorEntryIsNotANewSave() {
         val url = "https://example.invalid/chapter"
         val entry = JSONObject().put("id", "article").put("owner", role).put("url", url).put("added", 110)

@@ -77,6 +77,41 @@ test('provider error is visible and preserves the user turn without a fake AI an
 });
 
 function streamed(chunks) { return new Response(chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n'); }
+test('reopening an in-flight disk snapshot distinguishes returned, uncertain and unstarted tools', async t => {
+  const snapshot = temporary(t);
+  const calls = ['first', 'second', 'third'].map((name, index) => ({
+    index, id: name, function: { name, arguments: '{}' }
+  }));
+  const responses = [
+    streamed([{ choices: [{ delta: { tool_calls: calls }, finish_reason: 'tool_calls' }] }]),
+    streamed([{ choices: [{ delta: { content: 'done' }, finish_reason: 'stop' }] }])
+  ];
+  const instance = await start(t, {
+    generate: args => generate({ ...args, fetchImpl: async () => responses.shift() }),
+    tools: { definitions: [], execute: async name => {
+      if (name === 'second') fs.copyFileSync(instance.store.file, path.join(snapshot, 'shared-chat.json'));
+      return { synthetic: name };
+    } }
+  });
+  instance.store.state.config.tools = true;
+  const chat = instance.store.create();
+  const reply = await instance.request('/api/web/chats/' + chat.id + '/messages/stream', { message: 'actions' });
+  assert.match(await reply.text(), /event: assistant_done/);
+
+  const recovered = new Store(snapshot).chat(chat.id);
+  const [, batch, first, second] = recovered.modelMessages;
+  assert.deepEqual(batch.tool_calls.map(call => call.id), ['first', 'second']);
+  assert.deepEqual(JSON.parse(first.content), { synthetic: 'first' });
+  assert.equal(JSON.parse(second.content).status, 'outcome_unknown');
+  assert.equal(recovered.modelMessages.length, 4);
+  const interrupted = recovered.messages.at(-1);
+  assert.equal(interrupted.streaming, false);
+  assert.match(interrupted.content_raw, /first.*已收到工具回执/);
+  assert.match(interrupted.content_raw, /second.*执行结果待核/);
+  assert.doesNotMatch(interrupted.content_raw, /third/);
+  assert.deepEqual(new Store(snapshot).chat(chat.id).messages.at(-1), interrupted);
+});
+
 test('Windows file tools use the existing service argument contract', { skip: process.platform !== 'win32' }, async t => {
   const directory = temporary(t), tools = createTools(directory);
   await tools.execute('pc_write_file', { path: 'sample.txt', content: '真实文件内容' });
