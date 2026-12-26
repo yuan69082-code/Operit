@@ -14,8 +14,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -24,14 +30,20 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.unit.dp
+import com.ai.assistance.operit.R
 import com.ai.assistance.operit.core.companion.InternalStateStore
 import com.ai.assistance.operit.core.companion.AssistantWindowRouter
 import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
 import com.ai.assistance.operit.data.model.CharacterCard
+import com.ai.assistance.operit.data.model.CharacterCardToolAccessConfig
 import com.ai.assistance.operit.data.model.ChatHistory
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
+import com.google.gson.Gson
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,6 +61,60 @@ import java.io.File
 @LooperMode(LooperMode.Mode.PAUSED)
 class PrivateInnerStateNativeTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test(timeout = 120_000) fun currentPageTogglesOnlyTheDisplayedAssistantsLocalState() {
+        val context = RuntimeEnvironment.getApplication()
+        val cards = CharacterCardManager.getInstance(context)
+        val toolAccess = CharacterCardToolAccessConfig(enabled = false, allowedBuiltinTools = listOf("calculate"))
+        val (first, second) = runBlocking {
+            val firstId = cards.createCharacterCard(CharacterCard("", "合成助手甲"))
+            val secondId = cards.createCharacterCard(CharacterCard("", "合成助手乙"))
+            // Normal card edits resolve inherited tools. Import preserves this disabled fixture.
+            val firstCard = cards.getCharacterCard(firstId).copy(toolAccessConfig = toolAccess)
+            assertEquals(1, cards.importAllCharacterCardsFromBackupContent(Gson().toJson(listOf(firstCard))).updated)
+            assertEquals(toolAccess, cards.getCharacterCard(firstId).toolAccessConfig)
+            firstId to secondId
+        }
+        val selected = mutableStateOf<String?>(first)
+        val label = context.getString(R.string.private_internal_state_local_label)
+        val store = InternalStateStore(context)
+
+        fun waitForSwitch(status: Int) {
+            val ready = hasText(label) and hasText(context.getString(status)) and isEnabled()
+            compose.waitUntil(30_000) { compose.onAllNodes(ready).fetchSemanticsNodes().isNotEmpty() }
+        }
+
+        compose.setContent {
+            MaterialTheme {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    selected.value?.let { InternalStatePanel(it, onOpenModelSettings = {}) }
+                }
+            }
+        }
+        assertFalse(store.enabled(first))
+        assertFalse(store.enabled(second))
+        compose.onNodeWithText(label).performScrollTo().assertIsOff().performClick()
+        waitForSwitch(R.string.private_internal_state_enabled)
+        assertTrue(InternalStateStore(context).enabled(first))
+        assertFalse(store.enabled(second))
+        assertEquals(toolAccess, runBlocking { cards.getCharacterCard(first).toolAccessConfig })
+
+        compose.runOnIdle { selected.value = second }
+        compose.onNodeWithText(label).performScrollTo().assertIsOff()
+        compose.runOnIdle { selected.value = null }
+        compose.waitForIdle()
+        compose.runOnIdle { selected.value = first }
+        compose.onNodeWithText(label).performScrollTo().assertIsOn().performClick()
+        waitForSwitch(R.string.private_internal_state_paused)
+        assertFalse(InternalStateStore(context).enabled(first))
+        assertTrue(store.read(first).getJSONObject("foundation_state").has("paused_at"))
+        compose.onNodeWithText(label).assertIsOff().assertIsEnabled().performClick()
+        waitForSwitch(R.string.private_internal_state_enabled)
+        assertTrue(InternalStateStore(context).enabled(first))
+        assertFalse(store.read(first).getJSONObject("foundation_state").has("paused_at"))
+        assertFalse(store.enabled(second))
+        assertEquals(toolAccess, runBlocking { cards.getCharacterCard(first).toolAccessConfig })
+    }
 
     @Test(timeout = 120_000) fun installedCategoriesAndPagedSurvivalAreRealNativeViews() {
         val context = RuntimeEnvironment.getApplication()

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="private_internal_state_local_label">本机此助手的内部状态</string>
+    <string name="private_internal_state_saving">正在保存设置…</string>
+    <string name="private_internal_state_save_failed">未能确认保存。请重开应用核对设置。</string>
+    <string name="private_internal_state_enabled">已开启 · 当前助手</string>
+    <string name="private_internal_state_paused">已关闭 · 保留已有状态和历史</string>
+</resources>

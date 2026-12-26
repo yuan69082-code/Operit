@@ -40,7 +40,7 @@ import java.util.Date
 private data class StateEditTarget(val state: JSONObject, val chat: String, val revision: Long)
 
 @Composable
-internal fun InternalStateValuesPanel(role: String) {
+internal fun InternalStateValuesPanel(role: String, configurationRevision: Int) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val store = remember(context) { InternalStateStore(context) }
     var reveal by remember(role) { mutableStateOf(false) }
@@ -62,8 +62,8 @@ internal fun InternalStateValuesPanel(role: String) {
     var error by remember(role) { mutableStateOf("") }
     var reading by remember(role, reveal) { mutableStateOf(true) }
     var revision by remember(role) { mutableIntStateOf(0) }
-    LaunchedEffect(role, reveal, revision, editing) {
-        // Only read the legacy observation on open, refresh, or after leaving the editor.
+    LaunchedEffect(role, reveal, revision, configurationRevision, editing) {
+        // Refresh visible values when the user's configuration changes or the editor closes.
         if (editing != null) return@LaunchedEffect
         reading = true
         try {
