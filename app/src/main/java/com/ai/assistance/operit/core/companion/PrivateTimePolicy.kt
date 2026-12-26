@@ -170,6 +170,15 @@ internal object PrivateTimePolicy {
         }
     }
 
+    fun latestActivity(item: JSONObject): String? = item.optJSONArray("activity_ids")
+        ?.takeIf { it.length() > 0 }?.let { it.getString(it.length() - 1) }
+
+    // Slot IDs may themselves contain colons and strings like ":check".
+    // Parse the dispatch suffix, never the longest ID prefix in a later plan.
+    private val noticeSuffix = Regex(""":(?:start|(?:check|end):-?\d+|(?:recover|work):\d+:\d+)$""")
+
+    fun triggerSlot(key: String): String? = noticeSuffix.find(key)?.let { key.substring(0, it.range.first) }
+
     fun progress(plan: JSONObject, a: JSONObject, record: (JSONObject) -> JSONObject? = { null }, receipt: (String) -> JSONObject?): JSONObject {
         checkPlanVersion(a, plan.getInt("version"))
         val item = plan.getJSONArray("items").objects().firstOrNull { it.getString("id") == a.getString("slot_id") }

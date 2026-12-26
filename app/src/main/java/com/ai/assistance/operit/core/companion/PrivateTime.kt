@@ -234,45 +234,79 @@ internal class PrivateTime(private val context: Context) {
             }
         }
         val row = store.activityTransaction(role) { archive ->
-            val current = requireNotNull(archive.categoryRow("private_time_plan", date)) { "当天没有计划" }
-            val slot = current.getJSONArray("items").objects().firstOrNull { it.getString("id") == a.getString("slot_id") }
-            if (slot?.optString("activity") == "wander") {
-                val now = System.currentTimeMillis()
-                require(now < slot.getLong("end")) { "漫游已到期，请另排时间" }
-                if (a.optString("status") == "working")
-                    require(WanderSettings.read(context, role).enabled && (slot.optBoolean("started") || now >= slot.getLong("start"))) {
-                        "漫游未开启或尚未到点"
+            saveProgress(archive, role, a, records, receipts)
+        }
+        progressSaved(role, date)
+        val item = row.getJSONArray("items").objects().first { it.getString("id") == a.getString("slot_id") }
+        if (item.optString("status") in PrivateTimePolicy.terminal)
+            CalendarRecovery(context).finished(role, date, item, System.currentTimeMillis())
+        // Completion can propagate to an original slot on the same day.
+        return requireNotNull(plan(role, date))
+    }
+
+    internal fun saveProgress(archive: InternalStateArchive, role: String, a: JSONObject,
+                              records: Map<String, JSONObject?> = emptyMap(), receipts: Map<String, JSONObject?> = emptyMap(),
+                              activity: String? = null): JSONObject {
+        val date = a.getString("date")
+        val current = requireNotNull(archive.categoryRow("private_time_plan", date)) { "当天没有计划" }
+        val slot = current.getJSONArray("items").objects().firstOrNull { it.getString("id") == a.getString("slot_id") }
+        if (activity != null) {
+            requireNotNull(slot) { "原安排已变化，请重新读取" }
+            val latest = PrivateTimePolicy.latestActivity(slot)
+            require(latest == null || latest == activity) { "本时段已有更新的活动，请先用 free_status 核对最新进度和回执" }
+            if (a.getString("status") == "working") require(System.currentTimeMillis() in slot.getLong("start") until slot.getLong("end")) {
+                "原时段已结束或尚未开始，先free_plan重新安排，不自动顺延"
+            }
+        }
+        if (slot?.optString("activity") == "wander") {
+            val now = System.currentTimeMillis()
+            require(now < slot.getLong("end")) { "漫游已到期，请另排时间" }
+            if (a.optString("status") == "working")
+                require(WanderSettings.read(context, role).enabled && (slot.optBoolean("started") || now >= slot.getLong("start"))) {
+                    "漫游未开启或尚未到点"
+                }
+        }
+        val input = if (slot != null && CalendarSurprises.locked(slot)) {
+            require(AssistantScope.callerId() == role) { "请使用本人的预约取消入口" }
+            CalendarSurprises.requireAuthor(slot, "assistant", System.currentTimeMillis())
+            require(a.optString("status") == "cancelled") { "揭晓前只能取消自己的惊喜，不能登记进度" }
+            CalendarSurprises.cancel(archive, slot)
+            // No free-form notes or reviews can survive cancellation of an unopened gift.
+            JSONObject().put("slot_id", slot.getString("id")).put("expected_version", a.get("expected_version"))
+                .put("status", "cancelled").put("note", "已取消")
+        } else a
+        val saved = archive.activityWrite("private_time_plan", date, "calendar") {
+            PrivateTimePolicy.progress(current, input, { ref -> records["${ref.getString("kind")}:${ref.getString("id")}"] }) { id -> receipts[id] }
+                .put("updated_at", System.currentTimeMillis())
+        }
+        val item = requireNotNull(slot)
+        CalendarRecovery(context).progress(archive, date, item)
+        val status = item.getString("status")
+        if (activity == null && (status == "paused" || status in PrivateTimePolicy.terminal)) {
+            // A later calendar pause withdraws an unclaimed continuation.
+            PrivateTimePolicy.latestActivity(item)?.let { id ->
+                val ready = archive.categoryRow("life_activity", id)
+                if (ready?.optString("phase") == "ready" && ready.optString("owner") == role)
+                    archive.activityWrite("life_activity", id, "pending") {
+                        if (status == "paused")
+                            ActivityCheckpoint.decide(ready, "pause", item.getString("progress"), JSONObject(), System.currentTimeMillis())
+                        else ready.put("phase", "paused").put("parent", "pending")
+                            .put("last_interruption", "calendar_$status").put("interrupted_at", System.currentTimeMillis())
                     }
             }
-            val input = if (slot != null && CalendarSurprises.locked(slot)) {
-                require(AssistantScope.callerId() == role) { "请使用本人的预约取消入口" }
-                CalendarSurprises.requireAuthor(slot, "assistant", System.currentTimeMillis())
-                require(a.optString("status") == "cancelled") { "揭晓前只能取消自己的惊喜，不能登记进度" }
-                CalendarSurprises.cancel(archive, slot)
-                // No free-form notes or reviews can survive cancellation of an unopened gift.
-                JSONObject().put("slot_id", slot.getString("id")).put("expected_version", a.get("expected_version"))
-                    .put("status", "cancelled").put("note", "已取消")
-            } else a
-            archive.activityWrite("private_time_plan", date, "calendar") {
-                PrivateTimePolicy.progress(current, input, { ref -> records["${ref.getString("kind")}:${ref.getString("id")}"] }) { id -> receipts[id] }
-                    .put("updated_at", System.currentTimeMillis())
-            }
         }
-        invalidate(role, date)
         val failureId = "$date:${a.getString("slot_id")}"
-        row.getJSONArray("items").objects().first { it.getString("id") == a.getString("slot_id") }.let { item ->
-            if (item.optString("status") in setOf("paused", "completed", "cancelled", "declined"))
-                CalendarRecovery(context).finished(role, date, item, System.currentTimeMillis())
-        }
-        if (store.activityRead(role, "calendar_failure", failureId) != null)
-            store.activityWrite(role, "calendar_failure", failureId, "acknowledged") { old ->
+        if (archive.categoryRow("calendar_failure", failureId) != null)
+            archive.activityWrite("calendar_failure", failureId, "acknowledged") { old ->
                 requireNotNull(old).put("parent", "acknowledged")
             }
+        return saved
+    }
+
+    internal fun progressSaved(role: String, date: String) {
+        invalidate(role, date)
         try { com.ai.assistance.operit.api.chat.AIForegroundService.refreshBackgroundKeepAlive(context) }
         catch (failure: Exception) { com.ai.assistance.operit.util.BugNotebook.capture(context, "Calendar", "安排已保存，后台服务刷新失败", failure, role = role) }
-        // Completion can also update the original slot on this same day. Return the
-        // version after that propagation, so the tool's successful receipt is current.
-        return requireNotNull(plan(role, date))
     }
 
     /** User-facing edits reuse the plan reducer and the same archive transaction/version check. */
@@ -477,35 +511,81 @@ internal class PrivateTime(private val context: Context) {
                 it.optString("status") !in PrivateTimePolicy.terminal + setOf("paused", "failed") }
     }
 
+    internal fun activityTrigger(role: String, activity: String): String? =
+        store.activityRead(role, "activity", activity)?.optString("trigger")?.removePrefix("wake:")
+
     fun slot(role: String, trigger: String): Pair<String, JSONObject>? {
         val actual = if (trigger.startsWith("resume:")) {
             val id = trigger.removePrefix("resume:").substringBeforeLast(":")
-            store.activityRead(role, "activity", id)?.optString("trigger")?.removePrefix("wake:") ?: return null
+            activityTrigger(role, id) ?: return null
         } else trigger
+        return locate(role, actual)?.let { (plan, item) -> plan.getString("date") to item }
+    }
+
+    private fun locate(role: String, actual: String): Pair<JSONObject, JSONObject>? {
         if (!actual.startsWith("free:")) return null
         val date = actual.removePrefix("free:").substringBefore(":")
-        val item = plan(role, date)?.getJSONArray("items")?.objects()?.sortedByDescending { it.getString("id").length }?.firstOrNull {
-            actual.startsWith("free:$date:${it.getString("id")}:")
-        } ?: return null
-        return date to item
+        val id = PrivateTimePolicy.triggerSlot(actual.removePrefix("free:$date:")) ?: return null
+        val snapshot = plan(role, date) ?: return null
+        val item = snapshot.getJSONArray("items").objects().firstOrNull { it.getString("id") == id } ?: return null
+        return snapshot to item
     }
 
-    fun continueActivity(role: String, activity: String, note: String) {
-        val (date, item) = slot(role, "resume:$activity:0") ?: return
-        val now = System.currentTimeMillis()
-        require(now in item.getLong("start") until item.getLong("end")) { "原时段已结束或尚未开始，先free_plan重新安排，不自动顺延" }
-        require(item.optString("status") !in PrivateTimePolicy.terminal) { "原安排已结束，请另建活动" }
-        progress(role, JSONObject().put("date", date).put("slot_id", item.getString("id"))
-            .put("expected_version", requireNotNull(plan(role, date)).getInt("version")).put("status", "working").put("note", note))
+    internal fun activityProgress(role: String, activity: String, choice: String, note: String): JSONObject? {
+        if (choice != "pause" && choice != "continue") return null
+        val trigger = activityTrigger(role, activity)?.takeIf { it.startsWith("free:") } ?: return null
+        val linked = locate(role, trigger)
+        if (linked == null && choice == "pause") return null
+        val (plan, item) = requireNotNull(linked) { "原安排已变化，请用 free_status 核对后再决定" }
+        if (choice == "pause") {
+            val latest = PrivateTimePolicy.latestActivity(item)
+            if (item.optString("status") in PrivateTimePolicy.terminal || latest != null && latest != activity ||
+                item.optString("activity") == "wander" && System.currentTimeMillis() >= item.getLong("end")) return null
+        }
+        return JSONObject().put("date", plan.getString("date")).put("slot_id", item.getString("id"))
+            .put("expected_version", plan.getInt("version")).put("status", if (choice == "pause") "paused" else "working").put("note", note)
     }
 
-    fun finishAttempt(role: String, trigger: String, outcome: String, error: String = "", now: Long = System.currentTimeMillis()) {
+    internal fun awaitingContinuation(role: String, item: JSONObject, now: Long): Boolean {
+        if (item.optString("status") != "working" || now >= item.getLong("end")) return false
+        val id = PrivateTimePolicy.latestActivity(item) ?: return false
+        return store.activityRead(role, "life_activity", id)?.optString("phase") == "ready"
+    }
+
+    fun finishAttempt(role: String, trigger: String, outcome: String, error: String = "", now: Long = System.currentTimeMillis()): Unit = synchronized(PrivateTime::class.java) {
         val (date, selected) = slot(role, trigger) ?: return
+        val latest = PrivateTimePolicy.latestActivity(selected)
+        if (latest != null) {
+            val delivered = if (trigger.startsWith("resume:")) trigger.removePrefix("resume:").substringBeforeLast(":")
+                else ActivityNotes.scheduledId(role, "wake:$trigger")
+            if (latest != delivered) return
+        }
+        val continuing = awaitingContinuation(role, selected, now)
+        if (continuing && outcome != "failed") return
+        // Each automatic idle ticket represents one opportunity. A named runtime_wait and an
+        // ordinary appointment can still have unfinished work after a quiet reply.
+        val slotId = selected.getString("id")
+        val quietIdle = if (outcome == "completed" && selected.optString("reservation_source") == "idle" &&
+            slotId.startsWith("idle:") && trigger == "free:$date:$slotId:start") {
+            val activityId = ActivityNotes.scheduledId(role, "wake:$trigger")
+            val activity = store.activityRead(role, "activity", activityId)
+            val life = store.activityRead(role, "life_activity", activityId)
+            activity?.optString("status") == "quiet" && activity.optString("trigger") == "wake:$trigger" &&
+                (life == null || life.optString("phase") == "completed" && !life.has("progress_note"))
+        } else false
         val saved = store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
             requireNotNull(current)
-            val item = current.getJSONArray("items").objects().first { it.getString("id") == selected.getString("id") }
-            if (item.optString("activity") == "wander") {
+            val item = current.getJSONArray("items").objects().first { it.getString("id") == slotId }
+            if (continuing) {
+                // A failed operation is still a real receipt. Keep its warning, but
+                // do not replace an explicit continuation with a separate retry.
+                item.put("failure", error.take(1200)).put("failure_at", now).put("failure_pending", true)
+            } else if (item.optString("activity") == "wander") {
                 WanderCalendarPolicy.finish(item, now, outcome, error)
+            } else if (quietIdle && item.optString("reservation_source") == "idle" && item.optString("activity") == "other" &&
+                item.optString("author") == "assistant" && item.optString("status") == "planned" &&
+                !item.has("progress") && !item.has("manual_resume_requested") && !item.has("recovery_attempt")) {
+                item.put("status", "completed").put("progress", "本次空闲判断已安静结束")
             } else if (item.optString("status") !in PrivateTimePolicy.terminal && item.optString("pause_reason") != "explicit" &&
                 (outcome != "completed" || now >= item.getLong("end"))) {
                 item.put("status", if (outcome == "failed") "failed" else "paused")
