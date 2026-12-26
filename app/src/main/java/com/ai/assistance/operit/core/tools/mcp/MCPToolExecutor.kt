@@ -50,9 +50,15 @@ class MCPToolExecutor(private val context: Context, private val mcpManager: MCPM
             return result
         }
 
-        val outputFile = writeMcpResultToFile(result, serverName, toolName)
         val truncated = result.substring(0, maxResultLength).trimEnd()
         val remainingLength = result.length - maxResultLength
+        val outputFile = try {
+            writeMcpResultToFile(result, serverName, toolName)
+        } catch (error: Exception) {
+            if (error !is java.io.IOException && error !is SecurityException) throw error
+            AppLogger.e(TAG, "Could not save the full result for $serverName:$toolName", error)
+            return "$truncated\n\n[MCP tool completed successfully. Full result could not be saved; $remainingLength characters omitted.]"
+        }
         return "$truncated\n\n[Result too long. Full MCP result saved to file: ${outputFile.absolutePath}]\n[Original result length: ${result.length} chars, inline preview omitted $remainingLength chars]\nUse read_file_part or grep_code to inspect the saved file."
     }
 
@@ -318,50 +324,44 @@ class MCPToolExecutor(private val context: Context, private val mcpManager: MCPM
         // 自动类型转换处理
         val convertedParameters = convertParameterTypes(parameters, toolInfo)
 
-        // The synchronous ToolExecutor boundary delegates the actual transport call to a coroutine.
-        val result =
-                try {
-                    val response = kotlinx.coroutines.runBlocking {
-                        mcpClient.callTool(actualToolName, convertedParameters)
-                    }
+        val response = try {
+            kotlinx.coroutines.runBlocking { mcpClient.callTool(actualToolName, convertedParameters) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (rejected: McpToolNotDispatchedException) {
+            return ToolResult(tool.name, false, StringResultData(""), error = rejected.message)
+        } catch (error: Exception) {
+            AppLogger.e(TAG, "MCP call ended without a tool receipt: $serverName:$actualToolName", error)
+            return ToolResult(
+                toolName = tool.name,
+                success = false,
+                result = StringResultData(""),
+                error = "MCP execution result unknown: ${error.message ?: error.javaClass.simpleName}",
+                executionStatus = "unknown"
+            )
+        }
+        if (!response.success) {
+            val error = response.errorMessage ?: "Tool call failed"
+            AppLogger.w(TAG, "MCP工具调用失败: $serverName:$actualToolName - $error")
+            return ToolResult(
+                tool.name, false,
+                StringResultData(if (response.toolReportedError) "工具已返回错误，操作可能已部分完成。可先核对目标记录。" else ""),
+                error = error,
+                executionStatus = if (response.toolReportedError) "unknown" else null
+            )
+        }
 
-                    if (response.success) {
-                        val extractedContent = extractContentFromResult(response.result)
-                        val displayResult =
-                                persistLongResultIfNeeded(
-                                        result = extractedContent,
-                                        serverName = serverName,
-                                        toolName = actualToolName
-                                )
-                        AppLogger.d(TAG, "MCP工具调用成功: $serverName:$actualToolName")
-                        ToolResult(
-                                toolName = tool.name,
-                                success = true,
-                                result = StringResultData(displayResult),
-                                error = null
-                        )
-                    } else {
-                        val errorMessage = response.errorMessage ?: "Tool call failed"
-                        AppLogger.w(TAG, "MCP工具调用失败: $serverName:$actualToolName - $errorMessage")
-                        ToolResult(
-                                toolName = tool.name,
-                                success = false,
-                                result = StringResultData(""),
-                                error = errorMessage
-                        )
-                    }
-                } catch (e: Exception) {
-                    val errorMessage = "Exception occurred while calling tool: ${e.message}"
-                    AppLogger.e(TAG, "调用MCP工具时发生异常: $errorMessage", e)
-                    ToolResult(
-                            toolName = tool.name,
-                            success = false,
-                            result = StringResultData(""),
-                            error = errorMessage
-                    )
-                }
-
-        return result
+        // The target has already confirmed success. Rendering an image or saving a long
+        // preview can fail locally without changing the outcome of that operation.
+        val display = try {
+            persistLongResultIfNeeded(extractContentFromResult(response.result), serverName, actualToolName)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            AppLogger.e(TAG, "Cannot display confirmed MCP result: $serverName:$actualToolName", error)
+            "MCP tool completed successfully. Result preview unavailable: ${error.javaClass.simpleName}."
+        }
+        return ToolResult(tool.name, true, StringResultData(display))
     }
 
     /** 尝试获取工具的参数类型信息 */

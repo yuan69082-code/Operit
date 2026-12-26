@@ -28,8 +28,12 @@ data class McpRuntimeTool(
 data class McpRuntimeCallResult(
     val success: Boolean,
     val result: JSONObject?,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    // An invoked tool can report an error after applying some of its changes.
+    val toolReportedError: Boolean = false
 )
+
+internal class McpToolNotDispatchedException(message: String) : IllegalStateException(message)
 
 /**
  * Application-facing MCP session. Implementations own their transport and lifecycle.

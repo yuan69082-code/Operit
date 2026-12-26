@@ -307,11 +307,15 @@ object CompanionTools {
                     throw cancelled
                 } catch (error: Exception) {
                     AppLogger.e("CompanionTools", "Companion operation failed: $name", error)
-                    ToolResult(toolName = tool.name, success = false, result = StringResultData(SubjectSubmissionFeedback.rejected(tool,error).toString()),
-                        error = error.message.orEmpty(),
-                        correctableInput = error is ToolInputs.Invalid || error is com.ai.assistance.operit.core.tasks.TaskBoard.MissingTask ||
-                            ((value(tool, "action") == "form" || name == "companion_internal_state" && value(tool, "action") == "get") &&
-                                error is InternalStateReportIssue && error.stage == "input"))
+                    val action = value(tool, "action")
+                    val correctable = error is ToolInputs.Invalid || error is com.ai.assistance.operit.core.tasks.TaskBoard.MissingTask ||
+                        (error is InternalStateReportIssue && error.stage == "input" &&
+                            (action == "form" || name == "companion_internal_state" && action == "get" ||
+                                name == "companion_todo" && action == "thought" && error.rule == "THOUGHT_NOT_FOUND"))
+                    ToolResult(toolName = tool.name, success = false,
+                        result = StringResultData(SubjectSubmissionFeedback.rejected(tool, error, correctable).toString()),
+                        error = error.message.orEmpty(), correctableInput = correctable,
+                        executionStatus = SubjectSubmissionFeedback.storageFailureStatus(tool, error))
                 }
             })
         }

@@ -184,13 +184,28 @@ class DailyMemoryFormsTest {
             assertTrue(form(op).has("template"))
         }
         val failure = assertThrows(DailyMemoryContract.Issue::class.java) { form("maintenance_decison") }
-        val feedback = SubjectSubmissionFeedback.rejected(tool("maintenance_decison"), failure)
+        val feedback = SubjectSubmissionFeedback.rejected(tool("maintenance_decison"), failure, correctableInput = true)
         assertEquals("operation", feedback.getString("field"))
+        assertFalse(feedback.getBoolean("saved"))
         assertFalse(feedback.getBoolean("stop_repair"))
-        assertFalse(DailyMemoryContract.error(failure).getBoolean("stop_repair"))
+        val memoryError = DailyMemoryContract.error(failure)
+        assertFalse(memoryError.getBoolean("saved"))
+        assertFalse(memoryError.getBoolean("stop_repair"))
         val network = IOException("offline")
-        assertTrue(SubjectSubmissionFeedback.rejected(tool("maintenance_decision"), network).getBoolean("stop_repair"))
-        assertTrue(DailyMemoryContract.error(network).getBoolean("stop_repair"))
+        val write = AITool("companion_memory", listOf(ToolParameter("action", "maintenance_decision"), ToolParameter("id", "job")))
+        for (unknown in listOf(network, IllegalArgumentException("store rejected its record"), org.json.JSONException("invalid receipt"))) {
+            for (receipt in listOf(SubjectSubmissionFeedback.rejected(write, unknown, correctableInput = false), DailyMemoryContract.error(unknown))) {
+                assertTrue(receipt.has("saved"))
+                assertTrue(receipt.isNull("saved"))
+                assertTrue(receipt.getBoolean("stop_repair"))
+            }
+        }
+        val lost = java.io.IOException("lost receipt")
+        val save = AITool("companion_diary", listOf(ToolParameter("action", "save")))
+        val read = AITool("companion_diary", listOf(ToolParameter("action", "get")))
+        assertEquals("unknown", SubjectSubmissionFeedback.storageFailureStatus(save, lost))
+        assertNull(SubjectSubmissionFeedback.storageFailureStatus(read, lost))
+        assertNull(SubjectSubmissionFeedback.storageFailureStatus(save, IllegalStateException("grant denied")))
         assertThrows(DailyMemoryContract.Issue::class.java) { DailyMemoryContract.date(JSONObject().put("day", "2026-02-30"), "day") }
     }
 }

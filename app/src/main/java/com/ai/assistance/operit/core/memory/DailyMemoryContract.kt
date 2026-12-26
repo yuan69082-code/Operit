@@ -129,12 +129,13 @@ internal object DailyMemoryContract {
         收到 saved=true 才算保存正文，index_ready=false 仅待索引。重复请求先查 receipt，顶层 id 用 operation_id。明确未提交才改错字段，prepared 或结果不明时不能换内容或换新编号重写。换机或同步冲突先核对当前版本及回执，失去写入资格就停在原进度，不能靠重做动作或改身份来补同步。
     """.trimIndent()
 
-    fun error(error: Exception): JSONObject {
-        val stop = error !is IllegalArgumentException && error !is org.json.JSONException
-        return JSONObject().put("saved", false).put("status", if (stop) "stopped" else "needs_correction")
+    fun error(error: Exception, correctableInput: Boolean = error is Issue): JSONObject {
+        val stop = !correctableInput
+        return JSONObject().put("saved", if (correctableInput) false else JSONObject.NULL)
+            .put("status", if (stop) "stopped" else "needs_correction")
             .put("stop_repair", stop).put("field", (error as? Issue)?.field ?: "operation")
             .put("reason", error.message?.take(1000) ?: error.javaClass.simpleName)
-            .put("next", if (stop) "停止自动重试，保留草稿与回执。恢复后先核实上次提交结果。"
+            .put("next", if (stop) "保留草稿并停止自动重试。先核对原操作回执和当前记忆，再决定是否补交未完成项。"
                 else "先按 field 核对表格与版本。写入先查 receipt，只有未准备或 failed_uncommitted 才可修正后重交。已成功不重放，断网、写入权变化或结果不明时停止并保留进度。")
     }
 

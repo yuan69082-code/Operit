@@ -7,17 +7,27 @@ import org.json.JSONObject
 internal object DailyMemoryTool {
     internal fun discardRequests(details: JSONObject): List<JSONObject> {
         DailyMemoryContract.keys(details, setOf("draft_ids", "decision", "reason"))
-        require(details.getString("decision") == "discard") { "仅discard支持批量处理" }
+        if (details.opt("decision") != "discard")
+            throw DailyMemoryContract.Issue("decision", "批量处理仅支持 discard，其他决定请按单条草稿提交")
         val reason = DailyMemoryContract.text(details, "reason", 800)
         val ids = DailyMemoryContract.array(details, "draft_ids", 1, 100)
         val seen = mutableSetOf<String>()
         return (0 until ids.length()).map { i ->
-            val value = ids.get(i)
-            val row = if (value is String) JSONObject().put("draft_id", value).put("expected_version", 1)
-                else ids.getJSONObject(i)
-            DailyMemoryContract.keys(row, setOf("draft_id", "expected_version"))
-            require(seen.add(DailyMemoryContract.text(row, "draft_id", 200))) { "草稿ID重复" }
-            DailyMemoryContract.integer(row, "expected_version", 1, Int.MAX_VALUE.toLong())
+            val path = "draft_ids[$i]"
+            val row = when (val entry = ids.get(i)) {
+                is String -> JSONObject().put("draft_id", entry).put("expected_version", 1)
+                is JSONObject -> entry
+                else -> throw DailyMemoryContract.Issue(path, "填草稿编号，或含 draft_id、expected_version 的对象")
+            }
+            val draftId = try {
+                DailyMemoryContract.keys(row, setOf("draft_id", "expected_version"))
+                DailyMemoryContract.integer(row, "expected_version", 1, Int.MAX_VALUE.toLong())
+                DailyMemoryContract.text(row, "draft_id", 200)
+            } catch (issue: DailyMemoryContract.Issue) {
+                throw DailyMemoryContract.Issue("$path.${issue.field}", issue.rule)
+            }
+            if (!seen.add(draftId))
+                throw DailyMemoryContract.Issue(path, "此草稿编号在本批已出现，保留一项后再提交")
             JSONObject(row.toString()).put("decision", "discard").put("reason", reason)
         }
     }
@@ -46,7 +56,7 @@ internal object DailyMemoryTool {
         .put("form", DailyMemoryContract.formGuide).put("form_operations", org.json.JSONArray(DailyMemoryContract.formOperations))
         .put("threads", DailyMemoryThreads.rules + "\nthread_save: id=稳定话题编号，details={expected_version:首次0或当前版本,title,summary,kind:conversation|affair,state:open|waiting|ready|closed,horizon:short|long,review_date:YYYY-MM-DD,carry_today:true或false,state_refs:[],source_ids:[],draft_ids:[],reason}。来源关联追加保留；不覆盖旧日期片段。")
         .put("migration", "imports分页看历史迁移任务；import_items用id=任务ID读进度；import_original用id=条目ID按next_offset读原始字段；import_metadata用同一id、details.category=properties|links|mapping分页读旧字段、旧关系、旧条目到正式UUID的对照。旧关系是历史线索，核对两端映射后再按当前版本save.links，不猜测人格关系。backup_rows用id=已验证备份ID、details.table=dm_source/dm_draft/dm_operation等读历史资料，列表取得row后，加details.row和offset=0逐片读取完整行。迁入不属于今天池，不增加互动次数，不执行旧计划、旧付款或恢复旧权限；缺失原话明确标记摘要。正文已保存时只补关系/索引/进度。")
-        .put("maintenance", "maintenance_status 分页查回顾。" + DailyMemoryMaintenance.decisionGuide + "archive 只是沉底不删原话。失败保留原任务，maintenance_resume 用顶层 id 和 details.reason 恢复暂停；断联天数不算遗忘。save.memory 可选 retention:active|cold。长期/短期目标沿用既有 concerns 便签和生活安排。save 可选 state_refs:[{kind:direction|experience|decision|life_activity|action,id,version}] 关联真实采用的原记录，最多8条；省略保留原关联。")
+        .put("maintenance", "maintenance_status 分页查回顾。" + DailyMemoryMaintenance.decisionGuide + "archive 只是沉底不删原话。失败保留原任务，maintenance_resume 用顶层 id 和 details.reason 恢复暂停；断联天数不算遗忘。save.memory 可选 retention:active|cold。长期/短期目标沿用既有 concerns 便签和生活安排。save 可选 state_refs:[{kind:${DailyMemoryBindings.kinds.joinToString("|")},id,version}] 关联真实采用的原记录，最多8条；省略保留原关联。")
         .put("story", "用 story id=UUID 查看此事物的独立档案、分支及相关陈述。tags 可写有依据的别名和暗号，人物与主题分开，分支用 part_of。用同一稳定对象 UUID 连起多段经历，名称相同不代表同一对象。按来源时间核对最新进展，uncertain 仍待核实，未结看 thread_list 和原便签。")
         .put("associations", "search用details:{query:关键词或自然语言}检索已发布记忆；links/timeline用id=正式记忆UUID分页读取关系/最新经历。kind另支持topic/person/object/place作为独立节点；不是重造人格或人物关系状态。save可选links:[{target_uuid:另一条已发布UUID,type:about|participant|experience|part_of|updates|contradicts|causes|related,description:联系与依据}]最多8条；省略保留原关系，空数组明确清除本条出向关系。每段经历独立保存并关联主题；重要发展用updates连接旧记录，分歧用contradicts，不用一次新体验盖掉旧史。阿屿自己的理解/体验用interpretation/self_experience，不能写成用户原话或客观事实。")
         .put("read", "sources/pool: details={day?:YYYY-MM-DD}, offset按next_offset续读；source/pool_item/receipt: id指定当前助手记录。get/history: id为正式记忆UUID，get返回当前版本及分页来源，history分页旧版本。列表为节选，原文按ID读取。")
@@ -171,7 +181,7 @@ internal object DailyMemoryTool {
                 DailyMemoryCloud(context).draft(actor, "edit", requiredId(), details)
                 store.amendDraft(actor, requiredId(), version, payload, reason)
             }
-            "retry" -> DailyMemoryPublisher(context).save(actor, store.operationRequest(actor, requiredId()))
+            "retry" -> DailyMemoryPublisher(context).saveRecordedRequest(actor, store.operationRequest(actor, requiredId()))
             "repair_index" -> {
                 DailyMemoryContract.keys(details, setOf("reason"))
                 DailyMemoryContract.text(details, "reason", 800)
