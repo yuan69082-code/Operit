@@ -11,8 +11,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
 
 /** History migration is a separate resumable queue. It never enters today's pool,
  * increases the interaction clock, updates personality, or replays an old action. */
@@ -21,6 +23,10 @@ internal class DailyMemoryTransfer(private val context: Context) {
     private val store get() = DailyMemoryStore(db)
     companion object {
         const val RAW_LIMIT = 256 * 1024
+        // File readers run in the app process. A process restart leaves an unfinished
+        // staging row but no live reader. Do not use a timeout to evict a slow reader.
+        private class Staging(var completed: Int = 0, var held: Int = 0)
+        private val readers = ConcurrentHashMap<Pair<String, String>, Staging>()
         fun install(db: SupportSQLiteDatabase) {
             db.execSQL("CREATE TABLE IF NOT EXISTS dm_transfer_job(actor TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,error TEXT NOT NULL DEFAULT '',archive TEXT NOT NULL DEFAULT '',PRIMARY KEY(actor,id))")
             db.execSQL("CREATE TABLE IF NOT EXISTS dm_transfer_item(actor TEXT NOT NULL,id TEXT NOT NULL,job TEXT NOT NULL,origin TEXT NOT NULL,digest TEXT NOT NULL,raw TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,at INTEGER NOT NULL,importance REAL NOT NULL,protected INTEGER NOT NULL,tags TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',position INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '',PRIMARY KEY(actor,id))")
@@ -42,10 +48,16 @@ internal class DailyMemoryTransfer(private val context: Context) {
             fun field(name: String): String = Regex("(?m)^" + Regex.escape(name) + ":\\s*([^\\n]*)$").find(meta)?.groupValues?.get(1)?.trim()?.removeSurrounding("\"")?.removeSurrounding("'").orEmpty()
             val body = if (end >= 0) normalized.substring(end + 4).trimStart('\n') else normalized
             val metadataTime = field("created_at").ifBlank { field("created") }
+            val day = if (metadataTime.length == 10) {
+                try { LocalDate.parse(metadataTime) } catch (_: java.time.format.DateTimeParseException) { null }
+            } else null
+            val created = if (day == null) timestamp(metadataTime, zone)
+                else day.atStartOfDay(ZoneId.of(zone)).toInstant().toEpochMilli()
             return JSONObject().put("id", field("id").ifBlank { path }).put("title", field("title").ifBlank { path.substringAfterLast('/').removeSuffix(".md") })
-                .put("content", body).put("createdAt", timestamp(metadataTime, zone)).put("importance", ((field("importance").toDoubleOrNull() ?: 5.0) / 10.0).coerceIn(0.0, 1.0))
+                .put("content", body).put("createdAt", created).put("importance", ((field("importance").toDoubleOrNull() ?: 5.0) / 10.0).coerceIn(0.0, 1.0))
                 .put("protected", field("pinned") == "true" || field("protected") == "true").put("tags", JSONArray())
                 .put("original_path", path).put("original_markdown", markdown).put("source_status", "legacy_summary_not_verified_user_quote")
+                .apply { if (day != null) put("date_precision", "day") }
         }
     }
     private fun row(c: android.database.Cursor): JSONObject = JSONObject().apply { c.columnNames.forEachIndexed { i, key -> put(key,
@@ -53,21 +65,68 @@ internal class DailyMemoryTransfer(private val context: Context) {
     fun begin(actor: String, source: String, archive: String = ""): String {
         require(store.config(actor) != null && source.length in 1..200)
         val id = java.util.UUID.randomUUID().toString()
-        db.execSQL("INSERT INTO dm_transfer_job(actor,id,source,state,created,archive) VALUES(?,?,?,'staging',?,?)", arrayOf<Any>(actor, id, source, System.currentTimeMillis(), archive))
+        readers[actor to id] = Staging()
+        try {
+            db.execSQL("INSERT INTO dm_transfer_job(actor,id,source,state,created,archive) VALUES(?,?,?,'staging',?,?)", arrayOf<Any>(actor, id, source, System.currentTimeMillis(), archive))
+        } catch (e: Exception) {
+            readers.remove(actor to id)
+            throw e
+        }
         return id
     }
     fun stage(actor: String, job: String, source: String, raw: JSONObject): String {
-        val encoded = raw.toString(); require(encoded.length <= RAW_LIMIT) { "旧记录超出单条搬运预算，原文件保留；需要先按原文范围拆分，不能截断" }
+        // Day precision is a projection only. Preserve the old archive bytes, digest,
+        // fragment IDs and cloud receipts even when an old ZIP is read again.
+        val dayOnly = source.startsWith("ob:") && raw.has("original_markdown") && raw.optString("date_precision") == "day"
+        val archived = if (dayOnly) JSONObject().apply {
+            raw.keys().forEach { if (it != "date_precision") put(it, raw.get(it)) }
+            put("createdAt", 0L)
+        } else raw
+        val at = raw.optLong("createdAt", raw.optLong("source_at", 0))
+        val encoded = archived.toString(); require(encoded.length <= RAW_LIMIT) { "旧记录超出单条搬运预算，原文件保留；需要先按原文范围拆分，不能截断" }
         val origin = raw.optString("uuid").ifBlank { raw.getString("id") }
-        val digest = DailyMemoryContract.hash(store.canonical(raw))
+        val digest = DailyMemoryContract.hash(store.canonical(archived))
         val id = DailyMemoryContract.hash("$source:$origin:$digest")
         val body = raw.optString("content", raw.optString("text"))
         require(body.isNotBlank()) { "旧记录正文为空，保留待核对" }
         val importance = raw.optDouble("importance", .5); require(importance.isFinite() && importance in 0.0..1.0)
-        db.execSQL("INSERT OR IGNORE INTO dm_transfer_item(actor,id,job,origin,digest,raw,title,body,at,importance,protected,tags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            arrayOf<Any>(actor, id, job, origin, digest, encoded, raw.optString("title", origin), body, raw.optLong("createdAt", raw.optLong("source_at", 0)), importance,
-                if(raw.optBoolean("protected") || raw.optBoolean("pinned")) 1 else 0, (raw.optJSONArray("tags") ?: raw.optJSONArray("tagNames") ?: JSONArray()).toString()))
-        content(actor,id,"original",encoded,origin,digest)
+        store.transaction {
+            val reader = requireNotNull(readers[actor to job])
+            require(db.query("SELECT 1 FROM dm_transfer_job WHERE actor=? AND id=? AND source=? AND state='staging'",
+                arrayOf<Any>(actor, job, source)).use { it.moveToFirst() })
+            val prior = db.query("""SELECT i.job,i.state,i.origin,i.digest,j.state AS owner_state,j.source FROM dm_transfer_item i
+                JOIN dm_transfer_job j ON j.actor=i.actor AND j.id=i.job WHERE i.actor=? AND i.id=?""",
+                arrayOf<Any>(actor, id)).use { if (it.moveToFirst()) row(it) else null }
+            val original = if (prior == null) {
+                db.execSQL("INSERT INTO dm_transfer_item(actor,id,job,origin,digest,raw,title,body,at,importance,protected,tags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    arrayOf<Any>(actor, id, job, origin, digest, encoded, raw.optString("title", origin), body, at, importance,
+                        if(raw.optBoolean("protected") || raw.optBoolean("pinned")) 1 else 0, (raw.optJSONArray("tags") ?: raw.optJSONArray("tagNames") ?: JSONArray()).toString()))
+                encoded
+            } else {
+                val previous = prior.getString("job")
+                if (previous == job) return@transaction
+                require(prior.getString("source") == source && prior.getString("origin") == origin && prior.getString("digest") == digest)
+                val state = prior.getString("owner_state")
+                if (prior.getString("state") == "done") { reader.completed++; return@transaction }
+                val interrupted = state == "staging" && !readers.containsKey(actor to previous)
+                if (prior.getString("state") != "pending" || (state != "failed" && !interrupted)) {
+                    reader.held++
+                    return@transaction
+                }
+                // Only the item verified in this pass changes hands. Keep its checkpoint,
+                // previously published fragments, original pages and acknowledgement bits.
+                db.execSQL("""UPDATE dm_transfer_item SET job=?,at=CASE WHEN position=0 AND at=0
+                    AND NOT EXISTS(SELECT 1 FROM dm_operation WHERE actor=? AND id=?) THEN ? ELSE at END
+                    WHERE actor=? AND id=? AND job=? AND state='pending'""",
+                    arrayOf<Any>(job, actor, "import:$id:0", at, actor, id, previous))
+                if (state == "staging") failed(actor, previous, "上次读取中断，本次只接续重新核对的记录")
+                // Equivalent JSON may serialize in another key order. Complete missing pages
+                // from the previously saved bytes so earlier pages still concatenate exactly.
+                db.query("SELECT raw FROM dm_transfer_item WHERE actor=? AND id=?", arrayOf<Any>(actor, id))
+                    .use { check(it.moveToFirst()); it.getString(0) }
+            }
+            content(actor,id,"original",original,origin,digest)
+        }
         return id
     }
     private fun content(actor: String,id: String,category: String,raw: String,origin: String,digest: String,first: Int=0): Int {
@@ -102,10 +161,32 @@ internal class DailyMemoryTransfer(private val context: Context) {
         }
         return rows.isNotEmpty()
     }
-    fun ready(actor: String, job: String) = db.execSQL("UPDATE dm_transfer_job SET state='ready',error='' WHERE actor=? AND id=? AND state='staging'", arrayOf<Any>(actor, job))
-    fun failed(actor: String, job: String, error: String) = db.execSQL("UPDATE dm_transfer_job SET state='failed',error=? WHERE actor=? AND id=?", arrayOf<Any>(error.take(800), actor, job))
+    fun ready(actor: String, job: String) {
+        val reader = requireNotNull(readers[actor to job])
+        val hasItems = db.query("SELECT 1 FROM dm_transfer_item WHERE actor=? AND job=? LIMIT 1",
+            arrayOf<Any>(actor, job)).use { it.moveToFirst() }
+        val state = when {
+            hasItems -> "ready"
+            reader.held > 0 -> "in_previous_batch"
+            reader.completed > 0 -> "already_imported"
+            else -> "empty"
+        }
+        val note = when {
+            reader.held + reader.completed > 0 -> "已迁入 ${reader.completed} 条，仍属其他批次 ${reader.held} 条。原批次的进度和暂停状态保留。"
+            !hasItems -> "未找到可搬运的历史条目"
+            else -> ""
+        }
+        db.execSQL("UPDATE dm_transfer_job SET state=?,error=? WHERE actor=? AND id=? AND state='staging'", arrayOf<Any>(state, note, actor, job))
+        readers.remove(actor to job)
+    }
+    fun failed(actor: String, job: String, error: String) {
+        readers.remove(actor to job)
+        db.execSQL("UPDATE dm_transfer_job SET state='failed',error=? WHERE actor=? AND id=? AND state='staging'", arrayOf<Any>(error.take(800), actor, job))
+    }
     fun adopt(actor: String, job: String) {
-        requireNotNull(db.query("SELECT 1 FROM dm_transfer_job WHERE actor=? AND id=? AND state IN ('ready','paused','importing')", arrayOf<Any>(actor, job)).use { if(it.moveToFirst()) true else null })
+        val state = db.query("SELECT state FROM dm_transfer_job WHERE actor=? AND id=?", arrayOf<Any>(actor, job)).use { require(it.moveToFirst()); it.getString(0) }
+        if (state in setOf("already_imported", "in_previous_batch", "empty")) return
+        require(state in setOf("ready","paused","importing"))
         db.execSQL("UPDATE dm_transfer_job SET state='importing' WHERE actor=? AND id=?", arrayOf<Any>(actor, job))
         db.execSQL("UPDATE dm_transfer_item SET attempts=0,retry_at=0,error='' WHERE actor=? AND job=? AND state='pending'", arrayOf<Any>(actor, job))
     }
@@ -122,6 +203,8 @@ internal class DailyMemoryTransfer(private val context: Context) {
                 val records = repository.legacyTransferPage(offset)
                 for (item in records) {
                     val id=stage(actor, job, source, item)
+                    if (!db.query("SELECT 1 FROM dm_transfer_item WHERE actor=? AND id=? AND job=?",
+                            arrayOf<Any>(actor, id, job)).use { it.moveToFirst() }) continue
                     for(category in listOf("properties","links")) {
                         var page=0; var seq=0
                         while(true) {
@@ -183,7 +266,13 @@ internal class DailyMemoryTransfer(private val context: Context) {
         val synced = syncOriginals(actor)
         val item = db.query("SELECT i.* FROM dm_transfer_item i JOIN dm_transfer_job j ON j.actor=i.actor AND j.id=i.job WHERE i.actor=? AND j.state='importing' AND i.state='pending' AND i.attempts<3 AND i.retry_at<=? ORDER BY j.created,i.id LIMIT 1", arrayOf<Any>(actor, System.currentTimeMillis())).use { if(it.moveToFirst()) row(it) else null }
         if(item == null) {
-            db.execSQL("UPDATE dm_transfer_job SET state='done' WHERE actor=? AND state='importing' AND NOT EXISTS(SELECT 1 FROM dm_transfer_item i WHERE i.actor=dm_transfer_job.actor AND i.job=dm_transfer_job.id AND i.state!='done')", arrayOf<Any>(actor)); return synced
+            db.execSQL("""UPDATE dm_transfer_job SET state=CASE WHEN EXISTS(
+                SELECT 1 FROM dm_transfer_item i WHERE i.actor=dm_transfer_job.actor AND i.job=dm_transfer_job.id
+                ) THEN 'done' ELSE 'empty' END
+                WHERE actor=? AND state='importing' AND NOT EXISTS(
+                SELECT 1 FROM dm_transfer_item i WHERE i.actor=dm_transfer_job.actor AND i.job=dm_transfer_job.id AND i.state!='done')""",
+                arrayOf<Any>(actor))
+            return synced
         }
         try {
             DailyMemoryResources.requireSpace(context)
@@ -193,15 +282,22 @@ internal class DailyMemoryTransfer(private val context: Context) {
             val fragment = text.substring(start, end)
             val id = item.getString("id"); val op = "import:$id:$start"
             val sourceId = DailyMemoryContract.hash("${store.identityScope(actor)}:$op")
-            store.putSource(actor, JSONObject().put("id", sourceId).put("chat", "history:$id").put("message", 0).put("generation", 1)
-                .put("variant", 0).put("author", "legacy_record").put("at", item.getLong("at")).put("start", start).put("text", fragment))
-            // Imported material is not raw daily chat and is never collected a second time.
-            db.execSQL("UPDATE dm_source SET status='collected' WHERE actor=? AND id=?", arrayOf<Any>(actor, sourceId))
+            // Do not let the concurrent draft collector see a pending history source.
+            store.transaction {
+                store.putSource(actor, JSONObject().put("id", sourceId).put("chat", "history:$id").put("message", 0).put("generation", 1)
+                    .put("variant", 0).put("author", "legacy_record").put("at", item.getLong("at")).put("start", start).put("text", fragment))
+                store.markHistoricalSource(actor, sourceId)
+            }
             val raw = JSONObject(item.getString("raw"))
+            val dateNote = when {
+                item.getLong("at") == 0L -> "原日期不详；"
+                raw.has("original_markdown") && raw.optLong("createdAt") == 0L -> "原文仅记日期，时刻不详；"
+                else -> ""
+            }
             val kind = raw.optString("kind").takeIf { it in DailyMemoryContract.kinds } ?: "fact"
             val tags = JSONArray(item.getString("tags")); val selectedTags = JSONArray((0 until minOf(8, tags.length())).map { tags.getString(it).take(40) }.filter { it.isNotBlank() })
             val memory = JSONObject().put("title", item.getString("title").take(100) + "〔历史 ${id.take(10)}:$start〕")
-                .put("text", "历史迁入，原编号 ${item.getString("origin").take(160)}；${if(item.getLong("at") == 0L) "原日期不详；" else ""}旧记录的陈述，不是今天新发生或新确认的事实。\n" + fragment)
+                .put("text", "历史迁入，原编号 ${item.getString("origin").take(160)}；${dateNote}旧记录的陈述，不是今天新发生或新确认的事实。\n" + fragment)
                 .put("kind", kind).put("tags", selectedTags).put("importance", item.getDouble("importance"))
                 .put("layer", raw.optInt("layer", 2).coerceIn(1,3)).put("protected", item.getInt("protected") == 1 || kind in setOf("commitment","account"))
                 .put("state", "uncertain")
