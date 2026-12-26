@@ -222,4 +222,23 @@ class DailyMemoryFormsTest {
         assertNull(SubjectSubmissionFeedback.storageFailureStatus(save, IllegalStateException("grant denied")))
         assertThrows(DailyMemoryContract.Issue::class.java) { DailyMemoryContract.date(JSONObject().put("day", "2026-02-30"), "day") }
     }
+    @Test fun retryCollectionKeepsOriginalBatchWhenResettingTheScheduleFails() {
+        val id = UUID.randomUUID().toString()
+        store.setPool(actor, true, now + 1)
+        db.execSQL("INSERT INTO dm_batch(id,actor,day,sources,state,attempts,retry_at) VALUES(?,?,'fixture','[]','blocked',3,70)",
+            arrayOf<Any>(id, actor))
+        db.execSQL("CREATE TEMP TRIGGER reject_retry_schedule BEFORE UPDATE OF next_collect ON dm_config " +
+            "WHEN OLD.actor='$actor' BEGIN SELECT RAISE(ABORT, 'synthetic schedule failure'); END")
+        try {
+            assertThrows(android.database.sqlite.SQLiteException::class.java) { store.retryBatch(actor, id) }
+            val row = store.batches(actor, 0).getJSONArray("items").getJSONObject(0)
+            assertEquals(id, row.getString("id"))
+            assertEquals("blocked", row.getString("state"))
+            assertEquals(3, row.getInt("attempts"))
+            assertEquals(70, row.getInt("retry_at"))
+        } finally {
+            db.execSQL("DROP TRIGGER reject_retry_schedule")
+        }
+    }
+
 }
