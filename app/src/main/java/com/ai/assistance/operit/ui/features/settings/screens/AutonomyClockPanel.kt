@@ -24,8 +24,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -151,12 +153,19 @@ internal fun AutonomyDayPanel(role: String) {
     var settings by remember(role) { mutableStateOf(false) }
     var records by remember(role) { mutableStateOf(false) }
     var showCancelled by remember(role) { mutableStateOf(false) }
-    if (day == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (day == null && error.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (error.isNotBlank()) {
-        Text(error, color = MaterialTheme.colorScheme.error)
+        Text(if (day == null) error else "$error 以下为上次读取的安排。", color = MaterialTheme.colorScheme.error)
         TextButton(onClick = { revision++ }) { Text("重新读取") }
     }
     day?.let { shown ->
+        val nowMillis = now.toEpochMilli()
+        if (error.isBlank() && shown.date == now.atZone(shown.zone).toLocalDate()) {
+            AutonomyScheduleSummary(autonomyDaySummary(shown.items, nowMillis), shown.zone, nowMillis) { item ->
+                picked = clockItemKey(item)
+                cell = null
+            }
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { calendar = !calendar }) { Text("${shown.date.year}年${shown.date.monthValue}月  ▾") }
             TextButton(onClick = { selected = null; revision++ }) { Text("今天") }
@@ -201,7 +210,21 @@ internal fun AutonomyDayPanel(role: String) {
                 shape = RoundedCornerShape(16.dp), color = eventColor(item).copy(alpha = .15f).compositeOver(MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(calendarTitle(item), style = MaterialTheme.typography.titleMedium)
-                    Text("${eventRange(item, shown.zone)} · ${autonomyEventStatus(item)}", style = MaterialTheme.typography.bodySmall)
+                    Text(autonomyEventTimeAndStatus(item, shown.zone, nowMillis), style = MaterialTheme.typography.bodySmall)
+                    autonomyEventEvidence(item)?.let { evidence ->
+                        evidence.pause?.let { Text("暂停原因 · $it", style = MaterialTheme.typography.bodySmall) }
+                        if (item.optString("status") == "failed") {
+                            evidence.failure?.let {
+                                Text("未完成原因 · $it", style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        evidence.progress?.let {
+                            Text("记录的进展 · $it", style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (evidence.resumeSaved) Text("续做请求已保存", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }
@@ -231,6 +254,51 @@ internal fun AutonomyDayPanel(role: String) {
         PrivateFold("唤醒与活动记录") { CompanionActivityPanel(CompanionStore(LocalContext.current), role) }
         PrivateFold("运行日志与诊断") { AutonomousJournalPanel(role) }
     }
+}
+
+@Composable
+private fun AutonomyScheduleSummary(summary: AutonomyDaySummary, zone: ZoneId, now: Long, open: (JSONObject) -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("今天的安排", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            AutonomySummarySection("当前时段", summary.current, "暂无可显示的安排", zone, now, open)
+            AutonomySummarySection("最近一段", listOfNotNull(summary.recent), "暂无可显示的记录", zone, now, open)
+            AutonomySummarySection("下一段", summary.next, "今天暂无可显示的后续安排", zone, now, open)
+        }
+    }
+}
+
+@Composable
+private fun AutonomySummarySection(label: String, items: List<JSONObject>, empty: String, zone: ZoneId, now: Long, open: (JSONObject) -> Unit) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (items.isEmpty()) Text(empty, style = MaterialTheme.typography.bodyMedium)
+        items.forEach { item ->
+            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClickLabel = "打开安排") { open(item) },
+                verticalArrangement = Arrangement.Center) {
+                Text(calendarTitle(item), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(autonomyEventTimeAndStatus(item, zone, now), style = MaterialTheme.typography.bodySmall)
+                autonomyEventEvidence(item)?.let { evidence ->
+                    val details = listOfNotNull(
+                        if (evidence.resumeSaved) "续做请求已保存" else null,
+                        evidence.pause,
+                        evidence.failure?.takeIf { item.optString("status") == "failed" },
+                        evidence.progress?.let { "进展 · $it" },
+                    )
+                    if (details.isNotEmpty()) {
+                        Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun autonomyEventTimeAndStatus(item: JSONObject, zone: ZoneId, now: Long): String {
+    val status = if (!CalendarSurprises.locked(item) && item.optString("status") == "planned" && item.getLong("end") <= now) "已安排，时段已过"
+        else autonomyEventStatus(item)
+    return "${eventRange(item, zone)} · $status"
 }
 
 private fun eventRange(item: JSONObject, zone: ZoneId): String =
