@@ -119,7 +119,7 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
                                 TextButton(enabled = !busy, onClick = { editing = row; editingAdopted = false; form = true }) { Text("修改全文") }
                                 TextButton(enabled = !busy, onClick = { scope.launch {
                                     busy = true; error = ""
-                                    try { store.withdrawCandidate(role, chat(), row.getString("id"), InnerStructure.hash(row)); refresh++ }
+                                    try { store.withdrawCandidate(role, chat(), row.getString("id"), row.getString("candidate_hash")); refresh++ }
                                     catch (cancel: CancellationException) { throw cancel }
                                     catch (failure: Exception) { error = failure.message ?: "撤回失败" }
                                     finally { busy = false }
@@ -234,11 +234,12 @@ private fun InnerCandidateForm(role: String, previous: JSONObject?, adopted: Boo
                             if (old != null) row.put("status", old.getString("status"))
                             val raw = when (sourceMode) { "已有确定内容" -> null; "提出新的变化" -> row.toString(); else -> original }
                             val label = if (sourceMode == "提出新的变化") "用户在私域提出的完整内容或修订" else source
+                            val previousHash = if (adopted) null else previous?.getString("candidate_hash")
                             val digest = InnerStructure.hash(JSONObject().put("record", row).put("raw", raw ?: JSONObject.NULL)
-                                .put("label", label).put("previous", previous?.let(InnerStructure::hash) ?: ""))
+                                .put("label", label).put("previous", if (adopted) InnerStructure.hash(previous) else previousHash.orEmpty()))
                             val chat = withContext(Dispatchers.IO) { requireNotNull(AssistantWindowRouter.chat(context, role)) { "请先建立这位助手的私聊窗口" } }
                             InternalStateStore(context).submitEstablishedContent(role, chat, "form:$digest", row, raw, label.takeIf { raw != null },
-                                replaces = if (adopted) null else previous?.getString("id"), previousHash = if (adopted) null else previous?.let(InnerStructure::hash),
+                                replaces = if (adopted) null else previous?.getString("id"), previousHash = previousHash,
                                 expectedTargetVersion = if (adopted) previous?.getInt("version") else previous?.optInt("expected_version"))
                             saved()
                         } catch (cancel: CancellationException) { throw cancel }
