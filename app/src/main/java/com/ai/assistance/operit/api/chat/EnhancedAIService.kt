@@ -2396,13 +2396,13 @@ class EnhancedAIService private constructor(private val context: Context) {
     ): JSONObject? {
         val model=execution.modelExecutionSnapshot ?: return null
         val transcript=mutableListOf<PromptTurn>()
-        var lastRejected: String? = null
+        val progress = StateReportRepairProgress()
         while(isExecutionContextActive(execution)) {
             // Bound retained context, never the number of valid corrections.
             while (transcript.size > 6) transcript.removeAt(0)
             kotlinx.coroutines.yield()
+            if (!isExecutionContextActive(execution)) return null
             val frame=execution.internalStateFrame ?: return null
-            var checkingReply = false
             var reply: String? = null
             try {
                 val output=withTimeoutOrNull(120_000L) {
@@ -2412,6 +2412,10 @@ class EnhancedAIService private constructor(private val context: Context) {
                     // actual responder, without retrying the public conversation.
                     val route = multiServiceManager.acquireRoute(RouteUse.REPAIR)
                     try {
+                        // cancelConversation already knows the original model.
+                        // A separate private route owns its own in-flight call.
+                        if (route != null) activeFunctionServices[execution.executionId] = route.service
+                        if (!isExecutionContextActive(execution)) return@withTimeoutOrNull null
                         val selected = route ?: model.active
                         val streamRequired = selected.service.providerModel.substringBefore(':') == ApiProviderType.OPENAI_CODEX.name
                         selected.service.sendMessage(context=context,chatHistory=turns,modelParameters=selected.modelParameters,
@@ -2420,10 +2424,12 @@ class EnhancedAIService private constructor(private val context: Context) {
                             require(text.length <= SubjectContracts.JSON_CHARS + 512 * 1024) { "纠错接口数据超过限制" }
                         }
                     } finally {
+                        if (route != null) activeFunctionServices.remove(execution.executionId, route.service)
                         route?.close()
                     }
                     ChatMarkupRegex.structuredReply(text.toString())
                 } ?: return null
+                if (!isExecutionContextActive(execution)) return null
                 // A completed stream with no answer has no fields to correct. Treating it
                 // as a schema error would request the same empty response indefinitely.
                 if (output.isBlank()) {
@@ -2431,16 +2437,16 @@ class EnhancedAIService private constructor(private val context: Context) {
                     return null
                 }
                 reply = output
-                checkingReply = true
                 require(output.length <= SubjectContracts.JSON_CHARS + 128) { "纠错响应过长，请按当前字段提交" }
                 val lookup=com.ai.assistance.operit.core.companion.StateReportRepairReader.lookup(output)
                 if(lookup!=null) {
-                    if (transcript.lastOrNull { it.kind == PromptTurnKind.ASSISTANT }?.content == output) {
-                        AppLogger.w(TAG, "STATE_REPORT_REPAIR_STOPPED type=RepeatedLookup")
-                        return null
-                    }
                     val read=withContext(Dispatchers.IO) {
                         com.ai.assistance.operit.core.companion.StateReportRepairReader.read(context,frame,lookup)
+                    }
+                    if (!isExecutionContextActive(execution)) return null
+                    if (progress.read(frame.id, lookup, read.second)) {
+                        AppLogger.w(TAG, "STATE_REPORT_REPAIR_STOPPED type=RepeatedLookup")
+                        return null
                     }
                     execution.internalStateFrame=read.first
                     transcript.add(PromptTurn(PromptTurnKind.ASSISTANT,output))
@@ -2451,15 +2457,14 @@ class EnhancedAIService private constructor(private val context: Context) {
             } catch(cancelled: CancellationException) { throw cancelled }
             catch(failure: Exception) {
                 // I/O faults cannot be fixed by inventing a different report.
-                if(!checkingReply || (failure !is IllegalArgumentException && failure !is org.json.JSONException)) {
+                if(reply == null || (failure !is IllegalArgumentException && failure !is org.json.JSONException)) {
                     AppLogger.w(TAG,"STATE_REPORT_REPAIR_STOPPED type=${failure.javaClass.simpleName}")
                     return null
                 }
-                if (reply == lastRejected || failure is StateReportRepair.NoMatchingSource) {
+                if (failure is StateReportRepair.NoMatchingSource || progress.rejected(frame.id, reply, failure)) {
                     AppLogger.w(TAG,"STATE_REPORT_REPAIR_STOPPED type=NoProgress")
                     return null
                 }
-                lastRejected = reply
                 val feedback = if (failure is org.json.JSONException) "JSON格式错误，请核对字段类型和括号" else failure.message.orEmpty().take(1200)
                 transcript.add(PromptTurn(PromptTurnKind.USER,"刚才的纠正仍未通过："+feedback+"。保留原意，只修这里；不得重做动作。"))
             }
