@@ -42,12 +42,19 @@ class BridgeMcpRuntimeSession(
         if (response == null) {
             error("MCP bridge returned no response")
         }
+        val error = response.optJSONObject("error")
+        if (response.optString("executionStatus") == "unknown") {
+            throw java.io.IOException(error?.optString("message")
+                ?: "MCP bridge returned no tool receipt")
+        }
 
         val success = response.optBoolean("success", false)
         return McpRuntimeCallResult(
             success = success,
             result = response.optJSONObject("result"),
-            errorMessage = response.optJSONObject("error")?.optString("message")
+            errorMessage = error?.optString("message"),
+            // spawn-helper maps an MCP tools/call result with isError to -32000.
+            toolReportedError = !success && error?.optInt("code") == -32000
         )
     }
 
