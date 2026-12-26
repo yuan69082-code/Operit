@@ -311,6 +311,7 @@ internal fun ChatScrollNavigator(
     viewportHeightPx: Int,
     autoScrollToBottom: Boolean,
     hasNewerDisplayHistory: Boolean = false,
+    showScrollToBottomButton: Boolean = true,
     loadLocatorEntries: (suspend (String, String) -> List<ChatMessageLocatorPreview>)? = null,
     onRequestLatestMessages: (() -> Unit)? = null,
     onAutoScrollToBottomChange: ((Boolean) -> Unit)? = null,
@@ -535,35 +536,37 @@ internal fun ChatScrollNavigator(
                 }
             }
 
-            Box(
-                modifier =
-                    Modifier
-                        .size(24.dp)
-                        .align(Alignment.TopStart)
-                        .offset(x = 2.5.dp, y = 90.dp)
-                        .clip(CircleShape)
-                        .background(bubbleColor)
-                        .border(1.dp, navigatorBorderColor, CircleShape)
-                        .clickable {
-                            coroutineScope.launch {
-                                if (currentHasNewerDisplayHistory) {
-                                    currentOnRequestLatestMessages?.invoke()
-                                }
-                                scrollState.animateScrollToEnd()
-                            }
-                            currentOnAutoScrollToBottomChange?.invoke(true)
-                        },
-            ) {
+            if (showScrollToBottomButton) {
                 Box(
-                    modifier = Modifier.fillMaxWidth().fillMaxHeight(),
-                    contentAlignment = Alignment.Center,
+                    modifier =
+                        Modifier
+                            .size(24.dp)
+                            .align(Alignment.TopStart)
+                            .offset(x = 2.5.dp, y = 90.dp)
+                            .clip(CircleShape)
+                            .background(bubbleColor)
+                            .border(1.dp, navigatorBorderColor, CircleShape)
+                            .clickable {
+                                coroutineScope.launch {
+                                    if (currentHasNewerDisplayHistory) {
+                                        currentOnRequestLatestMessages?.invoke()
+                                    }
+                                    scrollState.animateScrollToEnd()
+                                }
+                                currentOnAutoScrollToBottomChange?.invoke(true)
+                            },
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = stringResource(R.string.history_scroll_to_bottom),
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Box(
+                        modifier = Modifier.fillMaxWidth().fillMaxHeight(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = stringResource(R.string.history_scroll_to_bottom),
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }

@@ -447,6 +447,7 @@ val actualViewModel: ChatViewModel = viewModel ?: viewModel { ChatViewModel(cont
         "chat_history_display_mode_assistant_v1",
         ChatHistoryDisplayMode.CURRENT_CHARACTER_ONLY
     )
+    var historySearchAllChats by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var autoSwitchCharacterCard by rememberLocal(
         "chat_history_auto_switch_character_card",
         false
@@ -1207,12 +1208,15 @@ val actualViewModel: ChatViewModel = viewModel ?: viewModel { ChatViewModel(cont
                                 ChatHistorySelectorPanel(
                                     actualViewModel = actualViewModel,
                                     chatHistories = displayedChatHistories,
+                                    allChatHistories = chatHistories,
                                     currentChatId = currentChatId ?: "",
                                     showChatHistorySelector = showChatHistorySelector,
                                     historyListState = historyListState,
                                     onChatScreenGestureConsumed = onChatScreenGestureConsumedChange,
                                     searchQuery = chatHistorySearchQuery,
                                     onSearchQueryChange = actualViewModel::onChatHistorySearchQueryChange,
+                                    searchAllChats = historySearchAllChats ?: (historyDisplayMode != ChatHistoryDisplayMode.CURRENT_CHARACTER_ONLY),
+                                    onSearchScopeChange = { historySearchAllChats = it },
                                     activePrompt = activePrompt,
                                     historyDisplayMode = historyDisplayMode,
                                     onDisplayModeChange = { historyDisplayMode = it },
