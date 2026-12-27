@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -12,10 +11,12 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.ai.assistance.operit.core.companion.ActivityNotes
 import com.ai.assistance.operit.core.companion.CompanionStore
 import com.ai.assistance.operit.ui.features.settings.screens.ActivityNoteCard
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Rule
 import org.junit.Test
@@ -40,10 +41,10 @@ class ActivityNoteWithdrawalAndroidTest {
         val id = "record"
         val text = "合成随记原文"
         val store = CompanionStore(target)
-        val head = mutableStateOf(store.activityWrite(role, "activity", id, "private") {
+        val head = store.activityWrite(role, "activity", id, "private") {
             JSONObject().put("id", id).put("parent", "private").put("owner", role)
                 .put("storage_kind", "activity").put("status", "finished").put("note_preview", text)
-        })
+        }
         store.activityWrite(role, "activity_part", "record:note", id) {
             JSONObject().put("id", "record:note").put("parent", id).put("owner", role)
                 .put("storage_kind", "activity_part").put("kind", "note")
@@ -52,23 +53,21 @@ class ActivityNoteWithdrawalAndroidTest {
         compose.setContent {
             MaterialTheme {
                 CompositionLocalProvider(LocalContext provides target) {
-                    ActivityNoteCard(role, head.value)
+                    ActivityNoteCard(role, head)
                 }
             }
         }
         compose.onNodeWithText("展开当时的记录").performClick()
         compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
 
-        store.activityWrite(role, "activity_part", "record:note", id) {
-            checkNotNull(it).put("withdrawn", true)
-        }
-        val revised = store.activityWrite(role, "activity", id, "private") {
-            checkNotNull(it).apply { remove("note_preview") }
-        }
-        compose.runOnIdle { head.value = revised }
+        // Leave the head held by the parent unchanged to exercise commit invalidation.
+        runBlocking { ActivityNotes.withdraw(target, ActivityNotes.Ref(role, "test-chat", id), "note") }
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasText("一段输出已由生成修订撤回")).fetchSemanticsNodes().isNotEmpty()
         }
+        compose.onNodeWithText(text).assertDoesNotExist()
+        compose.onNodeWithText("收起活动记录").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("未留存可见随记。")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(text).assertDoesNotExist()
     }
 }

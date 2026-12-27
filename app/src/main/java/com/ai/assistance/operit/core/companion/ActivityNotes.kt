@@ -123,16 +123,19 @@ internal object ActivityNotes {
 
     suspend fun withdraw(context: Context, ref: Ref, key: String) = withContext(Dispatchers.IO) {
         val id = ref.id + ":" + key
-        val store = CompanionStore(context)
-        store.activityWrite(ref.role, "activity_part", id, ref.id) { old ->
-            requireNotNull(old).put("withdrawn", true).put("version", old.getInt("version") + 1)
-        }
-        val row = store.activityRead(ref.role, "activity_part", id)
-        if (row?.optString("kind") == "waking") store.activityWrite(ref.role, "waking_note", id, "private") { old ->
-            requireNotNull(old).put("withdrawn", true).put("version", old.getInt("version") + 1)
-        }
-        store.activityWrite(ref.role, "activity", ref.id, "private") { old ->
-            requireNotNull(old).apply { remove("note_preview"); remove("has_note") }
+        CompanionStore(context).activityTransaction(ref.role) { archive ->
+            val row = archive.activityWrite("activity_part", id, ref.id) { old ->
+                requireNotNull(old).put("withdrawn", true)
+            }
+            if (row.optString("kind") == "waking" && archive.categoryRow("waking_note", id) != null) {
+                archive.activityWrite("waking_note", id, "private") { old -> requireNotNull(old).put("withdrawn", true) }
+            }
+            if (archive.categoryRow("activity", ref.id) != null) {
+                archive.activityWrite("activity", ref.id, "private") { old ->
+                    requireNotNull(old).apply { remove("note_preview"); remove("has_note") }
+                }
+            }
+            Unit
         }
         // Keep the original paragraph and mark a provider rollback; never present it as final.
     }

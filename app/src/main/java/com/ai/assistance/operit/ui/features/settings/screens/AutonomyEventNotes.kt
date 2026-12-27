@@ -8,12 +8,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import com.ai.assistance.operit.core.companion.ActivityNotes
 import com.ai.assistance.operit.core.companion.CalendarSurprises
 import com.ai.assistance.operit.core.companion.PrivateStateView
@@ -47,29 +44,15 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onR
         return
     }
     val context = LocalContext.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val ids = item.optJSONArray("activity_ids")?.let { a -> (0 until a.length()).map(a::getString).distinct() }.orEmpty()
-    var heads by remember(role, item.getString("id")) { mutableStateOf<List<JSONObject>>(emptyList()) }
-    var error by remember(role, item.getString("id")) { mutableStateOf("") }
-    var loading by remember(role, item.getString("id")) { mutableStateOf(true) }
     var expanded by remember(role, item.getString("id")) { mutableStateOf(false) }
-    LaunchedEffect(role, ids, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { while (isActive) {
-            try {
-                heads = withContext(Dispatchers.IO) { ids.mapNotNull { id ->
-                    PrivateStateView.project(ActivityNotes.page(context, role, "activity", id, 0)).optJSONObject("item")
-                } }
-                error = ""
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) {
-                AppLogger.e("AutonomyNote", "读取事件随记失败", failure)
-                heads = emptyList()
-                error = "随记暂时未能读取，原记录保留。"
-            }
-            finally { loading = false }
-            delay(10_000)
+    var retry by remember(role, item.getString("id")) { mutableIntStateOf(0) }
+    val read = readVisibleActivity(listOf(context, role, ids, retry)) {
+        withContext(Dispatchers.IO) { ids.mapNotNull { id ->
+            PrivateStateView.project(ActivityNotes.page(context, role, "activity", id, 0)).optJSONObject("item")
         } }
     }
+    val heads = read.value.orEmpty()
     val user = item.optString("author") == "user"
     AutonomyPaper {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -103,17 +86,20 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onR
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
             Text("活动随记", style = MaterialTheme.typography.titleMedium)
             val notes = heads.filter { it.optString("note_preview").isNotBlank() }
-            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (!loading && notes.isEmpty() && error.isBlank() && heads.size == ids.size) {
+            if (read.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (!read.loading && notes.isEmpty() && !read.failed && heads.size == ids.size) {
                 Text("还没有留下可见随记。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             notes.take(2).forEach { head ->
                 SelectionContainer { Text(head.getString("note_preview"), maxLines = 3, overflow = TextOverflow.Ellipsis) }
             }
-            if (!loading && error.isBlank() && heads.size < ids.size) {
+            if (!read.loading && !read.failed && heads.size < ids.size) {
                 Text("有些已关联的活动暂时读不到。", style = MaterialTheme.typography.bodySmall)
             }
-            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            if (read.failed) {
+                Text("随记暂时未能读取，原记录保留。", color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { retry++ }) { Text("重新读取随记") }
+            }
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "▴ 收起详细内容" else "▾ 详细内容 · ${heads.size}段活动") }
             AnimatedVisibility(expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -173,7 +159,6 @@ private fun AutonomyRecordFeed(
     var rows by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf(false) }
-    var replaceOnSuccess by remember { mutableStateOf(false) }
     var request by remember { mutableIntStateOf(0) }
     fun identity(row: JSONObject) = row.optString("storage_kind") + ":" + row.getString("id")
 
@@ -193,9 +178,8 @@ private fun AutonomyRecordFeed(
                 }
                 next = result.nextOffset
                 if (result.items.isNotEmpty() || result.nextOffset == null) {
-                    rows = (if (replaceOnSuccess) result.items else rows + result.items)
+                    rows = (rows + result.items)
                         .associateBy(::identity).values.sortedByDescending { it.optLong("at") }
-                    replaceOnSuccess = false
                     break
                 }
                 offset = result.nextOffset
@@ -225,7 +209,7 @@ private fun AutonomyRecordFeed(
         TextButton(onClick = { request++ }) { Text("继续查更早的记录") }
     }
     if (!busy) {
-        TextButton(onClick = { browse = null; next = 0; replaceOnSuccess = true; request++ }) {
+        TextButton(onClick = { browse = null; next = 0; rows = emptyList(); request++ }) {
             Text("从最新记录重新查看")
         }
     }

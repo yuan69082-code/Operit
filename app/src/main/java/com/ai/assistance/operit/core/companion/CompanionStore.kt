@@ -405,18 +405,22 @@ class CompanionStore(context: Context) {
         return synchronized(lock(scope)) { history(scope).use { it.dreamArchivePage(offset) } }
     }
 
-    internal fun visibleActivityKeys(role: String, source: VisibleActivitySource): List<VisibleActivityKey> {
+    internal fun visibleActivityKeys(role: String, source: VisibleActivitySource, parent: String): List<VisibleActivityKey> {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val scope = SubjectStateBoundary.scope(role, "internal-state")
-        return synchronized(lock(scope)) { history(scope).use { it.visibleActivityKeys(source) } }
+        return synchronized(lock(scope)) { history(scope).use { it.visibleActivityKeys(source, parent) } }
     }
 
-    internal fun visibleActivityRows(role: String, keys: List<VisibleActivityKey>): List<JSONObject> {
+    internal fun visibleActivityRows(role: String, keys: List<VisibleActivityKey>, parent: String): List<JSONObject> {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val scope = SubjectStateBoundary.scope(role, "internal-state")
         return synchronized(lock(scope)) {
             history(scope).use { archive ->
-                keys.mapNotNull { key -> archive.categoryRow(key.kind, key.id)?.takeIf { it.optString("parent") == "private" } }
+                keys.mapNotNull { key ->
+                    archive.categoryRow(key.kind, key.id)?.takeIf { row ->
+                        row.optString("parent") == parent && row.optString("owner", role) == role
+                    }
+                }
             }
         }
     }

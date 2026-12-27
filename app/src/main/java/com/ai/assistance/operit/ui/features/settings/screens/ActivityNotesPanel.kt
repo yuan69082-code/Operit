@@ -1,22 +1,18 @@
 package com.ai.assistance.operit.ui.features.settings.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import com.ai.assistance.operit.core.companion.ActivityNotes
 import com.ai.assistance.operit.core.companion.PrivateStateView
-import com.ai.assistance.operit.util.AppLogger
-import kotlinx.coroutines.CancellationException
+import com.ai.assistance.operit.core.companion.VisibleActivityArchive
+import com.ai.assistance.operit.core.companion.VisibleActivityBrowse
+import com.ai.assistance.operit.core.companion.VisibleActivitySource
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,35 +26,34 @@ internal fun jsonRows(rows: JSONArray?) = if (rows == null) emptyList() else (0 
 @Composable
 internal fun ActivityNotesPanel(role: String, wakingOnly: Boolean = false) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var offset by remember(role, wakingOnly) { mutableIntStateOf(0) }
-    var revision by remember(role, wakingOnly) { mutableIntStateOf(0) }
-    var rows by remember(role, wakingOnly) { mutableStateOf<List<JSONObject>>(emptyList()) }
-    var next by remember(role, wakingOnly) { mutableStateOf<Int?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(role, wakingOnly, offset, revision) {
-        busy = true; error = null
-        try {
-            val page = withContext(Dispatchers.IO) { PrivateStateView.project(ActivityNotes.page(context, role, if (wakingOnly) "waking_note" else "activity", null, offset)) }
-            rows = jsonRows(page.getJSONArray("items"))
-            next = page.opt("next_offset").let { if (it is Number) it.toInt() else null }
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { AppLogger.e("ActivityNotesPanel", "随记读取失败", failure); error = "随记暂时未能读取，原记录没有因此删除。" }
-        finally { busy = false }
+    val archive = remember(context) { VisibleActivityArchive(context) }
+    val source = if (wakingOnly) VisibleActivitySource.WAKING_NOTES else VisibleActivitySource.NOTES
+    var browse by remember(role, source) { mutableStateOf<VisibleActivityBrowse?>(null) }
+    var offset by remember(role, source) { mutableIntStateOf(0) }
+    var revision by remember(role, source) { mutableIntStateOf(0) }
+    val read = readVisibleActivity(listOf(context, role, source, offset, revision)) {
+        val snapshot = browse ?: withContext(Dispatchers.IO) { archive.open(role, source) }.also { browse = it }
+        withContext(Dispatchers.IO) { PrivateStateView.project(archive.page(snapshot, offset)) }
     }
+    val rows = jsonRows(read.value?.getJSONArray("items"))
+    val next = (read.value?.opt("next_offset") as? Number)?.toInt()
+    val busy = read.loading
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (wakingOnly) {
             Text("醒来时他愿意留下的话，也可能只是一点印象或感受。", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
         } else {
             Text("这段时间", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
         }
-        TextButton(enabled = !busy, onClick = { revision++ }) { Text("刷新") }
+        TextButton(enabled = !busy, onClick = {
+            if (!read.failed) { browse = null; offset = 0 }
+            revision++
+        }) { Text(if (read.failed) "重新读取此页" else "从最新刷新") }
     }
     if (!wakingOnly) Text("留下的想法和实际做过的事。没有发消息，也可以有自己的随记。", style = MaterialTheme.typography.bodySmall)
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    if (!busy && error == null && rows.isEmpty()) Text(if (wakingOnly) "尚未留存可见的梦醒随记。旧梦和旧私密随记没有自动公开。" else "这一页没有活动记录。", style = MaterialTheme.typography.bodyMedium)
-    if (error == null) rows.forEach { row -> key(row.getString("id"), row.getInt("version")) {
+    if (read.failed) Text("随记暂时未能读取。", color = MaterialTheme.colorScheme.error)
+    if (!busy && !read.failed && rows.isEmpty()) Text(if (wakingOnly) "尚未留存可见的梦醒随记。旧梦和旧私密随记没有自动公开。" else "这一页没有活动记录。", style = MaterialTheme.typography.bodyMedium)
+    rows.forEach { row -> key(row.getString("id"), row.getInt("version")) {
         if (wakingOnly) OutlinedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(privateTime(row.optLong("at")), style = MaterialTheme.typography.labelMedium)
@@ -80,64 +75,23 @@ internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boole
     fun displayTime(at: Long): String = if (displayZone == null || at <= 0) privateTime(at) else
         java.time.Instant.ofEpochMilli(at).atZone(displayZone).format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss"))
     val activityId = head.getString("id")
-    val version = head.optInt("version")
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val archive = remember(context) { VisibleActivityArchive(context) }
     var expanded by remember(role, activityId) { mutableStateOf(false) }
     var offset by remember(role, activityId) { mutableIntStateOf(0) }
     var reload by remember(role, activityId) { mutableIntStateOf(0) }
-    var parts by remember(role, activityId, version, offset, reload) { mutableStateOf<List<JSONObject>?>(null) }
-    var next by remember(role, activityId, version, offset, reload) { mutableStateOf<Int?>(null) }
-    var error by remember(role, activityId, version, offset, reload) { mutableStateOf(false) }
-    var busy by remember(role, activityId, version, offset, reload) { mutableStateOf(true) }
-    var verifiedHead by remember(role, activityId, version) { mutableStateOf<JSONObject?>(head) }
-    LaunchedEffect(role, activityId, version, expanded, offset, reload, lifecycle) {
-        if (!expanded) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            busy = true
-            error = false
-            try {
-                var loadedVersion: Int? = null
-                while (true) {
-                    val currentHead = withContext(Dispatchers.IO) {
-                        PrivateStateView.project(ActivityNotes.page(context, role, "activity", activityId, 0))
-                            .optJSONObject("item")
-                    }
-                    verifiedHead = currentHead
-                    if (currentHead == null) {
-                        parts = emptyList()
-                        next = null
-                        loadedVersion = null
-                    } else if (loadedVersion != currentHead.getInt("version")) {
-                        busy = true
-                        parts = null
-                        val page = withContext(Dispatchers.IO) {
-                            PrivateStateView.project(ActivityNotes.page(context, role, "activity_part", activityId, offset))
-                        }
-                        loadedVersion = currentHead.getInt("version")
-                        parts = jsonRows(page.getJSONArray("items")).asReversed()
-                        next = (page.opt("next_offset") as? Number)?.toInt()
-                    }
-                    busy = false
-                    error = false
-                    delay(10_000)
-                }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) {
-                AppLogger.e("ActivityNoteCard", "活动片段读取失败", failure)
-                parts = null
-                next = null
-                verifiedHead = null
-                error = true
-                busy = false
-            } finally {
-                if (!error) {
-                    parts = null
-                    next = null
-                    busy = true
-                }
-            }
-        }
+    var browse by remember(role, activityId) { mutableStateOf<VisibleActivityBrowse?>(null) }
+    val summary = readVisibleActivity(listOf(context, role, activityId, head.optInt("version")), enabled = showPreview && !expanded) {
+        withContext(Dispatchers.IO) { PrivateStateView.project(ActivityNotes.page(context, role, "activity", activityId, 0)) }
     }
+    val read = readVisibleActivity(listOf(context, role, activityId, head.optInt("version"), offset, reload), enabled = expanded) {
+        val snapshot = browse ?: withContext(Dispatchers.IO) {
+            archive.open(role, VisibleActivitySource.PARTS, activityId)
+        }.also { browse = it }
+        withContext(Dispatchers.IO) { PrivateStateView.project(archive.page(snapshot, offset)) }
+    }
+    val parts = jsonRows(read.value?.getJSONArray("items")).asReversed()
+    val next = (read.value?.opt("next_offset") as? Number)?.toInt()
+    val busy = read.loading
 
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -159,22 +113,23 @@ internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boole
                 Text("已保存 ${head.getInt("message_count")} 条聊天表达", style = MaterialTheme.typography.bodySmall)
             }
             if (!expanded && showPreview) {
-                val preview = verifiedHead?.optString("note_preview").orEmpty()
-                if (preview.isNotBlank()) {
-                    Text(preview, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                } else Text("未留存可见随记。", style = MaterialTheme.typography.bodyMedium)
+                val preview = summary.value?.optJSONObject("item")?.optString("note_preview").orEmpty()
+                when {
+                    summary.failed -> Text("随记暂时无法核对。", style = MaterialTheme.typography.bodySmall)
+                    preview.isNotBlank() -> Text(preview, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    !summary.loading -> Text("未留存可见随记。", style = MaterialTheme.typography.bodyMedium)
+                }
             }
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "展开当时的记录") }
-            AnimatedVisibility(expanded) {
+            if (expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (error) {
+                    if (read.failed) {
                         Text("这一页片段暂时读不到。", color = MaterialTheme.colorScheme.error)
                         TextButton(onClick = { reload++ }) { Text("重试读取片段") }
                     }
-                    if (!busy && !error && parts?.isEmpty() == true) Text("这一页没有可见片段。")
-                    val currentParts = if (!busy && !error) parts.orEmpty() else emptyList()
-                    currentParts.forEach { row -> key(row.getString("id")) {
+                    if (!busy && !read.failed && parts.isEmpty()) Text("这一页没有可见片段。")
+                    parts.forEach { row -> key(row.getString("id")) {
                         if (row.optBoolean("withdrawn")) Text("一段输出已由生成修订撤回", style = MaterialTheme.typography.labelSmall)
                         else {
                             val c = row.getJSONObject("content")
@@ -207,9 +162,9 @@ internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boole
                     } }
                     if (offset > 0 || next != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(enabled = offset > 0 && !busy, onClick = { offset = (offset - 8).coerceAtLeast(0) }) { Text("较新片段") }
-                        TextButton(enabled = next != null && !busy && !error, onClick = { next?.let { offset = it } }) { Text("更早片段") }
+                        TextButton(enabled = next != null && !busy && !read.failed, onClick = { next?.let { offset = it } }) { Text("更早片段") }
                     }
-                    if (currentParts.isNotEmpty()) TextButton(onClick = { expanded = false }) { Text("收起活动记录") }
+                    if (parts.isNotEmpty()) TextButton(onClick = { expanded = false }) { Text("收起活动记录") }
                 }
             }
         }
