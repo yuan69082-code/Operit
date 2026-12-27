@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import com.ai.assistance.operit.core.companion.ActivityNotes
+import com.ai.assistance.operit.core.companion.CalendarActivityReceipt
 import com.ai.assistance.operit.core.companion.PrivateStateView
 import com.ai.assistance.operit.core.companion.VisibleActivityArchive
 import com.ai.assistance.operit.core.companion.VisibleActivityBrowse
@@ -87,7 +88,11 @@ internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boole
         val snapshot = browse ?: withContext(Dispatchers.IO) {
             archive.open(role, VisibleActivitySource.PARTS, activityId)
         }.also { browse = it }
-        withContext(Dispatchers.IO) { PrivateStateView.project(archive.page(snapshot, offset)) }
+        withContext(Dispatchers.IO) {
+            val page = archive.page(snapshot, offset)
+            val visible = jsonRows(page.getJSONArray("items")).map { CalendarActivityReceipt.present(role, it) }
+            PrivateStateView.project(page.put("items", JSONArray(visible)))
+        }
     }
     val parts = jsonRows(read.value?.getJSONArray("items")).asReversed()
     val next = (read.value?.opt("next_offset") as? Number)?.toInt()
