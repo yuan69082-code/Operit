@@ -155,7 +155,7 @@ def render(source, output, proof_dir, tgz=None, evidence=None, final=False):
         raise ValueError("请使用新的逐页核验目录，避免混入上轮旧图")
     raw = source.read_bytes()
     pages, diagrams = markdown(raw.decode("utf-8-sig"))
-    comparisons, captures = load_evidence(evidence, final)
+    comparisons, captures = load_evidence(evidence, final, page_offset=len(pages))
     output.parent.mkdir(parents=True, exist_ok=True)
     proof_dir.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as staging:

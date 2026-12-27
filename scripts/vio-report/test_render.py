@@ -87,6 +87,70 @@ class Booklet(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "目录"):
                 verify_targets(links, [1, 2], 2, 1)
 
+    def write_two(self, first, second):
+        self.manifest.write_text(json.dumps({"planned": ["甲", "乙"],
+                                             "captures": {"乙": second, "甲": first}}))
+
+    def test_same_photos_cannot_be_another_run_or_environment(self):
+        pair = self.pair()
+        alias = self.dir / "alias.png"
+        Image.new("RGBA", (32, 64), "red").save(alias, compress_level=0)
+        copy = {**pair["before"], "file": alias.name, "sha256": sha256(alias.read_bytes()).hexdigest()}
+        for changed in ({}, dict(kind="test-device"), dict(device="另一个模拟器"),
+                        dict(before=pair["after"], after=pair["before"]),
+                        dict(before=copy), dict(before={**copy, "commit":"c"*40})):
+            self.write_two(pair, {**pair, **changed})
+            for final in (False, True):
+                with self.subTest(change=changed, final=final), self.assertRaisesRegex(ValueError, "重复截图"):
+                    load_evidence(self.manifest, final)
+        self.src.write_text("# 合成验收")
+        self.pdf.write_bytes(b"previous")
+        with self.assertRaisesRegex(ValueError, "重复截图"):
+            render(self.src, self.pdf, self.proof, None, self.manifest, True)
+        self.assertEqual(self.pdf.read_bytes(), b"previous")
+        self.assertFalse(self.proof.exists())
+
+    def test_reuse_requires_named_original_and_consistent_environment(self):
+        pair = self.pair()
+        reused = dict(pair, before={"reuse": "甲"}, after={"reuse": "甲"}, reuse_note="看另一个按钮")
+        for change in (dict(kind="test-device"), dict(device="另一台"), dict(fixture="换数据"),
+                       dict(before={"reuse": "甲", "commit": "e"*40}),
+                       dict(before={"reuse": "不存在"}), dict(before={"reuse": "乙"}),
+                       dict(before={"reuse":"甲", "side":"after"}), dict(reuse_note=" ")):
+            self.write_two(pair, {**reused, **change})
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                load_evidence(self.manifest, True)
+        self.manifest.write_text('{"planned":["a"],"planned":["b"],"captures":{}}')
+        with self.assertRaisesRegex(ValueError, "重复字段"):
+            load_evidence(self.manifest, False)
+
+    def test_authorized_reuse_is_labeled_linked_and_not_counted_twice(self):
+        pair = self.pair()
+        reused = dict(pair, before={"reuse": "甲"}, after={"reuse": "甲"}, reuse_note="看另一个按钮")
+        self.write_two(pair, reused)
+        self.src.write_text("# 合成验收")
+        result = render(self.src, self.pdf, self.proof, None, self.manifest, True)
+        audit = result["evidence"]
+        self.assertEqual((audit["distinct_frames"], audit["independent_pairs"]), (2, 1))
+        self.assertEqual(audit["provenance"]["乙"]["sources"]["before"]["page"], 2)
+        with pymupdf.open(self.pdf) as doc:
+            self.assertIn("复用原图", doc[2].get_text())
+            self.assertIn("看另一个按钮", doc[2].get_text())
+            self.assertEqual(doc[2].get_image_info(), [])
+            self.assertEqual([link["page"] for link in doc[2].get_links()], [1, 1, 0])
+
+    def test_same_before_and_new_after(self):
+        pair = self.pair()
+        new = self.dir / "c.png"
+        Image.new("RGB", (32, 64), "green").save(new)
+        row = dict(file=new.name, commit="c"*40, sha256=sha256(new.read_bytes()).hexdigest())
+        self.write_two(pair, dict(pair, before={"reuse": "甲"}, after=row, reuse_note="再次改版"))
+        pages, audit = load_evidence(self.manifest, True, page_offset=3)
+        self.assertIn("#p4", pages[1])
+        self.assertEqual(pages[1].count("<img "), 2)
+        self.assertEqual((audit["distinct_frames"], audit["independent_pairs"]), (3, 1))
+        self.assertEqual(audit["provenance"]["乙"]["reused"], ["before"])
+
     def test_pinned_bundle(self):
         self.src.write_bytes(b"wrong")
         with self.assertRaises(ValueError):

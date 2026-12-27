@@ -57,6 +57,22 @@ export MERMAID_TGZ="$WORK/mermaid-11.17.2.tgz"
 
 kind 为 emulator 或 test-device。checked 表示取证人已人工核实环境一致、操作相同和隐私范围。渲染器会校验输入摘要、尺寸、可见像素是否相同、提交号格式和取证计划完整性。工具不能判断图片真实性、判断提交是否与安装包对应或代替独立审核。仅用时间变化、状态栏差异或不同滚动位置充数也应人工退回。自动测试的纯色像素只在临时目录测试排版与拒绝逻辑。
 
+### 同一张截图用于多个观察点
+
+整本以解码后的可见像素和尺寸识别每张图。直接重复声明会拒绝生成，改名、重新编码、交换前后图或更换提交号也一样。巡检稿与设备对照执行同样的去重检查。
+
+合法复用时，在后一个场景保留完整的环境、点击路径和新观察说明，用下列字段替换对应的截图输入。只复用一张时，另一张仍按原格式填写。原始场景必须在 planned 中排在前面，kind、device、fixture 必须一致。引用只能直达原始输入，不能引用另一个引用或另填文件与提交号。side 省略时沿用当前的改前或改后位置。换环境需要重新拍摄。
+
+```json
+{
+  "before": {"reuse": "书房搜索", "side": "before"},
+  "after": {"reuse": "书房搜索", "side": "after"},
+  "reuse_note": "同一页还可对照返回按钮的位置"
+}
+```
+
+PDF 会写明复用原因、原始场景、页码和前后位置，并提供跳转。两张图都复用时只附观察和链接，避免重复张贴。audit.json 的 provenance 可追到原图、构建和像素摘要，distinct_frames 为不同画面的数量，independent_pairs 仅统计两张都首次登记的场景。该检查限于同一本、同一份取证清单，不追踪另一本 PDF、裁切或局部改动，仍需人工核实真实设备与来源。
+
 ```sh
 "$PY" -B scripts/vio-report/render.py "$WORK/report.md" "$WORK/comparison.pdf" \
   --mermaid-tgz "$MERMAID_TGZ" --proof-dir "$WORK/review-2" \
