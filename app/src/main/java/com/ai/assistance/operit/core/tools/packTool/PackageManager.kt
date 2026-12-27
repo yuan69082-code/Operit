@@ -3465,24 +3465,26 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
         }
     }
 
-    private fun selectToolPackageState(toolPackage: ToolPackage): ToolPackage {
-        if (toolPackage.states.isEmpty()) {
-            activePackageStateIds.remove(toolPackage.name)
-            return toolPackage
+    private fun selectToolPackageState(
+        toolPackage: ToolPackage,
+        recordActiveState: Boolean = true
+    ): ToolPackage {
+        val selectedState = if (toolPackage.states.isEmpty()) null else {
+            val capabilities = buildConditionCapabilitiesSnapshot()
+            toolPackage.states.firstOrNull { state ->
+                ConditionEvaluator.evaluate(state.condition, capabilities)
+            }
         }
 
-        val capabilities = buildConditionCapabilitiesSnapshot()
-        val selectedState = toolPackage.states.firstOrNull { state ->
-            ConditionEvaluator.evaluate(state.condition, capabilities)
+        if (recordActiveState) {
+            if (selectedState == null) {
+                activePackageStateIds.remove(toolPackage.name)
+            } else {
+                activePackageStateIds[toolPackage.name] = selectedState.id
+            }
         }
 
-        if (selectedState == null) {
-            activePackageStateIds.remove(toolPackage.name)
-            return toolPackage
-        }
-
-        activePackageStateIds[toolPackage.name] = selectedState.id
-
+        if (selectedState == null) return toolPackage
         val mergedTools = mergeToolsForState(toolPackage.tools, selectedState)
         return toolPackage.copy(tools = mergedTools)
     }
@@ -3766,6 +3768,12 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
         val normalizedPackageName = normalizePackageName(packageName)
         val toolPackage = availablePackages[normalizedPackageName] ?: return null
         return selectToolPackageState(toolPackage)
+    }
+
+    /** Inspect the applicable tool schemas without changing the state used by running scripts. */
+    internal fun previewPackageTools(packageName: String): ToolPackage? {
+        val toolPackage = getPackageTools(packageName) ?: return null
+        return selectToolPackageState(toolPackage, recordActiveState = false)
     }
 
     /** Checks if a package is enabled */
