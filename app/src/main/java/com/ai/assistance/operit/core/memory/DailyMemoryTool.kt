@@ -118,7 +118,10 @@ internal object DailyMemoryTool {
             "capture_current" -> DailyMemoryCapture(context).current(actor, chat,
                 if (details.has("message_at")) DailyMemoryContract.integer(details, "message_at", 1, Long.MAX_VALUE) else null, offset)
             "sources" -> store.sources(actor, details.optString("day").ifBlank { null }, offset)
-            "source" -> store.source(actor, requiredId())
+            "source" -> store.source(actor, requiredId()).also { source ->
+                if (source.optString("author") == "legacy_record")
+                    MemorySpaceClaims.requireOrigins(context, actor, listOf(source.optString("chat")))
+            }
             "pool" -> store.pool(actor, details.optString("day").ifBlank { null }, offset)
             "search" -> DailyMemoryIndex(context).recall(context, actor, DailyMemoryContract.text(details, "query", 2000))
             "story" -> DailyMemoryStory(com.ai.assistance.operit.data.db.AppDatabase.getDatabase(context)

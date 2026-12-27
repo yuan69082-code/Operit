@@ -9,8 +9,33 @@ import java.time.ZoneId
 /** User browsing shares the same publication boundary as daily recall. No tool
  * receipts, model calls, memory exposures or archive state changes on this path. */
 internal class MemoryJournal(private val db: SupportSQLiteDatabase) {
+    /** Keep only identities already paged through. A sync can move a not-yet-read
+     * record ahead of the old offset. Revisit the sorted prefix and pick unseen IDs.
+     * Re-reading a page always checks the live publication boundary and filter. */
+    class Window {
+        private var scope: List<Any?>? = null
+        private val seen = linkedSetOf<String>()
+        private var more = true
+
+        @Synchronized
+        fun select(key: List<Any?>, offset: Int, scan: (Int, (String) -> Boolean) -> Unit): Pair<List<String>, Boolean> {
+            require(scope == null || scope == key) { "查看范围已改变，请重新读取。" }
+            scope = key
+            val end = Math.addExact(offset, 12)
+            if (more && seen.size < end) {
+                var extra = false
+                scan(Math.addExact(end, 1)) { id ->
+                    if (id !in seen && seen.size == end) extra = true else seen.add(id)
+                    !extra
+                }
+                more = extra
+            }
+            return seen.asSequence().drop(offset).take(12).toList() to (seen.size > end || more)
+        }
+    }
+
     fun page(actor: String, query: String, order: String, filter: String, offset: Int,
-             section: String, day: String?, zone: ZoneId): JSONObject {
+             section: String, day: String?, zone: ZoneId, window: Window = Window()): JSONObject {
         require(actor.isNotBlank() && query.length <= 200 && offset >= 0)
         val sort = when (order) {
             "source" -> "r.source_at DESC"
@@ -43,21 +68,26 @@ internal class MemoryJournal(private val db: SupportSQLiteDatabase) {
             args.add(date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
             " AND r.source_at>0 AND r.source_at>=? AND r.source_at<?"
         }
-        args.add(offset)
-        val rows = db.query("""SELECT r.uuid,r.version,r.title,substr(s.body,1,520),r.kind,r.layer,r.importance,
-                r.protected,r.state,r.source_at,r.recorded_at,r.retention
-            FROM dm_record r JOIN dm_search s ON s.actor=r.actor AND s.uuid=r.uuid AND s.version=r.version
+        val from = """FROM dm_record r JOIN dm_search s ON s.actor=r.actor AND s.uuid=r.uuid AND s.version=r.version
             WHERE r.actor=? AND (?='' OR instr(lower(r.title||' '||s.body||' '||s.tags),lower(?))>0)
-                $kind $condition $dates ORDER BY $sort,r.uuid LIMIT 13 OFFSET ?""",
-            args.toTypedArray()).use { c -> buildList {
+                $kind $condition $dates"""
+        val (ids, more) = window.select(listOf(actor, query, order, filter, section, day, zone), offset) { limit, accept ->
+            db.query("SELECT r.uuid $from ORDER BY $sort,r.uuid LIMIT ?", (args + limit).toTypedArray()).use { c ->
+                while (c.moveToNext()) if (!accept(c.getString(0))) break
+            }
+        }
+        val marks = ids.joinToString { "?" }
+        val rows = if (ids.isEmpty()) emptyList() else db.query("""SELECT r.uuid,r.version,r.title,substr(s.body,1,520),r.kind,r.layer,r.importance,
+                r.protected,r.state,r.source_at,r.recorded_at,r.retention $from AND r.uuid IN ($marks)""",
+            (args + ids).toTypedArray()).use { c -> buildList {
             while (c.moveToNext()) add(JSONObject().put("uuid", c.getString(0)).put("version", c.getInt(1)).put("title", c.getString(2))
                 .put("excerpt", c.getString(3)).put("kind", c.getString(4)).put("layer", c.getInt(5)).put("importance", c.getDouble(6))
                 .put("protected", c.getInt(7) == 1).put("state", c.getString(8)).put("source_at", c.getLong(9))
                 .put("recorded_at", c.getLong(10)).put("retention", c.getString(11)))
         } }
-        val items = rows.take(12)
+        val items = rows.sortedBy { ids.indexOf(it.getString("uuid")) }
         if (items.isNotEmpty()) addQuotes(actor, items)
-        return JSONObject().put("items", JSONArray(items)).put("next_offset", if (rows.size > 12) offset + 12 else JSONObject.NULL)
+        return JSONObject().put("items", JSONArray(items)).put("next_offset", if (more) offset + 12 else JSONObject.NULL)
     }
 
     // A migrated statement, assistant reply, previous revision or repeated text

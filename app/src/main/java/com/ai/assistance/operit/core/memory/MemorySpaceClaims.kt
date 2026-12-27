@@ -72,6 +72,15 @@ internal class MemorySpaceClaims private constructor(
             }
         }
 
+        suspend fun requireOrigins(context: Context, actor: String, chats: List<String>) {
+            val items = chats.filter { it.startsWith("history:") && it.length > 8 }
+                .map { it.removePrefix("history:") }.distinct()
+            if (items.isEmpty()) return
+            refresh(context)
+            val db = AppDatabase.getDatabase(context).openHelper.writableDatabase
+            items.forEach { requireItem(db, actor, it) }
+        }
+
         fun requireItem(db: SupportSQLiteDatabase, actor: String, item: String) {
             val job = db.query("SELECT job FROM dm_transfer_item WHERE actor=? AND id=?",
                 arrayOf<Any>(actor, item)).use { if (it.moveToFirst()) it.getString(0) else null }

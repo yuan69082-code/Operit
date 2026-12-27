@@ -51,12 +51,12 @@ internal fun JournalShelf(entries: List<JournalEntry>, onOpen: (Int) -> Unit) {
                         Text(journalKinds[entry.kind] ?: "记忆", style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text(entry.title, style = MaterialTheme.typography.titleLarge, maxLines = 3,
+                    Text(entry.title, style = MaterialTheme.typography.titleLarge, maxLines = 2,
                         fontWeight = FontWeight.SemiBold, overflow = TextOverflow.Ellipsis)
                     if (entry.body.isNotBlank() && entry.body != entry.title) {
-                        Text(entry.body, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        Text(entry.body, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    if (entry.quote.isNotBlank()) JournalQuotation(entry.quote, 3)
+                    if (entry.quote.isNotBlank()) JournalQuotation(entry.quote, 2)
                     val status = listOfNotNull(
                         if (special || entry.state == "uncertain") journalStates[entry.state] else null,
                         if (entry.legacy) "历史迁入" else null, if (entry.archived) "已沉底" else null,

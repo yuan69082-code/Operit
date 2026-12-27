@@ -76,6 +76,14 @@ internal fun journalHistoryMemory(actor: String, key: JournalKey, snapshot: JSON
     val version = snapshot.opt("version") as? Number ?: return null
     if (version.toDouble() != key.version.toDouble() || key.version <= 0) return null
     if (snapshot.has("uuid") && snapshot.optString("uuid") != key.uuid) return null
+    if (snapshot.has("actor") && snapshot.opt("actor") != actor) return null
+    if (snapshot.has("receipt")) {
+        val receipt = snapshot.optJSONObject("receipt") ?: return null
+        if (receipt.has("saved") && receipt.opt("saved") != true) return null
+        if (receipt.has("actor") && receipt.opt("actor") != actor) return null
+        if (receipt.has("uuid") && receipt.opt("uuid") != key.uuid) return null
+        if (receipt.has("version") && (receipt.opt("version") as? Number)?.toDouble() != key.version.toDouble()) return null
+    }
     val metadata = snapshot.optJSONObject("daily_metadata")
     if (metadata?.has("daily:actor") == true && metadata.optString("daily:actor") != actor) return null
     val restored = snapshot.optJSONObject("memory")

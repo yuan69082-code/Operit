@@ -7,6 +7,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ai.assistance.operit.core.memory.DailyMemorySettings
+import com.ai.assistance.operit.core.memory.MemoryJournal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -19,9 +20,10 @@ internal fun JournalCollection(actor: String, service: DailyMemorySettings, sect
     var order by rememberSaveable { mutableStateOf("latest") }
     var day by rememberSaveable { mutableStateOf<String?>(null) }
     var filter by rememberSaveable { mutableStateOf("all") }
-    var offset by remember(query) { mutableIntStateOf(0) }
     var refresh by remember { mutableIntStateOf(0) }
-    var pendingIndex by remember { mutableStateOf<Int?>(null) }
+    val window = remember(actor, section, zone, refresh, revision, query, order, filter, day) { MemoryJournal.Window() }
+    var offset by remember(window) { mutableIntStateOf(0) }
+    var pendingIndex by remember(window) { mutableStateOf<Int?>(null) }
     val ledger = section == "ledger"
     fun reset() {
         pendingIndex = null
@@ -35,7 +37,7 @@ internal fun JournalCollection(actor: String, service: DailyMemorySettings, sect
         { order = it; reset() })
     if (day != null) Text("按发生日期筛选 · $zone", style = MaterialTheme.typography.bodySmall)
     if (filter == "cold") Text("已沉底的记忆仍可查阅。沉底会降低日常浮现的机会，原文仍保留。", style = MaterialTheme.typography.bodySmall)
-    key(actor, section, zone, refresh, offset, revision) {
+    key(window, offset) {
         var entries by remember { mutableStateOf<List<JournalEntry>?>(null) }
         var next by remember { mutableStateOf<Int?>(null) }
         var selected by remember { mutableStateOf<Int?>(null) }
@@ -43,7 +45,7 @@ internal fun JournalCollection(actor: String, service: DailyMemorySettings, sect
         LaunchedEffect(Unit) {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val data = service.preview(actor, query, order, filter, offset, section, day, zone)
+                    val data = service.preview(actor, query, order, filter, offset, section, day, zone, window)
                     val items = data.getJSONArray("items")
                     List(items.length()) { journalEntry(items.getJSONObject(it), zone) } to
                         data.optInt("next_offset", -1).takeIf { it > offset }
@@ -57,7 +59,7 @@ internal fun JournalCollection(actor: String, service: DailyMemorySettings, sect
         }
         if (error != null) {
             Text("本页还没读到，已保留筛选条件。", color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = { refresh++ }) { Text("重新读取") }
+            TextButton(onClick = { reset() }) { Text("重新读取") }
             PrivateFold("技术详情") { Text(error.orEmpty()) }
         } else if (entries == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         entries?.let { page ->
@@ -71,6 +73,13 @@ internal fun JournalCollection(actor: String, service: DailyMemorySettings, sect
                 pendingIndex = read
                 offset = start
                 onTurnPage()
+            }
+            if (offset > 0 || next != null) {
+                Row(Modifier.fillMaxWidth()) {
+                    Text("翻过的篇目保留原顺序，刷新后重新排列。", Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { reset(); onTurnPage() }) { Text("刷新排序") }
+                }
             }
             JournalShelf(page) { selected = it }
             if (offset > 0 || next != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

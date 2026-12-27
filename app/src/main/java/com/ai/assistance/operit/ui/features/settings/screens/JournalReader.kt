@@ -149,6 +149,7 @@ internal fun JournalPager(offset: Int, next: Boolean, step: Int, label: String, 
 @Composable
 private fun JournalHistory(archive: JournalArchive, point: JournalKey, open: (JournalKey) -> Unit) {
     var offset by remember { mutableIntStateOf(0) }
+    if (offset > 0) TextButton(onClick = { offset = (offset - 3).coerceAtLeast(0) }) { Text("上一页修订") }
     JournalLoad(offset, "暂时读不到修订记录。", { archive.history(point, offset) }) { history ->
         val items = history.getJSONArray("items").memoryRows()
         if (items.isEmpty()) Text("这一页没有可查看的旧版。")
@@ -157,10 +158,10 @@ private fun JournalHistory(archive: JournalArchive, point: JournalKey, open: (Jo
             val memory = journalHistoryMemory(archive.actor, key, entry)
             if (memory == null) { Text("这一版缺少可核对的正文。"); return@forEach }
             Text(journalTitle(memory.getString("title")), style = MaterialTheme.typography.titleSmall)
-            Text(journalText(memory.optString("text")), maxLines = 3)
+            Text(journalText(memory.optString("text")), maxLines = 2)
             if (point == key) Text("正在阅读")
             else TextButton(onClick = { open(key) }) { Text("阅读当时的记录与来源") }
         }
-        JournalPager(offset, !history.isNull("next_offset"), 3, "修订") { offset = it }
+        if (!history.isNull("next_offset")) TextButton(onClick = { offset = history.getInt("next_offset") }) { Text("下一页修订") }
     }
 }

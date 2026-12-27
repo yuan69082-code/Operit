@@ -80,6 +80,38 @@ class MemoryJournalTest {
         assertTrue(page().isNull("next_offset"))
     }
 
+    @Test fun turningFromM1AfterSyncFindsM0OnceAndBackRetracesThePage() {
+        assertMove("M", 13)
+    }
+
+    @Test fun turningFromQ2AfterSyncFindsQ0WithoutRepeatingQ2() {
+        assertMove("q", 14)
+    }
+
+    private fun assertMove(prefix: String, size: Int) {
+        repeat(size) { n ->
+            save(prefix + n)
+            db.execSQL("UPDATE dm_record SET recorded_at=? WHERE actor='a' AND uuid=?", arrayOf<Any>(n + 1, prefix + n))
+        }
+        val window = MemoryJournal.Window()
+        fun read(offset: Int, actor: String = "a", filter: String = "all") =
+            journal.page(actor, "", "latest", filter, offset, "all", null, zone, window).rows().ids()
+        val first = read(0)
+        assertEquals(prefix + (size - 12), first.last())
+        db.execSQL("UPDATE dm_record SET recorded_at=1600 WHERE actor='a' AND uuid=?", arrayOf<Any>(prefix + 0))
+        val next = read(12)
+        assertEquals(prefix + 0, next.first())
+        assertEquals(size, (first + next).size)
+        assertEquals(size, (first + next).distinct().size)
+        assertEquals(first, read(0))
+        assertEquals(next, read(12))
+        assertEquals(prefix + 0, page().rows().ids().first())
+        assertThrows(IllegalArgumentException::class.java) { read(12, actor = "b") }
+        assertThrows(IllegalArgumentException::class.java) { read(12, filter = "active") }
+        save(prefix + 0, version = 2, published = false)
+        assertFalse(prefix + 0 in read(12))
+    }
+
     private fun proof(id: String, author: String, offset: Int, chat: String = "chat"): JSONObject {
         save(id)
         val point = DailyMemoryContract.Point(id, offset, "带票据")

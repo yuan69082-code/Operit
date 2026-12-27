@@ -93,8 +93,9 @@ internal class DailyMemorySettings(private val context: Context) {
     }
 
     fun preview(actor: String, query: String, order: String, filter: String, offset: Int,
-                section: String = "all", day: String? = null, zone: ZoneId = ZoneId.systemDefault()): JSONObject =
-        MemoryJournal(db).page(actor, query, order, filter, offset, section, day, zone)
+                section: String = "all", day: String? = null, zone: ZoneId = ZoneId.systemDefault(),
+                window: MemoryJournal.Window = MemoryJournal.Window()): JSONObject =
+        MemoryJournal(db).page(actor, query, order, filter, offset, section, day, zone, window)
 
     fun overview(actor: String): JSONObject {
         val published = db.query("""SELECT count(*) FROM dm_record r JOIN dm_search s

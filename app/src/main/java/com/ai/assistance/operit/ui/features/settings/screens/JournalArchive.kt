@@ -47,8 +47,11 @@ internal class JournalArchive(private val context: Context, val actor: String, p
         val memory = if (key == current)
             index.detail(actor, key.uuid, quotes, currentEvidenceOnly = true).also { check(it.getInt("version") == head) }
             else snapshot?.let { journalHistoryMemory(actor, key, it) }
-        val evidence = (snapshot ?: memory)?.optJSONArray("evidence")?.memoryRows().orEmpty()
+        val evidence = if (memory == null) emptyList() else (snapshot ?: memory).optJSONArray("evidence")?.memoryRows().orEmpty()
         val sources = evidence.map { JournalProof(it, journal.proof(actor, it)) }
+        MemorySpaceClaims.requireOrigins(context, actor, sources.mapNotNull { proof ->
+            proof.source?.takeIf { it.optString("author") == "legacy_record" }?.optString("chat")
+        })
         val page = if (key != current) null else if (relations == 0) memory?.getJSONObject("links")
             else index.edges(actor, key.uuid, relations)
         val links = page?.getJSONArray("items")?.memoryRows().orEmpty().map { item ->
@@ -58,7 +61,7 @@ internal class JournalArchive(private val context: Context, val actor: String, p
                 other?.let { JournalKey(id, it.getInt("version")) })
         }
         check(index.row(actor, key.uuid)?.optInt("version") == head)
-        JournalArticle(current, memory, zone, snapshot?.optString("reason"), sources, links,
+        JournalArticle(current, memory, zone, snapshot?.takeIf { memory != null }?.optString("reason"), sources, links,
             page?.isNull("next_offset") == false, memory?.isNull("next_offset") == false)
     }
 

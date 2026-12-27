@@ -20,6 +20,15 @@ class JournalModelsTest {
         assertNull(journalHistoryMemory("a", key.copy(version = 3), local))
         val backup = JSONObject("""{"version":2,"memory":{"title":"蓝伞","text":"失物招领处"}}""")
         assertEquals("失物招领处", journalHistoryMemory("a", key, backup)?.getString("text"))
+        val receipt = JSONObject().put("saved", true).put("uuid", key.uuid).put("version", key.version)
+        backup.put("receipt", receipt)
+        assertEquals("失物招领处", journalHistoryMemory("a", key, backup)?.getString("text"))
+        for ((field, value) in listOf("saved" to false, "uuid" to "other", "version" to 3,
+            "version" to 2.5, "actor" to "b")) {
+            val bad = JSONObject(backup.toString())
+            bad.getJSONObject("receipt").put(field, value)
+            assertNull(journalHistoryMemory("a", key, bad))
+        }
         backup.getJSONObject("memory").remove("text")
         assertNull(journalHistoryMemory("a", key, backup))
     }
