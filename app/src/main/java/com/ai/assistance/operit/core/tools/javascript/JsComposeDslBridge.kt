@@ -72,6 +72,18 @@ internal fun buildComposeDslContextBridgeDefinition(): String {
                 }
             }
 
+            // Package management belongs to the native bridge. Dispatching an invented tool
+            // after a bridge error loses the reason and may repeat an operation.
+            function callPackageBridge(methodName, args) {
+                if (typeof NativeInterface === 'undefined' || !NativeInterface ||
+                    typeof NativeInterface[methodName] !== 'function') {
+                    throw new Error('Package management bridge unavailable: ' + methodName);
+                }
+                var value = NativeInterface[methodName].apply(NativeInterface, args);
+                if (value == null) throw new Error('No package management result: ' + methodName);
+                return value;
+            }
+
             function __operit_define_unit_getter(unitName) {
                 try {
                     if (!unitName || typeof unitName !== 'string') {
@@ -797,60 +809,31 @@ internal fun buildComposeDslContextBridgeDefinition(): String {
                     getCurrentUiModuleId: function() {
                         return runtime.uiModuleId || undefined;
                     },
-                    isPackageImported: function(packageName) {
+                    isPackageImported: async function(packageName) {
                         var target = resolvePackageName(packageName);
-                        if (!target) {
-                            return Promise.resolve(false);
-                        }
-                        var result = invokeNative('isPackageImported', [target]);
-                        if (result === true || result === false || result === 'true' || result === 'false') {
-                            return Promise.resolve(result === true || result === 'true');
-                        }
-                        return toolCall('is_package_imported', { package_name: target });
+                        if (!target) return false;
+                        var result = callPackageBridge('isPackageImported', [target]);
+                        if (result === true || result === 'true') return true;
+                        if (result === false || result === 'false') return false;
+                        throw new Error('Invalid package status from isPackageImported');
                     },
-                    importPackage: function(packageName) {
+                    importPackage: async function(packageName) {
                         var target = resolvePackageName(packageName);
-                        if (!target) {
-                            return Promise.resolve('');
-                        }
-                        var result = invokeNative('importPackage', [target]);
-                        if (result !== undefined && result !== null) {
-                            return Promise.resolve(result);
-                        }
-                        return toolCall('import_package', { package_name: target });
+                        if (!target) throw new Error('Package name is required');
+                        return callPackageBridge('importPackage', [target]);
                     },
-                    removePackage: function(packageName) {
+                    removePackage: async function(packageName) {
                         var target = resolvePackageName(packageName);
-                        if (!target) {
-                            return Promise.resolve('');
-                        }
-                        var result = invokeNative('removePackage', [target]);
-                        if (result !== undefined && result !== null) {
-                            return Promise.resolve(result);
-                        }
-                        return toolCall('remove_package', { package_name: target });
+                        if (!target) throw new Error('Package name is required');
+                        return callPackageBridge('removePackage', [target]);
                     },
                     usePackage: function(packageName) {
-                        var target = resolvePackageName(packageName);
-                        if (!target) {
-                            return Promise.resolve('');
-                        }
-                        var result = invokeNative('usePackage', [target]);
-                        if (result !== undefined && result !== null) {
-                            return Promise.resolve(result);
-                        }
-                        return toolCall('use_package', { package_name: target });
+                        return toolCall('use_package', { package_name: resolvePackageName(packageName) });
                     },
-                    listImportedPackages: function() {
-                        var json = invokeNative('listImportedPackagesJson', []);
-                        if (typeof json === 'string' && json.trim()) {
-                            try {
-                                return Promise.resolve(JSON.parse(json));
-                            } catch (e) {
-                                return Promise.resolve([]);
-                            }
-                        }
-                        return toolCall('list_imported_packages', {});
+                    listImportedPackages: async function() {
+                        var packages = JSON.parse(callPackageBridge('listImportedPackagesJson', []));
+                        if (!Array.isArray(packages)) throw new Error('Invalid imported package list');
+                        return packages;
                     },
                     resolveToolName: function(request) {
                         var req = request && typeof request === 'object' ? request : {};

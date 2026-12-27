@@ -3260,13 +3260,18 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
      * @param packageName The name of the enabled package to use
      * @return Package description and tools for AI prompt enhancement, or error message
      */
-    fun usePackage(packageName: String): String {
+    fun usePackage(packageName: String): String = activatePackage(packageName).message
+
+    private data class Activation(val success: Boolean, val message: String)
+
+    private fun activatePackage(packageName: String): Activation {
+        if (packageName.isBlank()) return Activation(false, "Missing required parameter: package_name")
         ensureInitialized()
         val normalizedPackageName = normalizePackageName(packageName)
 
         val containerRuntime = toolPkgContainers[normalizedPackageName]
         if (containerRuntime != null) {
-            return "ToolPkg container '$normalizedPackageName' is not a package and cannot be activated."
+            return Activation(false, "ToolPkg container '$normalizedPackageName' is not a package and cannot be activated.")
         }
 
         // First check if packageName is a standard enabled package (priority)
@@ -3275,13 +3280,13 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
         if (subpackageRuntime != null &&
             !enabledPackageNames.contains(subpackageRuntime.containerPackageName)
         ) {
-            return "ToolPkg container '${subpackageRuntime.containerPackageName}' is not enabled. Package '$normalizedPackageName' is inactive."
+            return Activation(false, "ToolPkg container '${subpackageRuntime.containerPackageName}' is not enabled. Package '$normalizedPackageName' is inactive.")
         }
         if (enabledPackageNames.contains(normalizedPackageName)) {
             // Load the full package data for a standard package
             val toolPackage =
                 getPackageTools(normalizedPackageName)
-                    ?: return "Failed to load package data for: $normalizedPackageName"
+                    ?: return Activation(false, "Failed to load package data for: $normalizedPackageName")
 
             // Validate required environment variables, if any
             if (toolPackage.env.isNotEmpty()) {
@@ -3294,6 +3299,8 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
 
                     val value = try {
                         envPreferences.getEnv(envName)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
                     } catch (e: Exception) {
                         AppLogger.e(
                             TAG,
@@ -3342,7 +3349,7 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
                             append(". Please set them before using this package.")
                         }
                     AppLogger.w(TAG, msg)
-                    return msg
+                    return Activation(false, msg)
                 }
 
                 // Log info about optional env vars using defaults
@@ -3361,20 +3368,26 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
             AppLogger.d(TAG, "Successfully loaded and activated package: $normalizedPackageName")
 
             // Generate and return the system prompt enhancement
-            return generatePackageSystemPrompt(selectedPackage)
+            return Activation(true, generatePackageSystemPrompt(selectedPackage))
         }
 
-        val skillPrompt = skillManager.getSkillSystemPrompt(normalizedPackageName)
+        val skillPrompt = try {
+            skillManager.getSkillSystemPrompt(normalizedPackageName)
+        } catch (error: java.io.IOException) {
+            return Activation(false, "Cannot read skill '$normalizedPackageName': ${error.message}")
+        } catch (error: SecurityException) {
+            return Activation(false, "Cannot read skill '$normalizedPackageName': ${error.message}")
+        }
         if (skillPrompt != null) {
-            return skillPrompt
+            return Activation(true, skillPrompt)
         }
 
         // Next check if it's an MCP server by checking with MCPManager
         if (isRegisteredMCPServer(normalizedPackageName)) {
-            return useMCPServer(normalizedPackageName)
+            return activateMCPServer(normalizedPackageName)
         }
 
-        return "Package not found: $normalizedPackageName. Please import it first or register it as an MCP server."
+        return Activation(false, "Package not found: $normalizedPackageName. Please import it first or register it as an MCP server.")
     }
 
     fun getActivePackageStateId(packageName: String): String? {
@@ -3388,30 +3401,13 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
      * Keeps registration site minimal by centralizing result construction here.
      */
     fun executeUsePackageTool(toolName: String, packageName: String): ToolResult {
-        if (packageName.isBlank()) {
-            return ToolResult(
-                toolName = toolName,
-                success = false,
-                result = StringResultData(""),
-                error = "Missing required parameter: package_name"
-            )
-        }
-
-        val normalizedPackageName = normalizePackageName(packageName)
-        if (isToolPkgContainer(normalizedPackageName)) {
-            return ToolResult(
-                toolName = toolName,
-                success = false,
-                result = StringResultData(""),
-                error = "ToolPkg container '$normalizedPackageName' is not a package and cannot be activated."
-            )
-        }
-
-        val text = usePackage(normalizedPackageName)
+        val activation = activatePackage(packageName)
         return ToolResult(
             toolName = toolName,
-            success = true,
-            result = StringResultData(text)
+            success = activation.success,
+            result = StringResultData(if (activation.success) activation.message else ""),
+            error = if (activation.success) null else activation.message,
+            correctableInput = packageName.isBlank()
         )
     }
 
@@ -3904,9 +3900,11 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
      * @param serverName 服务器名称
      * @return 成功或失败的消息
      */
-    fun useMCPServer(serverName: String): String {
+    fun useMCPServer(serverName: String): String = activateMCPServer(serverName).message
+
+    private fun activateMCPServer(serverName: String): Activation {
         if (serverName !in runBlocking { com.ai.assistance.operit.data.mcp.McpSelection.selectedIds(context) }) {
-            return "MCP server '$serverName' is not selected for this assistant."
+            return Activation(false, "MCP server '$serverName' is not selected for this assistant.")
         }
         var startError = "MCP service could not start: $serverName"
         val started = runBlocking {
@@ -3914,17 +3912,17 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
                 if (status is com.ai.assistance.operit.data.mcp.plugins.MCPStarter.StartStatus.Error) startError = status.message
             }
         }
-        if (!started) return startError
+        if (!started) return Activation(false, startError)
         val serverConfig = getAvailableServerPackages()[serverName]
-            ?: return "Cannot get MCP server configuration: $serverName"
+            ?: return Activation(false, "Cannot get MCP server configuration: $serverName")
 
         // 创建MCP包
         val mcpLoadResult = MCPPackage.loadFromServer(context, serverConfig)
         val mcpPackage =
             mcpLoadResult.mcpPackage
-                ?: return mcpLoadResult.errorMessage?.let {
+                ?: return Activation(false, mcpLoadResult.errorMessage?.let {
                     "Cannot connect to MCP server '$serverName': $it"
-                } ?: "Cannot connect to MCP server: $serverName"
+                } ?: "Cannot connect to MCP server: $serverName")
 
         // 转换为标准工具包
         val toolPackage = mcpPackage.toToolPackage()
@@ -3932,20 +3930,24 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
         // 获取或创建MCP工具执行器
         val mcpToolExecutor = MCPToolExecutor(context, mcpManager)
 
-        // 注册包中的每个工具 - 使用 serverName:toolName 格式
-        toolPackage.tools.forEach { packageTool ->
-            val toolName = "$serverName:${packageTool.name}"
+        // This list was returned by live discovery; stale tools from a previous
+        // catalogue must not remain selectable after reactivation.
+        val names = toolPackage.tools.map { "$serverName:${it.name}" }.toSet()
+        aiToolHandler.replaceMcpTools(serverName, names) {
+            toolPackage.tools.forEach { packageTool ->
+                val toolName = "$serverName:${packageTool.name}"
 
-            // 使用MCP特定的执行器注册工具
-            aiToolHandler.registerTool(
-                name = toolName,
-                executor = mcpToolExecutor
-            )
+                // 使用MCP特定的执行器注册工具
+                aiToolHandler.registerTool(
+                    name = toolName,
+                    executor = mcpToolExecutor
+                )
 
-            AppLogger.d(TAG, "Registered MCP tool: $toolName")
+                AppLogger.d(TAG, "Registered MCP tool: $toolName")
+            }
         }
 
-        return generateMCPSystemPrompt(toolPackage, serverName)
+        return Activation(true, generateMCPSystemPrompt(toolPackage, serverName))
     }
 
     /** 为MCP服务器生成系统提示 */

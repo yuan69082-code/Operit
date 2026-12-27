@@ -385,13 +385,14 @@ class AttachmentDelegate(private val context: Context, private val toolHandler: 
             packageManager.enablePackage(packageName)
         }
 
-        val packageContent = packageManager.usePackage(packageName)
-        if (isPackageAttachmentError(packageName, packageContent)) {
-            AppLogger.w(TAG, "添加包附件失败: $packageName, reason=$packageContent")
+        val activation = packageManager.executeUsePackageTool("use_package", packageName)
+        if (!activation.success) {
+            AppLogger.w(TAG, "添加包附件失败: $packageName, reason=${activation.error}")
             _toastEvent.emit(context.getString(R.string.attachment_package_failed, packageName))
             return
         }
 
+        val packageContent = activation.result.toString()
         val attachmentInfo =
             AttachmentInfo(
                 filePath = packageAttachmentPath(packageName),
@@ -597,21 +598,6 @@ class AttachmentDelegate(private val context: Context, private val toolHandler: 
                     }
             }
         }
-    }
-
-    private fun isPackageAttachmentError(packageName: String, packageContent: String): Boolean {
-        if (packageContent.isBlank()) {
-            return true
-        }
-        return packageContent.startsWith("Package not found: ") ||
-            packageContent.startsWith("Failed to load package data for: ") ||
-            packageContent.startsWith("Missing required environment variables for package ") ||
-            packageContent.startsWith("ToolPkg container '") ||
-            packageContent.contains(" is inactive.") ||
-            packageContent.startsWith("MCP server '") ||
-            packageContent.startsWith("Cannot connect to MCP server") ||
-            packageContent.startsWith("Cannot get MCP server configuration") ||
-            packageContent == "Skill '$packageName' is set to not show to AI"
     }
 
     /** Removes an attachment by its file path */
