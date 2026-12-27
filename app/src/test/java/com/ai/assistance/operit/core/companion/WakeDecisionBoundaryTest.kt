@@ -61,6 +61,30 @@ class WakeDecisionBoundaryTest {
         assertOnlyExample("“她说“示例”<companion_message>合成示例</companion_message>”")
     }
 
+    @Test fun aBareNoteMarkerInInlineCodeIsNotTheStartOfAPrivateBlock() {
+        val syntax = "语法是 `<companion_note>`，请留意"
+        assertEquals(WakeReply.Message(syntax), WakeReply.parse(message(syntax)))
+        assertEquals(WakeReply.Message("“$syntax”"), WakeReply.parse(message("“$syntax”")))
+        for (unpaired in listOf("``<companion_note>`", "`<companion_note>``", "\\`<companion_note>`")) {
+            assertTrue(WakeReply.parse(message("${unpaired}未闭合")) is WakeReply.Invalid)
+        }
+        for (name in listOf("companion_note", "activity_note", "waking_note")) {
+            val example = "用 `` <$name> `` 开始"
+            val hidden = "<$name>私密原文</$name>"
+            assertEquals(WakeReply.Message("$example 后文"), WakeReply.parse(message("$example${hidden}后文")))
+            assertEquals(WakeReply.Message("前` `后"), WakeReply.parse(message("前`$hidden`后")))
+            assertTrue(WakeReply.parse(message("前`<$name>未结束的私密原文`后")) is WakeReply.Invalid)
+            assertTrue(WakeReply.parse(message("前<$name>未结束的私密原文")) is WakeReply.Invalid)
+        }
+    }
+
+    @Test fun selfClosingSearchDoesNotConsumeTheFollowingDecision() {
+        val search = "<search query='x'/>"
+        assertEquals(WakeReply.Message("合成示例"), WakeReply.parse(search + message("合成示例")))
+        assertSame(WakeReply.Quiet, WakeReply.parse(search + quiet))
+        assertTrue(WakeReply.parse("<search query='x'>" + message("未闭合的搜索内容")) is WakeReply.Invalid)
+    }
+
     @Test fun aNestedPrivateCloseCannotPromoteTheRestOfItsParent() {
         val fake = message("不应发送")
         for (name in listOf("companion_note", "activity_note", "waking_note", "tool", "tool_result",

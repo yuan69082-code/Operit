@@ -19,6 +19,7 @@ internal sealed interface WakeReply {
         private val quotes = mapOf('“' to '”', '‘' to '’', '「' to '」', '『' to '』',
             '«' to '»', '‹' to '›', '"' to '"', '\'' to '\'')
         private val quotedElements = setOf("blockquote", "quote", "pre", "code")
+        private val noteSyntax = Regex("""(\x60+)[ \t]*<(?:companion_note|activity_note|waking_note)>[ \t]*\1(?!\x60)""")
 
         fun parse(raw: String): WakeReply {
             var quiet = false
@@ -34,6 +35,16 @@ internal sealed interface WakeReply {
                 val ch = raw[i]
                 val visible = hidden.isEmpty()
                 val literal = visible && i < literalEnd
+                // An inline example containing only the opening marker has no
+                // payload. Even one extra word must still go through redaction.
+                if (visible && body != null && ch == '`' && raw.getOrNull(i - 1) != '`') {
+                    val syntax = noteSyntax.matchAt(raw, i)
+                    if (syntax != null && (!literal || syntax.range.last < literalEnd)) {
+                        body.append(syntax.value)
+                        i = syntax.range.last + 1
+                        continue
+                    }
+                }
                 val tag = if (ch == '<') privateTag.matchAt(raw, i) else null
                 if (tag != null) {
                     val name = tag.groupValues[2].lowercase()
