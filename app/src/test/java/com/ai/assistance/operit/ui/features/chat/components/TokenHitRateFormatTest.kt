@@ -36,4 +36,11 @@ class TokenHitRateFormatTest {
     fun handlesZeroCache() {
         assertEquals("0.00%", formatCacheHitRate(0L, 100L))
     }
+
+    @Test
+    fun guardsConflictingCountsAndFloatingPointSaturation() {
+        assertEquals("-", formatCacheHitRate(101, 100))
+        assertEquals("-", formatCacheHitRate(-1, 100))
+        assertEquals("99.99%", formatCacheHitRate(Long.MAX_VALUE - 1, Long.MAX_VALUE))
+    }
 }

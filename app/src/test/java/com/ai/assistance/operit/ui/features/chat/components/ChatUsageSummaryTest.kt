@@ -1,0 +1,131 @@
+package com.ai.assistance.operit.ui.features.chat.components
+
+import android.app.Application
+import android.content.Context
+import com.ai.assistance.operit.api.chat.llmprovider.OpenAIProvider
+import com.ai.assistance.operit.api.chat.llmprovider.SingleApiKeyProvider
+import com.ai.assistance.operit.core.chat.hooks.PromptTurn
+import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
+import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
+import com.ai.assistance.operit.data.model.ChatMessage
+import com.ai.assistance.operit.data.model.ToolPrompt
+import com.ai.assistance.operit.data.stats.ChatTurnMeter
+import com.ai.assistance.operit.data.stats.ChatTurnUsage
+import com.ai.assistance.operit.data.stats.ChatUsageEvidence
+import com.ai.assistance.operit.data.stats.ChatUsageStep
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(OperitStorageTestRunner::class)
+@Config(sdk = [28], application = Application::class, qualifiers = "zh-rCN")
+class ChatUsageSummaryTest {
+    private val context: Context = RuntimeEnvironment.getApplication()
+    private val message = ChatMessage(sender = "ai", inputTokens = 700, outputTokens = 70,
+        cachedInputTokens = -1, sentAt = 100)
+
+    @Test fun sixToolResultsAndOneMissingCacheReadingSurviveToSummary(): Unit = runBlocking {
+        for (streaming in listOf(true, false)) {
+            val captured = mutableListOf<JSONObject>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val index = captured.size
+                val body = Buffer().also { chain.request().body!!.writeTo(it) }
+                captured += JSONObject(body.readUtf8())
+                val usage = JSONObject().put("prompt_tokens", if (index == 0) 31755 else 80000)
+                    .put("completion_tokens", 10)
+                if (index != 3) usage.put("prompt_tokens_details",
+                    JSONObject().put("cached_tokens", if (index == 0) 10000 else 70000))
+                val mime = if (streaming) "text/event-stream" else "application/json"
+                val reply = if (streaming) {
+                    val tail = """{"choices":[],"usage":$usage}"""
+                    listOf("""{"choices":[{"delta":{"content":"ok"}}]}""",
+                        """{"choices":[{"delta":{},"finish_reason":"stop"}]}""", tail, tail, "[DONE]")
+                        .joinToString("") { "data: $it\n\n" }
+                } else """{"choices":[{"message":{"content":"ok"}}],"usage":$usage}"""
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK").header("Content-Type", mime)
+                    .body(reply.toResponseBody(mime.toMediaType())).build()
+            }.build()
+            val provider = OpenAIProvider("https://example.test/v1/chat/completions",
+                SingleApiKeyProvider("synthetic"), "test", client, enableToolCall = true, includeUsageInStream = true)
+            val history = mutableListOf(PromptTurn(PromptTurnKind.SYSTEM, "system"), PromptTurn(PromptTurnKind.USER, "test"))
+            val meter = ChatTurnMeter()
+            repeat(7) { index ->
+                val request = meter.begin()
+                provider.sendMessage(context, history, stream = streaming,
+                    availableTools = listOf(ToolPrompt("synthetic", "test")),
+                    onTokensUpdated = { input, _, output -> request.update(input, output) },
+                    onUsageReported = { value, attempt -> request.reported(value, attempt) },
+                    onUsageFinalized = { request.finalized(it) }, enableRetry = false, recordTokenUsage = false
+                ).collect {}
+                request.finish(provider.inputTokenCount, provider.outputTokenCount)
+                val messages = captured[index].getJSONArray("messages")
+                assertEquals(2 + 2 * index, messages.length())
+                repeat(index) { pair ->
+                    val call = messages.getJSONObject(2 + 2 * pair).getJSONArray("tool_calls").getJSONObject(0)
+                    val result = messages.getJSONObject(3 + 2 * pair)
+                    assertEquals(call.getString("id"), result.getString("tool_call_id"))
+                    assertTrue(result.toString().contains("result-$pair-end"))
+                }
+                if (index < 6) {
+                    history += PromptTurn(PromptTurnKind.ASSISTANT,
+                        """<tool name="synthetic"><param name="i">$index</param></tool>""")
+                    history += PromptTurn(PromptTurnKind.TOOL_RESULT,
+                        """<tool_result name="synthetic"><content>result-$index-end</content></tool_result>""", "synthetic")
+                }
+            }
+            assertEquals(7, captured.size)
+            val usage = meter.snapshot()
+            val chat = UUID.randomUUID().toString()
+            val recorded = message.copy(inputTokens = 511755)
+            ChatUsageEvidence.save(context, chat, recorded.sentAt, usage)
+            val stored = ChatUsageEvidence.read(context, chat, recorded)!!
+            val label = context.turnSummary(recorded, stored)
+            assertTrue(label.contains("511825") && label.contains("≥360000") && label.contains("1/7"))
+            assertFalse(label.contains("%"))
+        }
+    }
+
+    @Test fun sameTurnReadThroughAndRegeneratedAnswerAreIsolated(): Unit = runBlocking {
+        val chat = UUID.randomUUID().toString()
+        val partial = ChatTurnUsage(List(7) { ChatUsageStep(100, 10, if (it == 4) null else 60, null, true, true) })
+        ChatUsageEvidence.save(context, chat, message.sentAt, partial)
+        val copy = ChatUsageEvidence.read(context, chat, message)!!
+        val text = context.turnSummary(message, copy)
+        assertTrue(text.contains("≥360") && text.contains("1/7"))
+        assertFalse(text.contains("%"))
+        assertEquals(copy.steps, ChatUsageEvidence.read(context, chat, message.copy(sender = "user"))!!.steps)
+        assertNull(ChatUsageEvidence.read(context, "other-$chat", message))
+        val next = message.copy(sentAt = 101, selectedVariantIndex = 1)
+        assertNull(ChatUsageEvidence.read(context, chat, next))
+        assertNull(ChatUsageEvidence.read(context, chat, message.copy(outputTokens = 60)))
+        val known = ChatTurnUsage(List(7) { ChatUsageStep(100, 10, 60, 0, true, true) })
+        ChatUsageEvidence.save(context, chat, next.sentAt, known)
+        val variant = next.copy(cachedInputTokens = 420)
+        assertTrue(context.turnSummary(variant, ChatUsageEvidence.read(context, chat, variant)).contains("60.00%"))
+        assertEquals(copy.steps, ChatUsageEvidence.read(context, chat, message)!!.steps)
+    }
+
+    @Test fun unreportedAndDefaultZeroCannotProduceZeroPercent() {
+        val unknown = ChatTurnUsage(listOf(ChatUsageStep(700, 70, null, null, true, true)))
+        val confirmed = ChatTurnUsage(listOf(ChatUsageStep(700, 70, 0, null, true, true)))
+        val zero = message.copy(cachedInputTokens = 0)
+        assertFalse(context.turnSummary(message, unknown).contains("%"))
+        assertFalse(context.turnSummary(zero, null).contains("%"))
+        assertTrue(context.turnSummary(zero, confirmed).contains("0.00%"))
+        val estimated = ChatTurnUsage(listOf(ChatUsageStep(700, 70, 100, 20, false, true)))
+        assertFalse(context.turnSummary(message, estimated).contains("%"))
+        assertTrue(context.turnSummary(message, estimated).contains("≈700"))
+    }
+}

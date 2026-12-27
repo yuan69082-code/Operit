@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="turn_usage_repair">Step %1$d · Report correction  ↑ %2$s  ↓ %3$s</string>
+    <string name="turn_usage_total">%1$s tokens  ↑ %2$s  ↓ %3$s</string>
+    <string name="turn_usage_read">Cache read %1$s</string>
+    <string name="turn_usage_write">Cache write %1$s</string>
+    <string name="turn_usage_fraction">%1$s of input</string>
+    <string name="turn_usage_missing">≥%1$d · %2$d/%3$d missing</string>
+    <string name="turn_usage_unknown">Unreported</string>
+    <string name="turn_usage_absent">No record</string>
+    <string name="turn_usage_no_ratio">The share of input read from cache needs all read counts and a complete input total.</string>
+    <string name="turn_usage_scope">Cache share is total reads divided by total input across all steps.</string>
+    <string name="turn_usage_notes">↑ input, ↓ output. ≈ includes estimates or partial counts. ≥ is a lower bound. Usage does not show the actual charge.</string>
+    <string name="turn_usage_unavailable">No step details are available on this device.</string>
+    <string name="turn_usage_show">Show %1$d steps</string>
+    <string name="turn_usage_hide">Hide steps</string>
+    <string name="turn_usage_step">Step %1$d  ↑ %2$s  ↓ %3$s</string>
+    <string name="turn_usage_loading">Loading usage…</string>
+    <string name="turn_usage_legacy">Recorded %1$d</string>
+    <string name="turn_usage_none">No usage recorded for this message.</string>
+    <string name="turn_usage_missing_all">Unreported · %1$d/%1$d missing</string>
+</resources>
