@@ -27,9 +27,12 @@ internal data class LifeOrigin private constructor(
                     val text = source.text("text") ?: return
                     val author = source.text("author") ?: return
                     if (pointer.getString("kind") == "message") {
-                        if (loc.text("chat_id") != chat) return
+                        if (source.text("type") != "saved_chat_excerpt" || loc.text("chat_id") != chat) return
                         route.put("variant", loc.index("variant") ?: return).put("start", loc.index("start") ?: return)
-                    } else route.put("book", loc.text("book") ?: return)
+                    } else {
+                        if (source.text("type") != "saved_study_reply") return
+                        route.put("book", loc.text("book") ?: return)
+                    }
                     route.put("author", author).put("count", text.codePointCount(0, text.length))
                         .put("digest", InnerStructure.hash(text))
                     pointer.put("source_at", pointer.getLong("version"))
@@ -79,7 +82,10 @@ internal data class LifeOrigin private constructor(
             val container = when (kind) {
                 "event" -> chat.takeIf { version == 1L && sourceAt > 0 && route.text("digest")?.length == 64 &&
                     (id.startsWith("input:") || id == "message:$chat:user:$sourceAt") } ?: return null
-                "message" -> chat.takeIf { id.toLongOrNull()?.takeIf { it > 0 }?.toString() == id } ?: return null
+                // persistWakeMessage reserves a negative primary key for an explicit contact.
+                "message" -> chat.takeIf {
+                    id.toLongOrNull()?.takeIf { it != 0L && it != Long.MIN_VALUE }?.toString() == id
+                } ?: return null
                 "study_reply" -> route.text("book") ?: return null
                 "activity_part" -> route.text("activity_id")?.takeIf { id.startsWith("$it:") } ?: return null
                 "memory" -> route.text("store")?.takeIf { version <= Int.MAX_VALUE && (it == "daily" || it.length == 64) } ?: return null
@@ -122,7 +128,9 @@ internal data class LifeOrigin private constructor(
         val text = note.text("text") ?: return null
         if (note.text("author") != author || note.number("at") != version || note.optBoolean("withdrawn") ||
             InnerStructure.hash(text.take(800)) != digest) return null
-        return row(version, text, "书房回信 · " + book.optString("title")).put("book", container)
+        val excerpt = text.take(800)
+        val label = if (excerpt.length == text.length) "书房回信" else "书房回信节选，全文可在书房查看"
+        return row(version, excerpt, "$label · " + book.optString("title")).put("book", container)
             .apply { if (!note.isNull("version")) put("chapter_version", note.getString("version")) }
     }
 

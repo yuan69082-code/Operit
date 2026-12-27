@@ -75,6 +75,33 @@ class LifeOriginTest {
         missing { _, event -> event.put("extra", true) }
     }
 
+    @Test fun studyExcerptDoesNotClaimWordsBeyondTheRecordedSpan() {
+        val text = "字".repeat(800)
+        val ref = route(origin(source("saved_study_reply", JSONObject().put("book", "b").put("reply_id", "n"), text)))
+        val note = JSONObject().put("id", "n").put("author", "user").put("at", at).put("text", text + "未被引用")
+        val reply = ref.study(JSONObject().put("id", "b").put("notes", JSONArray().put(note)))
+        assertEquals(text, requireNotNull(reply).getJSONObject("content").getString("text"))
+        assertFalse(reply.toString().contains("未被引用"))
+        val counterfeit = message().put("type", "some_other_index")
+        counterfeit.getJSONObject("locator").put("kind", "message").put("id", "77").put("version", at)
+        assertNull(PrivateRecordReference.read(role, origin(counterfeit)))
+    }
+
+    @Test fun reservedWakeMessageKeysCanBeOpenedWithoutRelaxingOtherCoordinates() {
+        val item = message()
+        val key = -8_750_132_983_758_249_644L
+        val locator = item.getJSONObject("locator").put("message_id", key).put("start", 0)
+        item.put("author", role)
+        val ref = route(origin(item))
+        assertNotNull(ref.message(chat, key, at, 1, 0, role, item.getString("text")))
+        assertNull(ref.message(chat, -key, at, 1, 0, role, item.getString("text")))
+        assertNull(ref.message(chat, key, at, 1, 0, "user", item.getString("text")))
+        for (bad in listOf("0", "-0", "+7", "-07", "1E8", Long.MIN_VALUE.toString())) {
+            locator.put("message_id", bad)
+            assertNull(PrivateRecordReference.read(role, origin(item)))
+        }
+    }
+
     @Test fun privateMessageRequiresVariantOffsetDigestAndOwnerWithoutCopyingTheText() {
         val source = message()
         val pointer = origin(source)
