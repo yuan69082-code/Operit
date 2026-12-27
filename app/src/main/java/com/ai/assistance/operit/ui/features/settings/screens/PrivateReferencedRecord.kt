@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.ui.features.settings.screens
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -88,7 +89,13 @@ internal fun PrivateReferencedRecord(
                 Text(privateReferenceNames.getValue(reference.kind), style = MaterialTheme.typography.titleSmall)
                 val at = record.optLong("at", record.optLong("updated"))
                 if (at > 0) Text("记录时间：${privateTime(at)}")
-                PrivateContent(record.optJSONObject("content") ?: record)
+                val content = record.optJSONObject("content") ?: record
+                if (reference.external == null) PrivateContent(content)
+                else {
+                    // Exact quotations such as "like" and "true" must not go through the enum translator.
+                    Text(content.getString("notice"), style = MaterialTheme.typography.bodySmall)
+                    SelectionContainer { Text(content.getString("text")) }
+                }
                 val currentVersion = head?.optLong("version")
                 if (!showCurrent && currentVersion != null && currentVersion != reference.version) {
                     TextButton(onClick = { showCurrent = true }) { Text("另看当前第 $currentVersion 版") }
