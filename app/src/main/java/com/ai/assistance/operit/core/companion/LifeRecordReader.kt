@@ -4,6 +4,7 @@ import android.content.Context
 import com.ai.assistance.operit.core.memory.DailyMemoryIndex
 import com.ai.assistance.operit.core.memory.DailyMemoryStore
 import com.ai.assistance.operit.data.model.CharacterCardMemoryProfileBindingMode
+import com.ai.assistance.operit.data.model.ChatMessageDisplayMode
 import com.ai.assistance.operit.data.preferences.AssistantScope
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
@@ -23,6 +24,14 @@ internal class LifeRecordReader(private val context: Context) {
             suspend fun current() = AssistantWindowRouter.chat(context, role) == chat && !states.requireRecipient(role, chat)
             if (!current()) return@withContext null
             val item = when (ref.kind) {
+                "event" -> {
+                    val messages = ChatHistoryManager.getInstance(context)
+                        .loadChatMessagesWindow(chat, ref.sourceAt, ref.sourceAt)
+                    ref.input(messages.asSequence().filter {
+                        it.timestamp == ref.sourceAt && it.sender == "user" && !it.isVariantPreview &&
+                            it.displayMode == ChatMessageDisplayMode.NORMAL
+                    }.map { states.spokenMessage(it.content) })
+                }
                 "message" -> {
                     val history = ChatHistoryManager.getInstance(context)
                     val m = history.assistantActivityDetail(role, ref.id.toLong(), ref.start).message

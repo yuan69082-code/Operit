@@ -19,6 +19,62 @@ class LifeOriginTest {
     private fun message() = source("saved_chat_excerpt", JSONObject().put("chat_id", chat).put("message_id", 77L)
         .put("variant", 1).put("start", 150))
 
+    private fun input(text: String, direct: Boolean = false, alter: (JSONObject, JSONObject) -> Unit = { _, _ -> }): JSONObject {
+        val window = "id:with:colons"
+        val saved = JSONObject().put("id", "message:$window:user:$at").put("contact_at", at).put("author", "user")
+            .put("chat", window).put("recipient", role).put("source_chat", window).put("source", "user_message")
+            .put("detail", text.take(240))
+        if (text.length >= 240) saved.put("contact_digest", InnerStructure.hash(text))
+        val event = if (direct) saved else JSONObject(saved.toString()).apply {
+            remove("contact_digest")
+            remove("contact_at")
+            put("id", "input:abc").put("author", JSONObject.NULL).put("message_source_at", at)
+        }
+        val id = event.getString("id")
+        val frame = InternalStateFrame("state-frame:abc", role, window, 1, at + 70, setOf(id), emptyMap(), 1)
+        val binding = JSONObject().put("hash", InnerStructure.hash(event)).put("source", "user_message")
+        val adopted = JSONObject().put("owner", role).put("source_chat", window).put("at", at + 90)
+            .put("storage_kind", "experience").put("id", "tea").put("version", 1)
+            .put("content", JSONObject().put("bindings", JSONObject().put(id, binding)))
+        alter(saved, event)
+        val events = JSONArray().put(saved)
+        if (!direct) events.put(event)
+        SubjectOrigins.bind(adopted, frame, events)
+        return SubjectOrigins.changes(adopted).single().getJSONObject("origin")
+    }
+
+    @Test fun matchingInputUsesContactTimeAndOnlyOneExactVisibleText() {
+        val text = "上次那杯茶"
+        for (direct in listOf(false, true)) {
+            val pointer = input(text, direct)
+            assertFalse(pointer.toString().contains(text))
+            val ref = route(pointer)
+            assertEquals(at, ref.sourceAt)
+            val result = requireNotNull(ref.input(sequenceOf("同毫秒另一个话题", text)))
+            assertEquals(text, result.getJSONObject("content").getString("text"))
+            assertEquals(at, result.getLong("at"))
+            assertNull(ref.input(sequenceOf(text, text)))
+            assertNull(ref.input(sequenceOf("已编辑")))
+        }
+    }
+
+    @Test fun inputCannotBeGuessedFromPreviewWindowOrFrameTime() {
+        val prefix = "茶".repeat(240)
+        val text = prefix + "后续"
+        val ref = route(input(text))
+        assertNull(ref.input(sequenceOf(prefix + "另一个结尾")))
+        assertNotNull(ref.input(sequenceOf(text)))
+        fun missing(alter: (JSONObject, JSONObject) -> Unit) =
+            assertNull(PrivateRecordReference.read(role, input(text, alter = alter)))
+        missing { saved, _ -> saved.remove("contact_digest") }
+        missing { saved, _ -> saved.put("source_chat", "elsewhere") }
+        missing { saved, _ -> saved.put("author", "A") }
+        missing { _, event -> event.remove("message_source_at") }
+        missing { _, event -> event.put("recipient", "B") }
+        missing { _, event -> event.put("source", "wake") }
+        missing { _, event -> event.put("extra", true) }
+    }
+
     @Test fun privateMessageRequiresVariantOffsetDigestAndOwnerWithoutCopyingTheText() {
         val source = message()
         val pointer = origin(source)

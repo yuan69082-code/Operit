@@ -353,6 +353,10 @@ class InternalStateStore(private val context: Context) {
     suspend fun message(chat: String, message: ChatMessage) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         messageNow(chat, message)
     }
+    internal fun spokenMessage(content: String): String =
+        CompanionPolicy.spoken(com.ai.assistance.operit.util.ChatUtils.removeThinkingContent(content))
+            .replace(Regex("<tool(?:_result)?\\b[\\s\\S]*?</tool(?:_result)?>"), " ").trim()
+
     private suspend fun messageNow(chat: String, message: ChatMessage) {
         if (message.isVariantPreview || message.displayMode != ChatMessageDisplayMode.NORMAL || message.content.isBlank()) return
         if (message.sender !in setOf("user", "ai", "assistant")) return
@@ -366,8 +370,7 @@ class InternalStateStore(private val context: Context) {
         val author = if (group && message.sender != "user") com.ai.assistance.operit.core.group.GroupProvenance.author(context, chat, message) else null
         val actors = InternalStateEvents.actors(group, message.sender == "user", metadata.characterCardId, members, author)
         // Strip tool markup/thinking before recording the actual reply; tools are separate facts.
-        val spoken = CompanionPolicy.spoken(com.ai.assistance.operit.util.ChatUtils.removeThinkingContent(message.content))
-            .replace(Regex("<tool(?:_result)?\\b[\\s\\S]*?</tool(?:_result)?>"), " ").trim()
+        val spoken = spokenMessage(message.content)
         if (spoken.isBlank()) return
         actors.distinct().forEach { actor ->
             event(actor, chat, "message:$chat:${message.sender}:${message.timestamp}",

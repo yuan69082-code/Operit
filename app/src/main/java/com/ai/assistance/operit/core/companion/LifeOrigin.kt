@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.companion
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Only the host produces these coordinates. They add no new read rights and never contain prose.
@@ -7,7 +8,8 @@ import org.json.JSONObject
 internal data class LifeOrigin private constructor(
     val owner: String, val kind: String, val id: String, val version: Long,
     val chat: String, val container: String, val variant: Int, val start: Int,
-    private val count: Int, private val digest: String, private val author: String
+    private val count: Int, private val digest: String, private val author: String,
+    val sourceAt: Long
 ) {
     companion object {
         private fun JSONObject.text(key: String) = (opt(key) as? String)?.takeIf { it.isNotBlank() }
@@ -43,6 +45,29 @@ internal data class LifeOrigin private constructor(
             pointer.put("route", route)
         }
 
+        /** A frame timestamp is not a message timestamp. Use only the exact contact marked by prepare.
+         * Messages can share a millisecond, and contact detail is only a 240-character preview. */
+        fun attachInput(pointer: JSONObject, binding: JSONObject, events: JSONArray, chat: String) {
+            val owner = pointer.text("owner") ?: return
+            val id = pointer.text("id") ?: return
+            fun event(key: String) = (0 until events.length()).asSequence().mapNotNull { events.optJSONObject(it) }
+                .singleOrNull { it.text("id") == key }?.takeIf { it.text("chat") == chat &&
+                    it.text("source_chat") == chat && it.text("recipient") == owner && it.text("source") == "user_message" }
+            val input = event(id) ?: return
+            if (InnerStructure.hash(input) != binding.text("hash")) return
+            val contact = if (id.startsWith("input:")) {
+                val at = input.number("message_source_at") ?: return
+                event("message:$chat:user:$at") ?: return
+            } else input
+            val at = contact.number("contact_at")?.takeIf { it > 0 } ?: return
+            val detail = contact.text("detail") ?: return
+            if (contact.text("id") != "message:$chat:user:$at" || contact.text("author") != "user" ||
+                input.text("detail") != detail) return
+            val digest = if (detail.length < 240) InnerStructure.hash(detail)
+                else contact.text("contact_digest")?.takeIf { it.length == 64 } ?: return
+            pointer.put("source_at", at).put("route", JSONObject().put("chat", chat).put("digest", digest))
+        }
+
         fun read(role: String, pointer: JSONObject): LifeOrigin? {
             if (role.isBlank() || pointer.text("owner") != role || pointer.optBoolean("private_original_omitted")) return null
             val kind = pointer.text("kind") ?: return null
@@ -50,7 +75,10 @@ internal data class LifeOrigin private constructor(
             val version = pointer.number("version")?.takeIf { it > 0 } ?: return null
             val route = pointer.optJSONObject("route") ?: return null
             val chat = route.text("chat") ?: return null
+            val sourceAt = pointer.number("source_at") ?: 0
             val container = when (kind) {
+                "event" -> chat.takeIf { version == 1L && sourceAt > 0 && route.text("digest")?.length == 64 &&
+                    (id.startsWith("input:") || id == "message:$chat:user:$sourceAt") } ?: return null
                 "message" -> chat.takeIf { id.toLongOrNull()?.takeIf { it > 0 }?.toString() == id } ?: return null
                 "study_reply" -> route.text("book") ?: return null
                 "activity_part" -> route.text("activity_id")?.takeIf { id.startsWith("$it:") } ?: return null
@@ -62,7 +90,7 @@ internal data class LifeOrigin private constructor(
                     route.text("author") == null || (route.index("count") ?: 0) !in 1..1200)) return null
             if (kind == "message" && (route.index("start") == null || route.index("variant") == null)) return null
             return LifeOrigin(role, kind, id, version, chat, container, route.optInt("variant"), route.optInt("start"),
-                route.optInt("count"), route.optString("digest"), route.optString("author"))
+                route.optInt("count"), route.optString("digest"), route.optString("author"), sourceAt)
         }
     }
 
@@ -79,6 +107,12 @@ internal data class LifeOrigin private constructor(
         if (InnerStructure.hash(quoted) != digest) return null
         // A variant can share the same prefix or have been edited after it. Only the cited span is verified.
         return row(at, quoted, "来自原对话中核对过的片段，未引用的部分不在这里显示。")
+    }
+
+    fun input(spokenAtTime: Sequence<String>): JSONObject? {
+        if (kind != "event") return null
+        val spoken = spokenAtTime.singleOrNull { it.isNotBlank() && InnerStructure.hash(it) == digest } ?: return null
+        return row(sourceAt, spoken, "已核对这次输入的可见原话。没有包含自动附加的材料。")
     }
 
     fun study(book: JSONObject): JSONObject? {

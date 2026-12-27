@@ -61,7 +61,7 @@ internal object SubjectOrigins {
 
     /** Run only on already validated report rows. Preserve normal evidence snapshots
      * and read rights; only the links below are shared across kinds. */
-    fun bind(row: JSONObject, frame: InternalStateFrame) {
+    fun bind(row: JSONObject, frame: InternalStateFrame, events: JSONArray? = null) {
         val kind = row.optString("storage_kind")
         if (kind !in adopted || row.optString("owner") != frame.roleId) return
         val content = row.getJSONObject("content")
@@ -74,7 +74,11 @@ internal object SubjectOrigins {
             if (source != null && source.optString("id") == ref) {
                 origin(source, frame.roleId, frame.chatId)?.let(links::add)
             } else if (ref in frame.eventIds) {
-                pointer(frame.roleId, "event", ref, 1)?.let(links::add)
+                pointer(frame.roleId, "event", ref, 1)?.let { pointer ->
+                    if (events != null && binding.optString("source") == "user_message")
+                        LifeOrigin.attachInput(pointer, binding, events, frame.chatId)
+                    links.add(pointer)
+                }
                 if (binding.optString("source") == "user_message" &&
                     ref == "input:" + frame.id.removePrefix("state-frame:")) row.put("user_input_evidence", ref)
             }

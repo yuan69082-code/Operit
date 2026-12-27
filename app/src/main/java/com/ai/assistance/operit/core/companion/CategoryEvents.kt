@@ -111,7 +111,7 @@ internal object CategoryEvents {
             data.put("category_commit", journal)
         }
         val rows = journal.getJSONArray("rows")
-        SubjectOrigins.bind(row, frame)
+        SubjectOrigins.bind(row, frame, data.optJSONArray("events"))
         rows.put(row)
     }
     fun apply(data: JSONObject, frame: InternalStateFrame, actions: JSONArray, now: Long,
