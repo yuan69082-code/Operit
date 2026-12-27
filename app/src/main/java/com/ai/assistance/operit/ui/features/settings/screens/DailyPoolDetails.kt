@@ -41,9 +41,13 @@ internal fun PoolSource(reader: DailyPoolReader, id: String, evidence: JSONObjec
         val time = poolStamp(source.getLong("at"), reader.zone, dateOnly = legacy)
         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
             Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("${poolAuthor(author)} · $time", style = MaterialTheme.typography.labelLarge)
+                Text("${poolSourceLabel(source, quoteOk)} · 来源时间 $time", style = MaterialTheme.typography.labelLarge)
+                if (author == "user" || author == "ai" || author == "assistant") {
+                    PoolNote(if (poolCurrentChat(source)) "该私聊目前属于这位助手。"
+                        else "这段内容来自本助手的存档，当前无法核对原私聊归属。")
+                }
                 if (legacy) PoolNote("这是旧档案里的记述，未核实为用户原话。")
-                if (evidence != null && !quoteOk) PoolNote("引文与来源位置不一致，请直接核对原文。")
+                if (evidence != null && !quoteOk) PoolNote("未能核对引文、时间或说话者，请查看下方存档。")
                 if (author == "tool_result") {
                     PoolNote("回执只说明工具返回的结果，无法据此判断事情已经办妥。")
                 } else if (quoteOk) {

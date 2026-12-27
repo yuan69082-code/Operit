@@ -19,11 +19,11 @@ internal val migrationStates = mapOf(
 
 internal fun poolBackupState(state: String) = when (state) {
     "exporting" -> "正在导出"
-    "exported_verified" -> "已导出并验证"
+    "exported_verified" -> "本机备份文件和清单已校验"
     "expired_copy" -> "旧副本已清理"
     "failed" -> "备份或检查失败"
     "validating" -> "正在验证"
-    "verified" -> "已验证"
+    "verified" -> "已核对文件和引用，尚未恢复"
     "restoring" -> "正在恢复"
     "restored" -> "已恢复"
     "restore_failed" -> "恢复失败"
@@ -31,7 +31,7 @@ internal fun poolBackupState(state: String) = when (state) {
 }
 
 internal fun poolAuthor(author: String) = when (author) {
-    "user" -> "用户原话"
+    "user" -> "用户发言"
     "ai", "assistant" -> "AI 回复"
     "legacy_record" -> "旧导入记录"
     "tool_result" -> "工具回执"
@@ -50,8 +50,11 @@ internal fun poolDraft(row: JSONObject, zone: ZoneId): DailyPoolCard {
     val sources = payload.poolArray("evidence")
     val labels = sources.map { poolAuthor(it.optString("author")) }.distinct().joinToString("、")
     val first = sources.singleOrNull()
-    val time = if (first != null && first.optString("author") != "legacy_record" && first.optLong("at") != 0L)
-        " · ${Instant.ofEpochMilli(first.getLong("at")).atZone(zone).format(minute)}" else ""
+    val time = if (first != null && first.optString("author") != "legacy_record" && first.optLong("at") != 0L) {
+        val sourceTime = Instant.ofEpochMilli(first.getLong("at")).atZone(zone)
+        if (sourceTime.toLocalDate().toString() == row.getString("day")) " · ${sourceTime.format(minute)}"
+        else " · 来源于 ${poolStamp(first.getLong("at"), zone)}"
+    } else ""
     return DailyPoolCard(
         row.getString("id"), row.getString("day"), payload.getString("title"), payload.getString("text"),
         draftStates[row.getString("state")] ?: "状态待核对", labels + time, row.poolResult()?.optString("reason").orEmpty(),
@@ -113,10 +116,29 @@ internal fun poolItem(row: JSONObject, zone: ZoneId): DailyPoolCard {
     )
 }
 
+internal fun poolCurrentChat(source: JSONObject): Boolean {
+    val chat = source.opt("chat") as? String ?: return false
+    return chat.isNotBlank() && chat == source.opt("current_private_chat")
+}
+
+internal fun poolSourceLabel(source: JSONObject, quoted: Boolean): String {
+    val author = source.getString("author")
+    return when {
+        author == "user" && quoted && poolCurrentChat(source) -> "存档中的用户原话"
+        author == "user" -> "存档发言"
+        else -> poolAuthor(author)
+    }
+}
+
 internal fun poolQuoteMatches(source: JSONObject, evidence: JSONObject): Boolean {
-    val quote = evidence.optString("quote")
-    val start = evidence.optInt("start", -1)
-    return quote.isNotBlank() && start >= 0 && source.getString("id") == evidence.optString("source") &&
-        source.getString("author") == evidence.optString("author") &&
-        source.getString("text").regionMatches(start, quote, 0, quote.length)
+    val quote = evidence.opt("quote") as? String ?: return false
+    val position = evidence.opt("start") as? Number ?: return false
+    val start = position.toInt()
+    val raw = source.getString("text")
+    // Offsets are UTF-16. A matching half of an emoji is not a complete quote.
+    if (quote.isBlank() || quote.first().isLowSurrogate() || quote.last().isHighSurrogate() ||
+        position.toDouble() != start.toDouble() || start < 0 || start > raw.length - quote.length) return false
+    if (source.has("at") && evidence.has("at") && source.getLong("at") != evidence.optLong("at")) return false
+    return source.getString("id") == evidence.opt("source") &&
+        source.getString("author") == evidence.opt("author") && raw.regionMatches(start, quote, 0, quote.length)
 }

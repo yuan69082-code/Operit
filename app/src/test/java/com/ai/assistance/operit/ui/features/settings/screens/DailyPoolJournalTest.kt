@@ -26,13 +26,37 @@ class DailyPoolJournalTest {
         assertFalse(poolQuoteMatches(source, evidence("user").put("source", "source-b")))
     }
 
+    @Test fun emojiBoundariesAndSourceStampsAreExact() {
+        val source = JSONObject().put("author", "user").put("id", "source-a").put("at", at)
+            .put("text", "🕕蓝伞")
+        val emoji = evidence("user").put("start", 0).put("quote", "🕕")
+        assertTrue(poolQuoteMatches(source, emoji))
+        assertFalse(poolQuoteMatches(source, emoji.put("quote", "🕕".take(1))))
+        assertFalse(poolQuoteMatches(source, emoji.put("start", 1).put("quote", "🕕".takeLast(1))))
+        assertFalse(poolQuoteMatches(source, evidence("user").put("start", 2.5)))
+        assertFalse(poolQuoteMatches(source, evidence("user").put("at", at - 1)))
+        val revised = draft("user").put("day", "2026-12-26")
+        assertEquals("用户发言 · 来源于 2026-12-27 · 00:09", poolDraft(revised, zone).source)
+    }
+
+    @Test fun onlyMatchingStoredWordsAndCurrentPrivateChatGetAQuoteLabel() {
+        val source = JSONObject().put("author", "user").put("chat", "bridge")
+        assertEquals("存档发言", poolSourceLabel(source, quoted = true))
+        source.put("current_private_chat", "elsewhere")
+        assertEquals("存档发言", poolSourceLabel(source, quoted = true))
+        source.put("current_private_chat", "bridge")
+        assertEquals("存档发言", poolSourceLabel(source, quoted = false))
+        assertEquals("存档中的用户原话", poolSourceLabel(source, quoted = true))
+        assertEquals("AI 回复", poolSourceLabel(source.put("author", "ai"), quoted = true))
+    }
+
     @Test fun labelsSeparateQuotesAiAndHistoricalAccounts() {
         val card = poolDraft(draft("user"), zone)
         assertEquals("2026-12-27", card.day)
-        assertEquals("用户原话 · 00:09", card.source)
+        assertEquals("用户发言 · 00:09", card.source)
         assertEquals("暂缓整理", card.state)
         assertEquals("还不知道几点关门", card.reason)
-        assertEquals("用户原话、AI 回复、旧导入记录、工具回执",
+        assertEquals("用户发言、AI 回复、旧导入记录、工具回执",
             poolDraft(draft("user", "ai", "legacy_record", "tool_result"), zone).source)
         assertEquals("旧导入记录", poolDraft(draft("legacy_record"), zone).source)
         assertEquals("日期未留存", poolStamp(0, zone))
