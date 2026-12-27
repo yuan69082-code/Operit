@@ -59,7 +59,8 @@ internal object ToolInputs {
         "get_chat_messages_range" to setOf("order"),
         "get_app_usage_time" to setOf("since_hours", "limit"),
         "get_notifications" to setOf("limit"),
-        "read_file_part" to setOf("start_line", "end_line"),
+        "read_file" to setOf("start_page", "end_page"),
+        "read_file_part" to setOf("start_line", "end_line", "start_page", "end_page", "start_column"),
         "find_files" to setOf("max_depth"),
         "grep_code" to setOf("file_pattern", "context_lines", "max_results"),
         "grep_context" to setOf("file_pattern", "max_results")

@@ -6328,6 +6328,9 @@
     <string name="toolreg_list_character_cards_desc">列出所有角色卡</string>
     <string name="toolreg_get_chat_messages_desc">获取对话消息: %1$s%2$s%3$s</string>
     <string name="toolreg_list_files_desc">列出目录内容: %1$s%2$s</string>
+    <string name="toolreg_pdf_pages">"（PDF 第 %1$s 至 %2$s 页）"</string>
+    <string name="toolreg_pdf_pages_from">"（从 PDF 第 %1$s 页起）"</string>
+    <string name="toolreg_first_line_column">"（首行从第 %1$s 列起）"</string>
     <string name="toolreg_read_file_desc">读取文件: %1$s%2$s</string>
     <string name="toolreg_read_file_part_range_lines">行 %1$s-%2$s</string>
     <string name="toolreg_read_file_part_range_from">从行 %1$s 开始</string>

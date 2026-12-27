@@ -2,6 +2,7 @@ package com.ai.assistance.operit.core.config
 
 import com.ai.assistance.operit.core.chat.hooks.PromptHookContext
 import com.ai.assistance.operit.core.chat.hooks.PromptHookRegistry
+import com.ai.assistance.operit.core.tools.ToolExecutionLimits
 import com.ai.assistance.operit.data.model.SystemToolPromptCategory
 import com.ai.assistance.operit.data.model.ToolPrompt
 import com.ai.assistance.operit.data.model.ToolParameterSchema
@@ -118,7 +119,7 @@ object SystemToolPrompts {
             ),
             ToolPrompt(
                 name = "read_file",
-                description = "Read the content of a file. For image files (jpg, jpeg, png, gif, bmp), it automatically extracts text using OCR.",
+                description = "Read text and documents. PDF text keeps page labels and may use local OCR. DOC/DOCX, XLS/XLSX (worksheets and rows), and PPTX (slides) are supported. Images support OCR. To continue a partial document, use read_file_part with the range in the receipt.",
                 parametersStructured = listOf(
                     ToolParameterSchema(
                         name = "path",
@@ -132,6 +133,8 @@ object SystemToolPrompts {
                         description = "optional, execution environment. Values: \"android\" (default, Android file system) | \"linux\" (local Ubuntu 24 terminal environment via proot; Linux paths like /home/... /etc/hosts) | \"repo:<repositoryName>\" (attached local storage repository)",
                         required = false
                     ),
+                    ToolParameterSchema(name = "start_page", type = "integer", description = "PDF only. First page, starting at 1 (inclusive); omit to start at page 1.", required = false),
+                    ToolParameterSchema(name = "end_page", type = "integer", description = "PDF only. Last page, inclusive; omit to read through the last page.", required = false),
                     ToolParameterSchema(
                         name = "intent",
                         type = "string",
@@ -160,12 +163,15 @@ object SystemToolPrompts {
             ),
             ToolPrompt(
                 name = "read_file_part",
-                description = "Read file content by line range.",
+                description = "Read lines of text or extracted document content. For a PDF the line numbers refer to the selected page range. Keep that page range when continuing.",
                 parametersStructured = listOf(
                     ToolParameterSchema(name = "path", type = "string", description = "file path", required = true),
                     ToolParameterSchema(name = "environment", type = "string", description = "optional, same as read_file environment", required = false),
+                    ToolParameterSchema(name = "start_page", type = "integer", description = "PDF only. First page, starting at 1 (inclusive); omit to start at page 1.", required = false),
+                    ToolParameterSchema(name = "end_page", type = "integer", description = "PDF only. Last page, inclusive; omit to read through the last page.", required = false),
+                    ToolParameterSchema(name = "start_column", type = "integer", description = "Documents only. Start on the first selected line at this 1-based UTF-16 position. Use the continuation column from the receipt for a long line.", required = false),
                     ToolParameterSchema(name = "start_line", type = "integer", description = "starting line number, 1-indexed", required = false, default = "1"),
-                    ToolParameterSchema(name = "end_line", type = "integer", description = "ending line number, 1-indexed, inclusive, optional", required = false, default = "start_line + 99")
+                    ToolParameterSchema(name = "end_line", type = "integer", description = "ending line number, 1-indexed, inclusive, optional", required = false, default = "start_line + ${ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1}")
                 )
             ),
             ToolPrompt(
@@ -270,7 +276,7 @@ object SystemToolPrompts {
             ),
             ToolPrompt(
                 name = "read_file",
-                description = "读取文件内容。对于图片文件(jpg, jpeg, png, gif, bmp)，自动使用OCR提取文本。",
+                description = "读取文本和文档。PDF 保留页码，必要时使用本地 OCR；支持 DOC/DOCX、XLS/XLSX（工作表及行）和 PPTX（幻灯片）。图片支持 OCR。文档未读完时，按回执用 read_file_part 续读。",
                 parametersStructured = listOf(
                     ToolParameterSchema(name = "path", type = "string", description = "文件路径", required = true),
                     ToolParameterSchema(
@@ -279,6 +285,8 @@ object SystemToolPrompts {
                         description = "可选，执行环境。取值：\"android\"（默认，Android文件系统）| \"linux\"（本地Ubuntu 24终端环境，通过proot实现；路径用Linux格式，如/home/...、/etc/hosts）| \"repo:<仓库名>\"（附加本地储存仓库）",
                         required = false
                     ),
+                    ToolParameterSchema(name = "start_page", type = "integer", description = "仅 PDF，起始页从 1 开始，包含该页；省略从第 1 页开始。", required = false),
+                    ToolParameterSchema(name = "end_page", type = "integer", description = "仅 PDF，包含结束页；省略表示直到最后一页。", required = false),
                     ToolParameterSchema(
                         name = "intent",
                         type = "string",
@@ -307,12 +315,15 @@ object SystemToolPrompts {
             ),
             ToolPrompt(
                 name = "read_file_part",
-                description = "按行号范围读取文件内容。",
+                description = "按行读取文本或文档提取结果。对于 PDF，行号从所选页段的第一行起算；续读时保留相同页段。",
                 parametersStructured = listOf(
                     ToolParameterSchema(name = "path", type = "string", description = "文件路径", required = true),
                     ToolParameterSchema(name = "environment", type = "string", description = "可选，同 read_file 的 environment", required = false),
+                    ToolParameterSchema(name = "start_page", type = "integer", description = "仅 PDF，起始页从 1 开始，包含该页；省略从第 1 页开始。", required = false),
+                    ToolParameterSchema(name = "end_page", type = "integer", description = "仅 PDF，包含结束页；省略表示直到最后一页。", required = false),
+                    ToolParameterSchema(name = "start_column", type = "integer", description = "仅用于文档。所选首行的起始位置以 UTF-16 代码单元计数，从 1 开始。超长行按回执给出的列号续读。", required = false),
                     ToolParameterSchema(name = "start_line", type = "integer", description = "起始行号，从1开始", required = false, default = "1"),
-                    ToolParameterSchema(name = "end_line", type = "integer", description = "结束行号，从1开始，包括该行，可选", required = false, default = "start_line + 99")
+                    ToolParameterSchema(name = "end_line", type = "integer", description = "结束行号，从1开始，包括该行，可选", required = false, default = "start_line + ${ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1}")
                 )
             ),
             ToolPrompt(
@@ -558,7 +569,7 @@ object SystemToolPrompts {
 
                 val adjustedDescription =
                     if (shouldExposeIntent) {
-                        "Read the content of a file. For media files, you can also provide an 'intent' parameter to use a backend recognition model for analysis."
+                        tool.description + " For media files, intent can ask a backend recognition model a question."
                     } else {
                         tool.description
                     }
@@ -633,7 +644,7 @@ object SystemToolPrompts {
 
                 val adjustedDescription =
                     if (shouldExposeIntent) {
-                        "读取文件内容。对于媒体文件，你也可以提供 intent 参数，使用后端识别模型进行分析。"
+                        tool.description + " 对媒体文件，也可用 intent 向后端识别模型提问。"
                     } else {
                         tool.description
                     }

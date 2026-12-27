@@ -74,6 +74,21 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
         }
     }
 
+    fun formatReadSelection(tool: AITool): String = buildString {
+        fun value(name: String) = tool.parameters.firstOrNull { it.name == name }?.value
+        val start = value("start_page")
+        val end = value("end_page")
+        if (end != null) append(s(R.string.toolreg_pdf_pages, start ?: "1", end))
+        else if (start != null) append(s(R.string.toolreg_pdf_pages_from, start))
+        if (tool.name == "read_file_part") value("start_column")?.let { append(s(R.string.toolreg_first_line_column, it)) }
+    }
+
+    fun settingTarget(tool: AITool): String {
+        val namespace = tool.parameters.firstOrNull { it.name == "namespace" }?.value ?: "system"
+        val setting = tool.parameters.firstOrNull { it.name == "setting" }?.value.orEmpty()
+        return "$namespace/$setting"
+    }
+
     fun formatEnvArrowInfo(sourceEnv: String, destEnv: String): String {
         return if (sourceEnv != "android" || destEnv != "android") {
             s(R.string.toolreg_env_arrow_info, sourceEnv, destEnv)
@@ -1833,7 +1848,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
                 val path = tool.parameters.find { it.name == "path" }?.value ?: ""
                 val environment = tool.parameters.find { it.name == "environment" }?.value
                 val envInfo = formatEnvInfo(environment)
-                s(R.string.toolreg_read_file_desc, path, envInfo)
+                s(R.string.toolreg_read_file_desc, path, envInfo) + formatReadSelection(tool)
             },
             executor = { tool -> runBlocking(Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) { fileSystemTools.readFile(tool) } }
     )
@@ -1853,7 +1868,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
                         } else {
                             s(R.string.toolreg_read_file_part_range_from, startLine)
                         }
-                s(R.string.toolreg_read_file_part_desc, rangeInfo, path, envInfo)
+                s(R.string.toolreg_read_file_part_desc, rangeInfo, path, envInfo) + formatReadSelection(tool)
             },
             executor = { tool ->
                 runBlocking(Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) { fileSystemTools.readFilePart(tool) }
@@ -2331,9 +2346,8 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
     handler.registerTool(
             name = "modify_system_setting",
             descriptionGenerator = { tool ->
-                val key = tool.parameters.find { it.name == "key" }?.value ?: ""
                 val value = tool.parameters.find { it.name == "value" }?.value ?: ""
-                s(R.string.toolreg_modify_system_setting_desc, key, value)
+                s(R.string.toolreg_modify_system_setting_desc, settingTarget(tool), value)
             },
             executor = { tool ->
                 runBlocking(Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) { systemOperationTools.modifySystemSetting(tool) }
@@ -2344,8 +2358,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
     handler.registerTool(
             name = "get_system_setting",
             descriptionGenerator = { tool ->
-                val key = tool.parameters.find { it.name == "key" }?.value ?: ""
-                s(R.string.toolreg_get_system_setting_desc, key)
+                s(R.string.toolreg_get_system_setting_desc, settingTarget(tool))
             },
             executor = { tool ->
                 runBlocking(Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) { systemOperationTools.getSystemSetting(tool) }
