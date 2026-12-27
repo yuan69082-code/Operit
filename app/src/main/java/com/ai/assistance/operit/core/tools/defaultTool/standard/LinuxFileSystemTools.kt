@@ -117,7 +117,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
         if (format == null) {
             val sample = fs.readFileSample(path, 512) ?: throw java.io.IOException("File sample unavailable: $path")
             if (!DocumentFileReader.hasDocumentHeader(sample)) {
-                if (tool.name == "read_file_part" && !FileUtils.isTextLike(sample))
+                if (!FileUtils.isTextLike(sample))
                     return DocumentFileReader.unsupported(tool, "linux", path)
                 return null
             }
@@ -131,7 +131,6 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
     /** 读取Linux文件的完整内容 */
     override suspend fun readFileFull(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val textOnly = tool.parameters.find { it.name == "text_only" }?.value?.toBoolean() ?: false
         PathValidator.validateLinuxPath(path, tool.name)?.let { return it }
 
         if (path.isBlank()) {
@@ -175,19 +174,6 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                     result = StringResultData(""),
                     error = "Image recognition is available for local Android files."
                 )
-            }
-
-            // 检查文件是否是文本文件（如果启用了 text_only）
-            if (textOnly) {
-                val sample = fs.readFileSample(path, 512)
-                if (sample == null || !FileUtils.isTextLike(sample)) {
-                    return ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Skipped non-text file: $path"
-                    )
-                }
             }
 
             val content = fs.readFile(path)
@@ -387,47 +373,18 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
-            readDocument(tool, path)?.let { return it }
-            val fileExt = path.substringAfterLast('.', "").lowercase()
-
-            // 特殊文件类型不支持
-            if (fileExt in listOf("jpg", "jpeg", "png", "gif", "bmp")) {
-                // 对于特殊类型，先尝试读取完整文件
-                return readFileFull(tool)
-            }
-
-            // 检查文件大小
             val fileSize = fs.getFileSize(path)
-            val maxFileSizeBytes = ToolExecutionLimits.MAX_FILE_READ_BYTES
-
-            if (fileSize > maxFileSizeBytes) {
-                // 文件过大，读取限制大小
-                val content = fs.readFileWithLimit(path, maxFileSizeBytes.toInt())
-                if (content == null) {
-                    return ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Failed to read file: $path"
-                    )
-                }
-
-                val truncatedMsg = "\n\n[File truncated. Size: $fileSize bytes, showing first $maxFileSizeBytes bytes]"
-                return ToolResult(
-                    toolName = tool.name,
-                    success = true,
-                    result = FileContentData(
-                        path = path,
-                        content = content + truncatedMsg,
-                        size = fileSize,
-                        env = "linux"
-                    ),
-                    error = ""
-                )
-            } else {
-                // 文件大小合适，读取完整内容
-                return readFileFull(tool)
-            }
+            val limit = ToolExecutionLimits.MAX_FILE_READ_BYTES
+            if (fileSize <= limit) return readFileFull(tool)
+            readDocument(tool, path)?.let { return it }
+            val bytes = fs.readFileSample(path, limit)
+                ?: throw java.io.IOException("无法读取文件开头。")
+            val text = DocumentFileReader.utf8Prefix(bytes, true)
+            if (text.isEmpty()) throw java.io.IOException("无法读取文件开头。")
+            // Preserve the existing unnumbered Linux text while exposing the next exact position.
+            val rows = text.lines()
+            val next = "\n\n[续读 read_file_part，沿用原路径和环境，start_line=${rows.size} start_column=${rows.last().length + 1}]"
+            return ToolResult(tool.name, true, FileContentData(path, text + next, fileSize, "linux"), "")
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (e: Exception) {
@@ -478,6 +435,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
             readDocument(tool, path)?.let { return it }
             // 获取总行数
             val totalLines = fs.getLineCount(path)
+            if (totalLines == 0 && fs.getFileSize(path) != 0L) throw java.io.IOException("无法统计文件行数。")
 
             DocumentFileReader.textPart(tool, path, "linux", totalLines) { first, last ->
                 fs.readFileLines(path, first, last) ?: throw java.io.IOException("无法读取指定行。")

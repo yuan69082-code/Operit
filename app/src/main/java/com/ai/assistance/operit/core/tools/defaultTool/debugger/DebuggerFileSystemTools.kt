@@ -404,7 +404,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         val format = extension.takeIf { DocumentFileReader.supports(it) }
         if (file.canRead()) {
             if (format != null) return DocumentAccess.read(context, tool, file, path, "android", format)
-            if (!isSpecialFileType(extension) && tool.name == "read_file_part" && !FileUtils.isTextLike(file))
+            if (!isSpecialFileType(extension) && !FileUtils.isTextLike(file))
                 return DocumentFileReader.unsupported(tool, "android", path)
             return null
         }
@@ -414,7 +414,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             if (!header.success) throw java.io.IOException("File sample unavailable: $path")
             val sample = android.util.Base64.decode(header.stdout, android.util.Base64.DEFAULT)
             if (!DocumentFileReader.hasDocumentHeader(sample)) {
-                if (tool.name == "read_file_part" && !FileUtils.isTextLike(sample))
+                if (!FileUtils.isTextLike(sample))
                     return DocumentFileReader.unsupported(tool, "android", path)
                 return null
             }
@@ -459,7 +459,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             // First check if the file exists using shell command
             val existsResult =
                     AndroidShellExecutor.executeShellCommand(
-                            "test -f '$path' && echo 'exists' || echo 'not exists'"
+                            "test -f ${shQuote(path)} && echo 'exists' || echo 'not exists'"
                     )
             if (existsResult.stdout.trim() != "exists") {
                 return ToolResult(
@@ -473,47 +473,15 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             // Check file extension
             val fileExt = path.substringAfterLast('.', "").lowercase()
 
-            // Handle special file types by calling the parent's handler
-            val specialReadResult = super.handleSpecialFileRead(tool, path, fileExt)
-            if (specialReadResult != null) {
-                // If the parent handled it, return its result.
-                // But if it failed, we might want to fall back to shell `cat` for some types.
-                 if (specialReadResult.success) {
-                    return specialReadResult
-                }
-                 // Optional: Could add fallback logic here if superclass fails for some reason
-            }
-
-            // Check if file is text-like by reading first few bytes (if text_only is enabled)
-            if (textOnly) {
-                // First, get a sample of the file
-                val sampleResult = AndroidShellExecutor.executeShellCommand("head -c 512 '$path'")
-                if (!sampleResult.success) {
-                    return ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Failed to sample file: ${sampleResult.stderr}"
-                    )
-                }
-
-                // Analyze the sample bytes
-                val sampleBytes = sampleResult.stdout.toByteArray()
-                if (!FileUtils.isTextLike(sampleBytes)) {
-                    return ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Skipped non-text file: $path"
-                    )
-                }
-            }
+            if (textOnly && isSpecialFileType(fileExt))
+                return DocumentFileReader.unsupported(tool, "android", path)
+            super.handleSpecialFileRead(tool, path, fileExt)?.let { return it }
 
             // For text-like files, use shell `cat` to read full content
-            val result = AndroidShellExecutor.executeShellCommand("cat '$path'")
+            val result = AndroidShellExecutor.executeShellCommand("cat ${shQuote(path)}")
             if (result.success) {
                 val sizeResult =
-                    AndroidShellExecutor.executeShellCommand("stat -c %s '$path'")
+                    AndroidShellExecutor.executeShellCommand("stat -c %s ${shQuote(path)}")
                 val size =
                         sizeResult.stdout.trim().toLongOrNull()
                                 ?: result.stdout.length.toLong()
@@ -609,7 +577,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
             // For text-based files, read only the beginning.
             // Check if file is text-like by analyzing a sample
-            val sampleResult = AndroidShellExecutor.executeShellCommand("head -c 512 '$path'")
+            val sampleResult = AndroidShellExecutor.executeShellCommand("head -c 512 ${shQuote(path)}")
             if (sampleResult.success) {
                 val sampleBytes = sampleResult.stdout.toByteArray()
                 if (!FileUtils.isTextLike(sampleBytes)) {
@@ -623,11 +591,11 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             }
 
             // Check file size to see if truncation is needed
-            val sizeResult = AndroidShellExecutor.executeShellCommand("stat -c %s '$path'")
+            val sizeResult = AndroidShellExecutor.executeShellCommand("stat -c %s ${shQuote(path)}")
             val size = sizeResult.stdout.trim().toLongOrNull() ?: 0
             val truncated = size > ToolExecutionLimits.MAX_FILE_READ_BYTES
 
-            val readCommand = "head -c ${ToolExecutionLimits.MAX_FILE_READ_BYTES} '$path'"
+            val readCommand = "head -c ${ToolExecutionLimits.MAX_FILE_READ_BYTES} ${shQuote(path)}"
             val readResult = AndroidShellExecutor.executeShellCommand(readCommand)
 
             if (!readResult.success) {
