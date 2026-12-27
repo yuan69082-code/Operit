@@ -3156,6 +3156,7 @@ open class OpenAIProvider(
                     if (!jsonResponse.has("choices")) {
                         val handled = tryHandleOpenAiImageResponse(jsonResponse, emitter, state)
                         if (handled) {
+                            applyUsageToCounters(jsonResponse.optJSONObject("usage"), onTokensUpdated, onUsageReported, attemptNumber)
                             continue
                         }
                     }
@@ -3223,14 +3224,6 @@ open class OpenAIProvider(
         val eventChannel = MutableSharedStream<TextStreamEvent>(replay = Int.MAX_VALUE)
         val responseStream = stream {
             isManuallyCancelled = false
-            // 重置输出token计数（输入token由TokenCacheManager管理）
-            tokenCacheManager.addOutputTokens(-tokenCacheManager.outputTokenCount)
-            onTokensUpdated(
-                tokenCacheManager.totalInputTokenCount,
-                tokenCacheManager.cachedInputTokenCount,
-                tokenCacheManager.outputTokenCount
-            )
-
             AppLogger.d(
                 "AIService",
                 "【发送消息】开始处理sendMessage请求，历史记录数量: ${chatHistory.size}，最后一条长度: ${chatHistory.lastOrNull()?.content?.length ?: 0}"
@@ -3252,6 +3245,9 @@ open class OpenAIProvider(
                 checkCancellation(context)
 
                 try {
+                    // Rebuild input before publishing counters. A reused provider
+                    // still holds the preceding attempt's cache read and output.
+                    tokenCacheManager.setOutputTokens(0)
                     if (retryCount > 0) {
                         AppLogger.d(
                             "AIService",

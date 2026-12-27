@@ -1201,13 +1201,6 @@ open class GeminiProvider(
         val responseStream = stream {
         isManuallyCancelled = false
         val requestId = System.currentTimeMillis().toString()
-        // 重置输出token计数（保留输入历史缓存）
-        tokenCacheManager.addOutputTokens(-tokenCacheManager.outputTokenCount)
-        onTokensUpdated(
-                tokenCacheManager.totalInputTokenCount,
-                tokenCacheManager.cachedInputTokenCount,
-                tokenCacheManager.outputTokenCount
-        )
 
         AppLogger.d(TAG, "发送消息到Gemini API, 模型: $modelName")
 
@@ -1250,6 +1243,8 @@ open class GeminiProvider(
             }
             
             try {
+                // Only publish after input has been recalculated for this attempt.
+                tokenCacheManager.setOutputTokens(0)
                 if (retryCount > 0) {
                     AppLogger.d(
                         TAG,
@@ -1624,15 +1619,17 @@ open class GeminiProvider(
                     }
 
                     // 处理SSE数据
-                    if (line.startsWith("data: ")) {
-                        val data = line.substring(6).trim()
+                    // The space after an SSE colon is optional. A compact final
+                    // usageMetadata event can arrive after the finishReason.
+                    if (line.startsWith("data:")) {
+                        val data = line.substring(5).trim()
                         dataCount++
 
                         // 跳过结束标记
                         if (data == "[DONE]") {
                             logDebug("收到流结束标记 [DONE]")
                             streamCompletionConfirmed = true
-                            return@forEach
+                            return@useLines
                         }
 
                         try {
@@ -1924,6 +1921,7 @@ open class GeminiProvider(
                 onTokensUpdated,
                 responseState,
                 includeThoughtsInOutput,
+                completeSnapshot = true,
             )
             val content = extraction.content
             
@@ -1964,6 +1962,7 @@ open class GeminiProvider(
         onTokensUpdated: suspend (input: Long, cachedInput: Long, output: Long) -> Unit,
         responseState: GeminiResponseState,
         includeThoughtsInOutput: Boolean,
+        completeSnapshot: Boolean = false,
     ): GeminiContentExtractionResult {
         val contentBuilder = StringBuilder()
         val searchSourcesBuilder = StringBuilder()
@@ -1975,7 +1974,7 @@ open class GeminiProvider(
 
             // 提取实际的token使用数据：必须先于 candidates/content 的提前返回执行，
             // 否则“无 candidates 但带 usageMetadata”的响应（如 prompt 被拦截）会漏记用量。
-            usage = ProviderUsageNormalizer.gemini(json.optJSONObject("usageMetadata"))
+            usage = ProviderUsageNormalizer.gemini(json.optJSONObject("usageMetadata"), completeSnapshot)
             val serverUsageApplied = usage?.outputTokens != null
             if (usage != null) {
                 responseState.counters.update(tokenCacheManager, usage)

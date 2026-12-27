@@ -477,7 +477,8 @@ open class ClaudeProvider(
 
     private data class ClaudeSerializedHistory(
         val messagesArray: JSONArray,
-        val systemBlocks: JSONArray?
+        val systemBlocks: JSONArray?,
+        val stableMessageCount: Int
     )
 
     private fun cacheControlObject(): JSONObject {
@@ -624,6 +625,7 @@ open class ClaudeProvider(
             }.takeIf { it.length() > 0 }
 
         val historyWithoutSystem = effectiveHistory.filter { it.kind != PromptTurnKind.SYSTEM }
+        var stableMessageCount: Int? = null
         var queuedAssistantToolText: String? = null
         var queuedToolUses = JSONArray()
         val queuedOpenToolUses = mutableListOf<StructuredToolCallBridge.OpenToolCall>()
@@ -786,6 +788,11 @@ open class ClaudeProvider(
                     PromptTurnKind.SUMMARY -> {
                         val contentArray = JSONArray()
                         appendUnmatchedOpenToolUses(contentArray, "user_boundary")
+                        // The bridge carries host metadata onto a merged turn. Its entire content
+                        // is dynamic, including any tool results emitted into the same user block.
+                        if (stableMessageCount == null && ClaudeCacheBreakpoints.isCurrentTurn(turn)) {
+                            stableMessageCount = messagesArray.length()
+                        }
                         appendContentBlocks(
                             contentArray,
                             buildContentArray(
@@ -871,6 +878,9 @@ open class ClaudeProvider(
                         PromptTurnKind.TOOL_CALL -> "assistant"
                         else -> "user"
                     }
+                if (stableMessageCount == null && ClaudeCacheBreakpoints.isCurrentTurn(turn)) {
+                    stableMessageCount = messagesArray.length()
+                }
                 val contentArray = buildContentArray(content)
                 val messageObject = JSONObject()
                 messageObject.put("role", claudeRole)
@@ -883,27 +893,14 @@ open class ClaudeProvider(
 
         return ClaudeSerializedHistory(
             messagesArray = messagesArray,
-            systemBlocks = systemBlocks
+            systemBlocks = systemBlocks,
+            stableMessageCount = stableMessageCount ?: 0
         )
     }
 
     /**
      * 构建Claude的消息体和计算Token的核心逻辑
      */
-    private fun stableMessageCount(turns: List<PromptTurn>, preserveThink: Boolean): Int {
-        val boundary = turns.indexOfFirst {
-            com.ai.assistance.operit.core.chat.CurrentRequestContext.isHostOnly(it) ||
-                com.ai.assistance.operit.core.chat.CurrentRequestContext.originalUserText(it) != null
-        }
-        if (boundary <= 0) return 0
-        val prefix = buildSerializedHistory(turns.take(boundary), preserveThink).messagesArray
-        val full = buildSerializedHistory(turns, preserveThink).messagesArray
-        // Serializers may merge adjacent user turns. Never mark a merged dynamic block as stable.
-        return (0 until minOf(prefix.length(), full.length())).takeWhile {
-            prefix.getJSONObject(it).toString() == full.getJSONObject(it).toString()
-        }.size
-    }
-
     private fun buildMessagesAndCountTokens(
             chatHistory: List<PromptTurn>,
             preserveThinkInHistory: Boolean,
@@ -915,7 +912,7 @@ open class ClaudeProvider(
                 tools = tools,
                 systemBlocks = serializedHistory.systemBlocks,
                 messagesArray = serializedHistory.messagesArray,
-                stableMessageCount = stableMessageCount(chatHistory, preserveThinkInHistory)
+                stableMessageCount = serializedHistory.stableMessageCount
             )
         val toolsJson = tools?.takeIf { it.length() > 0 }?.toString()
         val comparableHistory =
@@ -928,7 +925,7 @@ open class ClaudeProvider(
                 comparableHistory,
                 toolsJson
             )
-        AppLogger.d("AIService", "Claude显式缓存断点已应用: count=$breakpointsApplied")
+        AppLogger.d("AIService", "Claude显式缓存候选断点: count=$breakpointsApplied")
         return Triple(
             serializedHistory.messagesArray,
             serializedHistory.systemBlocks,
@@ -950,7 +947,7 @@ open class ClaudeProvider(
             tools = tools,
             systemBlocks = serializedHistory.systemBlocks,
             messagesArray = serializedHistory.messagesArray,
-            stableMessageCount = stableMessageCount(chatHistory, false)
+            stableMessageCount = serializedHistory.stableMessageCount
         )
         val toolsJson = tools?.toString()
         val comparableHistory =
@@ -1022,6 +1019,10 @@ open class ClaudeProvider(
             thinkingConfigurations = thinkingConfigurations,
             enableThinking = enableThinking,
             optionId = thinkingOptionId,
+        )
+
+        ClaudeCacheBreakpoints.reconcileNative(
+            jsonObject, providerType, apiEndpoint, tools, systemBlocks, messagesArray
         )
 
         // 日志输出时省略过长的tools字段
@@ -1220,8 +1221,6 @@ open class ClaudeProvider(
         val eventChannel = MutableSharedStream<TextStreamEvent>(replay = Int.MAX_VALUE)
         val responseStream = stream {
         isManuallyCancelled = false
-        tokenCacheManager.setOutputTokens(0)
-
         val maxRetries = LlmRetryPolicy.MAX_RETRY_ATTEMPTS
         val requestErrors = LlmRetryPolicy.RequestErrors(apiKeyProvider)
         var retryCount = 0
@@ -1315,6 +1314,8 @@ open class ClaudeProvider(
             }
 
             val currentAttempt = ++outboundAttempt
+            // Rolled-back text must not count towards this attempt's estimate.
+            tokenCacheManager.setOutputTokens(0)
             val counters = ProviderTokenCounters()
             var streamCompletionConfirmed = !stream
             val call = try {

@@ -5,6 +5,7 @@ import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.data.model.ApiProviderType
 import com.ai.assistance.operit.data.model.ModelParameter
 import com.ai.assistance.operit.data.model.ToolPrompt
+import com.ai.assistance.operit.data.stats.ProviderUsageNormalizer
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.util.ChatMarkupRegex
 import com.ai.assistance.operit.util.ChatUtils
@@ -222,29 +223,20 @@ object OpenAIResponsesPayloadAdapter {
         }
     }
 
-    fun parseUsageCounts(usage: JSONObject?): UsageCounts? {
-        usage ?: return null
+    fun parseUsageCounts(usage: JSONObject?): UsageCounts? =
+        parseUsageCounts(usage, ApiProviderType.OPENAI_RESPONSES)
 
-        // 评审 P1-5：显式全零 payload 也是“已观察到的 usage”——按字段存在判断，
-        // 不能按 “>0” 过滤；usage 计数保持 Long，避免大值在即时计数链路截断。
-        val hasInput = usage.has("prompt_tokens") || usage.has("input_tokens")
-        val hasOutput = usage.has("completion_tokens") || usage.has("output_tokens")
-        val cachedDetails =
-            usage.optJSONObject("prompt_tokens_details")
-                ?: usage.optJSONObject("input_tokens_details")
-        val hasCached = usage.has("cached_tokens") || cachedDetails?.has("cached_tokens") == true
-        if (!hasInput && !hasOutput && !hasCached) return null
-
-        val totalInputTokens = usage.optLong("prompt_tokens", usage.optLong("input_tokens", -1))
-            .coerceAtLeast(0L)
-        val outputTokens = usage.optLong("completion_tokens", usage.optLong("output_tokens", -1))
-            .coerceAtLeast(0L)
-        val cachedInputTokens = if (hasCached)
-            (cachedDetails?.optLong("cached_tokens", -1)?.takeIf { it >= 0 }
-                ?: usage.optLong("cached_tokens", -1)).coerceAtLeast(-1L) else -1L
-        val actualInputTokens = (totalInputTokens - cachedInputTokens.coerceAtLeast(0L)).coerceAtLeast(0L)
-
-        return UsageCounts(totalInputTokens, actualInputTokens, cachedInputTokens, outputTokens)
+    internal fun parseUsageCounts(usage: JSONObject?, provider: ApiProviderType): UsageCounts? {
+        val counts = ProviderUsageNormalizer.openAiResponses(usage, providerId = provider.name) ?: return null
+        // Keep the non-stream adapter consistent with live counters. Unknown
+        // totals use the same -1 sentinel as unknown reads, never a fabricated zero.
+        val total = counts.totalInputTokens
+        return UsageCounts(
+            totalInputTokens = total ?: -1L,
+            actualInputTokens = total?.minus(counts.cachedInputTokens ?: 0L) ?: -1L,
+            cachedInputTokens = counts.cachedInputTokens ?: -1L,
+            outputTokens = counts.outputTokens ?: -1L,
+        )
     }
 
     fun toResponsesRequest(chatStyleRequest: JSONObject): JSONObject {

@@ -693,7 +693,7 @@ object DeepseekResponsesPayloadAdapter {
             outputItemMetadataTags = outputItemMetadataTags,
             reasoningObserved = reasoningObserved,
             toolCalls = toolCalls,
-            usage = OpenAIResponsesPayloadAdapter.parseUsageCounts(jsonResponse.optJSONObject("usage"))
+            usage = OpenAIResponsesPayloadAdapter.parseUsageCounts(jsonResponse.optJSONObject("usage"), ApiProviderType.DEEPSEEK)
         )
     }
 
