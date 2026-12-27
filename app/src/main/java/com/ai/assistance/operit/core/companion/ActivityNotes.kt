@@ -144,7 +144,7 @@ internal object ActivityNotes {
             .put("actual_tool", request?.name ?: tool)
             .put("private_section", request?.parameters?.firstOrNull { it.name == "section" }?.value ?: JSONObject.NULL)
             .put("status", status).put("action_id", result?.subjectActionId ?: JSONObject.NULL)
-            .put("receipt", result?.result?.toString() ?: JSONObject.NULL)
+            .put("receipt", result?.let { CalendarActivityReceipt.operation(ref.role, it.toolName, it.result.toString()) } ?: JSONObject.NULL)
             .put("error", result?.error ?: JSONObject.NULL))
     }
 
@@ -188,8 +188,9 @@ internal object ActivityNotes {
     }
 
     suspend fun schedule(context: Context, ref: Ref, saved: JSONObject) {
-        val version = saved.optString("generation").ifBlank { InnerStructure.hash(saved) }
-        part(context, ref, "schedule:$version", "schedule", JSONObject(saved.toString()).put("saved", true))
+        val receipt = CalendarActivityReceipt.content(ref.role, saved)
+        val version = saved.optString("generation").ifBlank { InnerStructure.hash(if (saved.optBoolean("calendar")) receipt else saved) }
+        part(context, ref, "schedule:$version", "schedule", receipt)
     }
 
     suspend fun finish(context: Context, ref: Ref, status: String) = withContext(Dispatchers.IO) {
@@ -211,7 +212,9 @@ internal object ActivityNotes {
         if (kind != "activity_part" && id != null) return JSONObject().put("item",
             CompanionStore(context).activityRead(role, kind, id) ?: JSONObject.NULL)
         val rows = CompanionStore(context).activityPage(role, kind, if (kind == "activity_part") requireNotNull(id) else "private", offset)
-        return JSONObject().put("items", JSONArray(rows.take(8))).put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
+        val page = if (kind == "activity_part" && com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null)
+            rows.take(8).map { CalendarActivityReceipt.present(role, it) } else rows.take(8)
+        return JSONObject().put("items", JSONArray(page)).put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
     }
 
     fun materials(context: Context, role: String): List<JSONObject> =
