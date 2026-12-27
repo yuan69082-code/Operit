@@ -52,6 +52,18 @@ class ChatUsageSummaryTest {
         }
     }
 
+    @Test fun oldValuesHaveNoProofAndDeepSearchReportsItsOwnSteps() {
+        val legacy = context.turnSummary(message.copy(inputTokens = 300, outputTokens = 30, cachedInputTokens = 119), null)
+        assertTrue(legacy.contains("≈330") && legacy.contains("≈300"))
+        assertFalse(legacy.contains("%"))
+        val steps = listOf(60L, null, 60L).map { ChatUsageStep(100, 10, it, null, true, true) }
+        val usage = ChatTurnUsage(steps)
+        val details = context.turnCoverage(usage).joinToString()
+        for (expected in listOf("2/3", "120 / 200", "60.00%", "40.00%", "73.34%")) {
+            assertTrue(details, details.contains(expected))
+        }
+    }
+
     @Test fun googleToolInputAndPromptHaveDifferentDenominators() {
         val turn = ChatTurnUsage(listOf(ChatUsageStep(1040, 10, 600, null, true, true, toolInput = 40)))
         assertTrue(context.turnSummary(message.copy(inputTokens = 1040, outputTokens = 10), turn).contains("57.69%"))

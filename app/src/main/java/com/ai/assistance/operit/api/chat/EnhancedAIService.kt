@@ -619,6 +619,13 @@ class EnhancedAIService private constructor(private val context: Context) {
 
     @Volatile private var currentTurnUsage = ChatTurnMeter()
 
+    /** A text-only plugin can finish without entering sendMessage. Detach
+     * previous counters before matching, including synchronous plugin hooks. */
+    internal fun beginMessageUsage() {
+        currentTurnUsage = ChatTurnMeter()
+        _perRequestTokenCounts.value = null
+    }
+
     // Callbacks
     private var currentResponseCallback: ((content: String, thinking: String?) -> Unit)? = null
     private var currentCompleteCallback: (() -> Unit)? = null

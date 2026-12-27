@@ -30,8 +30,8 @@ private fun Context.reported(value: Long, reports: Int, steps: Int, exact: Boole
 
 internal fun Context.turnSummary(message: ChatMessage, usage: ChatTurnUsage?): String {
     val total = BigInteger.valueOf(message.inputTokens) + BigInteger.valueOf(message.outputTokens)
-    val input = usage?.exactInput != false
-    val output = usage?.exactOutput != false
+    val input = usage?.exactInput == true
+    val output = usage?.exactOutput == true
     val counts = getString(R.string.turn_usage_total, shown(total, input && output),
         shown(message.inputTokens, input), shown(message.outputTokens, output))
     val read = when {

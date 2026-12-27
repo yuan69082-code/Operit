@@ -997,6 +997,7 @@ class MessageProcessingDelegate(
             val callPlayback = turnOptions.voiceCall && turnOptions.onVoiceCallText != null
             val effectiveHideUserMessage = effectivePersistTurn && turnOptions.hideUserMessage
             var userMessageAdded = false
+            var playbackUsage: ChatTurnUsage? = null
             lateinit var userMessage: ChatMessage
             lateinit var aiMessage: ChatMessage
             var aiMessageInitialized = false
@@ -1892,8 +1893,13 @@ class MessageProcessingDelegate(
                 val turnInputTokens = usage.input
                 val turnOutputTokens = usage.output
                 val turnCachedInputTokens = usage.messageCache
-                if (chatId != null && effectivePersistTurn && !callPlayback) {
-                    ChatUsageEvidence.save(context, chatId, requestSentAt, usage)
+                if (chatId != null && effectivePersistTurn) {
+                    if (!callPlayback || userMessageAdded) {
+                        ChatUsageEvidence.save(context, chatId, requestSentAt, usage)
+                    } else {
+                        // A playback-only answer can still persist its tool history below.
+                        playbackUsage = usage
+                    }
                 }
 
                 val waitDurationMs =
@@ -1988,6 +1994,7 @@ class MessageProcessingDelegate(
                     if (callPlayback && effectivePersistTurn && aiMessageInitialized && chatId != null) {
                         val tools = com.ai.assistance.operit.ui.features.chat.voice.VoiceCallPlayback.toolHistory(aiMessage.content)
                         if (tools.isNotEmpty()) withContext(NonCancellable) {
+                            playbackUsage?.let { ChatUsageEvidence.save(context, chatId, requestSentAt, it) }
                             addMessageToChat(chatId, aiMessage.copy(content = tools, contentStream = null))
                         }
                     } else if (interruptedTurn != null && chatId != null) {

@@ -389,6 +389,7 @@ object AIMessageManager {
         val totalStartTime = messageTimingNow()
         val chatKey = chatId ?: DEFAULT_CHAT_KEY
         lastActiveChatKey = chatKey
+        enhancedAiService.beginMessageUsage()
         activeEnhancedAiServiceByChatId[chatKey] = enhancedAiService
 
         val buildMemoryStartTime = messageTimingNow()
