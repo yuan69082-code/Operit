@@ -20,10 +20,47 @@ internal object InnerTemporalEffects {
     // record the point from which those existing rows can safely exclude disabled time.
     // Previously completed pauses might predate the episode and must not be guessed.
     const val EPISODE_CLOCK = "episode_pause_origin"
+    // At most ~1.8 KiB of exact boundaries (64 pairs of epoch milliseconds) in the
+    // shared state. Older time remains represented by the existing cumulative counter.
+    private const val MAX_PAUSE_PAIRS = 64
+
+    private fun retainRecent(spans: JSONArray) {
+        if (spans.length() > MAX_PAUSE_PAIRS * 2) {
+            spans.remove(0)
+            spans.remove(0)
+        }
+    }
 
     internal fun beginEpisodeClock(clock: JSONObject, now: Long) {
-        if (!clock.has(EPISODE_CLOCK)) clock.put(EPISODE_CLOCK, JSONObject()
-            .put("at", now).put("paused_elapsed", clock.optLong("paused_elapsed")))
+        val start = clock.optLong("paused_at", now)
+        val origin = clock.optJSONObject(EPISODE_CLOCK) ?: JSONObject()
+            .put("at", minOf(start, now)).put("paused_elapsed", clock.optLong("paused_elapsed"))
+            .also { clock.put(EPISODE_CLOCK, it) }
+        if (now <= start) return
+        // An older peer can send an unmarked appraisal after the first anchor. Keep the
+        // actual boundaries, not an assumed counter at the time of import or projection.
+        val spans = origin.optJSONArray("spans") ?: JSONArray().also { origin.put("spans", it) }
+        if (spans.length() == 0 || spans.getLong(spans.length() - 1) < start) {
+            spans.put(start).put(now)
+            retainRecent(spans)
+            return
+        }
+        // Coalesce adjacent pauses and overlapping wall-clock intervals after a rollback.
+        val merged = JSONArray()
+        var from = start
+        var to = now
+        for (i in 0 until spans.length() step 2) {
+            val a = spans.getLong(i)
+            val b = spans.getLong(i + 1)
+            when {
+                b < from -> merged.put(a).put(b)
+                a > to -> { merged.put(from).put(to); from = a; to = b }
+                else -> { from = minOf(from, a); to = maxOf(to, b) }
+            }
+        }
+        merged.put(from).put(to)
+        retainRecent(merged)
+        origin.put("spans", merged)
     }
 
     internal fun episodeSeconds(data: JSONObject, row: JSONObject, now: Long): Double {
@@ -33,8 +70,22 @@ internal object InnerTemporalEffects {
         val prior = when {
             row.has("paused_elapsed") -> row.getLong("paused_elapsed")
             origin != null && at <= origin.getLong("at") -> origin.getLong("paused_elapsed")
-            // A newer unmarked record can arrive from an older phone. Only the
-            // ongoing pause is known to overlap its lifetime.
+            origin != null -> {
+                val until = minOf(now, clock.optLong("paused_at", now))
+                if (until <= at) return 0.0
+                // At most (at - origin.at) of the cumulative pause can predate this
+                // appraisal. The remainder is provable even on peers without spans.
+                val minimum = clock.optLong("paused_elapsed") - origin.getLong("paused_elapsed") - (at - origin.getLong("at"))
+                val spans = origin.optJSONArray("spans")
+                var known = 0L
+                if (spans != null) for (i in spans.length() - 2 downTo 0 step 2) {
+                    val end = spans.getLong(i + 1)
+                    if (end <= at) break
+                    known += (minOf(until, end) - maxOf(at, spans.getLong(i))).coerceAtLeast(0L)
+                }
+                return (until - at - maxOf(known, minimum)).coerceAtLeast(0L) / 1000.0
+            }
+            // No completed interval for this appraisal can be proved.
             else -> clock?.optLong("paused_elapsed") ?: 0L
         }
         return activeSeconds(clock, at, prior, now)

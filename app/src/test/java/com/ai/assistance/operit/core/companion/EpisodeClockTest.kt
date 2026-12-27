@@ -93,6 +93,51 @@ class EpisodeClockTest {
         assertEquals(exp(-10.0 / 30), value(190_000L), 1e-9)
     }
 
+    private fun disable(now: Long) {
+        InnerTemporalEffects.beginEpisodeClock(clock, now)
+        clock.put("paused_at", now)
+    }
+
+    private fun enable(now: Long) {
+        InnerTemporalEffects.beginEpisodeClock(clock, now)
+        clock.put("paused_elapsed", clock.optLong("paused_elapsed") + (now - clock.getLong("paused_at")).coerceAtLeast(0))
+        clock.remove("paused_at")
+    }
+
+    @Test fun laterOldPhoneEpisodeKeepsItsAgeAcrossRepeatedResumes() {
+        disable(1_000); enable(91_000)
+        row.put("at", 100_000L)
+        disable(110_000)
+        val prior = value(170_000)
+        enable(170_000)
+        assertEquals(exp(-10.0 / 30), prior, 1e-9)
+        assertEquals(prior, value(170_000), 1e-9)
+        disable(185_000); enable(205_000)
+        val restored = JSONObject(data.toString())
+        fun age(at: Long) = InnerTemporalEffects.episodeSeconds(restored, JSONObject(row.toString()).put("at", at), 206_000)
+        assertEquals(26.0, age(100_000), 0.0)
+        assertEquals(16.0, age(150_000), 0.0) // arrived during the previous pause
+        assertEquals(8.0, age(178_000), 0.0)
+        assertEquals(1.0, age(201_000), 0.0)
+        assertFalse(row.has("paused_elapsed"))
+    }
+
+    @Test fun oldCountersExcludeOnlyTheProvableOverlapAndBoundClockStorage() {
+        InnerTemporalEffects.beginEpisodeClock(clock, 1_000)
+        clock.put("paused_elapsed", 60_000L)
+        row.put("at", 11_000L)
+        // At most 10 s of these 60 s can predate the episode. The exact intervals were not saved.
+        assertEquals(10.0, InnerTemporalEffects.episodeSeconds(data, row, 71_000L), 0.0)
+        repeat(200) { index ->
+            val start = 100_000L + index * 2_000
+            disable(start); enable(start + 1_000)
+        }
+        val origin = clock.getJSONObject(InnerTemporalEffects.EPISODE_CLOCK)
+        assertTrue(origin.getJSONArray("spans").length() <= 128)
+        assertEquals(260_000L, clock.getLong("paused_elapsed"))
+        assertEquals(1.5, InnerTemporalEffects.episodeSeconds(data, row.put("at", 497_500L), 500_000L), 0.0)
+    }
+
     @Test fun restAloneDoesNotPauseOrResolveAnEpisode() {
         data.put("category_commit", JSONObject().put("rows", org.json.JSONArray()
             .put(JSONObject().put("id", "current").put("storage_kind", "rest")
