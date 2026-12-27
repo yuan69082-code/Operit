@@ -33,7 +33,20 @@ import org.xml.sax.helpers.DefaultHandler
 
 /** The physical file can be an app-private copy. Only the caller's path belongs in the result. */
 internal object DocumentFileReader {
+    private const val ENCRYPTED_PACKAGE = "office-password-required"
     val formats = setOf("pdf", "doc", "docx", "xls", "xlsx", "pptx")
+
+    fun supports(format: String) = format in formats || format == ENCRYPTED_PACKAGE
+
+    fun formatForMime(type: String?): String? = when (type) {
+        "application/pdf" -> "pdf"
+        "application/msword" -> "doc"
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+        "application/vnd.ms-excel" -> "xls"
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+        else -> null
+    }
 
     // Hash-named sync assets have no extension. A ZIP signature alone does not prove Office content.
     fun detect(file: File): String? {
@@ -44,7 +57,7 @@ internal object DocumentFileReader {
                 when {
                     fs.root.hasEntry("WordDocument") -> "doc"
                     fs.root.hasEntry("Workbook") || fs.root.hasEntry("Book") -> "xls"
-                    fs.root.hasEntry("EncryptedPackage") -> throw EncryptedDocumentException("Encrypted Office package")
+                    fs.root.hasEntry("EncryptedPackage") -> ENCRYPTED_PACKAGE
                     else -> null
                 }
             }
@@ -86,6 +99,10 @@ internal object DocumentFileReader {
             if (file.length() == 0L) return fail("文件为空，没有可提取的正文。")
             if (format != "pdf" && tool.parameters.any { it.name == "start_page" || it.name == "end_page" })
                 throw InputError("仅 PDF 支持 start_page / end_page。其他文档用 read_file_part 按行读取。")
+            // Password-protected OOXML is an OLE compound document even when its suffix is .docx.
+            if (format == ENCRYPTED_PACKAGE || format in setOf("docx", "xlsx", "pptx") &&
+                FileMagic.valueOf(file) == FileMagic.OLE2 && detect(file) == ENCRYPTED_PACKAGE)
+                throw EncryptedDocumentException("Encrypted Office package")
             val content = when (format) {
                 "pdf" -> pdf(tool, file, ocr)
                 "doc" -> file.inputStream().use { input -> WordExtractor(input).use { it.text } }
@@ -143,9 +160,19 @@ internal object DocumentFileReader {
             stripper.writeText(document, writer)
             val output = StringBuilder()
             var found = false
+            var ocrUnavailable = false
             for (number in first..last) {
                 val native = text[number].orEmpty()
-                val value = if (native.isNotBlank()) native else ocr(file, number)
+                var skipped = false
+                val value = if (native.isNotBlank()) native else try {
+                    ocr(file, number)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: IOException) {
+                    ocrUnavailable = true
+                    skipped = true
+                    ""
+                }
                 if (value.isNotBlank()) found = true
                 if (output.isNotEmpty()) output.append('\n')
                 if (tool.name != "read_file_full") {
@@ -153,8 +180,9 @@ internal object DocumentFileReader {
                     if (native.isBlank() && value.isNotBlank()) output.append(" · OCR")
                     output.append("]\n")
                 }
-                output.append(value.ifBlank { "[此页未识别到文字]" })
+                output.append(value.ifBlank { if (skipped) "[此页无法打开识别]" else "[此页未识别到文字]" })
             }
+            if (!found && ocrUnavailable) throw NoText("PDF 第 $first–$last 页（共 $pages 页）无可提取文本，图片识别未完成。")
             if (!found) throw NoText("PDF 第 $first–$last 页（共 $pages 页）没有可提取或识别的文字。请核对扫描质量或查看原件。")
             output.toString()
         }

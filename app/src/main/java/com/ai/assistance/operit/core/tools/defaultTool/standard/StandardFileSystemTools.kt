@@ -816,7 +816,7 @@ open class StandardFileSystemTools(protected val context: Context) {
 
     /** 判断是否为需要特殊处理的文件类型 */
     protected fun isSpecialFileType(fileExtension: String): Boolean {
-        return fileExtension.lowercase() in DocumentFileReader.formats || fileExtension.lowercase() in SPECIAL_FILE_EXTENSIONS
+        return DocumentFileReader.supports(fileExtension.lowercase()) || fileExtension.lowercase() in SPECIAL_FILE_EXTENSIONS
     }
 
     protected fun readExtension(file: File): String {
@@ -964,9 +964,8 @@ open class StandardFileSystemTools(protected val context: Context) {
         path: String,
         fileExt: String
     ): ToolResult? {
+        if (DocumentFileReader.supports(fileExt)) return DocumentAccess.read(context, tool, File(path), path, "android", fileExt)
         return when (fileExt) {
-            in DocumentFileReader.formats -> DocumentAccess.read(context, tool, File(path), path, "android", fileExt)
-
             "jpg", "jpeg", "png", "gif", "bmp" -> {
                 // 获取可选的intent参数和direct_image参数
                 val intent = tool.parameters.find { it.name == "intent" }?.value
@@ -1510,7 +1509,7 @@ open class StandardFileSystemTools(protected val context: Context) {
 
             val fileExt = readExtension(file)
 
-            if (fileExt in DocumentFileReader.formats)
+            if (DocumentFileReader.supports(fileExt))
                 return DocumentAccess.read(context, tool, file, path, "android", fileExt)
 
             // Media tools already provide the recognised content.
@@ -1638,7 +1637,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 val totalLines: Int
 
                 val fileExt = readExtension(file)
-                if (fileExt in DocumentFileReader.formats)
+                if (DocumentFileReader.supports(fileExt))
                     return@withContext DocumentAccess.read(context, tool, file, path, "android", fileExt)
                 if (isSpecialFileType(fileExt)) {
                     val specialResult = handleSpecialFileRead(tool, path, fileExt)

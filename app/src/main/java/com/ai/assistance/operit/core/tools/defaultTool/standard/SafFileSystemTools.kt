@@ -1537,15 +1537,8 @@ class SafFileSystemTools(
     private suspend fun readDocument(tool: AITool, uri: Uri, path: String, env: String): ToolResult? {
         val name = if (path.startsWith("content://")) queryDisplayName(uri) ?: path else path
         val extension = name.substringAfterLast('/', name).substringAfterLast('.', "").lowercase()
-        val format = if (extension in DocumentFileReader.formats) extension else when (queryMimeType(uri)) {
-            "application/pdf" -> "pdf"
-            "application/msword" -> "doc"
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
-            "application/vnd.ms-excel" -> "xls"
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
-            else -> return null
-        }
+        val format = if (extension in DocumentFileReader.formats) extension
+            else DocumentFileReader.formatForMime(queryMimeType(uri)) ?: return null
         return DocumentAccess.staged(context, tool, path, env, format) { temp ->
             val input = contentResolver.openInputStream(uri) ?: throw java.io.FileNotFoundException()
             input.use { source -> temp.outputStream().use { output -> source.copyTo(output) } }

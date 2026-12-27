@@ -400,7 +400,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
     private suspend fun readDocument(tool: AITool, path: String): ToolResult? {
         val file = File(path)
         val format = readExtension(file)
-        if (format !in DocumentFileReader.formats) return null
+        if (!DocumentFileReader.supports(format)) return null
         if (file.canRead()) return DocumentAccess.read(context, tool, file, path, "android", format)
         return DocumentAccess.staged(context, tool, path, "android", format) { temp ->
             val result = AndroidShellExecutor.executeShellCommand("cat ${shQuote(path)} > ${shQuote(temp.absolutePath)}")
