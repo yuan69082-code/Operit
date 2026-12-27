@@ -42,6 +42,26 @@ import org.json.JSONObject
 
 private const val DREAM_SEGMENTS_PER_PAGE = 20
 
+internal class DreamDetailRead(
+    val record: JSONObject? = null,
+    val error: String? = null,
+    val loading: Boolean = true,
+) {
+    fun start() = DreamDetailRead(record)
+
+    // A result belongs to the exact read that was current when it started.
+    fun complete(request: DreamDetailRead, result: Result<JSONObject?>): DreamDetailRead {
+        if (this !== request) return this
+        return result.fold(
+            onSuccess = { loaded ->
+                if (loaded == null) DreamDetailRead(error = "这条梦境记录已不可用。", loading = false)
+                else DreamDetailRead(record = loaded, loading = false)
+            },
+            onFailure = { DreamDetailRead(record, "暂时无法读取这条梦境。", loading = false) },
+        )
+    }
+}
+
 private data class DreamEntry(val row: JSONObject, val day: LocalDate?) {
     val kind: String get() = row.getString("kind")
     val id: String get() = row.getString("id")
@@ -70,7 +90,7 @@ private suspend fun readDreamPage(context: Context, browse: DreamArchiveBrowse, 
 
 @Composable
 internal fun DreamArchivePanel(role: String) {
-    PrivateFold("完整梦境 · 档案") { DreamArchiveList(role) }
+    PrivateFold("完整梦境 · 档案") { key(role) { DreamArchiveList(role) } }
 }
 
 @Composable
@@ -94,6 +114,7 @@ private fun DreamArchiveList(role: String) {
             val snapshot = browse ?: withContext(Dispatchers.IO) { DreamArchive(context).openUserBrowse(role) }
                 .also { browse = it }
             page = readDreamPage(context, snapshot, offset, zone)
+            error = false
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -228,42 +249,45 @@ private fun DreamArchiveDetail(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var record by remember { mutableStateOf<JSONObject?>(null) }
-    var detailError by remember { mutableStateOf("") }
     var segmentOffset by remember { mutableIntStateOf(0) }
+    var read by remember(segmentOffset) { mutableStateOf(DreamDetailRead()) }
     var refresh by remember { mutableIntStateOf(0) }
     var saving by remember { mutableStateOf(false) }
     var choiceError by remember { mutableStateOf("") }
     var choiceNotice by remember { mutableStateOf("") }
-    var excerpt by remember { mutableStateOf<String?>(null) }
     var showWakingNotes by remember { mutableStateOf(false) }
 
+    val pageOffset = segmentOffset
     LaunchedEffect(role, entry.kind, entry.id, segmentOffset, refresh, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            record = null
-            detailError = ""
-            do {
-                try {
-                    val loaded = withContext(Dispatchers.IO) {
-                        DreamArchive(context).detail(role, entry.kind, entry.id, segmentOffset)
-                    }
-                    record = loaded
-                    if (loaded == null) {
-                        detailError = "这条梦境记录已不可用。"
-                        break
-                    }
-                    if (segmentOffset == 0) excerpt = dreamWindowExcerpt(entry.kind, loaded.optJSONArray("segments"))
+            var request = read.start()
+            read = request
+            while (read === request && segmentOffset == pageOffset) {
+                val result = try {
+                    Result.success(withContext(Dispatchers.IO) {
+                        DreamArchive(context).detail(role, entry.kind, entry.id, pageOffset)
+                    })
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    detailError = "暂时无法读取这条梦境。"
-                    break
+                    Result.failure(failure)
                 }
-                val current = record
-                if (entry.kind != "dream_process" || current == null || !dreamProcessMayChange(current)) break
+                if (segmentOffset != pageOffset) break
+                val current = read
+                val completed = current.complete(request, result)
+                if (completed === current) break
+                read = completed
+                val loaded = completed.record
+                if (entry.kind != "dream_process" || completed.error != null || loaded == null || !dreamProcessMayChange(loaded)) break
+                request = completed
                 delay(3_000)
-            } while (true)
+            }
         }
+    }
+
+    fun reread() {
+        read = read.start()
+        refresh++
     }
 
     val canClose = !saving && !openingAdjacent
@@ -273,7 +297,7 @@ private fun DreamArchiveDetail(
                 TextButton(enabled = canClose, onClick = onClose) { Text("‹ 返回梦境档案") }
                 Text(entry.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() },
                     maxLines = 3, overflow = TextOverflow.Ellipsis)
-                DreamArchiveMetadata(record ?: entry.row, zone, includeDate = true)
+                DreamArchiveMetadata(read.record ?: entry.row, zone, includeDate = true)
                 FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = !showWakingNotes, onClick = { showWakingNotes = false }, label = { Text("梦中画面与经过") })
                     FilterChip(selected = showWakingNotes, onClick = { showWakingNotes = true }, label = { Text("梦醒随记") })
@@ -284,19 +308,21 @@ private fun DreamArchiveDetail(
                     if (showWakingNotes) {
                         item { RelatedDreamWakingNotes(role, entry, zone) }
                     } else {
-                        val detail = record
+                        val detail = read.record
                         val segments = detail?.optJSONArray("segments")
                         if (choiceNotice.isNotBlank() || choiceError.isNotBlank()) item {
                             if (choiceNotice.isNotBlank()) Text(choiceNotice, style = MaterialTheme.typography.bodySmall)
                             if (choiceError.isNotBlank()) Text(choiceError, color = MaterialTheme.colorScheme.error)
                         }
-                        if (detailError.isNotBlank()) item {
-                            Text(detailError, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = { refresh++ }) { Text("重新读取") }
-                        } else if (detail == null) item { Text("正在读取梦境…") }
-                        else {
+                        read.error?.let { error -> item {
+                            Text(error, color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { if (!read.loading) reread() }) { Text("重新读取") }
+                        } }
+                        if (read.loading) item { Text("正在读取梦境…") }
+                        if (detail != null) {
                             if (entry.kind == "dream_process") item {
-                                DreamProcessActions(detail, zone, saving, canClose) { resume ->
+                                DreamProcessActions(detail, zone, saving, canClose && !read.loading && read.error == null) { resume ->
+                                    if (saving || read.loading || read.error != null) return@DreamProcessActions
                                     saving = true
                                     choiceError = ""
                                     choiceNotice = ""
@@ -307,19 +333,19 @@ private fun DreamArchiveDetail(
                                                     if (resume) "用户选择从未完成步骤续梦" else "用户选择保留片段并停止续梦")
                                             }
                                             choiceNotice = if (resume) "续梦请求已保存。" else "已结束续梦。"
-                                            refresh++
+                                            reread()
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (failure: Exception) {
                                             choiceError = "未能保存续梦选择，请重新读取进度后核对。"
-                                            refresh++
+                                            reread()
                                         } finally {
                                             saving = false
                                         }
                                     }
                                 }
                             }
-                            if (segmentOffset == 0) excerpt?.let { text -> item {
+                            if (segmentOffset == 0) dreamWindowExcerpt(entry.kind, segments)?.let { text -> item {
                                 Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
                                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text("片段摘录", style = MaterialTheme.typography.labelMedium)
@@ -339,14 +365,16 @@ private fun DreamArchiveDetail(
                                     item { SelectionContainer { Text(part, style = MaterialTheme.typography.bodyLarge) } }
                                 }
                             }
-                            val next = (detail.opt("next_segment_offset") as? Number)?.toInt()
-                            if (next != null || segmentOffset > 0) item {
-                                FlowRow {
-                                    TextButton(enabled = segmentOffset > 0, onClick = { segmentOffset = (segmentOffset - DREAM_SEGMENTS_PER_PAGE).coerceAtLeast(0) }) {
-                                        Text("前面的片段")
-                                    }
-                                    TextButton(enabled = next != null, onClick = { segmentOffset = requireNotNull(next) }) { Text("后面的片段") }
+                        }
+                        val next = (detail?.opt("next_segment_offset") as? Number)?.toInt()
+                        if (next != null || segmentOffset > 0) item {
+                            FlowRow {
+                                TextButton(enabled = !saving && segmentOffset > 0,
+                                    onClick = { segmentOffset = (segmentOffset - DREAM_SEGMENTS_PER_PAGE).coerceAtLeast(0) }) {
+                                    Text("前面的片段")
                                 }
+                                TextButton(enabled = !saving && !read.loading && next != null,
+                                    onClick = { next?.let { segmentOffset = it } }) { Text("后面的片段") }
                             }
                         }
                     }
@@ -441,6 +469,7 @@ private fun RelatedDreamWakingNotes(role: String, entry: DreamEntry, zone: ZoneI
             }
             notes = visibleNotes
             nextOffset = next
+            error = false
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
