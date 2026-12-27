@@ -3,6 +3,7 @@ package com.ai.assistance.operit.core.companion
 import com.ai.assistance.operit.core.chat.RuntimeContextSections
 import android.content.Context
 import com.ai.assistance.operit.data.model.ActivePrompt
+import com.ai.assistance.operit.data.preferences.ActivePromptManager
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.data.preferences.ThemePreferenceValues
 import com.ai.assistance.operit.data.preferences.UserPreferencesManager
@@ -38,27 +39,35 @@ class AssistantRoom(private val context: Context, val role: String) {
     }
 
     suspend fun change(patch: JSONObject, ai: Boolean): JSONObject = mutex.withLock {
-        val before = read()
-        RoomPolicy.authorize(before, patch, ai); RoomPolicy.validate(patch)
-        val theme = preferences.resolveThemePreferenceSnapshot(characterCardId = role).values
-        val nextTheme = patch.optJSONObject("theme")?.let { RoomTheme.apply(theme, it) }
-        // Save a user-visible restore point before either write; never discard a user's existing theme.
-        store.update("room-undo:$role") { it.put("room", before).put("theme", RoomTheme.encode(theme)) }
-        if (nextTheme != null) preferences.replaceThemeForPrompt(ActivePrompt.CharacterCard(role), nextTheme)
-        val data = store.update(scope) { RoomPolicy.apply(it, patch, ai, System.currentTimeMillis()) }
+        RoomPolicy.authorize(read(), patch, ai); RoomPolicy.validate(patch)
+        val undo = RoomAppearanceUndo()
+        // Write ahead of each independent store. Capture its actual pre-image under its own lock.
+        patch.optJSONObject("theme")?.let { theme ->
+            editTheme { latest ->
+                val next = RoomTheme.apply(latest, theme)
+                if (undo.captureTheme(latest, next)) store.update("room-undo:$role", undo::save)
+                next
+            }
+        }
+        val data = store.update(scope) { current ->
+            val changed = undo.captureRoom(current, patch)
+            RoomPolicy.apply(current, patch, ai, System.currentTimeMillis())
+            if (changed) store.update("room-undo:$role", undo::save)
+        }
         revision.update { it + 1 }
         data.put("owner", role)
     }
 
-    suspend fun restore() = mutex.withLock {
-        val point = store.read("room-undo:$role")
-        check(point.has("room") && point.has("theme")) { "还没有可还原的外观" }
-        preferences.replaceThemeForPrompt(ActivePrompt.CharacterCard(role), RoomTheme.decode(point.getJSONObject("theme")))
-        store.update(scope) { current ->
-            // Restoring appearance must not restore older grants or unlock user-locked settings.
-            val old = point.getJSONObject("room")
-            RoomPolicy.fields.keys.forEach { key -> current.remove(key); if (old.has(key)) current.put(key, old.get(key)) }
+    private suspend fun editTheme(transform: (ThemePreferenceValues) -> ThemePreferenceValues) =
+        ActivePromptManager.getInstance(context).runThemeTransition {
+            preferences.mutateThemeForPrompt(ActivePrompt.CharacterCard(role), transform)
         }
+
+    suspend fun restore() = mutex.withLock {
+        val undo = RoomAppearanceUndo.load(store.read("room-undo:$role"), read())
+        if (undo.hasTheme) editTheme(undo::restoreTheme)
+        store.update(scope, undo::restoreRoom)
+        store.update("room-undo:$role") { RoomAppearanceUndo.clear(it) }
         revision.update { it + 1 }
     }
 
