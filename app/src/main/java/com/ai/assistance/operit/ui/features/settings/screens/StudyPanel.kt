@@ -35,6 +35,8 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
     var starterShelf by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var booksLoaded by remember(role) { mutableStateOf(false) }
+    var shelfError by remember(role) { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     val run: (suspend () -> Unit) -> Unit = { action ->
         if (!busy) {
@@ -48,9 +50,16 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
         }
     }
     LaunchedEffect(role, revision, savedRevision, reload) {
-        try { books = withContext(Dispatchers.IO) { store.books() } }
+        shelfError = null
+        try {
+            books = withContext(Dispatchers.IO) { store.books() }
+            booksLoaded = true
+        }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { AppLogger.e("StudyPanel", "书架读取失败", failure); error = failure.message.orEmpty() }
+        catch (failure: Exception) {
+            AppLogger.e("StudyPanel", "书架读取失败", failure)
+            shelfError = failure.message?.takeIf(String::isNotBlank) ?: "暂时读不到这处书架"
+        }
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         StudyReplyControls(store, books, busy, run)
@@ -66,8 +75,16 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
         val items = books.filter { it.getString("section") == section && it.getString("category") == category }
         val unread = items.sumOf { it.optInt("unread") }
         if (unread > 0) Text("有 $unread 条新的作品更新或留言", Modifier.padding(horizontal = 16.dp))
-        BookshelfLayer(if (section == "reading") "一起读" else "一起写", items, if (section == "reading") "把下载的小说、文章放上书架，一起读，一起留下话。" else "长篇可以慢慢添章节，短篇也有自己的位置。") {
-            selectedId = it.getString("id")
+        if (booksLoaded) {
+            BookshelfLayer(if (section == "reading") "一起读" else "一起写", items, if (section == "reading") "还没有共读作品，可以导入文件或链接。" else "还没有写作作品，可以新建一篇。") {
+                selectedId = it.getString("id")
+            }
+        } else if (shelfError == null) {
+            Text("正在读取书架…", Modifier.padding(horizontal = 16.dp))
+        }
+        shelfError?.let { message ->
+            Text("书架读取失败 · $message", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { reload++ }) { Text("重新读取书架") }
         }
         items.filter { it.optInt("unread") > 0 }.forEach { item ->
             TextButton(onClick = { selectedId = item.getString("id") }) {
@@ -153,6 +170,12 @@ private fun StudyCreateDialog(store: StudyStore, role: String, section: String, 
 
 private data class StudyAnchor(val version: String?, val start: Int = 0, val end: Int = 0, val quote: String = "", val replyTo: String? = null)
 
+internal fun studyBookBackTarget(screen: String, chapterParent: String): String? = when (screen) {
+    "chapter" -> chapterParent
+    "notes" -> "contents"
+    else -> null
+}
+
 @Composable
 private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: Boolean, error: String,
                       run: (suspend () -> Unit) -> Unit, dismiss: () -> Unit) {
@@ -160,6 +183,9 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
     val chapters = studyObjects(book.getJSONArray("chapters"))
     val notes = studyObjects(book.getJSONArray("notes"))
     var screen by rememberSaveable(id) { mutableStateOf("contents") }
+    var chapterParent by rememberSaveable(id) { mutableStateOf("contents") }
+    val contentsScroll = rememberScrollState()
+    val notesScroll = rememberScrollState()
     var chapterId by rememberSaveable(id) { mutableStateOf<String?>(null) }
     var oldVersion by rememberSaveable(id) { mutableStateOf<String?>(null) }
     var paged by rememberSaveable(id) { mutableStateOf(false) }
@@ -168,8 +194,10 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
     var jumpSequence by remember { mutableIntStateOf(0) }
     val brief = chapters.firstOrNull { it.getString("id") == chapterId }
     val version = oldVersion ?: brief?.getString("version")
-    var chapter by remember { mutableStateOf<JSONObject?>(null) }
+    var chapterRetry by remember(id) { mutableIntStateOf(0) }
+    var chapter by remember(id, version, chapterRetry) { mutableStateOf<JSONObject?>(null) }
     var loadingError by remember { mutableStateOf("") }
+    var chapterError by remember(id, version, chapterRetry) { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
     var newChapter by remember { mutableStateOf(false) }
     var annotation by remember { mutableStateOf<StudyAnchor?>(null) }
@@ -184,6 +212,7 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
     val safePage = page.coerceIn(0, pages.lastIndex)
     val span = pages[safePage]
     fun openChapter(index: Int) {
+        if (screen != "chapter") chapterParent = screen
         chapterId = chapters[index].getString("id"); oldVersion = null
         target = null; page = 0; screen = "chapter"; jumpSequence++
     }
@@ -198,15 +227,19 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
             (0 until item.getJSONArray("history").length()).any { item.getJSONArray("history").getString(it) == noteVersion } }
         if (owner == null) { loadingError = "找不到这条批注对应的原稿"; return }
         chapterId = owner.getString("id")
+        chapterParent = "notes"
         oldVersion = if (owner.getString("version") == noteVersion) null else noteVersion
         target = StudyAnchor(noteVersion, note.getInt("start"), note.getInt("end"), note.getString("quote"))
         page = 0; screen = "chapter"; jumpSequence++
     }
-    LaunchedEffect(id, version) {
-        chapter = null; loadingError = ""
+    LaunchedEffect(id, version, chapterRetry) {
+        chapter = null; loadingError = ""; chapterError = null
         if (version != null) try { chapter = withContext(Dispatchers.IO) { store.chapter(id, version) } }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { AppLogger.e("StudyBook", "章节读取失败", failure); loadingError = failure.message.orEmpty() }
+        catch (failure: Exception) {
+            AppLogger.e("StudyBook", "章节读取失败", failure)
+            chapterError = failure.message?.takeIf(String::isNotBlank) ?: "暂时读不到这一版原稿"
+        }
     }
     LaunchedEffect(chapter, target, paged, jumpSequence) {
         if (paged && target != null && chapter != null) page = com.ai.assistance.operit.core.companion.StudyReaderPolicy.pageAt(pages, target!!.start)
@@ -219,8 +252,20 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
         catch (failure: Exception) { AppLogger.e("StudyBook", "章节阅读标记保存失败", failure); loadingError = "阅读标记未保存" }
     }
     val index = chapters.indexOfFirst { it.getString("id") == chapterId }
-    ReadingBookDialog(book.getString("title"), "${if (book.getString("section") == "reading") "共读" else "写作"} · ${if (book.getString("category") == "sex") "Sex" else "日常"}", dismiss,
+    val parent = studyBookBackTarget(screen, chapterParent)
+    fun back() { if (parent == null) dismiss() else { screen = parent; target = null } }
+    ReadingBookDialog(book.getString("title"), "${if (book.getString("section") == "reading") "共读" else "写作"} · ${if (book.getString("category") == "sex") "Sex" else "日常"}", ::back,
         navigationKey = "$screen:$version:$paged:$safePage:$jumpSequence",
+        backLabel = when (parent) {
+            "notes" -> "返回批注与回复"
+            "contents" -> "返回目录"
+            else -> "返回书架"
+        },
+        scrollState = when (screen) {
+            "contents" -> contentsScroll
+            "notes" -> notesScroll
+            else -> null
+        },
         footer = {
             Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                 HorizontalDivider()
@@ -242,6 +287,10 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
         }) { size ->
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         if (loadingError.isNotBlank()) Text(loadingError, color = MaterialTheme.colorScheme.error)
+        if (screen == "chapter") chapterError?.let { message ->
+            Text("原稿读取失败 · $message", color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { chapterRetry++ }) { Text("重新读取这版") }
+        }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         when (screen) {
             "contents" -> {
@@ -316,7 +365,7 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                         if (book.getString("section") == "writing" && oldVersion == null) TextButton(enabled = !busy, onClick = { newChapter = false; editing = true }) { Text("编辑本章") }
                     }
                 }
-                if (chapter == null && loadingError.isEmpty()) CircularProgressIndicator()
+                if (chapter == null && chapterError == null && loadingError.isEmpty()) CircularProgressIndicator()
             }
         }
     }

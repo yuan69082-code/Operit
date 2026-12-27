@@ -2,11 +2,14 @@ package com.ai.assistance.operit.ui.features.settings.screens
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,25 +63,45 @@ internal fun ReadingTheme(content: @Composable () -> Unit) {
 /** Books are real records. The background is decoration and never contributes article content. */
 @Composable
 internal fun BookshelfLayer(label: String, entries: List<JSONObject>, empty: String, diary: Boolean = false, open: (JSONObject) -> Unit) {
+    var listOpen by remember(label) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(label, fontFamily = FontFamily.Serif, fontSize = 23.sp, color = BookInk)
             Text("${entries.size} 本", Modifier.padding(start = 10.dp), style = MaterialTheme.typography.labelMedium)
             Spacer(Modifier.weight(1f))
-            if (entries.size > 3) Text("左右滑动 ›", style = MaterialTheme.typography.labelSmall)
+            if (entries.isNotEmpty()) TextButton(onClick = { listOpen = true }) { Text("查看标题") }
         }
-        Box(Modifier.fillMaxWidth().height(236.dp)) {
-            Image(painterResource(R.drawable.reading_shelf), null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-            if (entries.isEmpty()) {
-                Text(empty, Modifier.align(Alignment.Center).padding(horizontal = 44.dp)
-                    .background(BookPaper.copy(alpha = .9f), RoundedCornerShape(12.dp)).padding(18.dp),
-                    color = BookInk, fontSize = 14.sp, lineHeight = 22.sp, textAlign = TextAlign.Center)
-            } else {
+        if (entries.isEmpty()) {
+            Text(empty, Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp),
+                color = BookInk, style = MaterialTheme.typography.bodySmall)
+        } else {
+            Box(Modifier.fillMaxWidth().height(236.dp)) {
+                Image(painterResource(R.drawable.reading_shelf), null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
                 LazyRow(Modifier.fillMaxWidth().height(208.dp).align(Alignment.TopStart),
                     contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
                     itemsIndexed(entries, key = { _, entry -> entry.getString("id") }) { index, entry ->
                         BookSpine(entry, index, diary) { open(entry) }
+                    }
+                }
+            }
+        }
+    }
+    if (listOpen) Dialog(onDismissRequest = { listOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        ReadingTheme {
+            Surface(Modifier.fillMaxSize(), color = BookPaper) {
+                Column(Modifier.safeDrawingPadding().padding(horizontal = 18.dp)) {
+                    SpaceHeader("$label · 本页标题", { listOpen = false })
+                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp)) {
+                        items(entries, key = { it.getString("id") }) { item ->
+                            OutlinedCard(onClick = { listOpen = false; open(item) }, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(item.getString("title"), style = MaterialTheme.typography.titleMedium)
+                                    if (diary) Text(item.getString("date"), style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -117,10 +140,14 @@ private fun BookSpine(entry: JSONObject, index: Int, diary: Boolean, open: () ->
 }
 
 @Composable
-internal fun ReadingBookDialog(title: String, subtitle: String, dismiss: () -> Unit, navigationKey: Any = Unit, footer: @Composable () -> Unit = {}, content: @Composable ColumnScope.(Int) -> Unit) {
+internal fun ReadingBookDialog(
+    title: String, subtitle: String, dismiss: () -> Unit, navigationKey: Any = Unit,
+    backLabel: String = "返回书架", scrollState: ScrollState? = null,
+    footer: @Composable () -> Unit = {}, content: @Composable ColumnScope.(Int) -> Unit,
+) {
     var textSize by rememberSaveable { mutableIntStateOf(18) }
     var sizing by remember { mutableStateOf(false) }
-    val readerScroll = key(navigationKey) { rememberScrollState() }
+    val readerScroll = scrollState ?: key(navigationKey) { rememberScrollState() }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         ReadingTheme {
             Surface(Modifier.fillMaxSize(), color = Color(0xFFE0D6C1)) {
@@ -129,8 +156,8 @@ internal fun ReadingBookDialog(title: String, subtitle: String, dismiss: () -> U
                     Column(Modifier.fillMaxSize().shadow(4.dp, RoundedCornerShape(6.dp, 20.dp, 24.dp, 6.dp))
                         .background(Brush.horizontalGradient(listOf(Color(0xFFE7DCC6), BookPaper, BookPaper, Color(0xFFF3EAD8))))) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = dismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回书架") }
-                            Text("返回书架", Modifier.weight(1f), fontFamily = FontFamily.Serif)
+                            IconButton(onClick = dismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, backLabel) }
+                            Text(backLabel, Modifier.weight(1f), fontFamily = FontFamily.Serif)
                             IconButton(onClick = { sizing = !sizing }) { Icon(Icons.Default.TextFields, "调整阅读字号") }
                         }
                         if (sizing) Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
