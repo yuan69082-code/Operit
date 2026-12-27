@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.ai.assistance.operit.ui.components.CustomScaffold
+import com.ai.assistance.operit.ui.features.settings.components.ExpandableStatusText
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -44,9 +45,17 @@ import kotlinx.coroutines.delay
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ToolTesterScreen(navController: NavController) {
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val aiToolHandler = remember { AIToolHandler.getInstance(context) }
+    val toolGroups = remember { getFinalToolTestGroups(context) }
+    ToolTesterContent(toolGroups, aiToolHandler::executeTool)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ToolTesterContent(toolGroups: List<ToolGroup>, executeTool: (AITool) -> ToolResult) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
 
     var testResults by remember { mutableStateOf<Map<String, ToolTestResult>>(emptyMap()) }
@@ -54,8 +63,6 @@ fun ToolTesterScreen(navController: NavController) {
     var selectedTestForDetails by remember { mutableStateOf<ToolTest?>(null) }
     var showDialog by remember { mutableStateOf(false) }
     var testInputText by remember { mutableStateOf("") }
-
-    val toolGroups = remember { getFinalToolTestGroups(context) }
 
     suspend fun runTest(toolTest: ToolTest) {
         // UI preparation phase on Main thread
@@ -71,13 +78,13 @@ fun ToolTesterScreen(navController: NavController) {
 
         // Mark test as running on Main thread
         testResults = testResults.toMutableMap().apply {
-            put(toolTest.id, ToolTestResult(TestStatus.RUNNING, null))
+            put(toolTest.caseId, ToolTestResult(TestStatus.RUNNING, null))
         }
 
         // Execution phase on IO thread
         val result = withContext(Dispatchers.IO) {
             try {
-                aiToolHandler.executeTool(AITool(toolTest.id, toolTest.parameters))
+                executeTool(AITool(toolTest.id, toolTest.parameters))
             } catch (e: Exception) {
                 ToolResult(toolName = toolTest.id, success = false, result = StringResultData(""), error = e.message ?: "Unknown error")
             }
@@ -85,7 +92,7 @@ fun ToolTesterScreen(navController: NavController) {
 
         // Update UI with result on Main thread
         testResults = testResults.toMutableMap().apply {
-            put(toolTest.id, ToolTestResult(if (result.success) TestStatus.SUCCESS else TestStatus.FAILED, result))
+            put(toolTest.caseId, ToolTestResult(if (result.success) TestStatus.SUCCESS else TestStatus.FAILED, result))
         }
     }
 
@@ -156,7 +163,7 @@ fun ToolTesterScreen(navController: NavController) {
                     items(group.tests) { toolTest ->
                         ToolTestGridItem(
                             toolTest = toolTest,
-                            testResult = testResults[toolTest.id]
+                            testResult = testResults[toolTest.caseId]
                         ) {
                             selectedTestForDetails = it
                             showDialog = true
@@ -183,7 +190,7 @@ fun ToolTesterScreen(navController: NavController) {
             ) {
                 ToolDetailsSheet(
                     toolTest = selectedTestForDetails!!,
-                    testResult = testResults[selectedTestForDetails!!.id],
+                    testResult = testResults[selectedTestForDetails!!.caseId],
                     scope = scope,
                     context = context,
                     onTest = { test -> scope.launch { runTest(test); } },
@@ -270,9 +277,10 @@ fun ToolDetailsSheet(
 
         testResult?.result?.let { result ->
             Text(context.getString(R.string.detailed_result), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-            val resultText = (if (result.success) result.result.toString() else result.error ?: context.getString(R.string.unknown_error)).take(1000)
-            Text(
+            val resultText = if (result.success) result.result.toString() else result.error ?: context.getString(R.string.unknown_error)
+            ExpandableStatusText(
                 text = resultText,
+                collapsedMaxLines = if (resultText.length <= 1000) Int.MAX_VALUE else 16,
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (result.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)).padding(8.dp)
@@ -289,7 +297,7 @@ fun ToolDetailsSheet(
 }
 
 
-private fun getFinalToolTestGroups(context: android.content.Context): List<ToolGroup> {
+internal fun getFinalToolTestGroups(context: android.content.Context): List<ToolGroup> {
     val testBaseDir = OperitPaths.testPathSdcard()
     val testFile = "$testBaseDir/test_file.txt"
     val testLargeWriteFile = "$testBaseDir/write_large.txt"
@@ -343,7 +351,8 @@ private fun getFinalToolTestGroups(context: android.content.Context): List<ToolG
                 listOf(
                     ToolParameter("path", testLargeWriteFile),
                     ToolParameter("content", largeWriteContent)
-                )
+                ),
+                caseId = "write_large_file"
             ),
             ToolTest("copy_file", context.getString(R.string.copy_file_test), context.getString(R.string.copy_file_test_desc), listOf(ToolParameter("source", testFile), ToolParameter("destination", testFileCopy))),
             ToolTest("move_file", context.getString(R.string.move_file_test), context.getString(R.string.move_file_test_desc), listOf(ToolParameter("source", testFileCopy), ToolParameter("destination", "$testBaseDir/moved_file.txt"))),
@@ -371,7 +380,13 @@ private fun getFinalToolTestGroups(context: android.content.Context): List<ToolG
 }
 
 
-data class ToolTest(val id: String, val name: String, val description: String, val parameters: List<ToolParameter>)
+data class ToolTest(
+    val id: String,
+    val name: String,
+    val description: String,
+    val parameters: List<ToolParameter>,
+    val caseId: String = id
+)
 data class ToolTestResult(val status: TestStatus, val result: ToolResult?)
 enum class TestStatus { SUCCESS, FAILED, RUNNING }
 data class ToolGroup(val name: String, val sequential: Boolean, val isManual: Boolean, val tests: List<ToolTest>)
