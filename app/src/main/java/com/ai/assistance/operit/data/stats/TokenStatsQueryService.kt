@@ -162,7 +162,11 @@ object TokenStatsQueryService {
             prices.settingFor(pricingProviderModel, usageRow.configId),
         )
         val input = component(usageRow.uncachedInputTokens, usageRow.uncachedInputKnown, usageRow.requests)
-        val cached = component(usageRow.cachedInputTokens, usageRow.cachedInputKnown, usageRow.requests)
+        // Local tokenizers price the full prompt as ordinary input. Their
+        // zero cache charge never measured KV reuse, including on older rows.
+        val local = pricingProviderModel.substringBefore(':') in setOf("MNN", "LLAMA_CPP")
+        val cached = if (local) component(0L, 0L, usageRow.requests)
+            else component(usageRow.cachedInputTokens, usageRow.cachedInputKnown, usageRow.requests)
         val cacheWrite = component(usageRow.cacheWriteTokens, usageRow.cacheWriteKnown, usageRow.requests)
         val totalInput =
             if (usageRow.totalInputKnown > 0L) {
@@ -180,7 +184,7 @@ object TokenStatsQueryService {
             output = output,
             totalTokens = combineComponents(listOf(totalInput, output), usageRow.requests),
             cost = TokenCostCalculator.currentCost(
-                usageRow,
+                if (local) usageRow.copy(cachedInputKnown = usageRow.requests) else usageRow,
                 pricing,
                 params.targetCurrency,
                 params.manualRate,

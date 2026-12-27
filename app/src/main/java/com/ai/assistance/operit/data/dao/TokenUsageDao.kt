@@ -108,7 +108,8 @@ abstract class TokenUsageDao {
             COALESCE(SUM(uncachedInputTokens), 0) AS uncachedInputTokens,
             COALESCE(SUM(CASE WHEN uncachedInputTokens IS NOT NULL THEN requestCount ELSE 0 END), 0) AS uncachedInputKnown,
             COALESCE(SUM(cachedInputTokens), 0) AS cachedInputTokens,
-            COALESCE(SUM(CASE WHEN cachedInputTokens IS NOT NULL THEN requestCount ELSE 0 END), 0) AS cachedInputKnown,
+            COALESCE(SUM(CASE WHEN cachedInputTokens IS NOT NULL
+                AND provider NOT IN ('MNN', 'LLAMA_CPP') THEN requestCount ELSE 0 END), 0) AS cachedInputKnown,
             COALESCE(SUM(cacheWriteTokens), 0) AS cacheWriteTokens,
             COALESCE(SUM(CASE WHEN cacheWriteTokens IS NOT NULL THEN requestCount ELSE 0 END), 0) AS cacheWriteKnown,
             COALESCE(SUM(totalInputTokens), 0) AS totalInputTokens,
@@ -149,7 +150,8 @@ abstract class TokenUsageDao {
             COALESCE(SUM(uncachedInputTokens), 0) AS uncachedInputTokens,
             COALESCE(SUM(CASE WHEN uncachedInputTokens IS NOT NULL THEN requestCount ELSE 0 END), 0) AS uncachedInputKnown,
             COALESCE(SUM(cachedInputTokens), 0) AS cachedInputTokens,
-            COALESCE(SUM(CASE WHEN cachedInputTokens IS NOT NULL THEN requestCount ELSE 0 END), 0) AS cachedInputKnown,
+            COALESCE(SUM(CASE WHEN cachedInputTokens IS NOT NULL
+                AND provider NOT IN ('MNN', 'LLAMA_CPP') THEN requestCount ELSE 0 END), 0) AS cachedInputKnown,
             COALESCE(SUM(cacheWriteTokens), 0) AS cacheWriteTokens,
             COALESCE(SUM(CASE WHEN cacheWriteTokens IS NOT NULL THEN requestCount ELSE 0 END), 0) AS cacheWriteKnown,
             COALESCE(SUM(totalInputTokens), 0) AS totalInputTokens,

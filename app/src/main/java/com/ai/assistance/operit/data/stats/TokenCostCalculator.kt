@@ -17,10 +17,13 @@ object TokenCostCalculator {
         usdToCnyRate: Double,
         writeTimes: CacheWriteSplit? = null,
     ): TokenStatsCostSummary {
-        val nativeAmount: Double
+        val amounts = mutableMapOf<PricingCurrency, Double>()
+        fun include(unit: PricingCurrency, amount: Double) {
+            if (amount > 0.0) amounts[unit] = (amounts[unit] ?: 0.0) + amount
+        }
         val unknown: Long
         if (pricing.billingMode == BillingMode.COUNT) {
-            nativeAmount = pricing.pricePerRequest * row.requests
+            include(pricing.requestCurrency, pricing.pricePerRequest * row.requests)
             unknown =
                 if (pricing.pricePerRequest > 0.0 || pricing.explicitZeroPrice) {
                     0L
@@ -28,39 +31,38 @@ object TokenCostCalculator {
                     row.requests
                 }
         } else {
-            var amount = 0.0
             var unknownRequests = 0L
-            fun add(tokens: Long, known: Long, price: Double, missing: Boolean) {
+            fun add(tokens: Long, known: Long, price: Double, missing: Boolean, unit: PricingCurrency) {
                 if (price <= 0.0 && missing && (tokens > 0 || known < row.requests)) {
                     unknownRequests = row.requests
                 } else if (price > 0.0) {
-                    amount += tokens.toDouble() * price / 1_000_000.0
+                    include(unit, tokens.toDouble() * price / 1_000_000.0)
                     unknownRequests = maxOf(unknownRequests, row.requests - known)
                 }
             }
             if (
+                pricing.inputCurrency == pricing.readCurrency && pricing.inputCurrency == pricing.writeCurrency &&
                 pricing.inputPricePerMillion == pricing.cachedInputPricePerMillion &&
                 pricing.inputPricePerMillion == pricing.cacheWritePricePerMillion
             ) {
                 add(row.totalInputTokens, row.totalInputKnown, pricing.inputPricePerMillion,
-                    pricing.inputRateMissing || pricing.readRateMissing || pricing.writeRateMissing)
+                    pricing.inputRateMissing || pricing.readRateMissing || pricing.writeRateMissing, pricing.writeCurrency)
             } else {
-                add(row.uncachedInputTokens, row.uncachedInputKnown, pricing.inputPricePerMillion, pricing.inputRateMissing)
-                add(row.cachedInputTokens, row.cachedInputKnown, pricing.cachedInputPricePerMillion, pricing.readRateMissing)
-                add(row.cacheWriteTokens, row.cacheWriteKnown, pricing.cacheWritePricePerMillion, pricing.writeRateMissing)
+                add(row.uncachedInputTokens, row.uncachedInputKnown, pricing.inputPricePerMillion, pricing.inputRateMissing, pricing.inputCurrency)
+                add(row.cachedInputTokens, row.cachedInputKnown, pricing.cachedInputPricePerMillion, pricing.readRateMissing, pricing.readCurrency)
+                add(row.cacheWriteTokens, row.cacheWriteKnown, pricing.cacheWritePricePerMillion, pricing.writeRateMissing, pricing.writeCurrency)
                 if (writeTimes != null && row.providerModel == CacheWriteTimes.MODEL &&
                     pricing.usesDefaultWriteRate && row.cacheWriteTokens > 0L) {
                     // The built-in write rate already includes the 5-minute
                     // charge. Add just the 1-hour difference, once.
                     if (writeTimes.oneHourTokens in 0..row.cacheWriteTokens) {
-                        amount += writeTimes.oneHourTokens.toDouble() *
-                            (2 * pricing.inputPricePerMillion - pricing.cacheWritePricePerMillion) / 1_000_000.0
+                        include(pricing.writeCurrency, writeTimes.oneHourTokens.toDouble() *
+                            (2 * pricing.inputPricePerMillion - pricing.cacheWritePricePerMillion) / 1_000_000.0)
                         if (!writeTimes.complete) unknownRequests = maxOf(unknownRequests, 1L)
                     } else unknownRequests = row.requests
                 }
             }
-            add(row.outputTokens, row.outputKnown, pricing.outputPricePerMillion, pricing.outputRateMissing)
-            nativeAmount = amount
+            add(row.outputTokens, row.outputKnown, pricing.outputPricePerMillion, pricing.outputRateMissing, pricing.outputCurrency)
             unknown =
                 if (
                     !pricing.explicitZeroPrice && pricing.inputPricePerMillion <= 0.0 &&
@@ -73,20 +75,16 @@ object TokenCostCalculator {
                     unknownRequests
                 }
         }
-        val converted = TokenCostCurrency.convertTo(
-            nativeAmount,
-            pricing.currency,
-            targetCurrency,
-            usdToCnyRate,
-        )
+        val converted = amounts.entries.sumOf { (unit, amount) ->
+            TokenCostCurrency.convertTo(amount, unit, targetCurrency, usdToCnyRate)
+        }
         return TokenStatsCostSummary(
             currency = targetCurrency,
             knownAmount = converted,
             unknownContributionCount = unknown,
             totalContributionCount = row.requests,
             rateUsed = usdToCnyRate,
-            originalCurrencyAmounts =
-                if (nativeAmount > 0.0) mapOf(pricing.currency to nativeAmount) else emptyMap(),
+            originalCurrencyAmounts = amounts,
         )
     }
 }
