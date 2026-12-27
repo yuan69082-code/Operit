@@ -1015,6 +1015,9 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
             )
         }
 
+        val caseInsensitive = tool.parameters.find { it.name == "case_insensitive" }?.value?.toBoolean() ?: false
+        val maxDepth = tool.parameters.find { it.name == "max_depth" }?.value?.toIntOrNull() ?: -1
+        val usePath = tool.parameters.find { it.name == "use_path_pattern" }?.value?.toBoolean() ?: false
         return try {
             ToolProgressBus.update(tool.name, -1f, "Searching...")
             if (!fs.exists(basePath)) {
@@ -1028,7 +1031,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
 
             if (!fs.isDirectory(basePath)) {
                 val fileName = basePath.substringAfterLast('/')
-                val regex = globToRegex(pattern, caseInsensitive = false)
+                val regex = globToRegex(pattern, caseInsensitive)
                 val files = if (regex.matches(fileName)) listOf(basePath) else emptyList()
 
                 ToolProgressBus.update(tool.name, 1f, "Search completed, found ${files.size}")
@@ -1041,12 +1044,18 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
-            val files = fs.findFiles(
+            // Local and SSH providers match basenames. Path patterns are relative to the search root.
+            val candidates = fs.findFiles(
                 basePath = basePath,
-                pattern = pattern,
-                maxDepth = -1,
-                caseInsensitive = false
+                pattern = if (usePath) "*" else pattern,
+                maxDepth = maxDepth,
+                caseInsensitive = caseInsensitive
             )
+            val files = if (usePath) {
+                val regex = globToRegex(pattern, caseInsensitive)
+                val prefix = basePath.trimEnd('/') + "/"
+                candidates.filter { regex.matches(it.removePrefix(prefix)) }
+            } else candidates
 
             ToolProgressBus.update(tool.name, 1f, "Search completed, found ${files.size}")
 

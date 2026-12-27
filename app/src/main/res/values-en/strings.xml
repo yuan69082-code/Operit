@@ -3296,6 +3296,7 @@
     <string name="folder_navigator_folder">Folder</string>
     <string name="folder_navigator_all">All</string>
     <string name="file_manager_main_directory">Main Directory</string>
+    <string name="file_manager_no_matching_files">No matching files or folders</string>
     <string name="file_manager_search_failed">Search failed</string>
     <string name="file_manager_search_error">Search error: %1$s</string>
     <string name="workflow_node">Node</string>

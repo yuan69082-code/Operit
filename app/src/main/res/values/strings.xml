@@ -6894,6 +6894,7 @@
     <string name="folder_navigator_folder">文件夹</string>
     <string name="folder_navigator_all">全部</string>
     <string name="file_manager_main_directory">主目录</string>
+    <string name="file_manager_no_matching_files">未找到匹配的文件或文件夹</string>
     <string name="file_manager_search_failed">搜索失败</string>
     <string name="file_manager_search_error">搜索错误: %1$s</string>
     <string name="workflow_node">节点</string>
