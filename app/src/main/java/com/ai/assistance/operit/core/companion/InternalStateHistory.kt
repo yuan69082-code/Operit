@@ -791,6 +791,21 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         }
     }
 
+    /** User journal only. Freeze membership and order without retaining bodies or an open database.
+     * Row replacement is intentional elsewhere, including selection of newly resumed activities. */
+    internal fun visibleRecordKeys(kind: String, parent: String): List<Pair<String, String>> {
+        require(kind in setOf("activity", "activity_part", "waking_note", "visible_runs"))
+        require(if (kind == "activity_part") parent.isNotBlank() else parent == "private")
+        if (!file.exists()) return emptyList()
+        val query = if (kind == "visible_runs")
+            "SELECT kind,id FROM category_current WHERE scope=? AND kind IN ('runtime_run','peer_run') AND parent=? ORDER BY rowid DESC"
+        else "SELECT kind,id FROM category_current INDEXED BY category_recent WHERE scope=? AND kind=? AND parent=? ORDER BY rowid DESC"
+        val args = if (kind == "visible_runs") arrayOf(scope, parent) else arrayOf(scope, kind, parent)
+        return db().rawQuery(query, args).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) }
+        }
+    }
+
     fun categoryPage(kind: String, offset: Int, limit: Int, parent: String?): List<JSONObject> {
         require(offset >= 0 && limit in 1..21)
         if (!file.exists()) return emptyList()
