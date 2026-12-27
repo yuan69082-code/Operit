@@ -135,7 +135,9 @@ internal class ParticipatoryDreams(private val context: Context) {
                     put("concern_settings", snapshot.optJSONObject("concern_settings"))
                     snapshot.optJSONObject("foundation_state")?.let { clock ->
                         put("foundation_state", JSONObject().apply {
-                            listOf("paused_elapsed", "paused_at").forEach { key -> if (clock.has(key)) put(key, clock.get(key)) }
+                            listOf("paused_elapsed", "paused_at", InnerTemporalEffects.EPISODE_CLOCK).forEach { key ->
+                                if (clock.has(key)) put(key, clock.get(key))
+                            }
                         })
                     }
                 }

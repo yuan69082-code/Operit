@@ -10,10 +10,41 @@ import kotlin.math.exp
 internal object InnerTemporalEffects {
     private const val STORAGE = "inner_time"
 
-    private fun pausedElapsed(data: JSONObject, now: Long): Long {
+    internal fun pausedElapsed(data: JSONObject, now: Long): Long {
         val clock = data.optJSONObject("foundation_state") ?: return 0L
         return clock.optLong("paused_elapsed") + if (clock.has("paused_at"))
             (now - clock.getLong("paused_at")).coerceAtLeast(0) else 0L
+    }
+
+    // Older episodes have no per-version pause counter. At the first pause boundary
+    // record the point from which those existing rows can safely exclude disabled time.
+    // Previously completed pauses might predate the episode and must not be guessed.
+    const val EPISODE_CLOCK = "episode_pause_origin"
+
+    internal fun beginEpisodeClock(clock: JSONObject, now: Long) {
+        if (!clock.has(EPISODE_CLOCK)) clock.put(EPISODE_CLOCK, JSONObject()
+            .put("at", now).put("paused_elapsed", clock.optLong("paused_elapsed")))
+    }
+
+    internal fun episodeSeconds(data: JSONObject, row: JSONObject, now: Long): Double {
+        val at = row.optLong("at")
+        val clock = data.optJSONObject("foundation_state")
+        val origin = clock?.optJSONObject(EPISODE_CLOCK)
+        val prior = when {
+            row.has("paused_elapsed") -> row.getLong("paused_elapsed")
+            origin != null && at <= origin.getLong("at") -> origin.getLong("paused_elapsed")
+            // A newer unmarked record can arrive from an older phone. Only the
+            // ongoing pause is known to overlap its lifetime.
+            else -> clock?.optLong("paused_elapsed") ?: 0L
+        }
+        return activeSeconds(clock, at, prior, now)
+    }
+
+    private fun activeSeconds(clock: JSONObject?, at: Long, prior: Long, now: Long): Double {
+        val until = minOf(now, clock?.optLong("paused_at", now) ?: now)
+        if (until <= at) return 0.0
+        val disabled = ((clock?.optLong("paused_elapsed") ?: 0L) - prior).coerceAtLeast(0L)
+        return (until - at - disabled).coerceAtLeast(0L) / 1000.0
     }
 
     internal fun profile(data: JSONObject, target: String): JSONObject? {
@@ -35,8 +66,8 @@ internal object InnerTemporalEffects {
         val rule = saved.getJSONObject("content")
         // A later member appraisal supersedes its old union anchor, including after restart.
         if (rule.getInt("member_version") != version) return null
-        val elapsed = (now - rule.getLong("anchor_at") -
-            (pausedElapsed(data, now) - rule.optLong("paused_elapsed")).coerceAtLeast(0)).coerceAtLeast(0) / 1000.0
+        val elapsed = activeSeconds(data.optJSONObject("foundation_state"), rule.getLong("anchor_at"),
+            rule.optLong("paused_elapsed"), now)
         val anchor = rule.getDouble("anchor_value")
         val value = when (rule.getString("curve")) {
             "natural" -> natural(anchor, elapsed)

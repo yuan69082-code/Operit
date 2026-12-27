@@ -297,6 +297,7 @@ class InternalStateStore(private val context: Context) {
                 val now = System.currentTimeMillis()
                 if (enable) InnerFoundations.install(data, now)
                 data.optJSONObject("foundation_state")?.let { foundation ->
+                    if (!enable || foundation.has("paused_at")) InnerTemporalEffects.beginEpisodeClock(foundation, now)
                     if (!enable) {
                         // Settle each actual old instance once, including session-local ones.
                         // Merely restoring the service is not a psychological wake or rest.
