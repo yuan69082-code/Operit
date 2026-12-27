@@ -2,6 +2,7 @@ package com.ai.assistance.operit.data.repository
 
 import android.content.Context
 import android.net.Uri
+import com.ai.assistance.operit.core.companion.ActivityNotes
 import com.ai.assistance.operit.util.AppLogger
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -756,7 +757,11 @@ class ChatHistoryManager private constructor(private val context: Context) {
         }
     }
 
-    private suspend fun persistMessageLocked(chatId: String, messageToPersist: ChatMessage): ChatMessage {
+    private suspend fun persistMessageLocked(
+        chatId: String,
+        messageToPersist: ChatMessage,
+        onInserted: ((Long) -> Unit)? = null,
+    ): ChatMessage {
         val nextOrderIndex = (messageDao.getMaxOrderIndex(chatId) ?: -1) + 1
         val messageEntity =
             MessageEntity.fromChatMessage(
@@ -764,7 +769,8 @@ class ChatHistoryManager private constructor(private val context: Context) {
                 message = messageToPersist,
                 orderIndex = nextOrderIndex,
             )
-        messageDao.insertMessage(messageEntity)
+        val rowId = messageDao.insertMessage(messageEntity)
+        onInserted?.invoke(rowId)
 
         chatDao.getChatById(chatId)?.let { chat ->
             if (chat.characterCardId != null && chat.characterGroupId.isNullOrBlank() &&
@@ -982,15 +988,20 @@ class ChatHistoryManager private constructor(private val context: Context) {
 
     // 添加单条消息，并返回最终持久化的消息
     suspend fun addMessage(chatId: String, message: ChatMessage): ChatMessage {
+        val activity = ActivityNotes.current(chatId)
+        var rowId: Long? = null
         val saved = chatMutex(chatId).withLock {
             try {
-                persistMessageLocked(chatId, message)
+                persistMessageLocked(chatId, message) { id ->
+                    rowId = id
+                    activity?.insertedMessage(id, message)
+                }
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Failed to add message for chat $chatId", e)
                 throw e
             }
         }
-        com.ai.assistance.operit.core.companion.ActivityNotes.savedMessage(context, chatId, saved)
+        if (activity != null) rowId?.let { ActivityNotes.savedMessage(context, activity, saved, it) }
         return saved
     }
 
@@ -1311,12 +1322,15 @@ class ChatHistoryManager private constructor(private val context: Context) {
 
     // 更新现有消息
     suspend fun updateMessage(chatId: String, message: ChatMessage) {
+        val activity = ActivityNotes.current(chatId)
+        var rowId: Long? = null
         chatMutex(chatId).withLock {
             try {
                 // 找到相应的消息实体
                 val existingMessage = chatContentDao.getMessageByTimestamp(chatId, message.timestamp)
 
                 if (existingMessage != null) {
+                    rowId = existingMessage.messageId
                     if (message.selectedVariantIndex > 0) {
                         val existingVariant =
                             chatContentDao.getVariantForMessage(
@@ -1387,7 +1401,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
                         message = message,
                         orderIndex = nextOrderIndex,
                     )
-                    messageDao.insertMessage(messageEntity)
+                    rowId = messageDao.insertMessage(messageEntity).also { activity?.insertedMessage(it, message) }
 
                     // 更新聊天元数据
                     val chat = chatDao.getChatById(chatId)
@@ -1406,7 +1420,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
                 throw e
             }
         }
-        com.ai.assistance.operit.core.companion.ActivityNotes.savedMessage(context, chatId, message)
+        if (activity != null) rowId?.let { ActivityNotes.savedMessage(context, activity, message, it) }
     }
 
     suspend fun setMessageFavorite(chatId: String, timestamp: Long, isFavorite: Boolean) {
