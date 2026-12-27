@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.core.companion
 
 import android.content.Context
+import com.ai.assistance.operit.data.db.AppDatabase
 import com.ai.assistance.operit.data.model.ChatHistory
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
 import kotlinx.coroutines.sync.Mutex
@@ -16,6 +17,19 @@ object AssistantWindowRouter {
 
     fun chat(context: Context, role: String?): String? = role?.let {
         CompanionStore(context).preferences.getString(key(it), null)
+    }
+
+    // A selection can outlive a chat reassignment. A wake belongs to the producer's
+    // role for its whole lifetime. Never adopt the new owner or change either inbox.
+    internal suspend fun wakeChat(context: Context, role: String?): String? {
+        if (role.isNullOrBlank() || role.startsWith("unassigned:")) return null
+        val selected = chat(context, role) ?: return null
+        return selected.takeIf { ownsPrivate(context, role, it) && chat(context, role) == selected }
+    }
+
+    internal suspend fun ownsPrivate(context: Context, role: String, destination: String): Boolean {
+        val metadata = AppDatabase.getDatabase(context).chatDao().getChatById(destination) ?: return false
+        return metadata.characterCardId == role && metadata.characterGroupId.isNullOrBlank()
     }
 
     fun selected(context: Context, chat: ChatHistory) {

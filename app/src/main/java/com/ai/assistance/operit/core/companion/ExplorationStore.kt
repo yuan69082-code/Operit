@@ -105,7 +105,7 @@ class ExplorationStore(private val context: Context) {
             if (PrivateTime(context).unified(role)) continue
             if (PrivateTime(context).occupied(role, now)) continue
             if (!ExplorationPolicy.due(candidate, now, day)) continue
-            val chat = AssistantWindowRouter.chat(context, role) ?: continue
+            val chat = AssistantWindowRouter.wakeChat(context, role) ?: continue
             try { authorize(role, chat) }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) {

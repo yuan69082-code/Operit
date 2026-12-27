@@ -46,7 +46,7 @@ object TaskEvents {
             }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { storageFailure(context, card.id, failure); null } ?: continue
-            val chat = com.ai.assistance.operit.core.companion.AssistantWindowRouter.chat(context, card.id)
+            val chat = com.ai.assistance.operit.core.companion.AssistantWindowRouter.wakeChat(context, card.id)
             if (chat == null) continue
             return Work(board, row, chat, card.id)
         }

@@ -474,7 +474,7 @@ class StudyStore(private val context: Context, val role: String) {
                     if (interrupted.isNotEmpty()) store.finish(book.getString("id"), interrupted, "unknown", "上次进程中断，操作结果须按实际书房/聊天记录核对；不自动重做")
                     val pending = StudyAnnotations.next(book.getJSONArray("events").objects(), store.autoAnnotationReplies(), System.currentTimeMillis())
                     if (pending.isEmpty()) continue
-                    val chat = AssistantWindowRouter.chat(context, card.id) ?: continue
+                    val chat = AssistantWindowRouter.wakeChat(context, card.id) ?: break
                     return Work(store, book, chat, pending.map { it.getString("id") }.toSet())
                 }
             }

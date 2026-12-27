@@ -377,7 +377,7 @@ object CompanionRuntime {
                                 com.ai.assistance.operit.core.engine.EngineWindow.associated(app, card.id) ||
                                 SubjectLife(app).rest(card.id)?.getJSONObject("content")?.optString("state") == "resting") continue
                             if (PrivateTime(app).occupied(card.id)) continue
-                            val idleChat = AssistantWindowRouter.chat(app, card.id) ?: continue
+                            val idleChat = AssistantWindowRouter.wakeChat(app, card.id) ?: continue
                             val ticket = control.claimIdle(card.id, System.currentTimeMillis()) ?: continue
                             if (PrivateTime(app).unified(card.id)) {
                                 PrivateTime(app).reserve(card.id, System.currentTimeMillis(), AutonomousRuntimeControl.idlePrompt, "other", ticket, source = "idle")
@@ -386,7 +386,7 @@ object CompanionRuntime {
                             val epoch = generation.get()
                             launchEvent(app, epoch, "空闲判断", idleChat, card.id, ticket) {
                                 try {
-                                    withTimeout(300_000) { evaluate(app, idleChat, AutonomousRuntimeControl.idlePrompt, epoch,
+                                    withTimeout(300_000) { evaluate(app, card.id, idleChat, AutonomousRuntimeControl.idlePrompt, epoch,
                                         taskEvent = true, triggerId = ticket) }
                                 } catch (_: SubjectLife.Deferred) {
                                     // Rest changed after admission; the original event is buffered.
@@ -415,7 +415,7 @@ object CompanionRuntime {
                             if (restartRole != null && card.id != restartRole) return@firstNotNullOfOrNull null
                             try {
                             if (SystemClock.elapsedRealtime() < (lifeReadBackoff[card.id] ?: 0L) ||
-                                (!InternalStateStore(app).enabled(card.id) && !com.ai.assistance.operit.core.memory.DailyMemoryStore(app).enabled(card.id))) null else AssistantWindowRouter.chat(app, card.id)?.let {
+                                (!InternalStateStore(app).enabled(card.id) && !com.ai.assistance.operit.core.memory.DailyMemoryStore(app).enabled(card.id))) null else AssistantWindowRouter.wakeChat(app, card.id)?.let {
                                 // next() consumes a one-shot trigger. Leave it pending while this
                                 // conversation is compressing, without delaying other assistants.
                                 if (taskHolder.isSummarizingChat(it)) null else life.next(card.id, it, System.currentTimeMillis())
@@ -446,12 +446,20 @@ object CompanionRuntime {
                                     suspend fun executeLifeWork() {
                                         if (work.input != null) {
                                             val input = work.input
+                                            // Accepted user input stays with its original private chat, even
+                                            // after browsing another window of that assistant.
+                                            if (!AssistantWindowRouter.ownsPrivate(app, work.role, work.chat)) {
+                                                SubjectMessageInbox(app).rejectQueued(work.role, work.chat, input.getString("id"),
+                                                    "原会话已删除或改绑，未发送。原输入已保留，请核对后处理。")
+                                                throw CancellationException("原输入的目标会话已改变")
+                                            }
                                             val core = taskHolder.getCore(ChatRuntimeSlot.MAIN)
                                             core.sendUserMessage(roleCardIdOverride = work.role, chatIdOverride = work.chat,
                                                 messageTextOverride = input.getString("text"), turnOptions = ChatTurnOptions(
                                                     subjectInboxId = input.getString("id"), subjectDispatch = true, subjectInputTimestamp = input.getLong("timestamp"),
                                                     acceptedAttachments = SubjectMessageInbox(app).attachments(input), acceptedReplyTo = SubjectMessageInbox(app).reply(input)))
                                         } else if (work.dream) {
+                                            requireWakeOwner(app, work.role, work.chat, epoch)
                                             AutonomousJournal(app).execute(work.role, work.chat, work.id, if (work.question != null) "睡眠中询问是否继续做梦" else "梦境") {
                                                 ParticipatoryDreams(app).run(work)
                                             }
@@ -461,7 +469,7 @@ object CompanionRuntime {
                                                 .setToolSelected(work.role, "builtin", "companion_schedule", true)
                                             // The calendar has already admitted this work. Do not acquire a
                                             // second legacy exploration lease (switch, interval or daily quota).
-                                            evaluate(app, work.chat, work.text, epoch, taskEvent = true,
+                                            evaluate(app, work.role, work.chat, work.text, epoch, taskEvent = true,
                                                 triggerId = work.id, lifeAdmission = true, resumeActivity = work.activity)
                                         }
                                     }
@@ -517,14 +525,16 @@ object CompanionRuntime {
                     if (source == 0 && taskHolder.activeConversationCount.value == 0 && !groupBusy && VoiceCallRuntime.controller == null &&
                         VoiceCallIncoming.pending == null && SystemClock.elapsedRealtime() - lastInteraction >= 3_000) {
                         val softwareStore = com.ai.assistance.operit.core.awareness.SoftwareAwarenessStore(app)
-                        if (softwareStore.wakeEnabled) com.ai.assistance.operit.core.awareness.SoftwareAwareness.flush()
+                        if (!softwareStore.wakeEnabled) continue
+                        com.ai.assistance.operit.core.awareness.SoftwareAwareness.flush()
+                        if (AssistantWindowRouter.wakeChat(app, softwareStore.role) == null) continue
                         val batch = softwareStore.claim(System.currentTimeMillis())
                         if (batch != null) {
                             val epoch = generation.get()
                             softwareDecision = true
                             launchEvent(app, epoch, "软件感知", batch.chat, batch.role, "software:${batch.id}") {
                                 try {
-                                    withTimeout(180_000) { evaluate(app, batch.chat, batch.prompt, epoch,
+                                    withTimeout(180_000) { evaluate(app, batch.role, batch.chat, batch.prompt, epoch,
                                         softwareRole = batch.role, softwareRevision = batch.revision, triggerId = "software:${batch.id}") }
                                     softwareStore.finish(batch.id, "handled")
                                 } catch (_: SubjectLife.Deferred) {
@@ -556,13 +566,14 @@ object CompanionRuntime {
                     if (source == 1 && taskHolder.activeConversationCount.value == 0 && !groupBusy && VoiceCallRuntime.controller == null &&
                         VoiceCallIncoming.pending == null && SystemClock.elapsedRealtime() - lastInteraction >= 3_000) {
                         val phoneStore = PhoneAwarenessStore(app)
+                        if (!phoneStore.wakeEnabled || AssistantWindowRouter.wakeChat(app, phoneStore.role) == null) continue
                         val batch = phoneStore.claim(System.currentTimeMillis())
                         if (batch != null) {
                             val epoch = generation.get()
                             phoneDecision = true
                             launchEvent(app, epoch, "手机感知", batch.chat, batch.role, "phone:${batch.id}") {
                                 try {
-                                    withTimeout(180_000) { evaluate(app, batch.chat, batch.prompt, epoch, phoneRole = batch.role, triggerId = "phone:${batch.id}") }
+                                    withTimeout(180_000) { evaluate(app, batch.role, batch.chat, batch.prompt, epoch, phoneRole = batch.role, triggerId = "phone:${batch.id}") }
                                     phoneStore.finish(batch.id, "handled", "助手已完成判断；具体决定见唤醒日志")
                                 } catch (_: SubjectLife.Deferred) {
                                     phoneStore.finish(batch.id, "deferred", "原事件已交接或暂存，尚未在本机判断")
@@ -592,11 +603,12 @@ object CompanionRuntime {
                         VoiceCallIncoming.pending == null && SystemClock.elapsedRealtime() - lastInteraction >= 10_000) {
                         val work = com.ai.assistance.operit.core.tasks.TaskEvents.nextPrivate(app)
                         if (work != null) {
+                            if (work.board.group || work.board.scope != "role:${work.actor}") continue
                             val current = work.board.claim(work.id, work.event) ?: continue
                             val taskEpoch = generation.get()
-                            launchEvent(app, taskEpoch, "私人事项", work.chat, "", "todo:${work.id}:${work.event}") {
+                            launchEvent(app, taskEpoch, "私人事项", work.chat, work.actor, "todo:${work.id}:${work.event}") {
                                 try {
-                                    withTimeout(300_000) { evaluate(app, work.chat, work.board.prompt(current), taskEpoch, taskEvent = true, triggerId = "todo:${work.id}:${work.event}") }
+                                    withTimeout(300_000) { evaluate(app, work.actor, work.chat, work.board.prompt(current), taskEpoch, taskEvent = true, triggerId = "todo:${work.id}:${work.event}") }
                                     work.board.dispatchState(work.id, work.event, "handled", "本次处理已结束，事项是否完成以状态和实际进展为准")
                                 } catch (_: SubjectLife.Deferred) {
                                     work.board.dispatchState(work.id, work.event, "deferred", "原截止与预约未改写；触发已交接或暂存，后续核对真实进展")
@@ -627,7 +639,7 @@ object CompanionRuntime {
                             launchEvent(app, epoch, "自主探索", work.chat, work.role, "explore:${work.ticket}") {
                                 var outcome = "failed"
                                 try {
-                                    withTimeout(300_000) { evaluate(app, work.chat, work.purpose, epoch, explorationWork = work, triggerId = "explore:${work.ticket}") }
+                                    withTimeout(300_000) { evaluate(app, work.role, work.chat, work.purpose, epoch, explorationWork = work, triggerId = "explore:${work.ticket}") }
                                     outcome = if (exploration.valid(work) && epoch == generation.get()) "completed" else "interrupted"
                                 } catch (_: SubjectLife.Deferred) {
                                     outcome = "deferred"
@@ -664,10 +676,11 @@ object CompanionRuntime {
                         }
                         if (work != null) {
                             val epoch = generation.get()
-                            launchEvent(app, epoch, "书房事件", work.chat, "", work.triggerId) {
+                            launchEvent(app, epoch, "书房事件", work.chat, work.store.role, work.triggerId) {
                                 try {
+                                    if (AssistantWindowRouter.wakeChat(app, work.store.role) != work.chat) return@launchEvent
                                     if (!work.store.claim(work.book.getString("id"), work.ids)) return@launchEvent
-                                    withTimeout(300_000) { evaluate(app, work.chat, work.prompt(), epoch, taskEvent = true, studyEvent = true, triggerId = work.triggerId) }
+                                    withTimeout(300_000) { evaluate(app, work.store.role, work.chat, work.prompt(), epoch, taskEvent = true, studyEvent = true, triggerId = work.triggerId) }
                                     work.store.finish(work.book.getString("id"), work.ids, "handled")
                                 } catch (_: SubjectLife.Deferred) {
                                     work.store.finish(work.book.getString("id"), work.ids, "deferred", "已暂存，尚未回复或处理")
@@ -705,11 +718,11 @@ object CompanionRuntime {
                         }
                         if (work != null) {
                             val epoch = generation.get()
-                            launchEvent(app, epoch, "通知事件", work.chat, "", work.triggerId) {
+                            launchEvent(app, epoch, "通知事件", work.chat, work.role, work.triggerId) {
                                 var outcome = "failed"
                                 try {
                                     withTimeout(180_000) {
-                                        evaluate(app, work.chat, work.prompt, epoch, taskEvent = true, triggerId = work.triggerId)
+                                        evaluate(app, work.role, work.chat, work.prompt, epoch, taskEvent = true, triggerId = work.triggerId)
                                     }
                                     outcome = if (epoch == generation.get()) "handled" else "interrupted"
                                 } catch (_: SubjectLife.Deferred) {
@@ -738,7 +751,7 @@ object CompanionRuntime {
                     if (source != 4) continue
                     val targetRole = store.proactiveRole ?: continue
                     if (!com.ai.assistance.operit.data.sync.CloudChatSync.get(app).runsSharedWork(targetRole)) continue
-                    val target = AssistantWindowRouter.chat(app, targetRole) ?: continue
+                    val target = AssistantWindowRouter.wakeChat(app, targetRole) ?: continue
                     if (PrivateTime(app).occupied(targetRole)) continue
                     val scheduleKey = store.scheduleKey(targetRole)
                     val continuous = InternalStateStore(app).enabled(targetRole)
@@ -777,11 +790,11 @@ object CompanionRuntime {
                         if (schedule.optBoolean("interrupted")) "\n上次判断曾中断。先核对实际工具结果与进度，不重做已完成操作；重新决定是否继续。" else ""
                     val ticket = java.util.UUID.randomUUID().toString()
                     store.update(scheduleKey) { CompanionSchedule.claim(it, ticket, System.currentTimeMillis()); it.remove("interrupted") }
-                    launchEvent(app, epoch, "主动联系", target, "", "schedule:$ticket") {
+                    launchEvent(app, epoch, "主动联系", target, targetRole, "schedule:$ticket") {
                         var completed = false
                         var deferred = false
                         try {
-                            withTimeout(300_000) { evaluate(app, target, observation, epoch, triggerId = "schedule:$ticket") }
+                            withTimeout(300_000) { evaluate(app, targetRole, target, observation, epoch, triggerId = "schedule:$ticket") }
                             completed = epoch == generation.get()
                         } catch (_: SubjectLife.Deferred) {
                             deferred = true
@@ -883,13 +896,17 @@ object CompanionRuntime {
         }
     }
 
-    private suspend fun evaluate(context: Context, chatId: String, event: String, epoch: Long, taskEvent: Boolean = false, phoneRole: String? = null,
+    private suspend fun requireWakeOwner(context: Context, role: String, chatId: String, epoch: Long) {
+        if (AssistantWindowRouter.wakeChat(context, role) != chatId || epoch != generation.get())
+            throw CancellationException("事件所属助手的活跃私聊已改变")
+    }
+
+    private suspend fun evaluate(context: Context, role: String, chatId: String, event: String, epoch: Long, taskEvent: Boolean = false, phoneRole: String? = null,
                                  softwareRole: String? = null, softwareRevision: Long? = null,
                                  explorationWork: ExplorationStore.Work? = null, studyEvent: Boolean = false,
                                  triggerId: String = java.util.UUID.randomUUID().toString(),
                                  lifeAdmission: Boolean = false, resumeActivity: String? = null) {
-        val role = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context)
-            .getChatMetadata(chatId)?.characterCardId ?: error("目标会话没有所属助手")
+        requireWakeOwner(context, role, chatId, epoch)
         if (triggerId.startsWith(AppRestart.PREFIX) && !AppRestart.authorized(context, role, chatId, triggerId))
             throw CancellationException("退出恢复已关闭或目标已改变")
         val source = when {
@@ -917,15 +934,16 @@ object CompanionRuntime {
                 return
             }
         } else holder.awaitChatSummary(chatId)
+        requireWakeOwner(context, role, chatId, epoch)
         val wakeId = java.util.UUID.randomUUID().toString()
         AutonomousJournal(context).executeWake(role, chatId, resumeActivity ?: ActivityNotes.scheduledId(role, "wake:$triggerId"),
             source) {
-            evaluateOnce(context, chatId, event, epoch, taskEvent, phoneRole, softwareRole, softwareRevision,
+            evaluateOnce(context, role, chatId, event, epoch, taskEvent, phoneRole, softwareRole, softwareRevision,
                 explorationWork, studyEvent, triggerId, wakeId, lifeAdmission, resumeActivity)
         }
     }
 
-    private suspend fun evaluateOnce(context: Context, chatId: String, event: String, epoch: Long, taskEvent: Boolean, phoneRole: String?,
+    private suspend fun evaluateOnce(context: Context, roleId: String, chatId: String, event: String, epoch: Long, taskEvent: Boolean, phoneRole: String?,
                                  softwareRole: String?, softwareRevision: Long?,
                                  explorationWork: ExplorationStore.Work?, studyEvent: Boolean,
                                  triggerId: String, wakeId: String,
@@ -933,36 +951,38 @@ object CompanionRuntime {
         val store = CompanionStore(context)
         val holder = ChatRuntimeHolder.getInstance(context)
         val core = holder.getCore(ChatRuntimeSlot.MAIN)
-        val chat = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context).getChatMetadata(chatId) ?: error("目标会话不存在")
-        check(chat.characterGroupId.isNullOrBlank()) { "主动活动只支持单角色会话" }
-        val roleId = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context)
-            .getChatMetadata(chatId)?.characterCardId ?: error("请先指定目标会话所属助手")
-        check(epoch == generation.get() && AssistantWindowRouter.chat(context, roleId) == chatId) { "助手的活跃私聊已改变" }
+        // Reassignment cancels this attempt. It must neither transfer the producer's
+        // event to the new owner nor stop other assistants via a global failure.
+        requireWakeOwner(context, roleId, chatId, epoch)
         if (triggerId.startsWith("prediction:")) check(ReplyPrediction(context).valid(roleId, triggerId)) { "预测已经取消或被新一轮替代" }
+        if (!taskEvent && phoneRole == null && softwareRole == null && explorationWork == null &&
+            (!store.proactiveEnabled || store.proactiveRole != roleId)) throw CancellationException("主动联系助手或开关已改变")
+        if (explorationWork != null) {
+            if (roleId != explorationWork.role || chatId != explorationWork.chat || !ExplorationStore(context).valid(explorationWork))
+                throw CancellationException("自主探索已关闭或目标改变")
+            ExplorationStore(context).authorize(roleId, chatId)
+        }
+        if (phoneRole != null) {
+            val phone = PhoneAwarenessStore(context)
+            if (roleId != phoneRole || !phone.wakeEnabled || phone.chat != chatId || phone.role != phoneRole)
+                throw CancellationException("手机感知目标或开关已改变")
+            com.ai.assistance.operit.core.awareness.PhoneAwareness.authorize(context, chatId, phoneRole)
+        }
+        if (softwareRole != null) {
+            val software = com.ai.assistance.operit.core.awareness.SoftwareAwarenessStore(context)
+            if (roleId != softwareRole || !software.wakeEnabled || software.chat != chatId ||
+                software.role != softwareRole || software.revision != softwareRevision)
+                throw CancellationException("软件感知目标或开关已改变")
+            com.ai.assistance.operit.core.awareness.SoftwareAwareness.authorize(context, chatId, softwareRole)
+        }
+        if (triggerId.startsWith(AppRestart.PREFIX) && !AppRestart.authorized(context, roleId, chatId, triggerId))
+            throw CancellationException("退出恢复已关闭或目标已改变")
+        requireWakeOwner(context, roleId, chatId, epoch)
         if (!lifeAdmission && SubjectLife(context).defer(roleId, chatId, triggerId,
                 when { studyEvent -> "study"; phoneRole != null -> "phone"; softwareRole != null -> "software"; explorationWork != null || triggerId.startsWith("schedule:") -> "internal"; taskEvent -> "task"; else -> "notification" }, event)) {
             store.log(chatId, "已暂存", "休息或已预约时段保存了原触发，等待按主体安排续接")
             throw SubjectLife.Deferred()
         }
-        if (!taskEvent && phoneRole == null && softwareRole == null && explorationWork == null)
-            check(store.proactiveEnabled && store.proactiveRole == roleId) { "主动联系助手或开关已改变" }
-        if (explorationWork != null) {
-            check(roleId == explorationWork.role && ExplorationStore(context).valid(explorationWork) && epoch == generation.get()) { "自主探索已关闭或目标改变" }
-            ExplorationStore(context).authorize(roleId, chatId)
-        }
-        if (phoneRole != null) {
-            val phone = PhoneAwarenessStore(context)
-            check(roleId == phoneRole && phone.wakeEnabled && phone.chat == chatId && phone.role == phoneRole && epoch == generation.get()) { "手机感知目标或开关已改变" }
-            com.ai.assistance.operit.core.awareness.PhoneAwareness.authorize(context, chatId, phoneRole)
-        }
-        if (softwareRole != null) {
-            val software = com.ai.assistance.operit.core.awareness.SoftwareAwarenessStore(context)
-            check(roleId == softwareRole && software.wakeEnabled && software.chat == chatId &&
-                software.role == softwareRole && software.revision == softwareRevision && epoch == generation.get()) { "软件感知目标或开关已改变" }
-            com.ai.assistance.operit.core.awareness.SoftwareAwareness.authorize(context, chatId, softwareRole)
-        }
-        if (triggerId.startsWith(AppRestart.PREFIX) && !AppRestart.authorized(context, roleId, chatId, triggerId))
-            throw CancellationException("退出恢复已关闭或目标已改变")
         if (com.ai.assistance.operit.core.engine.EngineWindow.associated(context, roleId)) {
             if (triggerId.startsWith(AppRestart.PREFIX)) throw CancellationException("不转交本机退出记录")
             // Auxiliary wake is an observation/proposal, never a second decision maker.
@@ -1153,6 +1173,7 @@ object CompanionRuntime {
                 SystemClock.elapsedRealtime() - lastInteraction < 60_000)) {
             throw CancellationException("前台交互已开始，本轮探索停止")
         }
+        requireWakeOwner(context, roleId, chatId, epoch)
         store.log(chatId, "唤醒", event)
         var recordedExperience = false
         var recordedInternal = false
@@ -1204,6 +1225,7 @@ object CompanionRuntime {
                 withContext(Dispatchers.Main.immediate) {
                     holder.awaitChatSummary(chatId)
                     currentCoroutineContext().ensureActive()
+                    requireWakeOwner(context, roleId, chatId, epoch)
                     synchronized(ownershipLock) {
                         if (!control.allowed() || epoch != generation.get() || cancellationBarrier?.isActive == true ||
                             ChatRuntimeHolder.getInstance(context).activeConversationCount.value > 0 ||
@@ -1277,6 +1299,7 @@ object CompanionRuntime {
                 activityOutcome = "quiet"
                 return null
             }
+            requireWakeOwner(context, roleId, chatId, epoch)
             val text = when (val reply = WakeReply.parse(raw)) {
                 is WakeReply.Invalid -> return AutonomousResponseException(reply.reason)
                 WakeReply.Quiet -> {
