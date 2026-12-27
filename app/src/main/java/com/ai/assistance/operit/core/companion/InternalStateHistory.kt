@@ -812,6 +812,14 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             args.toTypedArray())
     }
 
+    /** Same eight-item window as private detail pages. Use write order, not lexicographic IDs. */
+    internal fun roomHeads(kind: String): List<JSONObject> {
+        require(kind == "episode" || kind == SubjectConcerns.INDEX)
+        if (!file.exists()) return emptyList()
+        return payloadPage("category_current",
+            "WHERE scope=? AND kind=? AND parent!='inactive' ORDER BY rowid DESC LIMIT 8", arrayOf(scope, kind))
+    }
+
     internal fun episodeResidue(data: JSONObject, now: Long, chat: String): JSONArray {
         if (!file.exists()) return JSONArray()
         return EpisodeResidue.read(db(), scope, data, now, chat)
@@ -1067,11 +1075,14 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             db.setTransactionSuccessful()
             db.endTransaction()
             writing = false
-            if (pendingRevisions.isNotEmpty()) synchronized(changeLog) {
-                for (key in pendingRevisions) {
-                    changeLog.addLast(Triple(++epoch, scope, key))
-                    if (changeLog.size > MAX_CHANGES) changeLog.removeFirst()
+            if (pendingRevisions.isNotEmpty()) {
+                synchronized(changeLog) {
+                    for (key in pendingRevisions) {
+                        changeLog.addLast(Triple(++epoch, scope, key))
+                        if (changeLog.size > MAX_CHANGES) changeLog.removeFirst()
+                    }
                 }
+                RoomLifeChanges.committed(scope, pendingRevisions)
                 pendingRevisions.clear()
             }
         }
