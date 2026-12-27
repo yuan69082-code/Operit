@@ -113,8 +113,15 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
     }
 
     private suspend fun readDocument(tool: AITool, path: String): ToolResult? {
-        val format = path.substringAfterLast('.', "").lowercase()
-        if (format !in DocumentFileReader.formats) return null
+        val format = path.substringAfterLast('.', "").lowercase().takeIf { it in DocumentFileReader.formats }
+        if (format == null) {
+            val sample = fs.readFileSample(path, 512) ?: throw java.io.IOException("File sample unavailable: $path")
+            if (!DocumentFileReader.hasDocumentHeader(sample)) {
+                if (tool.name == "read_file_part" && !FileUtils.isTextLike(sample))
+                    return DocumentFileReader.unsupported(tool, "linux", path)
+                return null
+            }
+        }
         return DocumentAccess.staged(context, tool, path, "linux", format) { temp ->
             val bytes = fs.readFileBytes(path) ?: throw java.io.IOException()
             temp.writeBytes(bytes)

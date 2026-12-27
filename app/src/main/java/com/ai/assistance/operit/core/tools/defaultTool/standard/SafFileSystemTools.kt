@@ -1523,7 +1523,7 @@ class SafFileSystemTools(
         return withContext(Dispatchers.IO) {
             val buf = ByteArray(maxBytes + 1)
             var total = 0
-            val input = contentResolver.openInputStream(uri) ?: return@withContext Pair(ByteArray(0), false)
+            val input = contentResolver.openInputStream(uri) ?: throw java.io.IOException("无法打开文件流。")
             BufferedInputStream(input).use { bis ->
                 while (total < buf.size) {
                     val read = bis.read(buf, total, buf.size - total)
@@ -1541,7 +1541,15 @@ class SafFileSystemTools(
         val name = if (path.startsWith("content://")) queryDisplayName(uri) ?: path else path
         val extension = name.substringAfterLast('/', name).substringAfterLast('.', "").lowercase()
         val format = if (extension in DocumentFileReader.formats) extension
-            else DocumentFileReader.formatForMime(queryMimeType(uri)) ?: return null
+            else DocumentFileReader.formatForMime(queryMimeType(uri))
+        if (format == null) {
+            val sample = readUpToBytes(uri, 512).first
+            if (!DocumentFileReader.hasDocumentHeader(sample)) {
+                if (tool.name == "read_file_part" && !FileUtils.isTextLike(sample))
+                    return DocumentFileReader.unsupported(tool, env, path)
+                return null
+            }
+        }
         return DocumentAccess.staged(context, tool, path, env, format) { temp ->
             val input = contentResolver.openInputStream(uri) ?: throw java.io.FileNotFoundException()
             input.use { source -> temp.outputStream().use { output -> source.copyTo(output) } }
@@ -1595,7 +1603,7 @@ class SafFileSystemTools(
                 readDocument(tool, uri, path, envLabel)?.let { return@withContext it }
                 val (bytes, truncated) = readUpToBytes(uri, maxFileSizeBytes)
                 if (bytes.isNotEmpty() && !FileUtils.isTextLike(bytes.take(512).toByteArray())) {
-                    return@withContext ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "[$envLabel] $path · 未识别为文本或支持的文档。请核对文件类型；仅在需要原始字节时使用 read_file_binary。")
+                    return@withContext ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "[$envLabel] $path · 未识别为文本或支持的文档。请核对文件类型。")
                 }
                 val content = bytes.toString(Charsets.UTF_8)
                 var contentWithLineNumbers = addLineNumbers(content)

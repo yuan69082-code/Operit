@@ -79,6 +79,27 @@ class DocumentReadEntryPointsTest {
         assertEquals(listOf(source), temp.root.listFiles()!!.toList())
     }
 
+    @Test fun unknownProviderTypeAndIncorrectTextSuffixNeverProduceRawPdf() = runBlocking {
+        val source = temp.newFile("download.txt")
+        pdf(source)
+        val original = source.readBytes()
+        val context = RuntimeEnvironment.getApplication() as Application
+        for (name in listOf("read_file", "read_file_part")) {
+            val tool = AITool(name, listOf(ToolParameter("start_page", "2"), ToolParameter("end_page", "2")))
+            val local = read(source, name, "start_page" to "2", "end_page" to "2")
+            val remote = DocumentAccess.staged(context, tool, "/sample", "repo:fixture", null) { it.writeBytes(original) }
+            for (result in listOf(local, remote)) {
+                assertTrue(result.error, result.success)
+                val text = result.result.toString()
+                assertTrue("[PDF 2/3]" in text && "Only page two" in text)
+                assertFalse("%PDF-" in text || "document-" in text)
+            }
+            assertTrue("/sample" in remote.result.toString() && "repo:fixture" in remote.result.toString())
+        }
+        assertFalse(read(source, "read_file_full", "text_only" to "true").success)
+        assertArrayEquals(original, source.readBytes())
+    }
+
     @Test fun longWordLineCanBeReassembledWithoutDroppingEmoji() {
         val source = temp.newFile("report.DOCX")
         val value = (1..8500).joinToString("") { "片段$it😀" }
@@ -153,7 +174,7 @@ class DocumentReadEntryPointsTest {
 
     @Test fun omittedPayloadDoesNotEmptyAnExistingFileButExplicitEmptyIsValid() {
         val file = temp.newFile("existing")
-        val original = "FIFTEEN_BYTES!!".toByteArray()
+        val original = "KEEP-0123456789".toByteArray()
         for ((tool, key) in listOf("write_file" to "content", "write_file_binary" to "base64Content")) {
             file.writeBytes(original)
             val rejected = read(file, tool)

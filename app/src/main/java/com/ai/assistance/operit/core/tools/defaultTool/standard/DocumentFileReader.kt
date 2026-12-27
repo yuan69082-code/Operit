@@ -39,6 +39,16 @@ internal object DocumentFileReader {
         else -> null
     }
 
+    fun hasDocumentHeader(sample: ByteArray): Boolean = sample.size >= 5 && when (FileMagic.valueOf(sample)) {
+        FileMagic.PDF, FileMagic.OLE2, FileMagic.OOXML -> true
+        else -> false
+    }
+
+    fun unsupported(tool: AITool, env: String, path: String): ToolResult = ToolResult(
+        tool.name, false, StringResultData(""),
+        "[$env] $path · 未识别为文本或支持的文档，请核对原件格式。支持 PDF、DOC、DOCX、XLS、XLSX 和 PPTX。"
+    )
+
     // Hash-named sync assets have no extension. A ZIP signature alone does not prove Office content.
     fun detect(file: File): String? {
         if (file.length() < 5) return null

@@ -400,12 +400,30 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     private suspend fun readDocument(tool: AITool, path: String): ToolResult? {
         val file = File(path)
-        val format = readExtension(file)
-        if (!DocumentFileReader.supports(format)) return null
-        if (file.canRead()) return DocumentAccess.read(context, tool, file, path, "android", format)
+        val extension = readExtension(file)
+        val format = extension.takeIf { DocumentFileReader.supports(it) }
+        if (file.canRead()) {
+            if (format != null) return DocumentAccess.read(context, tool, file, path, "android", format)
+            if (!isSpecialFileType(extension) && tool.name == "read_file_part" && !FileUtils.isTextLike(file))
+                return DocumentFileReader.unsupported(tool, "android", path)
+            return null
+        }
+        if (format == null) {
+            if (isSpecialFileType(extension)) return null
+            val header = AndroidShellExecutor.executeShellCommand("head -c 512 ${shQuote(path)} | base64")
+            if (!header.success) throw java.io.IOException("File sample unavailable: $path")
+            val sample = android.util.Base64.decode(header.stdout, android.util.Base64.DEFAULT)
+            if (!DocumentFileReader.hasDocumentHeader(sample)) {
+                if (tool.name == "read_file_part" && !FileUtils.isTextLike(sample))
+                    return DocumentFileReader.unsupported(tool, "android", path)
+                return null
+            }
+        }
         return DocumentAccess.staged(context, tool, path, "android", format) { temp ->
-            val result = AndroidShellExecutor.executeShellCommand("cat ${shQuote(path)} > ${shQuote(temp.absolutePath)}")
-            if (!result.success) throw java.io.IOException()
+            // The authorized shell can read the source, but cannot write into the app's private cache.
+            val result = AndroidShellExecutor.executeShellCommand("base64 < ${shQuote(path)}")
+            if (!result.success || result.exitCode != 0) throw java.io.IOException()
+            temp.writeBytes(android.util.Base64.decode(result.stdout, android.util.Base64.DEFAULT))
         }
     }
 
@@ -599,7 +617,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
-                        error = "[$path] 未识别为文本或支持的文档。请核对文件类型；仅在需要原始字节时使用 read_file_binary。"
+                        error = "[$path] 未识别为文本或支持的文档。请核对文件类型。"
                     )
                 }
             }

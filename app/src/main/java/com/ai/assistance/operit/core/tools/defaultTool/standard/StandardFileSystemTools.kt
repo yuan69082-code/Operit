@@ -823,7 +823,7 @@ open class StandardFileSystemTools(protected val context: Context) {
     protected fun readExtension(file: File): String {
         val extension = file.extension.lowercase()
         // Synced assets and some attachment providers supply a digest or a name with no suffix.
-        if (extension.isNotEmpty() || !file.isFile || !file.canRead()) return extension
+        if (isSpecialFileType(extension) || !file.isFile || !file.canRead()) return extension
         return DocumentFileReader.detect(file) ?: extension
     }
 
@@ -1550,7 +1550,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     success = false,
                     result = StringResultData(""),
                     error =
-                    "[$path] 未识别为文本或受支持的文档。请核对原文件格式；仅在需要原始字节时使用 read_file_binary。"
+                    "[$path] 未识别为文本或受支持的文档。请核对原文件格式。"
                 )
             }
 
@@ -1654,6 +1654,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                         totalLines = 0
                     }
                 } else {
+                    if (!FileUtils.isTextLike(file)) return@withContext DocumentFileReader.unsupported(tool, "android", path)
                     inMemoryLines = null
                     totalLines = countFileLines(file)
                 }

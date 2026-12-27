@@ -16,12 +16,16 @@ import kotlinx.coroutines.withContext
 
 /** Non-seekable sources use one private, per-call copy; no converted files next to the original. */
 internal object DocumentAccess {
-    suspend fun staged(context: Context, tool: AITool, path: String, env: String, format: String,
+    suspend fun staged(context: Context, tool: AITool, path: String, env: String, format: String?,
                        copy: suspend (File) -> Unit): ToolResult = withContext(Dispatchers.IO) {
-        val temp = File.createTempFile("document-", ".$format", context.cacheDir)
+        if (tool.parameters.any { it.name == "text_only" && it.value.toBoolean() })
+            return@withContext ToolResult(tool.name, false, StringResultData(""), "[$env] $path · 该文档不是纯文本，不能将提取的正文写回原件。")
+        val temp = File.createTempFile("document-", format?.let { ".$it" } ?: ".bin", context.cacheDir)
         try {
             copy(temp)
-            read(context, tool, temp, path, env, format)
+            val detected = format ?: DocumentFileReader.detect(temp)
+                ?: return@withContext DocumentFileReader.unsupported(tool, env, path)
+            read(context, tool, temp, path, env, detected)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: IOException) {
