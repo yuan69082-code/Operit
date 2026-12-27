@@ -19,6 +19,7 @@ import com.ai.assistance.operit.api.chat.enhance.RouteUse
 import com.ai.assistance.operit.api.chat.enhance.OrderedModelService
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
 import com.ai.assistance.operit.api.chat.llmprovider.AIService
+import com.ai.assistance.operit.api.chat.llmprovider.ToolDefinitionOrder
 import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteRoute
 import com.ai.assistance.operit.core.chat.logMessageTiming
 import com.ai.assistance.operit.core.chat.messageTimingNow
@@ -3671,7 +3672,27 @@ class EnhancedAIService private constructor(private val context: Context) {
                 TAG,
                 "Tool Call已启用，提供 ${hookedTools.size} 个工具 (base=${selectedTools.size}, enableTools=$enableTools, visibleToolOverrides=${toolPromptVisibility.size}, roleCardCustomTools=${roleCardToolAccess.customEnabled})"
             )
-            hookedTools
+            // CLI and prompt hooks may deliberately arrange tools. Only standard,
+            // unranked declarations can be normalized by the provider.
+            if (toolExposureMode == ToolExposureMode.CLI || hookedTools != selectedTools) {
+                ToolDefinitionOrder.preserve(hookedTools)
+            } else {
+                val preference = try {
+                    apiPreferences.getToolPromptOrder()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A missing preference must not drop the tools that are already available.
+                    null
+                }
+                when {
+                    preference == null -> ToolDefinitionOrder.preserve(hookedTools)
+                    preference.isEmpty() -> hookedTools
+                    else -> ToolDefinitionOrder.preserve(hookedTools, preference)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "获取工具列表失败", e)
             null

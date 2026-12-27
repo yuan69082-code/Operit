@@ -313,7 +313,7 @@ open class ClaudeProvider(
     private fun buildToolDefinitionsForClaude(toolPrompts: List<ToolPrompt>): JSONArray {
         val tools = JSONArray()
         
-        for (tool in toolPrompts) {
+        for (tool in ToolDefinitionOrder.declarations(toolPrompts)) {
             tools.put(JSONObject().apply {
                 put("name", tool.name)
                 // 组合description和details作为完整描述
@@ -490,64 +490,14 @@ open class ClaudeProvider(
         }
     }
 
-    private fun attachCacheControlIfAbsent(block: JSONObject): Boolean {
-        if (block.has("cache_control")) {
-            return false
-        }
-        block.put("cache_control", cacheControlObject())
-        return true
-    }
-
-    private fun findLastContentBlock(messagesArray: JSONArray): JSONObject? {
-        for (messageIndex in messagesArray.length() - 1 downTo 0) {
-            val messageObject = messagesArray.optJSONObject(messageIndex) ?: continue
-            val contentArray = messageObject.optJSONArray("content") ?: continue
-            for (contentIndex in contentArray.length() - 1 downTo 0) {
-                val contentBlock = contentArray.optJSONObject(contentIndex)
-                if (contentBlock != null) {
-                    return contentBlock
-                }
-            }
-        }
-        return null
-    }
-
     private fun applyStableCacheBreakpoints(
         tools: JSONArray?,
         systemBlocks: JSONArray?,
         messagesArray: JSONArray,
         stableMessageCount: Int = 0
-    ): Int {
-        var breakpoints = 0
-
-        if (tools != null && tools.length() > 0) {
-            val lastTool = tools.optJSONObject(tools.length() - 1)
-            if (lastTool != null && attachCacheControlIfAbsent(lastTool)) {
-                breakpoints++
-            }
-        }
-
-        if (systemBlocks != null && systemBlocks.length() > 0) {
-            val lastSystemBlock = systemBlocks.optJSONObject(systemBlocks.length() - 1)
-            if (lastSystemBlock != null && attachCacheControlIfAbsent(lastSystemBlock)) {
-                breakpoints++
-            }
-        }
-
-        // A dynamic current-turn attachment is replaced on the next request. Cache the
-        // stable history immediately before it too, even when it exceeds the lookback window.
-        if (stableMessageCount > 0 && stableMessageCount < messagesArray.length()) {
-            val blocks = messagesArray.optJSONObject(stableMessageCount - 1)?.optJSONArray("content")
-            val block = blocks?.optJSONObject(blocks.length() - 1)
-            if (block != null && attachCacheControlIfAbsent(block)) breakpoints++
-        }
-        val lastMessageBlock = findLastContentBlock(messagesArray)
-        if (lastMessageBlock != null && attachCacheControlIfAbsent(lastMessageBlock)) {
-            breakpoints++
-        }
-
-        return breakpoints
-    }
+    ): Int = ClaudeCacheBreakpoints.place(
+        tools, systemBlocks, messagesArray, stableMessageCount, ::cacheControlObject
+    )
 
     private fun buildComparableHistory(
         systemBlocks: JSONArray?,
@@ -1519,6 +1469,7 @@ open class ClaudeProvider(
                         var isInThinkingBlock = false
                         var emittedAny = false
                         val nonSseJsonLinesBuffer = StringBuilder()
+                        val frames = SseJsonFrames()
 
                         while (true) {
                             val rawLine = reader.readLine() ?: break
@@ -1527,7 +1478,8 @@ open class ClaudeProvider(
                                 AppLogger.d("AIService", "流式传输已被取消，提前退出处理")
                                 break
                             }
-                            if (!line.startsWith("data:")) {
+                            val data = frames.accept(line)
+                            if (data == null) {
                                 // 某些兼容端点可能直接返回 JSON/JSONL（不带 SSE 的 data: 前缀）
                                 if ((line.startsWith("{") || line.startsWith("[")) &&
                                     nonSseJsonLinesBuffer.length < 2_000_000
@@ -1536,7 +1488,6 @@ open class ClaudeProvider(
                                 }
                                 continue
                             }
-                            val data = line.substringAfter("data:").trimStart()
                             if (data == "[DONE]") {
                                 streamCompletionConfirmed = true
                                 break

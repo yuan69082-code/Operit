@@ -18,7 +18,7 @@ class ProviderUsageBoundaryTest {
         val first = snapshot()
         assertEquals(30L, first.cachedInputTokens)
         assertEquals(70L, first.uncachedInputTokens)
-        assertNull(ProviderUsageNormalizer.openAiChatCompletions(usage, providerId = "OPENAI_GENERIC")!!.cachedInputTokens)
+        assertEquals(30L, ProviderUsageNormalizer.openAiChatCompletions(usage, providerId = "OPENAI_GENERIC")!!.cachedInputTokens)
         val details = JSONObject().put("cached_tokens", 30)
         usage.put("prompt_tokens_details", details)
         assertEquals(first, snapshot())

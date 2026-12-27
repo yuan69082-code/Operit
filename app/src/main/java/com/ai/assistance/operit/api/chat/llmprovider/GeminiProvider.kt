@@ -547,7 +547,7 @@ open class GeminiProvider(
     private fun buildToolDefinitionsForGemini(toolPrompts: List<ToolPrompt>): JSONArray {
         val functionDeclarations = JSONArray()
 
-        for (tool in toolPrompts) {
+        for (tool in ToolDefinitionOrder.declarations(toolPrompts)) {
             functionDeclarations.put(JSONObject().apply {
                 put("name", tool.name)
                 // 组合description和details作为完整描述
@@ -1610,6 +1610,7 @@ open class GeminiProvider(
         var jsonStartSymbol = ' ' // 记录JSON是以 { 还是 [ 开始的
 
         try {
+            val frames = SseJsonFrames()
             reader.useLines { lines ->
                 lines.forEach { line ->
                     lineCount++
@@ -1618,11 +1619,9 @@ open class GeminiProvider(
                         return@forEach
                     }
 
-                    // 处理SSE数据
-                    // The space after an SSE colon is optional. A compact final
-                    // usageMetadata event can arrive after the finishReason.
-                    if (line.startsWith("data:")) {
-                        val data = line.substring(5).trim()
+                    // Keep raw JSON/array responses separate from SSE framing.
+                    if (line.isEmpty() || line == "data" || line.startsWith("data:")) {
+                        val data = frames.accept(line) ?: return@forEach
                         dataCount++
 
                         // 跳过结束标记
@@ -1633,7 +1632,7 @@ open class GeminiProvider(
                         }
 
                         try {
-                            // 立即解析每个SSE数据行的JSON
+                            // 一个 JSON 事件可包含多行 data 字段。
                             val json = JSONObject(data)
                             jsonCount++
 

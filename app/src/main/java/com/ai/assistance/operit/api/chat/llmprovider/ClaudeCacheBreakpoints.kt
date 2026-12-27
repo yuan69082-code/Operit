@@ -36,6 +36,37 @@ internal object ClaudeCacheBreakpoints {
     private fun JSONArray?.objects(): Sequence<JSONObject> =
         if (this == null) emptySequence() else (0 until length()).asSequence().mapNotNull { optJSONObject(it) }
 
+    /** Count existing controls before adding any. Never target empty text,
+     * thinking, redacted thinking or unrecognized future content blocks. */
+    fun place(tools: JSONArray?, system: JSONArray?, messages: JSONArray,
+              stableCount: Int, control: () -> JSONObject): Int {
+        fun eligible(block: JSONObject): Boolean = when (block.opt("type")) {
+            "text" -> (block.opt("text") as? String)?.isNotBlank() == true
+            "tool_use", "tool_result", "image", "document" -> true
+            else -> false
+        }
+        val contents = messages.objects().flatMap { it.optJSONArray("content").objects() }
+        val existing = (tools.objects() + system.objects() + contents).count { it.has(CONTROL) }
+        var added = 0
+        fun mark(block: JSONObject?) {
+            if (block == null || block.has(CONTROL) || existing + added >= MAX_BREAKPOINTS) return
+            block.put(CONTROL, control())
+            added++
+        }
+        fun lastContent(end: Int): JSONObject? {
+            for (i in end - 1 downTo 0) {
+                val blocks = messages.optJSONObject(i)?.optJSONArray("content") ?: continue
+                blocks.objects().lastOrNull(::eligible)?.let { return it }
+            }
+            return null
+        }
+        mark(tools.objects().lastOrNull())
+        mark(system.objects().lastOrNull(::eligible))
+        if (stableCount in 1 until messages.length()) mark(lastContent(stableCount))
+        mark(lastContent(messages.length()))
+        return added
+    }
+
     /** A top-level directive owns the last eligible block and one of the four slots.
      * Keep independent prefix controls, but never upgrade their TTL or edit a caller's block. */
     fun reconcileNative(

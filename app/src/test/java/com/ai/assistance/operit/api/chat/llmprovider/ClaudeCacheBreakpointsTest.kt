@@ -125,6 +125,26 @@ class ClaudeCacheBreakpointsTest {
         }
     }
 
+    @Test fun preMarkedHistoryAndIneligibleBlocksDoNotCreateAFifthMarker() {
+        val preexisting = text("history").put(key, control("1h"))
+        val eligible = text("before context")
+        val blank = text("   ")
+        val thought = JSONObject().put("type", "thinking")
+        val redacted = JSONObject().put("type", "redacted_thinking")
+        val current = text("current")
+        val messages = JSONArray()
+            .put(message("user", JSONArray().put(preexisting)))
+            .put(message("assistant", JSONArray().put(eligible).put(thought).put(redacted).put(blank)))
+            .put(message("user", JSONArray().put(current)))
+        val system = JSONArray().put(text("fixed"))
+        val tools = JSONArray().put(JSONObject().put("name", "test"))
+        assertEquals(3, ClaudeCacheBreakpoints.place(tools, system, messages, 2) { control() })
+        assertTrue(eligible.has(key))
+        assertTrue(listOf(blank, thought, redacted, current).none { it.has(key) })
+        assertEquals("1h", preexisting.getJSONObject(key).getString("ttl"))
+        assertEquals(0, ClaudeCacheBreakpoints.place(tools, system, messages, 2) { control() })
+    }
+
     @Test fun manualToolsKeepTheirSlotsAndNeverReceiveHostMarkers() {
         val custom = JSONArray()
         repeat(2) { custom.put(JSONObject().put("name", "tool$it").put(key, control())) }

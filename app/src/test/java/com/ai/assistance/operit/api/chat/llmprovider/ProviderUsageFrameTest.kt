@@ -68,6 +68,18 @@ class ProviderUsageFrameTest {
         }
     }
 
+    @Test fun outputOnlyFinalFrameKeepsEarlierChatInputAndReadExactlyOnce() = runTest {
+        val prompt = """{"choices":[],"usage":{"prompt_tokens":1000,"prompt_cache_hit_tokens":600}}"""
+        val answer = """{"choices":[{"delta":{"content":"okay"},"finish_reason":"stop"}]}"""
+        val tail = """{"choices":[],"usage":{"completion_tokens":70}}"""
+        val wire = listOf(prompt, answer, tail, tail, "[DONE]").joinToString("") { "data: $it\n\n" }
+        val provider = OpenAIProvider(endpoint, keys, "test", client(wire))
+        provider.sendMessage(context, history, stream = true, enableRetry = false, recordTokenUsage = false).collect {}
+        assertEquals(1000L, provider.inputTokenCount)
+        assertEquals(600L, provider.cachedInputTokenCount)
+        assertEquals(70L, provider.outputTokenCount)
+    }
+
     @Test fun failedChatAttemptCannotSeedTheReplacementOrNextRequest() = runTest {
         val usage = """{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":30}}}"""
         val answer = """{"choices":[{"delta":{"content":"okay"},"finish_reason":"stop"}]}"""
