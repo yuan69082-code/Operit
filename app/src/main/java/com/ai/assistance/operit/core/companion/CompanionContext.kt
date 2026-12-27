@@ -14,6 +14,22 @@ import org.json.JSONObject
 object CompanionContext {
     private const val STATE_START = "\n<operit_state>\n"
 
+    // Visibility is a map, not a ranked list. Compare both sides identically,
+    // including older snapshots, without modifying the stored or live objects.
+    internal fun capabilitySnapshotChanged(previous: JSONObject?, current: JSONObject?): Boolean {
+        if (previous == null || current == null || previous.toString() == current.toString()) return false
+        fun comparable(snapshot: JSONObject): String {
+            val copy = JSONObject(snapshot.toString())
+            val tools = copy.optJSONObject("model_and_tools") ?: return snapshot.toString()
+            val visibility = tools.optJSONObject("tool_visibility") ?: return snapshot.toString()
+            val sorted = JSONObject()
+            visibility.keys().asSequence().sorted().forEach { key -> sorted.put(key, visibility.get(key)) }
+            tools.put("tool_visibility", sorted)
+            return copy.toString()
+        }
+        return comparable(previous) != comparable(current)
+    }
+
     fun permissions(context: Context): JSONObject = JSONObject()
         .put("microphone_permission", context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         .put("camera_permission", context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
@@ -40,7 +56,7 @@ object CompanionContext {
             .put("call_silence_callback", store.silenceEnabled)
             .put("model_and_tools", capabilities) else null
         val old = if (facts != null) store.read("capabilities:$chatId").optJSONObject("snapshot") else null
-        val changed = old != null && facts != null && old.toString() != facts.toString()
+        val changed = capabilitySnapshotChanged(old, facts)
         // Window estimation also composes prompts; it must not acknowledge a change before sending.
         if (recordSnapshot) {
             if (facts != null) store.update("capabilities:$chatId") { it.put("snapshot", facts) }

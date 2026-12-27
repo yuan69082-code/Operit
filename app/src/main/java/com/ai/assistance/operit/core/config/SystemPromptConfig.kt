@@ -328,13 +328,14 @@ AVAILABLE_TOOLS_SECTION""".trimIndent()
         }
       }
 
-      // List available MCP servers as regular packages
-      for ((serverName, serverConfig) in mcpServers) {
+      // Discovery order can vary between scans. Sort only these already-visible
+      // catalogues, keeping the configured JS package order and source groups.
+      for ((serverName, serverConfig) in mcpServers.entries.sortedBy { it.key }) {
         packagesSection.appendLine("- $serverName : ${serverConfig.description}")
       }
 
       // List available Skills as regular packages
-      for ((skillName, skill) in skillPackages) {
+      for ((skillName, skill) in skillPackages.entries.sortedBy { it.key }) {
         if (skill.description.isNotBlank()) {
           packagesSection.appendLine("- $skillName : ${skill.description}")
         } else {
