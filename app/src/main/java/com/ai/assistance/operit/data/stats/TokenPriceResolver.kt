@@ -57,6 +57,13 @@ data class ResolvedTokenPricing(
     val outputPricePerMillion: Double,
     val pricePerRequest: Double,
     val source: PricingSource,
+    // A missing built-in rate represented by 0 is not an explicit user price.
+    val inputRateMissing: Boolean = false,
+    val readRateMissing: Boolean = false,
+    val writeRateMissing: Boolean = false,
+    val outputRateMissing: Boolean = false,
+    val usesDefaultWriteRate: Boolean = source == PricingSource.BUILT_IN,
+    val explicitZeroPrice: Boolean = false,
 )
 
 /** Resolves only the current price: user setting first, then the built-in model table. */
@@ -81,6 +88,21 @@ object TokenPriceResolver {
             outputPricePerMillion = user?.outputPricePerMillion ?: defaults.outputPricePerMillion,
             pricePerRequest = user?.pricePerRequest ?: defaults.pricePerRequest,
             source = if (user?.hasAnyUserSetting() == true) PricingSource.USER else PricingSource.BUILT_IN,
+            inputRateMissing = user?.inputPricePerMillion == null && defaults.inputPricePerMillion <= 0,
+            readRateMissing = user?.cachedInputPricePerMillion == null && user?.inputPricePerMillion == null &&
+                defaults.cachedInputPricePerMillion <= 0,
+            writeRateMissing = user?.cacheWritePricePerMillion == null && user?.inputPricePerMillion == null &&
+                defaults.cacheWritePricePerMillion <= 0,
+            outputRateMissing = user?.outputPricePerMillion == null && defaults.outputPricePerMillion <= 0,
+            usesDefaultWriteRate = user?.inputPricePerMillion == null && user?.cacheWritePricePerMillion == null &&
+                (user?.currency == null || user.currency == defaults.currency),
+            explicitZeroPrice = if ((user?.billingMode ?: defaults.billingMode) == BillingMode.COUNT) {
+                user?.pricePerRequest == 0.0
+            } else {
+                user?.inputPricePerMillion == 0.0 && user.outputPricePerMillion == 0.0 &&
+                    (user.cachedInputPricePerMillion ?: 0.0) == 0.0 &&
+                    (user.cacheWritePricePerMillion ?: 0.0) == 0.0
+            },
         )
     }
 }

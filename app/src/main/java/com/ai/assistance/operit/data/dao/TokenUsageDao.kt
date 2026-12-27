@@ -32,8 +32,18 @@ data class TokenUsageActivityDayRow(
     val tokens: Long,
 )
 
+data class CacheWriteEvent(val id: Long, val occurredAtMs: Long, val configId: String, val cacheWriteTokens: Long)
+
 @Dao
 abstract class TokenUsageDao {
+    // Numeric join keys only. v22 rows store a total, not each write lifetime.
+    @Query("""
+        SELECT id, occurredAtMs, configId, cacheWriteTokens FROM token_usage_records
+        WHERE provider = 'ANTHROPIC' AND model = 'claude-sonnet-4-6'
+          AND cacheWriteTokens > 0 AND occurredAtMs IS NOT NULL
+          AND occurredAtMs >= :startMs AND occurredAtMs < :endMs
+    """)
+    abstract suspend fun sonnetCacheWrites(startMs: Long, endMs: Long): List<CacheWriteEvent>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insertRecord(record: TokenUsageRecordEntity): Long

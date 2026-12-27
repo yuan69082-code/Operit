@@ -23,6 +23,24 @@ internal class RequestEvidenceStore(context: Context, private val namespace: Str
 
     fun get(key: String): String? = access { readValue(it, key) }
 
+    /** Point lookups for optional numeric receipts. Never scan or materialize
+     * unrelated entries, some of which contain large request diagnostics. */
+    fun readNumbers(keys: List<String>): Map<String, Long> = access { db ->
+        buildMap<String, Long> {
+            keys.chunked(400).forEach { batch ->
+                val marks = batch.joinToString(",") { "?" }
+                db.rawQuery(
+                    "SELECT key, value FROM evidence WHERE namespace = ? AND key IN ($marks) AND length(value) BETWEEN 1 AND 19",
+                    (listOf(namespace) + batch).toTypedArray(),
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        cursor.getString(1).toLongOrNull()?.let { value -> this.put(cursor.getString(0), value) }
+                    }
+                }
+            }
+        }
+    }
+
     fun put(key: String, value: String) = putAll(mapOf(key to value))
 
     fun putAll(values: Map<String, String>) = access { db ->
