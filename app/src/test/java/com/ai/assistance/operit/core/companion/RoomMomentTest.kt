@@ -15,6 +15,7 @@ class RoomMomentTest {
     private val records = mutableMapOf<Pair<String, String>, JSONObject>()
     private val episodes = mutableListOf<JSONObject>()
     private val concerns = mutableListOf<JSONObject>()
+    private val inspected = mutableListOf<String>()
     private val clock = JSONObject().put("foundation_state", JSONObject().put("paused_elapsed", 60_000L))
     private fun row(kind: String, id: String) = JSONObject().put("id", id).put("storage_kind", kind)
         .put("version", 2).put("owner", "A").put("source_chat", "c").put("parent", "private")
@@ -24,9 +25,12 @@ class RoomMomentTest {
         RoomMoment.read("A", "c", at, zone, enabled, calendar, false, { kind, id ->
             check(enabled || kind == "private_time_plan")
             records[kind to id]
-        }, { kind ->
+        }, { kind, visit ->
             check(enabled)
-            if (kind == "episode") episodes else concerns
+            for (row in if (kind == "episode") episodes else concerns) {
+                inspected += row.getString("id")
+                if (!visit(row)) break
+            }
         }) { CategoryEvents.timeView(clock, it, at) { null } }
 
     private fun slot(id: String, at: Long, state: String) = JSONObject().put("id", id)
@@ -90,6 +94,37 @@ class RoomMomentTest {
         direction.put("owner", "B")
         assertTrue(view().concerns.isEmpty())
         assertTrue(view(enabled = false).feelings.isEmpty())
+    }
+
+    @Test fun eightResolvedEpisodesDoNotHideTheNextProcessingOne() {
+        fun episode(id: String, status: String) {
+            val row = row("episode", id)
+            row.getJSONObject("content").put("category_ref", "foundation:emotion:surprise").put("status", status)
+            episodes += row
+        }
+        repeat(8) { episode("old$it", "resolved") }
+        episode("ongoing", "processing")
+        assertEquals("ongoing", view().feelings.single().reference.id)
+        episode("other", "unresolved")
+        episodes.last().put("source_chat", "other")
+        episode("aside", "processing")
+        episodes.last().getJSONObject("content").put("attention", "aside")
+        episode("private", "processing")
+        episodes.last().put("subject_private_material", true)
+        repeat(8) { episode("active$it", "unresolved") }
+        val result = view()
+        assertEquals(listOf("ongoing") + (0..6).map { "active$it" }, result.feelings.map { it.reference.id })
+        assertFalse("active7" in inspected)
+    }
+
+    @Test fun staleAttentionHeadsDoNotSpendTheIndependentConcernWindow() {
+        repeat(17) { i ->
+            row("direction", "d$i").put("version", if (i < 8) 3 else 2)
+            concerns += row("attention_index", "index$i").put("kind", "direction").put("target", "d$i")
+        }
+        val result = view()
+        assertEquals((8..15).map { "d$it" }, result.concerns.map { it.id })
+        assertFalse("index16" in inspected)
     }
 
     @Test fun notificationsAreScopedCoalescedAndDoNotReplayClosedRooms() {

@@ -827,12 +827,17 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             args.toTypedArray())
     }
 
-    /** Same eight-item window as private detail pages. Use write order, not lexicographic IDs. */
-    internal fun roomHeads(kind: String): List<JSONObject> {
+    /** The room holds the role lock. Keep only keys in the cursor and stop decoding on demand. */
+    internal fun roomHeads(kind: String, visit: (JSONObject) -> Boolean) {
         require(kind == "episode" || kind == SubjectConcerns.INDEX)
-        if (!file.exists()) return emptyList()
-        return payloadPage("category_current",
-            "WHERE scope=? AND kind=? AND parent!='inactive' ORDER BY rowid DESC LIMIT 8", arrayOf(scope, kind))
+        if (!file.exists()) return
+        val sql = "SELECT id FROM category_current WHERE scope=? AND kind=? AND parent!='inactive' ORDER BY rowid DESC"
+        db().rawQuery(sql, arrayOf(scope, kind)).use { keys ->
+            while (keys.moveToNext()) {
+                val row = categoryRow(kind, keys.getString(0)) ?: continue
+                if (!visit(row)) break
+            }
+        }
     }
 
     internal fun episodeResidue(data: JSONObject, now: Long, chat: String): JSONArray {

@@ -30,7 +30,7 @@ internal data class RoomMoment(
 
         fun read(role: String, chat: String, now: Long, zone: ZoneId, enabled: Boolean,
                  calendar: Boolean, wander: Boolean, read: (String, String) -> JSONObject?,
-                 heads: (String) -> List<JSONObject>, project: (JSONObject) -> JSONObject): RoomMoment {
+                 heads: (String, (JSONObject) -> Boolean) -> Unit, project: (JSONObject) -> JSONObject): RoomMoment {
             val date = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
             var boundary = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             val slots = mutableListOf<Appointment>()
@@ -70,25 +70,33 @@ internal data class RoomMoment(
                     content.optString("mode").takeIf { mode -> state == "resting" && mode in setOf("quiet", "sleep") },
                     SubjectRestPolicy.due(content, now)) else null
             }
-            val feelings = heads("episode").mapNotNull { row ->
+            // Only eligible observations count toward each window. Hidden rows and stale
+            // references must not displace a still-active observation further down the list.
+            fun <T : Any> visibleHeads(kind: String, select: (JSONObject) -> T?): List<T> = buildList {
+                heads(kind) { row ->
+                    select(row)?.let { add(it) }
+                    size < 8
+                }
+            }
+            val feelings = visibleHeads("episode") { row ->
                 if (!visible(row) || row.optString("storage_kind") != "episode" || SubjectRestDreams.privateProvenance(row))
-                    return@mapNotNull null
+                    return@visibleHeads null
                 val content = row.getJSONObject("content")
                 if (content.optString("status") !in setOf("unresolved", "processing") ||
-                    content.optString("attention") == "aside") return@mapNotNull null
+                    content.optString("attention") == "aside") return@visibleHeads null
                 val category = content.getString("category_ref")
                 val family = row.optString("category_family", InnerFoundations.find(category)?.family.orEmpty())
-                if (family !in setOf("emotion", "feeling", "sentiment")) return@mapNotNull null
+                if (family !in setOf("emotion", "feeling", "sentiment")) return@visibleHeads null
                 val current = project(row).optJSONObject("time_projection")
                 fun intensity(value: JSONObject) = (value.opt("intensity") as? Number)?.toDouble()?.takeIf { it.isFinite() }
                 Feeling(ref(row), category, row.getLong("at"), intensity(content), intensity(current ?: content))
             }
-            val concerns = heads("attention_index").mapNotNull { index ->
-                if (index.optString("owner") != role || index.optString("parent") == "inactive") return@mapNotNull null
+            val concerns = visibleHeads("attention_index") { index ->
+                if (index.optString("owner") != role || index.optString("parent") == "inactive") return@visibleHeads null
                 val kind = index.optString("kind")
-                if (kind != "experience" && kind != "direction") return@mapNotNull null
+                if (kind != "experience" && kind != "direction") return@visibleHeads null
                 val id = index.getString("target")
-                val row = read(kind, id) ?: return@mapNotNull null
+                val row = read(kind, id) ?: return@visibleHeads null
                 if (visible(row) && row.optString("storage_kind") == kind && row.optString("id") == id &&
                     row.optString("parent") == "private" && row.optLong("version") == index.optLong("version") &&
                     !SubjectRestDreams.privateProvenance(row)) ref(row) else null
