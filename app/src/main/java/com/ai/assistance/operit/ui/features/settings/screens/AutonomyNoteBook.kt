@@ -22,7 +22,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 import java.time.LocalDate
@@ -30,6 +29,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.random.Random
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AutonomyNoteBook(
     role: String, pages: List<JSONObject>, initialKey: String?, zone: ZoneId, date: LocalDate,
@@ -38,33 +38,28 @@ internal fun AutonomyNoteBook(
     // Keep the event identity when a background refresh inserts or removes another page.
     var currentKey by remember(role, initialKey, date) { mutableStateOf(initialKey ?: pages.firstOrNull()?.let(::clockItemKey)) }
     val index = pages.indexOfFirst { clockItemKey(it) == currentKey }
-    AutonomySheet(date.format(DateTimeFormatter.ofPattern("M月d日")), onClose, scrollKey = currentKey) {
-        if (pages.isEmpty()) Text("这一刻没有安排。")
-        else if (index < 0) {
-            Text("这条安排已发生变化，请返回查看最新安排。")
-        } else {
-            if (index > 0) {
-                val colors = MaterialTheme.colorScheme
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                    .background(Brush.verticalGradient(listOf(colors.surfaceContainerHighest, colors.surface,
-                        colors.surfaceContainerLow, colors.outlineVariant.copy(alpha = .45f))))
-                    .padding(horizontal = 20.dp, vertical = 8.dp)) {
-                    Text(calendarTitle(pages[index - 1]), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+    AutonomySheet(
+        date.format(DateTimeFormatter.ofPattern("M月d日")),
+        onClose,
+        scrollKey = currentKey,
+        headerActions = {
+            if (index >= 0 && pages.size > 1) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.Center) {
+                    TextButton(enabled = index > 0, onClick = { currentKey = clockItemKey(pages[index - 1]) }) { Text("上一张") }
+                    Text("第 ${index + 1} 张，共 ${pages.size} 张", style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(vertical = 14.dp))
+                    TextButton(enabled = index < pages.lastIndex, onClick = { currentKey = clockItemKey(pages[index + 1]) }) { Text("下一张") }
                 }
+                HorizontalDivider()
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
-                TextButton(enabled = index > 0, onClick = { currentKey = clockItemKey(pages[index - 1]) }) { Text("‹ 上一张") }
-                Text("${index + 1} / ${pages.size}", style = MaterialTheme.typography.labelMedium)
-                TextButton(enabled = index < pages.lastIndex, onClick = { currentKey = clockItemKey(pages[index + 1]) }) { Text("下一张 ›") }
-            }
-            // Explicit page controls do not steal vertical reading/selection gestures.
-            AnimatedContent(targetState = pages[index], contentKey = { clockItemKey(it) },
-                transitionSpec = { (slideInVertically { it / 12 } + fadeIn()) togetherWith
-                    (slideOutVertically { -it / 12 } + fadeOut()) }, label = "paper page") { item ->
-                key(clockItemKey(item)) { AutonomyEventNote(role, item, zone, onReservationChanged) }
-            }
+        },
+    ) {
+        if (index < 0) Text(if (currentKey == null) "这一刻没有安排。" else "这条安排已发生变化，请返回查看最新安排。")
+        else AnimatedContent(targetState = pages[index], contentKey = { clockItemKey(it) },
+            transitionSpec = { (slideInVertically { it / 12 } + fadeIn()) togetherWith
+                (slideOutVertically { -it / 12 } + fadeOut()) }, label = "paper page") { item ->
+            key(clockItemKey(item)) { AutonomyEventNote(role, item, zone, onReservationChanged) }
         }
     }
 }

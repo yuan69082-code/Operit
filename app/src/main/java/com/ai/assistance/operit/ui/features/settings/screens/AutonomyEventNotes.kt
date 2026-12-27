@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.ui.features.settings.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -8,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -93,69 +95,111 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onR
             AutonomyReservationActions(role, item, zone, onReservationChanged)
             AutonomyEventActions(role, item, onReservationChanged)
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
-            Text("碎碎念", style = MaterialTheme.typography.titleMedium)
+            Text("活动随记", style = MaterialTheme.typography.titleMedium)
             val notes = heads.filter { it.optString("note_preview").isNotBlank() }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (!loading && notes.isEmpty() && error.isBlank()) Text("还没有留下可见随记。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            notes.forEach { head -> SelectionContainer { Text(head.getString("note_preview")) } }
+            if (!loading && notes.isEmpty() && error.isBlank() && heads.size == ids.size) {
+                Text("还没有留下可见随记。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            notes.take(2).forEach { head ->
+                SelectionContainer { Text(head.getString("note_preview"), maxLines = 3, overflow = TextOverflow.Ellipsis) }
+            }
+            if (!loading && error.isBlank() && heads.size < ids.size) {
+                Text("有些已关联的活动暂时读不到。", style = MaterialTheme.typography.bodySmall)
+            }
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "▴ 收起详细内容" else "▾ 详细内容 · ${heads.size}段活动") }
-            if (expanded) {
-                if (item.has("review_results")) SelectionContainer { Text(item.getJSONArray("review_results").toString(2), style = MaterialTheme.typography.bodySmall) }
-                heads.forEach { head -> key(head.getString("id")) { ActivityNoteCard(role, head, showPreview = false, displayZone = zone) } }
-                if (heads.isEmpty()) Text("尚无关联的活动记录。没有记录不表示已经完成。", style = MaterialTheme.typography.bodySmall)
+            AnimatedVisibility(expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (item.has("review_results")) PrivateFold("核对记录") {
+                        SelectionContainer { Text(item.getJSONArray("review_results").toString(2), style = MaterialTheme.typography.bodySmall) }
+                    }
+                    heads.forEach { head -> key(head.getString("id")) { ActivityNoteCard(role, head, showPreview = true, displayZone = zone) } }
+                    if (ids.isEmpty()) Text("这条安排尚未关联活动。", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { expanded = false }) { Text("收起详细内容") }
+                }
             }
     }
 }
 
-/** Date selection filters existing user-visible records; it never changes their identity or audience. */
+/** Date selection filters published projections and preserves the sequence cursor. */
 @Composable
 internal fun AutonomyDateRecords(role: String, date: LocalDate, zone: ZoneId) {
     val context = LocalContext.current
-    var revision by remember(role, date) { mutableIntStateOf(0) }
-    var busy by remember(role, date) { mutableStateOf(true) }
-    var error by remember(role, date) { mutableStateOf("") }
-    var activities by remember(role, date) { mutableStateOf<List<JSONObject>>(emptyList()) }
-    var journal by remember(role, date) { mutableStateOf<List<JSONObject>>(emptyList()) }
-    LaunchedEffect(role, date, zone, revision) {
+    val title = date.format(DateTimeFormatter.ofPattern("M月d日"))
+    com.ai.assistance.operit.ui.components.VioDatePill(title)
+    key(role, date, zone) {
+        AutonomyRecordFeed(
+            date, zone, title = "可见活动与随记",
+            readPage = { offset -> PrivateStateView.project(ActivityNotes.page(context, role, "activity", null, offset)) },
+        ) { head -> ActivityNoteCard(role, head, displayZone = zone) }
+        AutonomyRecordFeed(
+            date, zone, title = "唤醒与运行记录",
+            readPage = { offset -> PrivateStateView.project(AutonomousJournal(context).page(role, offset)) },
+        ) { row ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${Instant.ofEpochMilli(row.getLong("at")).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))} · ${row.getString("source")}",
+                    style = MaterialTheme.typography.titleSmall)
+                val detail = row.optString("detail")
+                if (detail.isNotBlank()) Text(detail, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                val problem = row.optString("error")
+                if (problem.isNotBlank() || detail.isNotBlank()) PrivateFold("查看运行详情") {
+                    if (detail.isNotBlank()) SelectionContainer { Text(detail) }
+                    if (problem.isNotBlank()) SelectionContainer { Text(problem, color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutonomyRecordFeed(
+    date: LocalDate,
+    zone: ZoneId,
+    title: String,
+    readPage: (Int) -> JSONObject,
+    showRecord: @Composable (JSONObject) -> Unit,
+) {
+    var next by remember { mutableStateOf<Int?>(0) }
+    var rows by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var busy by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf(false) }
+    var request by remember { mutableIntStateOf(0) }
+    LaunchedEffect(request) {
+        val offset = next ?: return@LaunchedEffect
         busy = true
+        error = false
         try {
             val result = withContext(Dispatchers.IO) {
-                val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
-                val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-                suspend fun readDay(page: (Int) -> JSONObject): List<JSONObject> {
-                    val result = mutableListOf<JSONObject>()
-                    var offset = 0
-                    do {
-                        currentCoroutineContext().ensureActive()
-                        val data = page(offset)
-                        result += jsonRows(data.getJSONArray("items")).filter { it.optLong("at") in start until end }
-                        if (data.isNull("next_offset")) break
-                        offset = data.getInt("next_offset")
-                    } while (true)
-                    return result
-                }
-                readDay { PrivateStateView.project(ActivityNotes.page(context, role, "activity", null, it)) } to
-                    readDay { PrivateStateView.project(AutonomousJournal(context).page(role, it)) }
+                readAutonomyRecordBatch(date.atStartOfDay(zone).toInstant().toEpochMilli(),
+                    date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(), offset, readPage)
             }
-            activities = result.first; journal = result.second; error = ""
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { AppLogger.e("AutonomyRecords", "读取当天记录失败", failure); error = "当天记录读取失败，请刷新重试。" }
-        finally { busy = false }
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("当天唤醒记录", style = MaterialTheme.typography.titleMedium)
-        TextButton(enabled = !busy, onClick = { revision++ }) { Text("刷新") }
-    }
-    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-    if (!busy && error.isBlank() && activities.isEmpty() && journal.isEmpty()) Text("这一天没有留存唤醒记录。")
-    activities.forEach { head -> key(head.getString("id")) { ActivityNoteCard(role, head, displayZone = zone) } }
-    if (journal.isNotEmpty()) PrivateFold("执行记录 · ${journal.size}条") {
-        journal.forEach { row ->
-            Text("${Instant.ofEpochMilli(row.getLong("at")).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))} · ${row.getString("source")}", style = MaterialTheme.typography.titleSmall)
-            Text(row.optString("detail"))
-            if (row.has("error")) Text(row.getString("error"), color = MaterialTheme.colorScheme.error)
+            rows = (rows + result.items).distinctBy { it.optString("id") }.sortedByDescending { it.optLong("at") }
+            next = result.nextOffset
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            AppLogger.e("AutonomyRecords", "读取当天记录失败", failure)
+            error = true
+        } finally {
+            busy = false
         }
+    }
+    com.ai.assistance.operit.ui.components.VioSectionHeader(title)
+    if (busy) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text("正在查找当天的记录", style = MaterialTheme.typography.bodySmall)
+    } else if (error) {
+        Text("这一批记录未能读取。", color = MaterialTheme.colorScheme.error)
+        TextButton(onClick = { request++ }) { Text("重新读取这一批") }
+    } else if (rows.isEmpty()) {
+        Text(if (next == null) "这一天没有留存这类记录。" else "已读的几页里没有找到当天记录。")
+    }
+    rows.forEach { row -> key(row.getString("id")) { showRecord(row) } }
+    if (!busy && !error && next != null) {
+        TextButton(onClick = { request++ }) { Text("继续查更早的记录") }
+    }
+    if (!busy && (rows.isNotEmpty() || next == null)) {
+        TextButton(onClick = { rows = emptyList(); next = 0; request++ }) { Text("从最新记录重新查看") }
     }
 }

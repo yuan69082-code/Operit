@@ -3,6 +3,9 @@ package com.ai.assistance.operit.ui.features.settings.screens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -21,6 +24,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
@@ -33,6 +37,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ai.assistance.operit.core.companion.*
+import com.ai.assistance.operit.ui.components.VioBottomActions
+import com.ai.assistance.operit.ui.components.VioDatePill
+import com.ai.assistance.operit.ui.components.VioSectionHeader
 import com.ai.assistance.operit.ui.features.ledger.LedgerCalendarCard
 import com.ai.assistance.operit.util.AppLogger
 import androidx.lifecycle.Lifecycle
@@ -71,12 +78,15 @@ private fun rememberClockInstant(): State<Instant> {
 }
 
 @Composable
-private fun rememberClockDay(role: String, selected: LocalDate?, revision: Int = 0, interactive: Boolean = false): Pair<ClockDay?, String> {
+private fun rememberClockDay(
+    role: String, selected: LocalDate?, revision: Int = 0, interactive: Boolean = false, active: Boolean = true,
+): Pair<ClockDay?, String> {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var day by remember(role, selected) { mutableStateOf<ClockDay?>(null) }
     var error by remember(role, selected) { mutableStateOf("") }
-    LaunchedEffect(role, selected, revision, lifecycle) {
+    LaunchedEffect(role, selected, revision, lifecycle, active) {
+        if (!active) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { while (isActive) {
             try {
                 day = withContext(Dispatchers.IO) {
@@ -112,139 +122,204 @@ private fun rememberClockDay(role: String, selected: LocalDate?, revision: Int =
 }
 
 @Composable
-internal fun AutonomyHomePanel(role: String?, onOpen: () -> Unit, identity: @Composable ColumnScope.() -> Unit) {
+internal fun AutonomyHomePanel(
+    role: String?,
+    onOpen: () -> Unit,
+    pollSchedule: Boolean = true,
+    identity: @Composable ColumnScope.() -> Unit,
+) {
     val now by rememberClockInstant()
-    val result = if (role != null) rememberClockDay(role, null) else null
+    val result = if (role != null) rememberClockDay(role, null, active = pollSchedule) else null
     val day = result?.first
+    val error = result?.second.orEmpty()
     val date = when {
         day != null -> now.atZone(day.zone).toLocalDate()
         role == null -> now.atZone(ZoneId.systemDefault()).toLocalDate()
         else -> null
     }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(date?.format(DateTimeFormatter.ofPattern("M月d日 · EEEE", java.util.Locale.CHINA)) ?: "正在读取日期",
-            style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val diameter = (maxWidth * .44f).coerceAtMost(176.dp)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(Modifier.weight(1f), content = identity)
-                if (role != null) Box(Modifier.size(diameter).clickable(onClickLabel = "打开自主运行", onClick = onOpen),
-                    contentAlignment = Alignment.Center) {
-                    if (day != null) AutonomyClock(day.copy(items = day.items.filter { it.optString("status") != "cancelled" }),
-                        now, Modifier.fillMaxSize(), compact = true)
-                    else CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+    val staleDay = day != null && day.date != date
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        date?.format(DateTimeFormatter.ofPattern("M月d日 · EEEE", java.util.Locale.CHINA))?.let { VioDatePill(it) }
+        identity()
+        if (role != null) {
+            Surface(onClick = onOpen, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("日程与活动", style = MaterialTheme.typography.titleMedium)
+                        Text(when {
+                            error.isNotBlank() -> "暂时读不到日程，打开可重试"
+                            day == null || staleDay -> "正在读取当天的日程"
+                            else -> "查看现在、下一段和当天记录"
+                        }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (day != null && !staleDay && error.isBlank()) {
+                        AutonomyClock(day.copy(items = day.items.filter { it.optString("status") != "cancelled" }),
+                            now, Modifier.size(88.dp), compact = true)
+                    }
                 }
             }
         }
-        result?.second?.takeIf { it.isNotBlank() }?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AutonomyDayPanel(role: String) {
     val now by rememberClockInstant()
     var selected by remember(role) { mutableStateOf<LocalDate?>(null) }
     var revision by remember(role) { mutableIntStateOf(0) }
     val (day, error) = rememberClockDay(role, selected, revision, interactive = true)
+    val date = day?.date ?: selected
     var calendar by remember(role) { mutableStateOf(false) }
     var cell by remember(role, selected) { mutableStateOf<Int?>(null) }
     var picked by remember(role, selected) { mutableStateOf<String?>(null) }
     var settings by remember(role) { mutableStateOf(false) }
     var records by remember(role) { mutableStateOf(false) }
     var showCancelled by remember(role) { mutableStateOf(false) }
-    if (day == null && error.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (error.isNotBlank()) {
-        Text(if (day == null) error else "$error 以下为上次读取的安排。", color = MaterialTheme.colorScheme.error)
-        TextButton(onClick = { revision++ }) { Text("重新读取") }
+    var dial by remember(role) { mutableStateOf(false) }
+    var pending by remember(role, date) { mutableStateOf<ClockPreview?>(null) }
+    var conflict by remember(role, date) { mutableStateOf<String?>(null) }
+    val agendaList = rememberLazyListState()
+    val dialList = rememberLazyListState()
+    val list = if (dial) dialList else agendaList
+    val displayed = remember(day, showCancelled) {
+        val items = day?.items.orEmpty()
+        if (showCancelled) items else items.filter { it.optString("status") != "cancelled" }
     }
-    day?.let { shown ->
-        val nowMillis = now.toEpochMilli()
-        if (error.isBlank() && shown.date == now.atZone(shown.zone).toLocalDate()) {
-            AutonomyScheduleSummary(autonomyDaySummary(shown.items, nowMillis), shown.zone, nowMillis) { item ->
-                picked = clockItemKey(item)
-                cell = null
+    val periods = remember(day?.date, day?.zone, displayed) {
+        day?.let { agendaPeriods(displayed, it.date, it.zone) }.orEmpty()
+    }
+    val scope = rememberCoroutineScope()
+    val scrolled by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 } }
+
+    fun changeDate(next: LocalDate?) {
+        selected = next
+        cell = null
+        picked = null
+        calendar = false
+        revision++
+        agendaList.requestScrollToItem(0)
+        dialList.requestScrollToItem(0)
+    }
+
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        AutonomyDateControls(date, calendar, onDate = ::changeDate, onCalendar = {
+            calendar = !calendar
+            if (calendar) list.requestScrollToItem(0)
+        })
+        if (day != null) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !dial, onClick = { dial = false }, label = { Text("日程列表") })
+                FilterChip(selected = dial, onClick = { dial = true }, label = { Text("钟面") })
+                TextButton(onClick = { records = true }) { Text("当天活动与随记") }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { calendar = !calendar }) { Text("${shown.date.year}年${shown.date.monthValue}月  ▾") }
-            TextButton(onClick = { selected = null; revision++ }) { Text("今天") }
-        }
-        if (calendar) AutonomyCalendar(shown.date) { selected = it; cell = null; picked = null }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { selected = shown.date.minusDays(1) }) { Text("‹") }
-            Text("${shown.date.format(clockDate)} · ${listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")[shown.date.dayOfWeek.value - 1]}", style = MaterialTheme.typography.titleMedium)
-            TextButton(onClick = { selected = shown.date.plusDays(1) }) { Text("›") }
-        }
-        LedgerCalendarCard(date = shown.date, zone = shown.zone)
-        val displayed = if (showCancelled) shown.items else shown.items.filter { it.optString("status") != "cancelled" }
-        var pending by remember(role, shown.date, shown.zone) { mutableStateOf<ClockPreview?>(null) }
-        var conflict by remember(role, shown.date, shown.zone) { mutableStateOf<String?>(null) }
-        key(role) {
-            AutonomyClock(shown.copy(items = displayed), now, Modifier.fillMaxWidth(), enabled = pending == null,
-                onTap = { minute, event ->
-                    picked = event
-                    cell = if (event == null) minute / 15 else null
-                    conflict = null
-                },
-                onDrop = { preview ->
-                    conflict = preview.error
-                    if (preview.canSubmit) pending = preview
-                })
-        }
-        pending?.let { draft ->
-            ClockDragActions(role, draft, shown.zone, onClose = { pending = null }, onSaved = { pending = null; revision++ })
-        }
-        conflict?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-        Text("轻点看安排，长按拖动。拖中间平移，拖两端改时长，每格15分钟。短色块可先长按再松手，拉开两端的圆点。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        WanderControls(role, shown.date, shown.zone) { revision++ }
-        if (displayed.isEmpty()) Text("这一天没有待显示的安排，可以留白。", style = MaterialTheme.typography.bodyLarge)
-        if (shown.items.any { it.optString("status") == "cancelled" }) TextButton(onClick = { showCancelled = !showCancelled }) {
-            Text(if (showCancelled) "收起已取消安排" else "查看已取消安排")
-        }
-        // Text entries are also touch/accessibility targets for very short reservations.
-        displayed.forEach { item ->
-            Surface(Modifier.fillMaxWidth().clickable { picked = clockItemKey(item); cell = null },
-                shape = RoundedCornerShape(16.dp), color = eventColor(item).copy(alpha = .15f).compositeOver(MaterialTheme.colorScheme.surface)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(calendarTitle(item), style = MaterialTheme.typography.titleMedium)
-                    Text(autonomyEventTimeAndStatus(item, shown.zone, nowMillis), style = MaterialTheme.typography.bodySmall)
-                    autonomyEventEvidence(item)?.let { evidence ->
-                        evidence.pause?.let { Text("暂停原因 · $it", style = MaterialTheme.typography.bodySmall) }
-                        if (item.optString("status") == "failed") {
-                            evidence.failure?.let {
-                                Text("未完成原因 · $it", style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.error)
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            state = list,
+            contentPadding = PaddingValues(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (calendar && date != null) {
+                item(key = "calendar") { AutonomyCalendar(date) { changeDate(it) } }
+            }
+            if (day == null && error.isBlank()) {
+                item(key = "loading") {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("正在读取日程", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (error.isNotBlank()) {
+                item(key = "read-error") {
+                    Text(if (day == null) error else "$error 以下为上次读取的安排。", color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { revision++ }) { Text("重新读取") }
+                }
+            }
+            if (day != null) {
+                val nowMillis = now.toEpochMilli()
+                if (error.isBlank() && day.date == now.atZone(day.zone).toLocalDate()) {
+                    item(key = "summary") {
+                        AutonomyScheduleSummary(autonomyDaySummary(day.items, nowMillis), day.zone, nowMillis) {
+                            picked = clockItemKey(it)
+                            cell = null
+                        }
+                    }
+                }
+                if (day.items.any { it.optString("status") == "cancelled" }) {
+                    item(key = "cancelled") {
+                        TextButton(onClick = { showCancelled = !showCancelled }) { Text(if (showCancelled) "收起已取消安排" else "查看已取消安排") }
+                    }
+                }
+                if (dial) {
+                    item(key = "dial") {
+                        AutonomyClock(day.copy(items = displayed), now, Modifier.fillMaxWidth(), enabled = pending == null,
+                            onTap = { minute, event ->
+                                picked = event
+                                cell = if (event == null) minute / 15 else null
+                                conflict = null
+                            },
+                            onDrop = { preview ->
+                                conflict = preview.error
+                                if (preview.canSubmit) pending = preview
+                            })
+                        conflict?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                        Text("轻点看安排，长按拖动。拖中间移动，拖两端改时长。每格 15 分钟。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    if (displayed.isEmpty()) {
+                        item(key = "empty-day") { Text("这一天没有可显示的安排。") }
+                    }
+                    periods.forEach { (period, entries) ->
+                        stickyHeader(key = "period-${period.name}") {
+                            Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxWidth()) {
+                                VioDatePill(period.label, modifier = Modifier.padding(vertical = 4.dp))
                             }
                         }
-                        evidence.progress?.let {
-                            Text("记录的进展 · $it", style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        items(entries, key = { "event-${it.optString("_calendar_date")}-${clockItemKey(it)}" }) { item ->
+                            AgendaEntry(item, day.zone, nowMillis) {
+                                picked = clockItemKey(item)
+                                cell = null
+                            }
                         }
-                        if (evidence.resumeSaved) Text("续做请求已保存", style = MaterialTheme.typography.labelMedium)
                     }
+                }
+                item(key = "day-settings") {
+                    VioSectionHeader("当天安排")
+                    LedgerCalendarCard(date = day.date, zone = day.zone)
+                    WanderControls(role, day.date, day.zone) { revision++ }
+                }
+            }
+            item(key = "settings") {
+                FilledTonalButton(onClick = { settings = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("留言安排、惊喜和自由时间")
                 }
             }
         }
-        FilledTonalButton(onClick = { settings = true }, modifier = Modifier.fillMaxWidth()) { Text("＋ 留言安排 / 惊喜 / 自由时间设置") }
-        TextButton(onClick = { records = !records }) { Text(if (records) "收起当天唤醒记录" else "查看当天唤醒记录") }
-        if (records) key(shown.date, shown.zone) { AutonomyDateRecords(role, shown.date, shown.zone) }
+        VioBottomActions(scrolled, onGoUp = { scope.launch { list.animateScrollToItem(0) } })
+    }
+
+    day?.let { shown ->
+        pending?.let { draft ->
+            ClockDragActions(role, draft, shown.zone, onClose = { pending = null }, onSaved = { pending = null; revision++ })
+        }
         val chosen = displayed.filter { item -> picked == clockItemKey(item) || cell?.let { quarter ->
             val start = wallMinute(item.getLong("start"), shown.date, shown.zone)
             val end = wallMinute(item.getLong("end"), shown.date, shown.zone)
             start < (quarter + 1) * 15 && end > quarter * 15
         } == true }
         if (picked != null || cell != null) {
-            // A list entry starts the day's notebook there; a dial cell shows that cell's events.
             val pages = if (picked != null) displayed else chosen
             AutonomyNoteBook(role, pages, picked, shown.zone, shown.date,
                 onClose = { picked = null; cell = null },
                 onReservationChanged = { picked = null; cell = null; revision++ })
         }
+        if (records) AutonomySheet("当天活动与随记", onClose = { records = false }, scrollKey = shown.date) {
+            AutonomyDateRecords(role, shown.date, shown.zone)
+        }
     }
-    if (day == null) TextButton(onClick = { settings = true }) { Text("自主运行设置") }
     if (settings) AutonomySheet("自主运行 · 设置", onClose = { settings = false; revision++ }) {
         ReplyPredictionPanel(CompanionStore(LocalContext.current), role)
         WanderSettingsPanel(role)
@@ -253,6 +328,49 @@ internal fun AutonomyDayPanel(role: String) {
         PrivateFold("通话中的主动接话") { CompanionCallSilencePanel() }
         PrivateFold("唤醒与活动记录") { CompanionActivityPanel(CompanionStore(LocalContext.current), role) }
         PrivateFold("运行日志与诊断") { AutonomousJournalPanel(role) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AutonomyDateControls(
+    date: LocalDate?,
+    calendarOpen: Boolean,
+    onDate: (LocalDate?) -> Unit,
+    onCalendar: () -> Unit,
+) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.Center) {
+        TextButton(enabled = date != null, onClick = { date?.let { onDate(it.minusDays(1)) } }) { Text("上一天") }
+        TextButton(enabled = date != null, onClick = onCalendar) {
+            Text(if (calendarOpen) "收起月历" else date?.format(clockDate) ?: "选日期")
+        }
+        TextButton(enabled = date != null, onClick = { date?.let { onDate(it.plusDays(1)) } }) { Text("下一天") }
+        TextButton(onClick = { onDate(null) }) { Text("今天") }
+    }
+}
+
+@Composable
+private fun AgendaEntry(item: JSONObject, zone: ZoneId, now: Long, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick, modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = eventColor(item).copy(alpha = .12f).compositeOver(MaterialTheme.colorScheme.surface),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(calendarTitle(item), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(autonomyEventTimeAndStatus(item, zone, now), style = MaterialTheme.typography.bodySmall)
+            autonomyEventEvidence(item)?.let { evidence ->
+                val summary = listOfNotNull(
+                    evidence.pause?.let { "暂停原因 · $it" },
+                    evidence.failure?.takeIf { item.optString("status") == "failed" }?.let { "未完成原因 · $it" },
+                    evidence.progress?.let { "记录的进展 · $it" },
+                ).joinToString("\n")
+                if (summary.isNotBlank()) Text(summary, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (evidence.resumeSaved) Text("续做请求已保存", style = MaterialTheme.typography.labelMedium)
+            }
+        }
     }
 }
 
@@ -270,10 +388,11 @@ private fun AutonomyScheduleSummary(summary: AutonomyDaySummary, zone: ZoneId, n
 
 @Composable
 private fun AutonomySummarySection(label: String, items: List<JSONObject>, empty: String, zone: ZoneId, now: Long, open: (JSONObject) -> Unit) {
+    var showAll by remember(label) { mutableStateOf(false) }
     Column {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (items.isEmpty()) Text(empty, style = MaterialTheme.typography.bodyMedium)
-        items.forEach { item ->
+        (if (showAll) items else items.take(2)).forEach { item ->
             Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClickLabel = "打开安排") { open(item) },
                 verticalArrangement = Arrangement.Center) {
                 Text(calendarTitle(item), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -290,6 +409,11 @@ private fun AutonomySummarySection(label: String, items: List<JSONObject>, empty
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
+            }
+        }
+        if (items.size > 2) {
+            TextButton(onClick = { showAll = !showAll }) {
+                Text(if (showAll) "收起其他安排" else "查看另外 ${items.size - 2} 项")
             }
         }
     }
@@ -450,19 +574,43 @@ private fun AutonomyCalendar(selected: LocalDate, onSelect: (LocalDate) -> Unit)
 }
 
 @Composable
-internal fun AutonomySheet(title: String, onClose: () -> Unit, scrollKey: Any? = null, body: @Composable ColumnScope.() -> Unit) {
+internal fun AutonomySheet(
+    title: String,
+    onClose: () -> Unit,
+    scrollKey: Any? = null,
+    scrollBody: Boolean = true,
+    headerActions: @Composable (() -> Unit)? = null,
+    body: @Composable ColumnScope.() -> Unit,
+) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Box {
                 if (com.ai.assistance.operit.ui.theme.LocalWarmIslandAppearance.current) com.ai.assistance.operit.ui.theme.WarmIslandBackground()
-                Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 20.dp)) {
+                Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 18.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = onClose) { Text("‹ 返回") }
-                        Text(title, style = MaterialTheme.typography.titleMedium)
+                        Text(title, modifier = Modifier.weight(1f).semantics { heading() },
+                            style = MaterialTheme.typography.titleMedium)
                     }
-                    val scroll = rememberScrollState()
-                    LaunchedEffect(scrollKey) { scroll.scrollTo(0) }
-                    Column(Modifier.weight(1f).verticalScroll(scroll).padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = body)
+                    headerActions?.invoke()
+                    if (scrollBody) {
+                        val scroll = rememberScrollState()
+                        val scope = rememberCoroutineScope()
+                        val threshold = with(LocalDensity.current) { 240.dp.roundToPx() }
+                        val showActions by remember(scroll, threshold) { derivedStateOf { scroll.value > threshold } }
+                        var previousKey by remember { mutableStateOf(scrollKey) }
+                        LaunchedEffect(scrollKey) {
+                            if (previousKey != scrollKey) {
+                                previousKey = scrollKey
+                                scroll.scrollTo(0)
+                            }
+                        }
+                        Column(Modifier.weight(1f).verticalScroll(scroll).padding(vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp), content = body)
+                        VioBottomActions(showActions, onGoUp = { scope.launch { scroll.animateScrollTo(0) } }, onClose = onClose)
+                    } else {
+                        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), content = body)
+                    }
                 }
             }
         }

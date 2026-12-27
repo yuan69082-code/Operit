@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.ui.features.settings.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -74,24 +75,31 @@ internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boole
     val context = androidx.compose.ui.platform.LocalContext.current
     fun displayTime(at: Long): String = if (displayZone == null || at <= 0) privateTime(at) else
         java.time.Instant.ofEpochMilli(at).atZone(displayZone).format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss"))
-    var expanded by remember { mutableStateOf(false) }
-    var offset by remember { mutableIntStateOf(0) }
-    var parts by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
-    var next by remember { mutableStateOf<Int?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(expanded, offset) {
+    val activityId = head.getString("id")
+    var expanded by remember(role, activityId) { mutableStateOf(false) }
+    var offset by remember(role, activityId) { mutableIntStateOf(0) }
+    var reload by remember(role, activityId) { mutableIntStateOf(0) }
+    var parts by remember(role, activityId, offset) { mutableStateOf<List<JSONObject>?>(null) }
+    var next by remember(role, activityId, offset) { mutableStateOf<Int?>(null) }
+    var error by remember(role, activityId, offset) { mutableStateOf(false) }
+    var busy by remember(role, activityId, offset) { mutableStateOf(true) }
+    LaunchedEffect(role, activityId, expanded, offset, reload) {
         if (!expanded) return@LaunchedEffect
         busy = true
+        error = false
         try {
-            val page = withContext(Dispatchers.IO) { PrivateStateView.project(ActivityNotes.page(context, role, "activity_part", head.getString("id"), offset)) }
+            val page = withContext(Dispatchers.IO) {
+                PrivateStateView.project(ActivityNotes.page(context, role, "activity_part", activityId, offset))
+            }
             parts = jsonRows(page.getJSONArray("items")).asReversed()
-            next = page.opt("next_offset").let { if (it is Number) it.toInt() else null }
-            error = null
+            next = (page.opt("next_offset") as? Number)?.toInt()
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { AppLogger.e("ActivityNoteCard", "活动片段读取失败", failure); error = "片段读取失败，请重新展开重试。" }
-        finally { busy = false }
+        catch (failure: Exception) {
+            AppLogger.e("ActivityNoteCard", "活动片段读取失败", failure)
+            error = true
+        } finally { busy = false }
     }
+
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(displayTime(head.optLong("at")), style = MaterialTheme.typography.labelMedium)
@@ -107,46 +115,57 @@ internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boole
                 "started" -> "已开始 · 尚无结束记录"
                 else -> "结束情况未留存"
             }
-            if (!expanded && showPreview) {
-                if (head.optString("note_preview").isNotBlank()) Text(head.getString("note_preview"), maxLines = 5, overflow = TextOverflow.Ellipsis)
-                else Text("未留存可见随记。展开可查看实际留下的片段与操作。", style = MaterialTheme.typography.bodyMedium)
+            Text(status, style = MaterialTheme.typography.titleSmall)
+            if (head.optInt("message_count") > 0) {
+                Text("已保存 ${head.getInt("message_count")} 条聊天表达", style = MaterialTheme.typography.bodySmall)
             }
-            Text(status + if (head.optInt("message_count") > 0) " · 已保存 ${head.getInt("message_count")} 条聊天表达，已读情况未知" else "", style = MaterialTheme.typography.bodySmall)
+            if (!expanded && showPreview) {
+                if (head.optString("note_preview").isNotBlank()) {
+                    Text(head.getString("note_preview"), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                } else Text("未留存可见随记。", style = MaterialTheme.typography.bodyMedium)
+            }
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "展开当时的记录") }
-            if (expanded) {
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                parts.forEach { row ->
-                    if (row.optBoolean("withdrawn")) Text("一段输出已由生成修订撤回", style = MaterialTheme.typography.labelSmall)
-                    else {
-                        val c = row.getJSONObject("content")
-                        when (row.getString("kind")) {
-                            "note", "waking" -> SelectionContainer { Text(c.getString("text")) }
-                            "private_choice" -> Text("这一次，他明确选择不公开随记。", style = MaterialTheme.typography.bodySmall)
-                            "report_failure" -> Text("本次内部状态回报未能采用，原状态保留；已保存的表达和操作不会重做。", style = MaterialTheme.typography.bodySmall)
-                            "message" -> {
-                                Text("已保存的聊天表达 · ${displayTime(c.getLong("timestamp"))}", style = MaterialTheme.typography.labelMedium)
-                                SelectionContainer { Text(c.getString("text")) }
-                            }
-                            "schedule" -> {
-                                val kind = if (c.optString("schedule_kind") == "exploration") "探索" else "主动联系"
-                                Text(if (c.optBoolean("paused")) "已暂停后续${kind}安排" else "已保存的${kind}安排 · ${displayTime(c.optLong("at"))}",
-                                    style = MaterialTheme.typography.labelMedium)
-                                if (!c.optBoolean("paused")) Text(c.optString("purpose"), style = MaterialTheme.typography.bodyMedium)
-                            }
-                            "operation" -> {
-                                val outcome = when (c.optString("status")) { "started" -> "开始尝试"; "completed" -> "已完成"; "failed" -> "未成功"; "cancelled" -> "已取消"; "partial" -> "部分完成"; else -> "结果尚未确认" }
-                                Text("${c.getString("tool")} · $outcome", style = MaterialTheme.typography.bodySmall)
-                                var technical by remember(row.getString("id")) { mutableStateOf(false) }
-                                TextButton(onClick = { technical = !technical }) { Text(if (technical) "收起回执" else "实际回执") }
-                                if (technical) SelectionContainer { Text(c.toString(2), style = MaterialTheme.typography.bodySmall) }
+            AnimatedVisibility(expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (error) {
+                        Text("这一页片段暂时读不到。", color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = { reload++ }) { Text("重试读取片段") }
+                    }
+                    if (!busy && !error && parts?.isEmpty() == true) Text("这一页没有可见片段。")
+                    parts.orEmpty().forEach { row -> key(row.getString("id")) {
+                        if (row.optBoolean("withdrawn")) Text("一段输出已由生成修订撤回", style = MaterialTheme.typography.labelSmall)
+                        else {
+                            val c = row.getJSONObject("content")
+                            when (row.getString("kind")) {
+                                "note", "waking" -> SelectionContainer { Text(c.getString("text")) }
+                                "private_choice" -> Text("这一次，他明确选择不公开随记。", style = MaterialTheme.typography.bodySmall)
+                                "report_failure" -> Text("本次内部状态回报未能采用，原状态保留；已保存的表达和操作不会重做。", style = MaterialTheme.typography.bodySmall)
+                                "message" -> {
+                                    Text("已保存的聊天表达 · ${displayTime(c.getLong("timestamp"))}", style = MaterialTheme.typography.labelMedium)
+                                    SelectionContainer { Text(c.getString("text")) }
+                                }
+                                "schedule" -> {
+                                    val kind = if (c.optString("schedule_kind") == "exploration") "探索" else "主动联系"
+                                    Text(if (c.optBoolean("paused")) "已暂停后续${kind}安排" else "已保存的${kind}安排 · ${displayTime(c.optLong("at"))}",
+                                        style = MaterialTheme.typography.labelMedium)
+                                    if (!c.optBoolean("paused")) Text(c.optString("purpose"), style = MaterialTheme.typography.bodyMedium)
+                                }
+                                "operation" -> {
+                                    val outcome = when (c.optString("status")) { "started" -> "开始尝试"; "completed" -> "已完成"; "failed" -> "未成功"; "cancelled" -> "已取消"; "partial" -> "部分完成"; else -> "结果尚未确认" }
+                                    Text("${c.getString("tool")} · $outcome", style = MaterialTheme.typography.bodySmall)
+                                    var technical by remember(row.getString("id")) { mutableStateOf(false) }
+                                    TextButton(onClick = { technical = !technical }) { Text(if (technical) "收起回执" else "实际回执") }
+                                    if (technical) SelectionContainer { Text(c.toString(2), style = MaterialTheme.typography.bodySmall) }
+                                }
                             }
                         }
+                    } }
+                    if (offset > 0 || next != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(enabled = offset > 0 && !busy, onClick = { offset = (offset - 8).coerceAtLeast(0) }) { Text("较新片段") }
+                        TextButton(enabled = next != null && !busy && !error, onClick = { next?.let { offset = it } }) { Text("更早片段") }
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(enabled = offset > 0 && !busy, onClick = { offset = (offset - 8).coerceAtLeast(0) }) { Text("较新片段") }
-                    TextButton(enabled = next != null && !busy, onClick = { next?.let { offset = it } }) { Text("更早片段") }
+                    if (parts.orEmpty().isNotEmpty()) TextButton(onClick = { expanded = false }) { Text("收起活动记录") }
                 }
             }
         }
