@@ -89,13 +89,17 @@ internal class ChatTurnMeter {
         private fun step(input: Long, output: Long): ChatUsageStep {
             val usage = successful?.let(attempts::get)
             val total = usage?.totalInputTokens
-            val read = usage?.cachedInputTokens?.takeIf { it >= 0 && (total == null || it <= total) }
+            // Local accounting assigns zero *billable* cache components.
+            // Neither local tokenizer measures actual KV cache reuse.
+            val local = usage?.source == ProviderUsageNormalizer.SOURCE_LLAMA ||
+                usage?.source == ProviderUsageNormalizer.SOURCE_MNN
+            val read = usage?.cachedInputTokens?.takeIf { !local && it >= 0 && (total == null || it <= total) }
             val generated = usage?.billableOutputTokens ?: usage?.outputTokens
             return ChatUsageStep(
                 input = total ?: input.coerceAtLeast(read ?: 0L),
                 output = generated ?: output.coerceAtLeast(0),
                 read = read,
-                write = usage?.cacheWriteTokens,
+                write = usage?.cacheWriteTokens?.takeIf { !local && it >= 0 },
                 reportedInput = total != null && (usage.source != ProviderUsageNormalizer.SOURCE_ANTHROPIC ||
                     (read != null && usage.cacheWriteTokens != null)),
                 reportedOutput = usage?.billableOutputTokens != null,

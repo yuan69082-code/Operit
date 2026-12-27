@@ -99,4 +99,21 @@ class ChatTurnUsageTest {
         assertEquals(0, meter.snapshot().readReports)
         assertEquals(122L, meter.snapshot().input)
     }
+
+    @Test fun localAccountingZerosDoNotMeasureKVReuse() {
+        for (source in listOf(ProviderUsageNormalizer.SOURCE_LLAMA, ProviderUsageNormalizer.SOURCE_MNN)) {
+            val meter = ChatTurnMeter()
+            val request = meter.begin()
+            val billable = ProviderUsageNormalizer.local(80, 5, source)
+            request.reported(billable, 1)
+            request.finalized(1)
+            request.finish(0, 0)
+            assertEquals(0L, billable.cachedInputTokens)
+            val turn = meter.snapshot()
+            assertEquals(80L, turn.input)
+            assertEquals(0, turn.readReports)
+            assertEquals(0, turn.writeReports)
+            assertEquals(-1L, turn.messageCache)
+        }
+    }
 }
