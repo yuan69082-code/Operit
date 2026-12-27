@@ -444,8 +444,6 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
     /** 按行号范围读取Linux文件内容（行号从1开始，包括开始行和结束行） */
     override suspend fun readFilePart(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val startLineParam = tool.parameters.find { it.name == "start_line" }?.value?.toIntOrNull() ?: 1
-        val endLineParam = tool.parameters.find { it.name == "end_line" }?.value?.toIntOrNull()
         PathValidator.validateLinuxPath(path, tool.name)?.let { return it }
 
         if (path.isBlank()) {
@@ -481,46 +479,9 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
             // 获取总行数
             val totalLines = fs.getLineCount(path)
 
-            // 计算实际的行号范围（行号从1开始）
-            val startLine = maxOf(1, startLineParam).coerceIn(1, maxOf(1, totalLines))
-            val endLine =
-                (endLineParam
-                        ?: (startLine + ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1))
-                    .coerceIn(startLine, maxOf(1, totalLines))
-
-            val partContent = if (totalLines > 0) {
-                fs.readFileLines(path, startLine, endLine) ?: ""
-            } else {
-                ""
+            DocumentFileReader.textPart(tool, path, "linux", totalLines) { first, last ->
+                fs.readFileLines(path, first, last) ?: throw java.io.IOException("无法读取指定行。")
             }
-
-            val maxFileSizeBytes = ToolExecutionLimits.MAX_FILE_READ_BYTES
-            var truncatedPartContent = partContent
-            val isTruncated = truncatedPartContent.length > maxFileSizeBytes
-            if (isTruncated) {
-                truncatedPartContent = truncatedPartContent.substring(0, maxFileSizeBytes)
-            }
-
-            var contentWithLineNumbers = addLineNumbers(truncatedPartContent, startLine - 1, totalLines)
-            if (isTruncated) {
-                contentWithLineNumbers += "\n\n... (file content truncated) ..."
-            }
-
-            ToolResult(
-                toolName = tool.name,
-                success = true,
-                result = FilePartContentData(
-                    path = path,
-                    content = contentWithLineNumbers,
-                    partIndex = 0, // 保留兼容性，但不再使用
-                    totalParts = 1, // 保留兼容性，但不再使用
-                    startLine = startLine - 1, // 转为0-based
-                    endLine = endLine,
-                    totalLines = totalLines,
-                    env = "linux"
-                ),
-                error = ""
-            )
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (e: Exception) {

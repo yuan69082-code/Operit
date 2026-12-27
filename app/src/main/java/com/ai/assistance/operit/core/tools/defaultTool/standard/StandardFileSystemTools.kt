@@ -1554,30 +1554,21 @@ open class StandardFileSystemTools(protected val context: Context) {
                 )
             }
 
-            val content =
-                file.bufferedReader().use {
-                    val buffer = CharArray(maxFileSizeBytes)
-                    val charsRead = it.read(buffer, 0, maxFileSizeBytes)
-                    if (charsRead > 0) String(buffer, 0, charsRead) else ""
+            val buffer = CharArray(maxFileSizeBytes + 1)
+            var size = 0
+            file.bufferedReader().use { reader ->
+                while (size < buffer.size) {
+                    val count = reader.read(buffer, size, buffer.size - size)
+                    if (count <= 0) break
+                    size += count
                 }
-
-            val truncated = file.length() > maxFileSizeBytes
-            var finalContent = addLineNumbers(content)
-            if (truncated) {
-                finalContent += "\n\n... (file content truncated) ..."
             }
-
-            return ToolResult(
-                toolName = tool.name,
-                success = true,
-                result =
-                FileContentData(
-                    path = path,
-                    content = finalContent,
-                    size = finalContent.length.toLong()
-                ),
-                error = ""
-            )
+            val truncated = size > maxFileSizeBytes
+            if (truncated) {
+                size = maxFileSizeBytes
+                if (buffer[size - 1].isHighSurrogate()) size--
+            }
+            return DocumentFileReader.textPreview(tool, path, "android", String(buffer, 0, size), truncated)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (e: Exception) {
@@ -1595,8 +1586,6 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun readFilePart(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val startLineParam = tool.parameters.find { it.name == "start_line" }?.value?.toIntOrNull() ?: 1
-        val endLineParam = tool.parameters.find { it.name == "end_line" }?.value?.toIntOrNull()
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -1621,7 +1610,6 @@ open class StandardFileSystemTools(protected val context: Context) {
         return withContext(Dispatchers.IO) {
             try {
                 val file = File(path)
-                val maxFileSizeBytes = ToolExecutionLimits.MAX_FILE_READ_BYTES
 
                 if (!file.exists() || !file.isFile) {
                     return@withContext ToolResult(
@@ -1659,54 +1647,10 @@ open class StandardFileSystemTools(protected val context: Context) {
                     totalLines = countFileLines(file)
                 }
 
-                // 2. 计算实际的行号范围（行号从1开始，转换为0-based索引）
-                val startLine = maxOf(1, startLineParam).coerceIn(1, maxOf(1, totalLines))
-                val endLine =
-                    (endLineParam
-                            ?: (startLine + ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1))
-                        .coerceIn(startLine, maxOf(1, totalLines))
-                
-                // 转换为0-based索引
-                val startIndex = startLine - 1
-                val endIndex = endLine // endLine 本身就是最后一行的1-based行号，转成exclusive的end需要不减1
-
-                // 3. 获取分段内容
-                val partContent = if (inMemoryLines != null) {
-                    // 内存模式：直接切片
-                    if (totalLines > 0 && startIndex < totalLines) {
-                        inMemoryLines.subList(startIndex, minOf(endIndex, totalLines)).joinToString("\n")
-                    } else ""
-                } else {
-                    // 磁盘流模式：读取指定行
-                    if (totalLines > 0) readLinesFromFile(file, startIndex, endIndex) else ""
+                DocumentFileReader.textPart(tool, path, "android", totalLines) { first, last ->
+                    if (inMemoryLines != null) inMemoryLines.subList(first - 1, last).joinToString("\n")
+                    else readLinesFromFile(file, first - 1, last)
                 }
-
-                // 4. 封装返回结果
-                var truncatedPartContent = partContent
-                val isTruncated = truncatedPartContent.length > maxFileSizeBytes
-                if (isTruncated) {
-                    truncatedPartContent = truncatedPartContent.substring(0, maxFileSizeBytes)
-                }
-
-                var contentWithLineNumbers = addLineNumbers(truncatedPartContent, startIndex, totalLines)
-                if (isTruncated) {
-                    contentWithLineNumbers += "\n\n... (file content truncated) ..."
-                }
-
-                ToolResult(
-                    toolName = tool.name,
-                    success = true,
-                    result = FilePartContentData(
-                        path = path,
-                        content = contentWithLineNumbers,
-                        partIndex = 0, // 保留兼容性，但不再使用
-                        totalParts = 1, // 保留兼容性，但不再使用
-                        startLine = startIndex,
-                        endLine = minOf(endIndex, totalLines),
-                        totalLines = totalLines
-                    ),
-                    error = ""
-                )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {

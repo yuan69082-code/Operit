@@ -1605,12 +1605,8 @@ class SafFileSystemTools(
                 if (bytes.isNotEmpty() && !FileUtils.isTextLike(bytes.take(512).toByteArray())) {
                     return@withContext ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "[$envLabel] $path · 未识别为文本或支持的文档。请核对文件类型。")
                 }
-                val content = bytes.toString(Charsets.UTF_8)
-                var contentWithLineNumbers = addLineNumbers(content)
-                if (truncated) {
-                    contentWithLineNumbers += "\n\n... (file content truncated) ..."
-                }
-                ToolResult(toolName = tool.name, success = true, result = FileContentData(path = path, content = contentWithLineNumbers, size = contentWithLineNumbers.length.toLong(), env = envLabel), error = "")
+                val content = DocumentFileReader.utf8Prefix(bytes, truncated)
+                DocumentFileReader.textPreview(tool, path, envLabel, content, truncated)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
@@ -1622,14 +1618,10 @@ class SafFileSystemTools(
 
     suspend fun readFilePart(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val startLineParam = tool.parameters.find { it.name == "start_line" }?.value?.toIntOrNull() ?: 1
-        val endLineParam = tool.parameters.find { it.name == "end_line" }?.value?.toIntOrNull()
         val environment = tool.parameters.find { it.name == "environment" }?.value
         val envLabel = resolveEnvLabel(environment)
         val uri = resolveSafPathToDocumentUriOrNull(path, environment)
             ?: return ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Invalid repository path: $path")
-
-        val maxFileSizeBytes = ToolExecutionLimits.MAX_FILE_READ_BYTES
 
         return withContext(Dispatchers.IO) {
             try {
@@ -1640,45 +1632,9 @@ class SafFileSystemTools(
                 val allLines = reader.use { it.readLines() }
                 val totalLines = allLines.size
 
-                val startLine = maxOf(1, startLineParam).coerceIn(1, maxOf(1, totalLines))
-                val endLine =
-                    (endLineParam
-                            ?: (startLine + ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1))
-                        .coerceIn(startLine, maxOf(1, totalLines))
-                val startIndex = startLine - 1
-                val endExclusive = endLine
-
-                var partContent = if (totalLines > 0 && startIndex < totalLines) {
-                    allLines.subList(startIndex, minOf(endExclusive, totalLines)).joinToString("\n")
-                } else {
-                    ""
+                DocumentFileReader.textPart(tool, path, envLabel, totalLines) { first, last ->
+                    allLines.subList(first - 1, last).joinToString("\n")
                 }
-
-                val isTruncated = partContent.length > maxFileSizeBytes
-                if (isTruncated) {
-                    partContent = partContent.substring(0, maxFileSizeBytes)
-                }
-
-                var contentWithLineNumbers = addLineNumbers(partContent, startIndex, totalLines)
-                if (isTruncated) {
-                    contentWithLineNumbers += "\n\n... (file content truncated) ..."
-                }
-
-                ToolResult(
-                    toolName = tool.name,
-                    success = true,
-                    result = FilePartContentData(
-                        path = path,
-                        content = contentWithLineNumbers,
-                        partIndex = 0,
-                        totalParts = 1,
-                        startLine = startIndex,
-                        endLine = minOf(endExclusive, totalLines),
-                        totalLines = totalLines,
-                        env = envLabel
-                    ),
-                    error = ""
-                )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {

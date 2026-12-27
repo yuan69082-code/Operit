@@ -169,7 +169,7 @@ object SystemToolPrompts {
                     ToolParameterSchema(name = "environment", type = "string", description = "optional, same as read_file environment", required = false),
                     ToolParameterSchema(name = "start_page", type = "integer", description = "PDF only. First page, starting at 1 (inclusive); omit to start at page 1.", required = false),
                     ToolParameterSchema(name = "end_page", type = "integer", description = "PDF only. Last page, inclusive; omit to read through the last page.", required = false),
-                    ToolParameterSchema(name = "start_column", type = "integer", description = "Documents only. Start on the first selected line at this 1-based UTF-16 position. Use the continuation column from the receipt for a long line.", required = false),
+                    ToolParameterSchema(name = "start_column", type = "integer", description = "Start on the first selected line at this 1-based UTF-16 position. Use the continuation column from the receipt for a long line.", required = false),
                     ToolParameterSchema(name = "start_line", type = "integer", description = "starting line number, 1-indexed", required = false, default = "1"),
                     ToolParameterSchema(name = "end_line", type = "integer", description = "ending line number, 1-indexed, inclusive, optional", required = false, default = "start_line + ${ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1}")
                 )
@@ -321,7 +321,7 @@ object SystemToolPrompts {
                     ToolParameterSchema(name = "environment", type = "string", description = "可选，同 read_file 的 environment", required = false),
                     ToolParameterSchema(name = "start_page", type = "integer", description = "仅 PDF，起始页从 1 开始，包含该页；省略从第 1 页开始。", required = false),
                     ToolParameterSchema(name = "end_page", type = "integer", description = "仅 PDF，包含结束页；省略表示直到最后一页。", required = false),
-                    ToolParameterSchema(name = "start_column", type = "integer", description = "仅用于文档。所选首行的起始位置以 UTF-16 代码单元计数，从 1 开始。超长行按回执给出的列号续读。", required = false),
+                    ToolParameterSchema(name = "start_column", type = "integer", description = "所选首行的起始位置以 UTF-16 代码单元计数，从 1 开始。超长行按回执给出的列号续读。", required = false),
                     ToolParameterSchema(name = "start_line", type = "integer", description = "起始行号，从1开始", required = false, default = "1"),
                     ToolParameterSchema(name = "end_line", type = "integer", description = "结束行号，从1开始，包括该行，可选", required = false, default = "start_line + ${ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1}")
                 )

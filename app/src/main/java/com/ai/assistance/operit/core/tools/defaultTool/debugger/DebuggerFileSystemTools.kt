@@ -685,8 +685,6 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         if (isOperitInternalPath(path)) {
             return super.readFilePart(tool)
         }
-        val startLineParam = tool.parameters.find { it.name == "start_line" }?.value?.toIntOrNull() ?: 1
-        val endLineParam = tool.parameters.find { it.name == "end_line" }?.value?.toIntOrNull()
 
         if (path.isBlank()) {
             return ToolResult(
@@ -711,7 +709,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             // 1. Check if file exists
             val existsResult =
                     AndroidShellExecutor.executeShellCommand(
-                            "test -f '$path' && echo 'exists' || echo 'not exists'"
+                            "test -f ${shQuote(path)} && echo 'exists' || echo 'not exists'"
                     )
             if (existsResult.stdout.trim() != "exists") {
                 return ToolResult(
@@ -723,8 +721,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             }
 
             // 2. Get total number of lines
-            val wcResult = AndroidShellExecutor.executeShellCommand("cat '$path' | wc -l")
-            if (!wcResult.success) {
+            val wcResult = AndroidShellExecutor.executeShellCommand("sed -n '$=' ${shQuote(path)}")
+            if (!wcResult.success || wcResult.exitCode != 0) {
                 return ToolResult(
                         toolName = tool.name,
                         success = false,
@@ -733,73 +731,12 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                 )
             }
 
-            val totalLines = wcResult.stdout.trim().split(" ")[0].toIntOrNull() ?: 0
-
-            // 3. 计算实际的行号范围（行号从1开始）
-            val startLine = maxOf(1, startLineParam).coerceIn(1, maxOf(1, totalLines))
-            val endLine =
-                (endLineParam
-                        ?: (startLine + ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1))
-                    .coerceIn(startLine, maxOf(1, totalLines))
-
-            if (totalLines == 0 || startLine > endLine) {
-                return ToolResult(
-                        toolName = tool.name,
-                        success = true,
-                        result =
-                                FilePartContentData(
-                                        path = path,
-                                        content = "",
-                                        partIndex = 0, // 保留兼容性，但不再使用
-                                        totalParts = 1, // 保留兼容性，但不再使用
-                                        startLine = startLine - 1, // 转为0-based
-                                        endLine = endLine,
-                                        totalLines = totalLines
-                                ),
-                        error = ""
-                )
+            val totalLines = wcResult.stdout.trim().ifEmpty { "0" }.toInt()
+            DocumentFileReader.textPart(tool, path, "android", totalLines) { first, last ->
+                val result = AndroidShellExecutor.executeShellCommand("sed -n '${first},${last}p' ${shQuote(path)}")
+                if (!result.success || result.exitCode != 0) throw java.io.IOException("无法读取指定行。")
+                result.stdout
             }
-
-            // 4. Extract the specific part using sed
-            val sedCommand = "sed -n '${startLine},${endLine}p' '$path'"
-            val partResult = AndroidShellExecutor.executeShellCommand(sedCommand)
-
-            if (!partResult.success) {
-                return ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Failed to read file part: ${partResult.stderr}"
-                )
-            }
-
-            val maxFileSizeBytes = ToolExecutionLimits.MAX_FILE_READ_BYTES
-            var content = partResult.stdout
-            val isTruncated = content.length > maxFileSizeBytes
-            if (isTruncated) {
-                content = content.substring(0, maxFileSizeBytes)
-            }
-
-            var contentWithLineNumbers = addLineNumbers(content, startLine, totalLines)
-            if (isTruncated) {
-                contentWithLineNumbers += "\n\n... (file content truncated) ..."
-            }
-
-            ToolResult(
-                    toolName = tool.name,
-                    success = true,
-                    result =
-                            FilePartContentData(
-                                    path = path,
-                                    content = contentWithLineNumbers.trimEnd(),
-                                    partIndex = 0, // 保留兼容性，但不再使用
-                                    totalParts = 1, // 保留兼容性，但不再使用
-                                    startLine = startLine - 1, // To 0-indexed for response
-                                    endLine = endLine,
-                                    totalLines = totalLines
-                            ),
-                    error = ""
-            )
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (e: Exception) {

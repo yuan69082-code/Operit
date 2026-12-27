@@ -100,6 +100,34 @@ class DocumentReadEntryPointsTest {
         assertArrayEquals(original, source.readBytes())
     }
 
+    @Test fun plainTextRangesAndUtf8ContinuationDoNotLoseCharacters() {
+        val file = temp.newFile("long.txt")
+        val input = "中".repeat(10667) + "👋中文".repeat(19500)
+        file.writeText(input)
+        val prefix = DocumentFileReader.utf8Prefix(file.readBytes().copyOf(32000), true)
+        assertEquals("中".repeat(10666), prefix)
+        val joined = StringBuilder()
+        var body = (read(file).result as FileContentData).content
+        while (true) {
+            val row = body.lineSequence().first().substringAfter("| ")
+            assertTrue(row.isNotEmpty())
+            joined.append(row)
+            assertFalse(joined.last().isHighSurrogate())
+            val column = Regex("start_column=([0-9]+)").find(body)?.groupValues?.get(1) ?: break
+            assertEquals(joined.length + 1, column.toInt())
+            body = (read(file, "read_file_part", "start_line" to "1",
+                "start_column" to column).result as FilePartContentData).content
+        }
+        assertEquals(input, joined.toString())
+        assertTrue(read(file, "read_file_part", "start_column" to "10669").mayCorrectInput)
+        file.writeText("a\nb\nc")
+        for ((first, last) in listOf("10" to "12", "0" to "2", "3" to "1")) {
+            assertTrue(read(file, "read_file_part", "start_line" to first, "end_line" to last).mayCorrectInput)
+        }
+        val throughEnd = read(file, "read_file_part", "start_line" to "2", "end_line" to "10")
+        assertEquals("2| b\n3| c", (throughEnd.result as FilePartContentData).content)
+    }
+
     @Test fun longWordLineCanBeReassembledWithoutDroppingEmoji() {
         val source = temp.newFile("report.DOCX")
         val value = (1..8500).joinToString("") { "片段$it😀" }

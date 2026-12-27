@@ -197,26 +197,70 @@ internal object DocumentFileReader {
         }.trimEnd()
     }
 
-    private fun excerpt(tool: AITool, path: String, env: String, content: String): com.ai.assistance.operit.core.tools.ToolResultData {
+    /** Ignore only an incomplete final UTF-8 sequence at a known byte limit. */
+    fun utf8Prefix(bytes: ByteArray, truncated: Boolean): String {
+        if (!truncated) return bytes.toString(Charsets.UTF_8)
+        val chars = java.nio.CharBuffer.allocate(bytes.size)
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
+            .decode(java.nio.ByteBuffer.wrap(bytes), chars, false)
+        chars.flip()
+        return chars.toString()
+    }
+
+    fun textPreview(tool: AITool, path: String, env: String, text: String, truncated: Boolean): ToolResult =
+        ToolResult(tool.name, true, excerpt(tool, path, env, text, moreText = truncated), "")
+
+    /** Validate before asking any backend for a slice. In particular a past-EOF request must
+     * not silently turn into a successful read of the last line. */
+    suspend fun textPart(
+        tool: AITool, path: String, env: String, total: Int,
+        read: suspend (first: Int, last: Int) -> String
+    ): ToolResult {
+        return try {
+            val first = tool.position("start_line") ?: 1
+            val requested = tool.position("end_line")
+            if (tool.parameters.any { it.name == "start_page" || it.name == "end_page" })
+                throw InputError("纯文本请按行读取，只有 PDF 支持 start_page 和 end_page。")
+            if (total == 0 && first == 1 && (tool.position("start_column") ?: 1) == 1)
+                return ToolResult(tool.name, true, FilePartContentData(path, "", 0, 1, 0, 0, 0, env), "")
+            if (first > total || requested != null && requested < first)
+                throw InputError("文件共 $total 行。请核对 start_line 和 end_line。")
+            val last = requested?.coerceAtMost(total) ?: (first +
+                minOf(total - first, ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1))
+            val data = excerpt(tool, path, env, read(first, last), textTotal = total)
+            ToolResult(tool.name, true, data, "")
+        } catch (error: InputError) {
+            ToolResult(tool.name, false, StringResultData(""), "[$env] $path · ${error.message}", correctableInput = true)
+        }
+    }
+
+    private fun excerpt(
+        tool: AITool, path: String, env: String, content: String,
+        textTotal: Int? = null, moreText: Boolean = false
+    ): com.ai.assistance.operit.core.tools.ToolResultData {
         val lines = content.lines()
         val part = tool.name == "read_file_part"
         val first = if (part) tool.position("start_line") ?: 1 else 1
         val requestedLast = if (part) tool.position("end_line") else null
-        if (first > lines.size || requestedLast != null && requestedLast < first)
-            throw InputError("所选正文共 ${lines.size} 行。请核对 start_line 和 end_line。")
-        val last = requestedLast?.coerceAtMost(lines.size) ?: if (part)
-            first + minOf(lines.size - first, ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1) else lines.size
+        val total = textTotal ?: lines.size
+        val offset = if (textTotal == null) 0 else first - 1
+        if (first > total || requestedLast != null && requestedLast < first)
+            throw InputError("所选正文共 $total 行。请核对 start_line 和 end_line。")
+        val last = requestedLast?.coerceAtMost(total) ?: if (part)
+            first + minOf(total - first, ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1) else total
+        if (last - offset > lines.size) throw IOException("文件行数已变化，请重新读取。")
         val column = if (part) tool.position("start_column") ?: 1 else 1
-        val line = lines[first - 1]
+        val line = lines[first - 1 - offset]
         if (column - 1 > line.length || column > 1 && line.getOrNull(column - 1)?.isLowSurrogate() == true)
             throw InputError("start_column 超出第 $first 行或断开了字符，请按上一段提示的位置续读。")
         val out = StringBuilder()
-        val width = lines.size.toString().length
+        val width = total.toString().length
         var end = first - 1
         var nextColumn = 1
         for (number in first..last) {
             val start = if (number == first) column - 1 else 0
-            val row = lines[number - 1]
+            val row = lines[number - 1 - offset]
             val prefix = number.toString().padStart(width) + "| "
             val remaining = ToolExecutionLimits.MAX_FILE_READ_BYTES - out.length - prefix.length - 1
             if (remaining <= 1) break
@@ -230,14 +274,15 @@ internal object DocumentFileReader {
                 break
             }
         }
-        if (end < lines.size || nextColumn > 1) {
-            val next = if (nextColumn > 1) end else end + 1
+        if (moreText && end == last && nextColumn == 1) nextColumn = lines.last().length + 1
+        if (end < (if (textTotal == null) total else last) || nextColumn > 1 || moreText) {
+            val next = if (nextColumn > 1 || moreText && end == last) end else end + 1
             out.append("\n[续读 read_file_part，沿用原路径和环境，start_line=$next")
             if (nextColumn > 1) out.append(" start_column=$nextColumn")
             for (name in listOf("start_page", "end_page")) tool.position(name)?.let { out.append(" $name=$it") }
             out.append(']')
         }
-        return if (part) FilePartContentData(path, "[$path]\n$out", 0, 1, first - 1, end, lines.size, env)
+        return if (part) FilePartContentData(path, if (textTotal == null) "[$path]\n$out" else out.toString(), 0, 1, first - 1, end, total, env)
             else FileContentData(path, out.toString(), out.length.toLong(), env)
     }
 }
