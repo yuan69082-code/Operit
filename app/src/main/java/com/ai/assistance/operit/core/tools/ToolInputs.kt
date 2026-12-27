@@ -15,6 +15,32 @@ internal object ToolInputs {
     fun missingWriteContent(tool: AITool, field: String) =
         rejected(tool, "缺少必填参数 $field，未写入文件。需要空文件时请明确传入空字符串。")
 
+    // String.toBoolean() maps every typo to false, which means overwrite here.
+    private fun flag(tool: AITool, key: String): Boolean? {
+        val values = tool.parameters.filter { it.name == key }
+        if (values.isEmpty()) return false
+        return values.singleOrNull()?.value?.trim()?.lowercase()?.toBooleanStrictOrNull()
+    }
+
+    fun append(tool: AITool) = flag(tool, "append")
+    fun createOnly(tool: AITool) = flag(tool, "create_only")
+    fun invalidAppend(tool: AITool) = rejected(tool, "append 只能传一次，值为 true 或 false。文件未写入。")
+    fun invalidCreateOnly(tool: AITool) = rejected(tool, "create_only 只能传一次，值为 true 或 false。文件未写入。")
+
+    // Android Base64.DEFAULT skips even punctuation. Accept line-wrapped Base64, but only
+    // a genuinely empty argument means an intentional zero-byte write.
+    fun decodeBinary(value: String): ByteArray? {
+        val encoded = value.filterNot { it == ' ' || it == '\t' || it == '\n' || it == '\r' }
+        if (value.isNotEmpty() && encoded.isEmpty()) return null
+        return try {
+            java.util.Base64.getDecoder().decode(encoded)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    fun invalidBinary(tool: AITool) = rejected(tool, "base64Content 编码无效，未写入文件。空文件请明确传入空字符串。")
+
     fun expect(valid: Boolean, message: String) {
         if (!valid) throw Invalid(message)
     }

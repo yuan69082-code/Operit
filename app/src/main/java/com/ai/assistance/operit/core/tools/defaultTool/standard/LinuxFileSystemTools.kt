@@ -458,7 +458,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val content = tool.parameters.find { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
-        val append = tool.parameters.find { it.name == "append" }?.value?.toBoolean() ?: false
+        val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
         PathValidator.validateLinuxPath(path, tool.name)?.let { return it }
 
         if (path.isBlank()) {
@@ -552,7 +552,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
 
         return try {
             // 解码base64内容
-            val bytes = android.util.Base64.decode(base64Content, android.util.Base64.DEFAULT)
+            val bytes = ToolInputs.decodeBinary(base64Content) ?: return ToolInputs.invalidBinary(tool)
             val result = fs.writeFileBytes(path, bytes)
 
             if (!result.success) {

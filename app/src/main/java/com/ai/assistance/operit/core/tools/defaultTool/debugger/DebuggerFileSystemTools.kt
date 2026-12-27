@@ -804,7 +804,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
         val content = tool.parameters.find { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
-        val append = tool.parameters.find { it.name == "append" }?.value?.toBoolean() ?: false
+        val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
         
         // 如果是Operit内部存储路径，使用super的高权限方法
         if (isOperitInternalPath(path)) {

@@ -198,7 +198,7 @@ class SafFileSystemTools(
         }
         return withContext(Dispatchers.IO) {
             try {
-                val decoded = android.util.Base64.decode(base64Content, android.util.Base64.DEFAULT)
+                val decoded = ToolInputs.decodeBinary(base64Content) ?: return@withContext ToolInputs.invalidBinary(tool)
 
                 val synthetic = splitSyntheticChildPath(path)
                 val targetUri: Uri = if (synthetic != null) {

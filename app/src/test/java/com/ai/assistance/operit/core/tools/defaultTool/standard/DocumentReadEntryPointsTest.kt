@@ -215,6 +215,22 @@ class DocumentReadEntryPointsTest {
         assertArrayEquals(bytes, file.readBytes())
     }
 
+    @Test fun malformedWriteInputsCannotBecomeTruncation() {
+        val target = temp.newFile("existing.txt").apply { writeText("KEEP-0123456789") }
+        for (bad in listOf("!", "!!!!", " ", "A", "Y?WJj", "YWJj==")) {
+            assertTrue(read(target, "write_file_binary", "base64Content" to bad).mayCorrectInput)
+            assertEquals("KEEP-0123456789", target.readText())
+        }
+        for (bad in listOf("1", "yes", "")) {
+            assertTrue(read(target, "write_file", "content" to "new", "append" to bad).mayCorrectInput)
+            assertEquals("KEEP-0123456789", target.readText())
+        }
+        assertTrue(read(target, "write_file", "content" to "new", "append" to "true ").success)
+        assertEquals("KEEP-0123456789new", target.readText())
+        assertTrue(read(target, "write_file_binary", "base64Content" to "WF\r\nla").success)
+        assertEquals("XYZ", target.readText())
+    }
+
     @Test fun omittedPayloadDoesNotEmptyAnExistingFileButExplicitEmptyIsValid() {
         val file = temp.newFile("existing")
         val original = "KEEP-0123456789".toByteArray()

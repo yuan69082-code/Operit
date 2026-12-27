@@ -1671,8 +1671,7 @@ open class StandardFileSystemTools(protected val context: Context) {
         val environment = tool.parameters.find { it.name == "environment" }?.value
         val content = tool.parameters.find { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
-        val append =
-            tool.parameters.find { it.name == "append" }?.value?.toBoolean() ?: false
+        val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -1838,6 +1837,7 @@ open class StandardFileSystemTools(protected val context: Context) {
             )
         }
 
+        val decodedBytes = ToolInputs.decodeBinary(base64Content) ?: return ToolInputs.invalidBinary(tool)
         return try {
             val file = File(path)
 
@@ -1852,9 +1852,6 @@ open class StandardFileSystemTools(protected val context: Context) {
                 }
             }
 
-            // Decode base64 and write bytes
-            val decodedBytes =
-                android.util.Base64.decode(base64Content, android.util.Base64.DEFAULT)
             file.writeBytes(decodedBytes)
 
             // Verify write was successful
