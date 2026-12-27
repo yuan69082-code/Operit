@@ -37,6 +37,7 @@ export MERMAID_TGZ="$WORK/mermaid-11.17.2.tgz"
 ```json
 {
   "planned": ["书房搜索"],
+  "builds": {"before": "<本册基线构建的 40 位提交号>", "after": "<本册候选构建的 40 位提交号>"},
   "captures": {
     "书房搜索": {
       "title": "按书名找到作品",
@@ -55,7 +56,9 @@ export MERMAID_TGZ="$WORK/mermaid-11.17.2.tgz"
 }
 ```
 
-kind 为 emulator 或 test-device。checked 表示取证人已人工核实环境一致、操作相同和隐私范围。渲染器会校验输入摘要、尺寸、可见像素是否相同、提交号格式和取证计划完整性。工具不能判断图片真实性、判断提交是否与安装包对应或代替独立审核。仅用时间变化、状态栏差异或不同滚动位置充数也应人工退回。自动测试的纯色像素只在临时目录测试排版与拒绝逻辑。
+kind 为 emulator 或 test-device。checked 表示取证人已人工核实环境一致、操作相同和隐私范围。渲染器会校验输入摘要、尺寸、可见像素是否相同、提交号格式和取证计划完整性。工具不能判断图片真实性、判断提交是否与安装包对应或代替独立审核。仅用时间变化、状态栏差异或不同滚动位置充数也应人工退回。自动测试的纯色像素只在临时目录测试排版与拒绝逻辑。Robolectric 主机绘图只能用于组件复核，不能作为这两类取证输入。
+
+一本对照只比较同一基线和同一候选。取证前从两个安装包的实际构建记录填好 `builds`，改前都用 before，改后都用 after。不能把各工程不同提交的截图拼成一次集成包验收。多轮改版各生成一册。未声明 builds 的旧清单仍能用，脚本按 planned 顺序从首个有效对照确定全册版本，audit.json 中的 builds_declared 会为 false。此时首对的方向尤其要人工核对。
 
 ### 同一张截图用于多个观察点
 
@@ -71,7 +74,7 @@ kind 为 emulator 或 test-device。checked 表示取证人已人工核实环境
 }
 ```
 
-PDF 会写明复用原因、原始场景、页码和前后位置，并提供跳转。两张图都复用时只附观察和链接，避免重复张贴。audit.json 的 provenance 可追到原图、构建和像素摘要，distinct_frames 为不同画面的数量，independent_pairs 仅统计两张都首次登记的场景。该检查限于同一本、同一份取证清单，不追踪另一本 PDF、裁切或局部改动，仍需人工核实真实设备与来源。
+原场景的 route 也必须相同。显式写 side 只能同侧复用。PDF 会写明复用原因、原始场景、页码和前后位置，并提供跳转。两张图都复用时只附观察和链接，避免重复张贴。audit.json 的 provenance 可追到原图、构建和像素摘要，distinct_frames 为不同画面的数量，independent_pairs 仅统计两张都首次登记的场景。该检查限于同一本、同一份取证清单，不追踪另一本 PDF、裁切或局部改动，仍需人工核实真实设备与来源。
 
 ```sh
 "$PY" -B scripts/vio-report/render.py "$WORK/report.md" "$WORK/comparison.pdf" \
@@ -80,6 +83,19 @@ PDF 会写明复用原因、原始场景、页码和前后位置，并提供跳�
 ```
 
 缺图时去掉 `--final` 生成巡检稿，按计划顺序在正文后追加已有对照，缺项留在 audit.json 的 evidence.missing。定稿前核对正文和报告范围，删除已经失效的待验说明，在清单中列全这次真实改造范围。确认所有页面和可点击来源后再交付。
+
+## 核验交付时下载的副本
+
+保留原始生成稿、配套的 audit.json 和另存的下载稿。audit.json 的 `pdf_sha256` 只描述生成稿。浏览器打印前逐条登记链接和换行后每一块可点击区域，打印后用 PDF 实际的目标和四边坐标逐一配对，容许 Chromium 打印舍入的 0.4 点误差。audit.json 的 pages[].hotspots 记录排版预期与 pdf_rect。指向同页的两个按钮必须分别存在。
+
+```sh
+"$PY" -B scripts/vio-report/delivery.py "$WORK/comparison.pdf" "$WORK/download.pdf" \
+  --audit "$WORK/review-2/audit.json" > "$WORK/receipt.json"
+```
+
+初次交付时按上述命令保存 receipt.json。已有独立核对过的同份下载稿摘要时，另加 `--delivered-sha256 "$DELIVERED_SHA256"`。不要拿生成稿摘要作为下载稿的期望值。脚本只读文件，校验生成稿与审计记录，分别记录两个完整文件的 SHA-256、长度与是否有名为 Content Credentials 的附件。逐页比较尺寸、同一渲染器下的 120 dpi 像素、提取文字及每个链接的点击区域和目标。核验未通过时返回非零。
+
+来源凭证或其他元数据可令文件摘要不同。保留两个原件和两项摘要。页面与跳转相同只说明已检查项目一致，不能证明附件、其他元数据或凭证签发人可信。只靠文件前缀或追加长度也不能判断一致。重新生成 PDF 时，使用新一轮配套的 audit.json。
 
 ## 一手参考
 

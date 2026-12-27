@@ -19,13 +19,15 @@ def required(item, key):
 
 
 def read_capture(root, item):
+    if set(item) != {"file", "commit", "sha256"}:
+        raise ValueError("原图只能声明文件、提交号和摘要，前后顺序由清单决定")
     path = (root / item["file"]).resolve()
     if not path.is_relative_to(root) or path.suffix.lower() != ".png":
         raise ValueError("截图必须是取证目录内的 PNG")
     raw = path.read_bytes()
     if sha256(raw).hexdigest() != item["sha256"]:
         raise ValueError(f"截图摘要不符 {path.name}")
-    if not re.fullmatch(r"[0-9a-f]{40}", item["commit"]):
+    if not valid_commit(item["commit"]):
         raise ValueError("请填写完整的构建提交号")
     with Image.open(BytesIO(raw), formats=["PNG"]) as image:
         image.load()
@@ -55,28 +57,42 @@ class Frame:
 SIDES = {"before": "改前", "after": "改后"}
 
 
+def valid_commit(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
+
+
 class CaptureIndex:
     """One first-hand declaration per decoded image, across the whole booklet."""
-    def __init__(self):
+    def __init__(self, builds=None):
+        if builds is not None and (
+            not isinstance(builds, dict) or builds.keys() != SIDES.keys()
+            or not all(valid_commit(value) for value in builds.values())
+            or builds["before"] == builds["after"]
+        ):
+            raise ValueError("builds 需要不同的改前和改后完整提交号")
+        self.builds = builds
         self.frames = {}
         self.originals = {}
         self.audit = {}
 
     def resolve(self, root, item, scene, page, side):
         raw = item[side]
-        environment = (item["kind"], item["device"].strip(), item["fixture"].strip())
+        environment = tuple(item[key].strip() for key in ("kind", "device", "fixture", "route"))
+        if not isinstance(raw, dict):
+            raise ValueError("截图应为原图说明或复用说明")
         if "reuse" in raw:
             if set(raw) - {"reuse", "side"}:
                 raise ValueError("复用截图不能同时另填文件、提交号或环境")
             source = raw["reuse"]
-            source_side = raw.get("side", side)
-            if not isinstance(source, str) or source == scene or source_side not in SIDES:
+            if raw.get("side", side) != side:
+                raise ValueError("复用不能颠倒改前和改后")
+            if not isinstance(source, str) or source == scene:
                 raise ValueError("复用须指向前面场景的原始截图")
-            previous = self.originals.get((source, source_side))
+            previous = self.originals.get((source, side))
             if not previous:
                 raise ValueError("复用须指向前面场景的原始截图")
             if environment != previous.environment:
-                raise ValueError("复用不能变更原图的设备类型、设备或测试场景")
+                raise ValueError("复用不能变更设备类型、设备、测试场景或操作路径")
             return previous
         image, pixels, size = read_capture(root, raw)
         frame = Frame(scene, side, page, environment, image, pixels, size, raw["commit"])
@@ -102,6 +118,11 @@ def comparison(root, item, *, index=None, scene="单组", page=1):
     left, right = frames.values()
     if left.size != right.size or left.pixels == right.pixels or left.commit == right.commit:
         raise ValueError("需相同屏幕尺寸、不同提交与不同画面")
+    builds = {side: frame.commit for side, frame in frames.items()}
+    if index.builds is None:
+        index.builds = builds
+    elif builds != index.builds:
+        raise ValueError(f"「{scene}」的改前或改后提交与本册构建不一致")
     reused = [side for side, frame in frames.items() if frame.scene != scene]
     sources = {side: dict(scene=f.scene, side=f.side, page=f.page, commit=f.commit, pixels=f.pixels)
                for side, f in frames.items()}
@@ -158,12 +179,16 @@ def load_evidence(path: Path | None, final: bool, page_offset=0):
     if final and missing:
         raise ValueError("缺少改前改后对照 " + "、".join(missing))
     pages = []
-    index = CaptureIndex()
+    if "builds" in manifest and manifest["builds"] is None:
+        raise ValueError("builds 不能为 null")
+    index = CaptureIndex(manifest.get("builds"))
     for scene in required_keys:
         if scene in captures:
             pages.append(comparison(path.resolve().parent, captures[scene], index=index, scene=scene,
                                     page=page_offset+len(pages)+1))
     return pages, {
+        "builds": index.builds,
+        "builds_declared": manifest.get("builds") is not None,
         "missing": missing,
         "distinct_frames": len(index.frames),
         "independent_pairs": sum(not entry["reused"] for entry in index.audit.values()),

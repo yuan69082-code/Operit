@@ -2,6 +2,7 @@
 """Render a local Markdown review booklet. Never print an unrendered diagram."""
 import argparse
 import base64
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -108,12 +109,38 @@ def print_chromium(pages, diagrams, tgz, final, pdf):
     return result
 
 
-def verify_targets(links, expected, count, page_number):
+def verify_targets(links, expected, count, page_number, *, hotspots=None, bounds=None):
     # Chromium usually writes named destinations, not a direct GoTo action.
-    targets = {link.get("page", -1) + 1 for link in links
-               if link["kind"] in (pymupdf.LINK_GOTO, pymupdf.LINK_NAMED)}
-    if set(expected) != targets or any(not 1 <= page <= count for page in targets):
+    targets = [link.get("page", -1) + 1 for link in links
+               if link["kind"] in (pymupdf.LINK_GOTO, pymupdf.LINK_NAMED)]
+    if Counter(expected) != Counter(targets) or any(not 1 <= page <= count for page in targets):
         raise ValueError(f"第 {page_number} 页的 PDF 目录与正文目标不一致")
+    if hotspots is None:
+        return
+    pending = list(hotspots)
+    if len(links) != len(pending):
+        raise ValueError(f"第 {page_number} 页的链接区域数量不一致")
+    for link in links:
+        if link["kind"] in (pymupdf.LINK_GOTO, pymupdf.LINK_NAMED):
+            target = link["page"] + 1
+        elif link["kind"] == pymupdf.LINK_URI:
+            target = link["uri"]
+        else:
+            raise ValueError(f"第 {page_number} 页有未声明的链接类型")
+        rect = link["from"]
+        if rect.is_empty or rect not in bounds:
+            raise ValueError(f"第 {page_number} 页的链接区域为空或越界")
+        # Chromium snaps each edge to CSS pixels before printing (0.375 pt
+        # rounding, plus floating point error). Consume each fragment once.
+        for n, wanted in enumerate(pending):
+            if target == wanted["target"] and all(
+                abs(a-b) <= 0.4 for a, b in zip(rect, wanted["rect"], strict=True)
+            ):
+                wanted["pdf_rect"] = list(rect)
+                pending.pop(n)
+                break
+        else:
+            raise ValueError(f"第 {page_number} 页的链接位置或目标不一致 {target}")
 
 
 def verify_pdf(pdf, result):
@@ -142,7 +169,8 @@ def verify_pdf(pdf, result):
             if entry["labels"] and (entry["paths"] < 3 or page.get_images()):
                 raise ValueError(f"第 {i} 页未检出矢量图形")
             links = page.get_links()
-            verify_targets(links, entry["destinations"], len(doc), i)
+            verify_targets(links, entry["destinations"], len(doc), i,
+                           hotspots=entry["hotspots"], bounds=page.rect)
             entry["links"] = len(links)
 
 

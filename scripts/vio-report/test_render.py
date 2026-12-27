@@ -86,6 +86,32 @@ class Booklet(unittest.TestCase):
         for links in ([named], [direct], [{**named, "page": -1}, direct]):
             with self.assertRaisesRegex(ValueError, "目录"):
                 verify_targets(links, [1, 2], 2, 1)
+        for links in ([named], [named, named, named]):
+            with self.assertRaisesRegex(ValueError, "目录"):
+                verify_targets(links, [2, 2], 2, 1)
+
+    def test_link_targets_and_positions_use_every_printed_fragment(self):
+        # Include a wrapped anchor, two distinct references to page 1, and
+        # an external link broken into fragments by inline formatting.
+        self.src.write_text("# 回链\n\n[前](#p1)　[后](#p1)\n\n[" + "分行链接"*18 +
+                            "](#p1)\n\n[带**粗体**的链接](https://example.org)")
+        entry = render(self.src, self.pdf, self.proof)["pages"][0]
+        areas = entry["hotspots"]
+        self.assertGreater(sum(h["anchor"] == 2 for h in areas), 1)
+        self.assertTrue(all("pdf_rect" in h for h in areas))
+        with pymupdf.open(self.pdf) as doc:
+            links, bounds = doc[0].get_links(), doc[0].rect
+        def check(items):
+            verify_targets(items, entry["destinations"], 1, 1, hotspots=areas, bounds=bounds)
+        check(list(reversed(links)))
+        uri = next(i for i, link in enumerate(links) if link["kind"] == pymupdf.LINK_URI)
+        for index, replacement in (
+            (0, None), (0, links[1]), (0, {**links[0], "from": pymupdf.Rect(-1, 2, 30, 40)}),
+            (uri, None), (uri, {**links[uri], "uri": "https://example.org/different"}),
+            (uri, {**links[uri], "from": links[0]["from"]})
+        ):
+            with self.subTest(index=index, replacement=replacement), self.assertRaises(ValueError):
+                check(links[:index] + ([replacement] if replacement else []) + links[index+1:])
 
     def write_two(self, first, second):
         self.manifest.write_text(json.dumps({"planned": ["甲", "乙"],
@@ -114,6 +140,7 @@ class Booklet(unittest.TestCase):
         pair = self.pair()
         reused = dict(pair, before={"reuse": "甲"}, after={"reuse": "甲"}, reuse_note="看另一个按钮")
         for change in (dict(kind="test-device"), dict(device="另一台"), dict(fixture="换数据"),
+                       dict(route="另一个入口"),
                        dict(before={"reuse": "甲", "commit": "e"*40}),
                        dict(before={"reuse": "不存在"}), dict(before={"reuse": "乙"}),
                        dict(before={"reuse":"甲", "side":"after"}), dict(reuse_note=" ")):
@@ -143,13 +170,53 @@ class Booklet(unittest.TestCase):
         pair = self.pair()
         new = self.dir / "c.png"
         Image.new("RGB", (32, 64), "green").save(new)
-        row = dict(file=new.name, commit="c"*40, sha256=sha256(new.read_bytes()).hexdigest())
-        self.write_two(pair, dict(pair, before={"reuse": "甲"}, after=row, reuse_note="再次改版"))
+        row = dict(file=new.name, commit="b"*40, sha256=sha256(new.read_bytes()).hexdigest())
+        self.write_two(pair, dict(pair, before={"reuse": "甲"}, after=row, reuse_note="同一版本的后续操作"))
         pages, audit = load_evidence(self.manifest, True, page_offset=3)
         self.assertIn("#p4", pages[1])
         self.assertEqual(pages[1].count("<img "), 2)
         self.assertEqual((audit["distinct_frames"], audit["independent_pairs"]), (3, 1))
         self.assertEqual(audit["provenance"]["乙"]["reused"], ["before"])
+        self.assertEqual(audit["builds"], {"before":"a"*40, "after":"b"*40})
+        self.assertFalse(audit["builds_declared"])
+        self.write_two(pair, dict(pair, before={"reuse":"甲"}, after=dict(row, commit="c"*40),
+                                  reuse_note="混入另一候选"))
+        with self.assertRaisesRegex(ValueError, "提交"):
+            load_evidence(self.manifest, True)
+
+    def test_reuse_cannot_reverse_both_sides_or_mix_commits(self):
+        pair = self.pair()
+        self.write_two(pair, dict(pair, before={"reuse":"甲", "side":"after"},
+                                   after={"reuse":"甲", "side":"before"}, reuse_note="两面交换"))
+        for final in (True, False):
+            with self.assertRaisesRegex(ValueError, "颠倒"):
+                load_evidence(self.manifest, final)
+        other = dict(pair)
+        for side, color in (("before", "green"), ("after", "black")):
+            path = self.dir / f"second-{side}.png"
+            Image.new("RGB", (32, 64), color).save(path)
+            other[side] = dict(pair[side], file=path.name, sha256=sha256(path.read_bytes()).hexdigest())
+        self.write_two(pair, other)
+        self.assertEqual(load_evidence(self.manifest, True)[1]["independent_pairs"], 2)
+        for side in ("before", "after"):
+            self.write_two(pair, {**other, side:dict(other[side], commit="c"*40)})
+            for final in (True, False):
+                with self.assertRaisesRegex(ValueError, "提交"):
+                    load_evidence(self.manifest, final)
+
+    def test_declared_pair_pins_every_scene_including_the_first(self):
+        pair = self.pair()
+        good = dict(before="a"*40, after="b"*40)
+        def read(builds):
+            self.manifest.write_text(json.dumps(dict(planned=["甲"], builds=builds, captures={"甲":pair})))
+            return load_evidence(self.manifest, True)[1]
+        for bad in (None, {}, [], dict(before="a"*40), dict(good, before="b"*40),
+                    dict(good, after="z"*40), dict(good, after="c"*40),
+                    dict(before="b"*40, after="a"*40)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                read(bad)
+        self.assertEqual(read(good)["builds"], good)
+        self.assertTrue(read(good)["builds_declared"])
 
     def test_pinned_bundle(self):
         self.src.write_bytes(b"wrong")

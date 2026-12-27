@@ -61,9 +61,19 @@ async ({sources, family}) => {
         errors.push(section.id + " 图中文字过小或裁切 " + label.textContent);
       }
     }
-    const destinations = Array.from(section.querySelectorAll('a[href^="#p"]'),
-                                    link => Number(link.getAttribute("href").slice(2)));
-    return {title: main.querySelector("h1")?.innerText, text:main.innerText, destinations,
+    const origin = section.getBoundingClientRect();
+    // An inline link spanning two lines is printed as two independent hotspots.
+    const hotspots = Array.from(section.querySelectorAll("a[href]")).flatMap((link, anchor) => {
+      const href = link.getAttribute("href");
+      const target = href.startsWith("#p") ? Number(href.slice(2)) : link.href;
+      const rects = [...link.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+      if (!rects.length) errors.push(section.id + " 链接无可点击区域 " + href);
+      return rects.map(rect => ({anchor, target, rect: [
+        rect.left-origin.left, rect.top-origin.top, rect.right-origin.left, rect.bottom-origin.top
+      ].map(px => px * 72 / 96)}));
+    });
+    const destinations = hotspots.map(h => h.target).filter(Number.isInteger);
+    return {title: main.querySelector("h1")?.innerText, text:main.innerText, destinations, hotspots,
             labels:Array.from(main.querySelectorAll("svg text"), label => label.textContent).filter(t => t.trim())};
   });
   if (errors.length) throw new Error(errors.join("\n"));
