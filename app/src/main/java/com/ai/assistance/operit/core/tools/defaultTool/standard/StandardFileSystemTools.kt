@@ -3139,6 +3139,9 @@ open class StandardFileSystemTools(protected val context: Context) {
         val sourcePath = tool.parameters.find { it.name == "source" }?.value ?: ""
         val zipPath = tool.parameters.find { it.name == "destination" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
+        if (!environment.isNullOrBlank() && !environment.equals("android", true) && !isLinuxEnvironment(environment)) {
+            return ToolInputs.rejected(tool, "zip_files supports android or linux. No archive was written.")
+        }
         val includeRootDirectoryParameter = tool.parameters.find { it.name == "include_root_directory" }
         val includeRootDirectory =
             if (includeRootDirectoryParameter == null) {
@@ -3183,64 +3186,57 @@ open class StandardFileSystemTools(protected val context: Context) {
                 )
             }
 
-            // Create parent directory for zip file if needed
-            val zipDir = destZipFile.parentFile
-            if (zipDir != null && !zipDir.exists()) {
-                zipDir.mkdirs()
+            if (sameFile(sourceFile, destZipFile)) {
+                return ToolInputs.rejected(tool, "Choose a ZIP destination different from the source.")
             }
-
-            // Initialize buffer for file operations
-            val buffer = ByteArray(1024)
-
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(destZipFile))).use { zos ->
-                if (sourceFile.isDirectory) {
-                    // Keep legacy behavior by default, but allow callers to zip only directory contents.
-                    if (includeRootDirectory) {
-                        addDirectoryToZip(sourceFile, sourceFile.name, zos)
+            if (sourceFile.isDirectory && insideSourceDirectory(destZipFile, sourceFile.canonicalFile.toPath())) {
+                return nestedDestination(tool, "zip", sourcePath)
+            }
+            // A destination may be a hard link to an input. Publish a closed archive
+            // only after all entries succeeded, never stream into the old inode.
+            val target = destZipFile.canonicalFile
+            val parent = requireNotNull(target.parentFile)
+            if (!parent.mkdirs() && !parent.isDirectory) throw IOException("Cannot create ZIP directory")
+            val staged = File.createTempFile(".operit-zip-", ".tmp", parent)
+            try {
+                val buffer = ByteArray(1024)
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(staged))).use { zos ->
+                    if (sourceFile.isDirectory) {
+                        // Keep legacy behavior by default, but allow callers to zip only directory contents.
+                        if (includeRootDirectory) {
+                            addDirectoryToZip(sourceFile, sourceFile.name, zos)
+                        } else {
+                            addDirectoryContentsToZip(sourceFile, sourceFile, zos)
+                        }
                     } else {
-                        addDirectoryContentsToZip(sourceFile, sourceFile, zos)
-                    }
-                } else {
-                    // For a single file, add it directly
-                    val entryName = sourceFile.name
-                    zos.putNextEntry(ZipEntry(entryName))
+                        // For a single file, add it directly
+                        val entryName = sourceFile.name
+                        zos.putNextEntry(ZipEntry(entryName))
 
-                    FileInputStream(sourceFile).use { fis ->
-                        BufferedInputStream(fis).use { bis ->
-                            var len: Int
-                            while (bis.read(buffer).also { len = it } >
-                                0) {
-                                zos.write(buffer, 0, len)
+                        FileInputStream(sourceFile).use { fis ->
+                            BufferedInputStream(fis).use { bis ->
+                                var len: Int
+                                while (bis.read(buffer).also { len = it } >
+                                    0) {
+                                    zos.write(buffer, 0, len)
+                                }
                             }
                         }
+
+                        zos.closeEntry()
                     }
-
-                    zos.closeEntry()
                 }
-            }
 
-            if (destZipFile.exists()) {
-                return ToolResult(
-                    toolName = tool.name,
-                    success = true,
-                    result =
-                    FileOperationData(
-                        operation = "zip",
-                        path = sourcePath,
-                        successful = true,
-                        details =
-                        "Successfully compressed $sourcePath to $zipPath"
-                    ),
-                    error = ""
-                )
-            } else {
-                return ToolResult(
-                    toolName = tool.name,
-                    success = false,
-                    result = StringResultData(""),
-                    error = "Failed to create zip file"
-                )
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (!staged.renameTo(target)) throw IOException("Cannot publish ZIP to $zipPath")
+            } finally {
+                staged.delete()
             }
+            ToolResult(tool.name, true, FileOperationData(operation = "zip", path = sourcePath,
+                successful = true, details = "Successfully compressed $sourcePath to $zipPath",
+                destination = zipPath), error = "")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error compressing files", e)
             return ToolResult(
@@ -3255,7 +3251,7 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Helper method to add directory contents to zip */
     private fun addDirectoryToZip(dir: File, baseName: String, zos: ZipOutputStream) {
         val buffer = ByteArray(1024)
-        val files = dir.listFiles() ?: return
+        val files = dir.listFiles() ?: throw IOException("Cannot list $dir")
 
         for (file in files) {
             if (file.isDirectory) {
@@ -3282,7 +3278,7 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Helper method to add directory contents to zip without prefixing the source directory name */
     private fun addDirectoryContentsToZip(rootDir: File, currentDir: File, zos: ZipOutputStream) {
         val buffer = ByteArray(1024)
-        val files = currentDir.listFiles() ?: return
+        val files = currentDir.listFiles() ?: throw IOException("Cannot list $currentDir")
 
         for (file in files) {
             if (file.isDirectory) {

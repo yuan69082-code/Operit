@@ -1993,7 +1993,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
     /** Zip files or directories */
     override suspend fun zipFiles(tool: AITool): ToolResult {
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
+        if (!environment.isNullOrBlank() && !environment.equals("android", true)) {
             return super.zipFiles(tool)
         }
         val sourcePath = tool.parameters.find { it.name == "source" }?.value ?: ""
@@ -2055,6 +2055,23 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                     )
             val isDirectory = isDirResult.stdout.trim() == "true"
 
+            val source = File(archiveSourcePath).toPath().normalize()
+            val output = File(zipPath).toPath().normalize()
+            if (source == output || (isDirectory && output.startsWith(source))) {
+                return ToolInputs.rejected(tool, "Choose a ZIP destination outside the source.")
+            }
+            // The shell may see links that this process cannot resolve under scoped storage.
+            val src = shQuote(archiveSourcePath)
+            val dst = shQuote(zipPath)
+            val identity = AndroidShellExecutor.executeShellCommand(
+                "if [ -e $dst ]; then stat -Lc '%d:%i' $src $dst; else echo new; fi"
+            )
+            val ids = identity.stdout.trim().lines()
+            if (!identity.success || (ids != listOf("new") && (ids.size != 2 || ids[0] == ids[1]))) {
+                return ToolResult(tool.name, false, StringResultData(""),
+                    error = "Could not confirm a ZIP destination different from the source.")
+            }
+
             // Create parent directory for zip file if needed
             val zipDir = File(zipPath).parent
             if (zipDir != null) {
@@ -2072,8 +2089,9 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             // better
             // permissions
             val tempDir = context.getExternalFilesDir(null) ?: context.cacheDir
-            val tempSourceFile = File(tempDir, "temp_source_${System.currentTimeMillis()}")
-            val tempZipFile = File(tempDir, "temp_zip_${System.currentTimeMillis()}.zip")
+            val token = java.util.UUID.randomUUID()
+            val tempSourceFile = File(tempDir, "temp_source_$token")
+            val tempZipFile = File(tempDir, "temp_zip_$token.zip")
 
             try {
                 // Make sure the temp directory exists
@@ -2084,6 +2102,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                     // to the zip
                     val listResult =
                             AndroidShellExecutor.executeShellCommand("find ${shQuote(archiveSourcePath)} -type f")
+                    if (!listResult.success) throw java.io.IOException("Cannot enumerate ZIP source: ${listResult.stderr}")
                     val fileList = listResult.stdout.trim().split("\n").filter { it.isNotEmpty() }
 
                     // Create ZIP output stream
@@ -2113,8 +2132,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                                             "cat ${shQuote(filePath)} > ${shQuote(tempSourceFile.absolutePath)}"
                                     )
                             if (!pullResult.success) {
-                                continue // Skip this file if we
-                                // can't pull it
+                                throw java.io.IOException("Cannot read ZIP entry: $filePath")
                             }
 
                             // Add the file to the ZIP

@@ -229,6 +229,23 @@ class DocumentReadEntryPointsTest {
         }
     }
 
+    @Test fun archiveCannotOverwriteItsSourceOrEnterItsOwnTree() {
+        val dir = temp.newFolder("files")
+        val file = File(dir, "original").apply { writeText("KEEP-0123456789") }
+        fun zip(source: File, destination: File) = handler.executeTool(AITool("zip_files", listOf(
+            ToolParameter("source", source.absolutePath), ToolParameter("destination", destination.absolutePath)
+        )))
+        assertFalse(zip(file, file).success)
+        assertEquals("KEEP-0123456789", file.readText())
+        assertFalse(zip(dir, File(dir, "archive.zip")).success)
+        assertEquals(1, dir.listFiles()!!.size)
+        val other = File(temp.root, "valid.zip")
+        assertTrue(zip(dir, other).success)
+        java.util.zip.ZipFile(other).use {
+            assertEquals("KEEP-0123456789", it.getInputStream(it.getEntry("files/original")).bufferedReader().readText())
+        }
+    }
+
     @Test fun malformedWriteInputsCannotBecomeTruncation() {
         val target = temp.newFile("existing.txt").apply { writeText("KEEP-0123456789") }
         for (bad in listOf("!", "!!!!", " ", "A", "Y?WJj", "YWJj==")) {
