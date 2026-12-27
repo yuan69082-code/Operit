@@ -15,21 +15,12 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.StringWriter
 import java.util.concurrent.CancellationException
-import javax.xml.parsers.SAXParserFactory
 import org.apache.poi.EncryptedDocumentException
 import org.apache.poi.hwpf.extractor.WordExtractor
-import org.apache.poi.openxml4j.opc.OPCPackage
-import org.apache.poi.openxml4j.opc.PackageAccess
-import org.apache.poi.openxml4j.opc.PackagePart
 import org.apache.poi.poifs.filesystem.FileMagic
 import org.apache.poi.poifs.filesystem.POIFSFileSystem
 import org.apache.poi.ss.usermodel.DataFormatter
 import org.apache.poi.ss.usermodel.WorkbookFactory
-import org.apache.poi.xwpf.extractor.XWPFWordExtractor
-import org.apache.poi.xwpf.usermodel.XWPFDocument
-import org.xml.sax.Attributes
-import org.xml.sax.SAXException
-import org.xml.sax.helpers.DefaultHandler
 
 /** The physical file can be an app-private copy. Only the caller's path belongs in the result. */
 internal object DocumentFileReader {
@@ -62,16 +53,7 @@ internal object DocumentFileReader {
                 }
             }
             FileMagic.OOXML -> try {
-                OPCPackage.open(file, PackageAccess.READ).use { pkg ->
-                    pkg.getPartsByRelationshipType(OFFICE_DOCUMENT).firstNotNullOfOrNull { part ->
-                        when (part.contentType) {
-                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml" -> "docx"
-                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" -> "xlsx"
-                            "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml" -> "pptx"
-                            else -> null
-                        }
-                    }
-                }
+                OfficeDocumentText.detect(file)
             } catch (_: org.apache.poi.openxml4j.exceptions.NotOfficeXmlFileException) {
                 null
             } catch (_: org.apache.poi.openxml4j.exceptions.InvalidFormatException) {
@@ -106,9 +88,8 @@ internal object DocumentFileReader {
             val content = when (format) {
                 "pdf" -> pdf(tool, file, ocr)
                 "doc" -> file.inputStream().use { input -> WordExtractor(input).use { it.text } }
-                "docx" -> file.inputStream().use { input -> XWPFWordExtractor(XWPFDocument(input)).use { it.text } }
-                "xls", "xlsx" -> workbook(file)
-                "pptx" -> slides(file)
+                "docx", "xlsx", "pptx" -> OfficeDocumentText.read(file, format)
+                "xls" -> workbook(file)
                 else -> return fail("无法识别文档类型。")
             }
             if (content.isBlank()) return fail("没有可提取的文字。请核对原件是否只有图片或空白页。")
@@ -204,47 +185,6 @@ internal object DocumentFileReader {
                 }
             }
         }.trimEnd()
-    }
-
-    private const val OFFICE_DOCUMENT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
-
-    // Follow presentation relationships, not ZIP entry order. Use SAX so no desktop rendering classes are needed.
-    private fun slides(file: File): String = OPCPackage.open(file, PackageAccess.READ).use { pkg ->
-        val presentation = pkg.getPartsByRelationshipType(OFFICE_DOCUMENT).single()
-        val ids = mutableListOf<String>()
-        presentation.parse(object : DefaultHandler() {
-            override fun startElement(uri: String, name: String, qName: String, attrs: Attributes) {
-                if (name == "sldId") ids += requireNotNull(attrs.getValue("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id"))
-            }
-        })
-        buildString {
-            ids.forEachIndexed { index, id ->
-                val slide = presentation.getRelatedPart(presentation.getRelationship(id))
-                val body = StringBuilder()
-                slide.parse(object : DefaultHandler() {
-                    private var inText = false
-                    override fun startElement(uri: String, name: String, qName: String, attrs: Attributes) {
-                        if (name == "t") inText = true
-                        if (name == "br") body.append('\n')
-                    }
-                    override fun characters(ch: CharArray, start: Int, length: Int) {
-                        if (inText) body.append(ch, start, length)
-                    }
-                    override fun endElement(uri: String, name: String, qName: String) {
-                        if (name == "t") inText = false
-                        if (name == "p") body.append('\n')
-                    }
-                })
-                if (body.isNotBlank()) appendLine("[PPTX ${index + 1}/${ids.size}]").appendLine(body.trimEnd())
-            }
-        }.trimEnd()
-    }
-
-    private fun PackagePart.parse(handler: DefaultHandler) {
-        val reader = SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser().xmlReader
-        reader.contentHandler = handler
-        reader.setEntityResolver { _, _ -> throw SAXException("External entities are not document text") }
-        inputStream.use { reader.parse(org.xml.sax.InputSource(it)) }
     }
 
     private fun excerpt(tool: AITool, path: String, env: String, content: String): com.ai.assistance.operit.core.tools.ToolResultData {
