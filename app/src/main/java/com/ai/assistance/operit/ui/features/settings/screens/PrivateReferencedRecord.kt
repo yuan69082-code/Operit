@@ -23,7 +23,7 @@ internal val privateReferenceNames = mapOf(
     "decision" to "决定", "feedback" to "结果后的理解", "activity_part" to "活动随记",
     "action" to "操作", "memory" to "记忆", "message" to "聊天记录", "event" to "聊天中的材料",
     "dream" to "梦境", "dream_process" to "梦境", "dream_understanding" to "梦醒理解",
-    "inner" to "内部状态", "study_reply" to "书房回信",
+    "inner" to "内部状态", "study_reply" to "书房回信", "study_note" to "书房留言",
 )
 
 @Composable

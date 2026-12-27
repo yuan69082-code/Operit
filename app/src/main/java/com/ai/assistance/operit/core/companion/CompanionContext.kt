@@ -145,7 +145,7 @@ object CompanionContext {
                 if (internalEnabled && wakeId == null) {
                     instructions.append("若有title_index_only，仅取得旧日回声标题，正文尚未读取。按locator.from使用companion_library/companion_reading/companion_diary get查原文，不将标题当全文或亲历。\n")
                 }
-                instructions.append("[近期实际活动]来自已保存记录，非模型自述。saved不代表用户已读；空回复不能否定其后已保存的补答。节选不完整，companion_room message用details.message_id和offset按页查聊天原文；不据此猜测新的经历。companion_study activity可查近期书房事实，note用id=书目ID/details.note_id=回复ID读原文；notes可追溯批注线程。\n")
+                instructions.append("[近期实际活动]来自已保存记录。saved不代表用户已读，空回复不能否定其后已保存的补答。节选不完整，companion_room message用details.message_id和offset按页查聊天原文，不据此猜测新的经历。companion_study activity可查近期书房事实，note用id=书目ID、details.note_id=留言ID读原文，notes可追溯批注线程。reply_id是留言ID，有reply_to才是回复，按author区分作者。\n")
                 val activity = JSONObject()
                     .put("chat", org.json.JSONArray((when {
                         !seekHistory -> emptyList()
@@ -177,13 +177,7 @@ object CompanionContext {
                     val notes = study.getJSONArray("notes")
                     for (i in 0 until notes.length()) {
                         val n = notes.getJSONObject(i)
-                        retrievedMaterials.add(JSONObject().put("id", "material:study:" + n.getString("reply_id"))
-                            .put("type", "saved_study_reply").put("owner", roleId).put("author", n.getString("author"))
-                            .put("at", n.getLong("at")).put("text", n.getString("text_excerpt"))
-                            .put("status", "retrieved").put("save_state", "reply_saved")
-                            .put("locator", JSONObject().put("tool", "companion_study note")
-                                .put("book", n.getString("book")).put("reply_id", n.getString("reply_id"))
-                                .put("reply_to", n.opt("reply_to"))))
+                        retrievedMaterials.add(StudyAnnotations.material(roleId, n))
                     }
                     hostMaterials.add(JSONObject().put("source", "study_dispatch").put("content", study.getJSONArray("dispatch")))
                 }

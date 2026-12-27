@@ -18,10 +18,11 @@ internal data class PrivateRecordReference(
     companion object {
         private val timestamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 
-        /** The existing recall identity uses the saved timestamp for these two kinds. */
+        /** Messages and study notes use saved timestamps as revision identity. */
         fun revisionLabel(kind: String, version: Long): String = when {
             version <= 0L -> "版本待确认"
-            kind == "message" || kind == "study_reply" -> timestamp.format(Instant.ofEpochMilli(version).atZone(ZoneId.systemDefault()))
+            kind == "message" || kind == "study_reply" || kind == "study_note" ->
+                timestamp.format(Instant.ofEpochMilli(version).atZone(ZoneId.systemDefault()))
             else -> "第 $version 版"
         }
 

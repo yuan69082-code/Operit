@@ -42,7 +42,7 @@ internal class LifeRecordReader(private val context: Context) {
                             content.put("text", MemoryHistory.visibleText(content.getString("text")))
                         }
                 }
-                "study_reply" -> ref.study(StudyStore(context, role).book(ref.container))
+                "study_note", "study_reply" -> ref.study(StudyStore(context, role).book(ref.container))
                 "memory" -> memory(ref)
                 "activity_part" -> {
                     val store = CompanionStore(context)

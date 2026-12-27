@@ -23,14 +23,14 @@ internal data class LifeOrigin private constructor(
         fun attach(pointer: JSONObject, source: JSONObject, loc: JSONObject, chat: String) {
             val route = JSONObject().put("chat", chat)
             when (pointer.getString("kind")) {
-                "message", "study_reply" -> {
+                "message", "study_reply", "study_note" -> {
                     val text = source.text("text") ?: return
                     val author = source.text("author") ?: return
                     if (pointer.getString("kind") == "message") {
                         if (source.text("type") != "saved_chat_excerpt" || loc.text("chat_id") != chat) return
                         route.put("variant", loc.index("variant") ?: return).put("start", loc.index("start") ?: return)
                     } else {
-                        if (source.text("type") != "saved_study_reply") return
+                        if (source.text("type") != "saved_" + pointer.getString("kind")) return
                         route.put("book", loc.text("book") ?: return)
                     }
                     route.put("author", author).put("count", text.codePointCount(0, text.length))
@@ -87,12 +87,12 @@ internal data class LifeOrigin private constructor(
                     id.toLongOrNull()?.takeIf { key -> key > 0L ||
                         (key < 0L && key != Long.MIN_VALUE && route.text("author") == role) }?.toString() == id
                 } ?: return null
-                "study_reply" -> route.text("book") ?: return null
+                "study_note", "study_reply" -> route.text("book") ?: return null
                 "activity_part" -> route.text("activity_id")?.takeIf { id.startsWith("$it:") } ?: return null
                 "memory" -> route.text("store")?.takeIf { version <= Int.MAX_VALUE && (it == "daily" || it.length == 64) } ?: return null
                 else -> return null
             }
-            val quoted = kind == "message" || kind == "study_reply"
+            val quoted = kind == "message" || kind == "study_reply" || kind == "study_note"
             if (quoted && (pointer.number("source_at") != version || route.text("digest")?.length != 64 ||
                     route.text("author") == null || (route.index("count") ?: 0) !in 1..1200)) return null
             if (kind == "message" && (route.index("start") == null || route.index("variant") == null)) return null
@@ -123,14 +123,18 @@ internal data class LifeOrigin private constructor(
     }
 
     fun study(book: JSONObject): JSONObject? {
-        if (kind != "study_reply" || book.text("id") != container) return null
+        if (kind !in setOf("study_note", "study_reply") || book.text("id") != container) return null
         val notes = book.optJSONArray("notes") ?: return null
         val note = (0 until notes.length()).mapNotNull { notes.optJSONObject(it) }.singleOrNull { it.text("id") == id } ?: return null
         val text = note.text("text") ?: return null
         if (note.text("author") != author || note.number("at") != version || note.optBoolean("withdrawn") ||
-            InnerStructure.hash(text.take(800)) != digest) return null
-        val excerpt = text.take(800)
-        val label = if (excerpt.length == text.length) "书房回信" else "书房回信节选，全文可在书房查看"
+            count !in 1..800 || text.codePointCount(0, text.length) < count) return null
+        // Old excerpts used UTF-16 limits. Verify the exact recorded span, including
+        // valid older excerpts that contained fewer than 800 Unicode code points.
+        val excerpt = text.substring(0, text.offsetByCodePoints(0, count))
+        if (InnerStructure.hash(excerpt) != digest) return null
+        val name = if (note.text("reply_to") == null) "书房留言" else "书房回信"
+        val label = if (excerpt.length == text.length) name else "${name}节选，全文可在书房查看"
         return row(version, excerpt, "$label · " + book.optString("title")).put("book", container)
             .apply { if (!note.isNull("version")) put("chapter_version", note.getString("version")) }
     }

@@ -87,6 +87,40 @@ class LifeOriginTest {
         assertNull(PrivateRecordReference.read(role, origin(counterfeit)))
     }
 
+    @Test fun originalStudyNoteIsNotEvidenceOfAReplyAndDoesNotSplitAnEmoji() {
+        val prefix = "甲".repeat(799) + "🌱"
+        val text = prefix + "没有交付的后文"
+        val n = JSONObject().put("reply_id", "n").put("book", "b").put("author", "user")
+            .put("at", at).put("text_excerpt", StudyAnnotations.excerpt(text))
+        val material = StudyAnnotations.material(role, n)
+        assertEquals("saved_study_note", material.getString("type"))
+        assertEquals("note_saved", material.getString("save_state"))
+        assertEquals(prefix, material.getString("text"))
+        val pointer = origin(material)
+        val original = route(pointer)
+        assertEquals("study_note", original.kind)
+        assertFalse(PrivateRecordReference.revisionLabel(original.kind, at).contains("版"))
+        val record = JSONObject().put("id", "n").put("author", "user").put("at", at).put("text", text)
+        val book = JSONObject().put("id", "b").put("notes", JSONArray().put(record))
+        val displayed = requireNotNull(original.study(book))
+        assertEquals(prefix, displayed.getJSONObject("content").getString("text"))
+        assertNull(original.study(book.apply { record.put("text", text.replace("🌱", "🌿")) }))
+        assertNull(PrivateRecordReference.read("B", pointer))
+        val reply = StudyAnnotations.material(role, n.put("reply_to", "old").put("author", role))
+        assertEquals("reply_saved", reply.getString("save_state"))
+        assertEquals("study_reply", route(origin(reply)).kind)
+        assertEquals("old", reply.getJSONObject("locator").getString("reply_to"))
+    }
+
+    @Test fun olderWholeSurrogatePairsVerifyOnlyTheDeliveredSpan() {
+        val text = "🌱".repeat(400)
+        val old = route(origin(source("saved_study_reply", JSONObject().put("book", "b").put("reply_id", "n"), text)))
+        val note = JSONObject().put("id", "n").put("author", "user").put("at", at).put("text", text + "还有后文")
+        val page = requireNotNull(old.study(JSONObject().put("id", "b").put("notes", JSONArray().put(note))))
+        assertEquals(text, page.getJSONObject("content").getString("text"))
+        assertFalse(page.toString().contains("还有后文"))
+    }
+
     @Test fun reservedWakeMessageKeysCanBeOpenedWithoutRelaxingOtherCoordinates() {
         val item = message()
         val key = -8_750_132_983_758_249_644L

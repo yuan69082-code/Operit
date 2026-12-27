@@ -34,6 +34,7 @@ internal object SubjectOrigins {
         return when (source.getString("type")) {
             "memory_record" -> pointer(owner, "memory", loc.optString("uuid"), loc.opt("revision"))
             "saved_chat_excerpt" -> pointer(owner, "message", loc.optString("message_id"), source.opt("at"))
+            "saved_study_note" -> pointer(owner, "study_note", loc.optString("note_id"), source.opt("at"))
             "saved_study_reply" -> pointer(owner, "study_reply", loc.optString("reply_id"), source.opt("at"))
             "actual_operation" -> pointer(owner, "action", loc.optString("action_id"), loc.opt("version"))
             else -> pointer(owner, loc.optString("kind"), loc.optString("id"), loc.opt("version"))
