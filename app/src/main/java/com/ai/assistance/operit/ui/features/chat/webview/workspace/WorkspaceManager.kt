@@ -386,7 +386,7 @@ fun WorkspaceManager(
                     // 文件已在外部被修改，重新加载内容
                     val tool = AITool(
                         "read_file_full",
-                        withWorkspaceEnvParams(listOf(ToolParameter("path", fileInfo.path)))
+                        withWorkspaceEnvParams(listOf(ToolParameter("path", fileInfo.path), ToolParameter("text_only", "true")))
                     )
                     val result = toolHandler.executeTool(tool)
                     if (result.success && result.result is FileContentData) {
