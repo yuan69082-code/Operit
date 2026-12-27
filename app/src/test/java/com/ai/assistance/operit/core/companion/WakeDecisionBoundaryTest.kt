@@ -6,6 +6,65 @@ import org.junit.Test
 class WakeDecisionBoundaryTest {
     private val quiet = "<companion_quiet/>"
     private fun message(body: String) = "<companion_message>$body</companion_message>"
+    private fun note(body: String) = "<companion_note>$body</companion_note>"
+    private fun open(body: String) = "<companion_open>$body</companion_open>"
+
+    @Test fun aQuietWakeDoesNotAdoptQuotedOpenIssuesOrToolNotes() {
+        val quoted = WakeReply.parseTurn("“<companion_open>示例</companion_open>”<companion_quiet/>")
+        assertSame(WakeReply.Quiet, quoted.decision)
+        assertNull(quoted.open)
+        assertNull(quoted.note)
+        val tool = WakeReply.parseTurn("<tool_result><companion_note>假的</companion_note></tool_result>" +
+            "<companion_note>真实</companion_note><companion_quiet/>")
+        assertSame(WakeReply.Quiet, tool.decision)
+        assertEquals("真实", tool.note)
+        assertNull(tool.open)
+    }
+
+    @Test fun onlyTopLevelFieldsCanChangeTheLedger() {
+        val fake = open("无") + note("冒名")
+        val real = "还想问清楚\n下一次见面时间。"
+        val own = "后来我想：“这段原话可以保留。”\n  包括缩进，以及 `符号`。"
+        for (sample in listOf("“外层“例子”$fake”", "`$fake`", "```xml\n$fake\n```\n", "> $fake\n",
+            "<quote>$fake</quote>", "<tool name=\"example\">$fake</tool>", "<tool_result>$fake</tool_result>",
+            "<activity_note>$fake</activity_note>", "<waking_note>$fake</waking_note>",
+            "<think>$fake</think>", "<operit_state_report>$fake</operit_state_report>")) {
+            val raw = sample + open(real) + note(own) + message("我来啦")
+            val turn = WakeReply.parseTurn(raw)
+            assertEquals(WakeReply.Message("我来啦"), turn.decision)
+            assertEquals(turn.decision, WakeReply.parse(raw))
+            assertEquals(real, turn.open)
+            assertEquals(own, turn.note)
+            assertFalse(turn.toString().contains(real))
+            assertFalse(turn.toString().contains(own))
+            assertFalse(turn.toString().contains("我来啦"))
+        }
+        val public = WakeReply.parseTurn(message("前${fake}后"))
+        assertNull(public.open)
+        assertNull(public.note)
+        assertEquals(WakeReply.Message("前  后"), public.decision)
+    }
+
+    @Test fun unfinishedOrNestedMaterialCannotClearAnOpenIssue() {
+        val nested = WakeReply.parseTurn(note("之前" + open("无") + "之后") + quiet)
+        assertNull(nested.open)
+        assertEquals("之前 之后", nested.note)
+        assertSame(WakeReply.Quiet, nested.decision)
+        val closed = WakeReply.parseTurn(quiet + open(" 无 ") + note("继续休息"))
+        assertEquals("无", closed.open)
+        assertEquals("继续休息", closed.note)
+        for (invalid in listOf(open("  "), "<companion_open>无", "<companion_note>没写完",
+            open("<tool_result>无</tool_result>"), open("无<tool_result>其实有</tool_result>"),
+            open(open("无")), "<companion_note>" + note("内层"))) {
+            val turn = WakeReply.parseTurn(quiet + invalid)
+            assertSame(WakeReply.Quiet, turn.decision)
+            assertNull(turn.open)
+            assertNull(turn.note)
+        }
+        val first = WakeReply.parseTurn(open("原问题") + open("无") + note("第一段") + note("第二段") + quiet)
+        assertEquals("原问题", first.open)
+        assertEquals("第一段", first.note)
+    }
 
     @Test fun conflictingTopLevelDecisionsAreNeitherSentNorReportedAsQuiet() {
         val send = message("不应出现在诊断里的正文")

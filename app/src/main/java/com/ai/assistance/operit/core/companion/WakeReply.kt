@@ -8,6 +8,9 @@ internal sealed interface WakeReply {
     data class Message(val text: String) : WakeReply
     data class Invalid(val reason: String) : WakeReply
 
+    // Neither private field belongs in generated diagnostics or a data-class toString().
+    class Turn(val decision: WakeReply, val open: String?, val note: String?)
+
     companion object {
         private const val OPEN = "<companion_message>"
         private const val CLOSE = "</companion_message>"
@@ -21,10 +24,17 @@ internal sealed interface WakeReply {
         private val quotedElements = setOf("blockquote", "quote", "pre", "code")
         private val noteSyntax = Regex("""(\x60+)[ \t]*<(?:companion_note|activity_note|waking_note)>[ \t]*\1(?!\x60)""")
 
-        fun parse(raw: String): WakeReply {
+        fun parse(raw: String): WakeReply = parseTurn(raw).decision
+
+        fun parseTurn(raw: String): Turn {
             var quiet = false
             var message: String? = null
             var body: StringBuilder? = null
+            var open: String? = null
+            var note: String? = null
+            var field: StringBuilder? = null
+            var fieldStart = 0
+            fun turn(decision: WakeReply) = Turn(decision, open, note)
             // A child close ends only that child. Text after it still belongs to
             // its parent, even if it contains an otherwise complete decision.
             val hidden = ArrayDeque<String>()
@@ -52,14 +62,30 @@ internal sealed interface WakeReply {
                     if (visible && name in quotedElements) {
                         if (!literal) {
                             if (closing) {
-                                if (examples.removeLastOrNull() != name) return Invalid("引用边界不明确，未发送")
+                                if (examples.removeLastOrNull() != name) return turn(Invalid("引用边界不明确，未发送"))
                             } else if (!tag.value.endsWith("/>")) examples.addLast(name)
                         }
                         body?.append(tag.value)
                     } else if (closing) {
-                        if (hidden.removeLastOrNull() != name) return Invalid("私密材料边界不明确，未发送")
+                        if (hidden.removeLastOrNull() != name) return turn(Invalid("私密材料边界不明确，未发送"))
+                        if (hidden.isEmpty()) {
+                            val text = field?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                            if (tag.value == "</companion_open>" && open == null) {
+                                // Stripping nested material must not manufacture the clear command.
+                                open = text?.takeUnless { it == "无" && raw.substring(fieldStart, i).trim() != "无" }
+                            }
+                            if (tag.value == "</companion_note>" && note == null) note = text
+                            field = null
+                        }
                     } else {
                         if (visible) body?.append(' ')
+                        // Only a complete, top-level field can update private memory.
+                        // Keep the first explicit value; nested materials have no say.
+                        if (visible && body == null && examples.isEmpty() &&
+                            (tag.value == "<companion_open>" || tag.value == "<companion_note>")) {
+                            field = StringBuilder()
+                            fieldStart = tag.range.last + 1
+                        } else if (hidden.size == 1) field?.append(' ')
                         if (!tag.value.endsWith("/>")) hidden.addLast(name)
                     }
                     i = tag.range.last + 1
@@ -68,7 +94,7 @@ internal sealed interface WakeReply {
                 if (visible && !literal && examples.isEmpty() && ch == '<') {
                     when {
                         raw.startsWith(OPEN, i) -> {
-                            if (body != null || message != null) return Invalid("主动消息格式不明确")
+                            if (body != null || message != null) return turn(Invalid("主动消息格式不明确"))
                             body = StringBuilder()
                             i += OPEN.length
                             continue
@@ -104,14 +130,20 @@ internal sealed interface WakeReply {
                     if (end > i + 1) literalEnd = end
                     body.append(ch)
                     i++
-                } else i = if (end < 0) i + 1 else end
+                } else {
+                    val next = if (end < 0) i + 1 else end
+                    if (hidden.size == 1) field?.append(raw, i, next)
+                    i = next
+                }
             }
-            if (body != null) return Invalid("主动消息未结束，无法确认本次决定，未发送")
-            if (quiet && message != null) return Invalid("同时出现安静和主动消息，无法确认本次决定，未发送")
-            if (quiet) return Quiet
-            val text = message ?: return Invalid("没有明确的主动消息或安静决定")
-            if (text.isBlank() || text.length > 4000) return Invalid("主动消息为空或过长")
-            return Message(text)
+            return turn(when {
+                body != null -> Invalid("主动消息未结束，无法确认本次决定，未发送")
+                quiet && message != null -> Invalid("同时出现安静和主动消息，无法确认本次决定，未发送")
+                quiet -> Quiet
+                message == null -> Invalid("没有明确的主动消息或安静决定")
+                message.isBlank() || message.length > 4000 -> Invalid("主动消息为空或过长")
+                else -> Message(message)
+            })
         }
 
         private fun String.opensQuote(i: Int): Boolean {

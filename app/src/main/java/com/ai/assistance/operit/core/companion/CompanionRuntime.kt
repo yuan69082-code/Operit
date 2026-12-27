@@ -15,7 +15,6 @@ import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.services.ChatServiceCore
 import com.ai.assistance.operit.ui.features.chat.voice.VoiceCallIncoming
 import com.ai.assistance.operit.ui.features.chat.voice.VoiceCallRuntime
-import com.ai.assistance.operit.util.ChatUtils
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -1194,18 +1193,18 @@ object CompanionRuntime {
         store.log(chatId, "唤醒", event)
         var recordedExperience = false
         var recordedInternal = false
-        suspend fun rememberWake(raw: String?, outcome: String, sent: String? = null) {
-            if (!recordedInternal && raw != null) {
+        suspend fun rememberWake(response: WakeReply.Turn, outcome: String) {
+            if (!recordedInternal) {
                 internalState.event(roleId, chatId, "$wakeEventId:outcome",
                     "assistant_action", outcome)
                 recordedInternal = true
             }
             // Keep the model's own note for exploration and submitted work too. The actual
             // learning/tool results stay in their existing stores; no new narrator is added.
-            if (contactWake) raw?.let { Regex("<companion_open>([\\s\\S]*?)</companion_open>").find(ChatUtils.removeThinkingContent(it))?.groupValues?.get(1)?.trim() }?.let { open ->
+            if (contactWake) response.open?.let { open ->
                 ContactLedger.update(context, roleId, chatId) { it.put("open", if (open == "无") "" else open.take(500)) }
             }
-            val note = raw?.let { Regex("<companion_note>([\\s\\S]*?)</companion_note>").find(ChatUtils.removeThinkingContent(it))?.groupValues?.get(1)?.trim() }
+            val note = response.note
             val body = buildString {
                 append("[我刚才自己醒过一次，这条只有我能看到，不是她说的话]\n")
                 append("时间：").append(java.time.ZonedDateTime.now()).append("\n")
@@ -1305,10 +1304,12 @@ object CompanionRuntime {
                 if (!phone.wakeEnabled || phone.chat != chatId || phone.role != phoneRole) return null
             } else if (!taskEvent && (!store.proactiveEnabled || store.proactiveRole != roleId || AssistantWindowRouter.chat(context, roleId) != chatId)) return null
             val current = core.getChatHistoryDelegate().getRuntimeChatHistory(chatId)
+            requireWakeOwner(context, roleId, chatId, epoch)
+            val response = WakeReply.parseTurn(raw)
             if (current.lastOrNull()?.timestamp != latest?.timestamp || current.lastOrNull()?.content != latest?.content) {
                 interruption = "history_changed"
                 store.log(chatId, "跳过", "聊天已更新，本次不插入旧回复")
-                rememberWake(raw, "想好的话没发出去，因为她这时候已经在跟我说话了")
+                rememberWake(response, "想好的话没发出去，因为她这时候已经在跟我说话了")
                 return null
             }
             if (wander != null && !mayShareWander(context, roleId, triggerId)) {
@@ -1316,13 +1317,12 @@ object CompanionRuntime {
                 activityOutcome = "quiet"
                 return null
             }
-            requireWakeOwner(context, roleId, chatId, epoch)
-            val text = when (val reply = WakeReply.parse(raw)) {
+            val text = when (val reply = response.decision) {
                 is WakeReply.Invalid -> return AutonomousResponseException(reply.reason)
                 WakeReply.Quiet -> {
                     store.log(chatId, "安静", "本次未发送消息；使用工具${toolBudget.used}次")
                     if (proactiveContactWake) ContactLedger.update(context, roleId, chatId) { it.put("quiet_streak", it.optInt("quiet_streak") + 1) }
-                    rememberWake(raw, "我决定不吭声")
+                    rememberWake(response, "我决定不吭声")
                     activityOutcome = "quiet"
                     return null
                 }
@@ -1336,7 +1336,7 @@ object CompanionRuntime {
             SubjectInteractionClock(context).record(roleId, "contact", saved.message.timestamp)
             SubjectInteractionClock(context).record(roleId, "assistant", saved.message.timestamp)
             if (!saved.newlySaved) return null // A replay is not another contact or notification.
-            rememberWake(raw, "聊天表达已保存，消息时间标识：${saved.message.timestamp}；不代表用户已读", text)
+            rememberWake(response, "聊天表达已保存，消息时间标识：${saved.message.timestamp}；不代表用户已读")
             ContactLedger.update(context, roleId, chatId) {
                 it.put("unanswered", it.optInt("unanswered") + 1)
                 it.put("quiet_streak", 0)
