@@ -47,4 +47,69 @@ class WakeDecisionBoundaryTest {
         assertEquals(WakeReply.Message("决定"), WakeReply.parse("`$quiet`" + message("决定")))
         assertTrue(WakeReply.parse("<companion_message>引用中的 $quiet") is WakeReply.Invalid)
     }
+
+    private fun assertOnlyExample(example: String) {
+        assertTrue(example, WakeReply.parse(example) is WakeReply.Invalid)
+        // A Markdown fence needs a line ending. Other material may touch a real decision.
+        val prefix = if (example.startsWith("```") || example.startsWith("~~~")) "$example\n" else example
+        assertSame(example, WakeReply.Quiet, WakeReply.parse(prefix + quiet))
+        assertEquals(example, WakeReply.Message("真正决定"), WakeReply.parse(prefix + message("真正决定")))
+    }
+
+    @Test fun exactReportedSamplesNeverReplaceTheActualDecision() {
+        assertOnlyExample("<companion_note><companion_note>注</companion_note><companion_message>合成示例</companion_message></companion_note>")
+        assertOnlyExample("“她说“示例”<companion_message>合成示例</companion_message>”")
+    }
+
+    @Test fun aNestedPrivateCloseCannotPromoteTheRestOfItsParent() {
+        val fake = message("不应发送")
+        for (name in listOf("companion_note", "activity_note", "waking_note", "tool", "tool_result",
+            "operit_state_report", "companion_open", "think", "thinking", "search")) {
+            val nested = "<$name>外<$name>内</$name>$fake</$name>"
+            assertOnlyExample(nested)
+            assertOnlyExample("<$name><tool_result name=\"材料\">$nested</tool_result>$quiet</$name>")
+            assertOnlyExample("<$name>示例 “</$name>” $fake</$name>")
+            assertOnlyExample("<$name>示例 `</$name>` $fake</$name>")
+            assertTrue(WakeReply.parse("<$name><$name>内</$name>$fake") is WakeReply.Invalid)
+            assertEquals(WakeReply.Message("先 后"), WakeReply.parse(message("先${nested}后")))
+        }
+    }
+
+    @Test fun nestedAndEscapedQuotationsCannotTriggerOrTruncateSpeech() {
+        val fake = message("只作示例")
+        for (quoted in listOf("“外层“内层” $fake”", "「「里面」$fake」", "“先「再“里”」 $fake”",
+            "‘外‘内’$fake’", "『外『内』$fake』", "\"outside \\\"quoted\\\" $fake\"",
+            "'outer \\'inside\\' $fake'", "“先 `”` $fake”", "“转述“示例” $quiet”")) {
+            assertOnlyExample(quoted)
+            assertEquals(WakeReply.Message(quoted), WakeReply.parse(message(quoted)))
+        }
+        assertTrue(WakeReply.parse("“未结束的引用 $fake") is WakeReply.Invalid)
+        assertOnlyExample("```xml\n```not-a-close\n$fake\n```")
+        assertOnlyExample("~~~~\n~~~\n$fake\n~~~~")
+    }
+
+    @Test fun actualDecisionsSurviveOrdinaryProse() {
+        for (text in listOf("I'm here. She's here too.", "“真好。”她说，“晚安。”", "今天的 6' 和 7\"",
+            "符号 `", "她说“回头见", "折扣 10% ~ 30%", "比较 2 < 3 > 1", "看这里\n> 原句")) {
+            assertEquals(text, WakeReply.Message(text), WakeReply.parse(message(text)))
+        }
+        assertEquals(WakeReply.Message("想见你"), WakeReply.parse("I don't know. " + message("想见你")))
+        assertSame(WakeReply.Quiet, WakeReply.parse("<companion_note>I'm fine.</companion_note>$quiet"))
+    }
+
+    @Test fun quotingNeverPublishesPrivateMaterialOrConsumesTheRealDecision() {
+        val hidden = "<companion_note>私密内容</companion_note>"
+        for (body in listOf("前“$hidden”后", "前`$hidden`后", "前「$hidden」后")) {
+            val parsed = WakeReply.parse(message(body))
+            assertEquals(WakeReply.Message(body.replace(hidden, " ")), parsed)
+        }
+        val fake = message("不应发送")
+        assertOnlyExample("举例'$fake'")
+        assertOnlyExample("‘她说‘示例’再继续$fake’")
+        assertOnlyExample("<quote>$fake</quote>")
+        for (markup in listOf("code", "blockquote", "quote", "pre")) {
+            val body = "示例<$markup>$fake</$markup>结束"
+            assertEquals(WakeReply.Message(body), WakeReply.parse(message(body)))
+        }
+    }
 }

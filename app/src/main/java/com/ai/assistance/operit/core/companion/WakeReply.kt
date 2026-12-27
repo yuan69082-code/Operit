@@ -9,50 +9,166 @@ internal sealed interface WakeReply {
     data class Invalid(val reason: String) : WakeReply
 
     companion object {
-        private val privatePayload = Regex(
-            """<(tool_result|tool|companion_note|companion_open|activity_note|waking_note|operit_state_report|thinking|think|search)\b[\s\S]*?(?:</\1>|\z)""",
+        private const val OPEN = "<companion_message>"
+        private const val CLOSE = "</companion_message>"
+        private const val QUIET = "<companion_quiet/>"
+        private val privateTag = Regex(
+            """<(/?)(tool_result|tool|companion_note|companion_open|activity_note|waking_note|operit_state_report|thinking|think|search|blockquote|quote|pre|code)(?=[\s/>])[^>]*>""",
             RegexOption.IGNORE_CASE
         )
-        // Consume quotations as one token. Their control words do not speak for
-        // this wake, and a quoted closing tag cannot truncate the public body.
-        private const val QUOTED = """\\<|“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|(?<![a-zA-Z])'[^'\r\n]*'"""
-        private const val CODE = """(\x60+|~{3,})[\s\S]*?"""
-        private val decisions = Regex(
-            """(?m)^[ \t]*>[^\r\n]*|$CODE(?:\1|\z)|$QUOTED|<companion_message>|<companion_quiet/>"""
-        )
-        // Inside a public body a Markdown block quote or a lone backtick may
-        // legitimately end the text on the same line as the closing tag.
-        private val body = Regex("""$CODE\1|$QUOTED|</?companion_message>""")
+        private val quotes = mapOf('“' to '”', '‘' to '’', '「' to '」', '『' to '』',
+            '«' to '»', '‹' to '›', '"' to '"', '\'' to '\'')
+        private val quotedElements = setOf("blockquote", "quote", "pre", "code")
 
         fun parse(raw: String): WakeReply {
-            // Keep a boundary where private material was removed: two fragments
-            // separated by a tool result must never be joined into a command.
-            val cleaned = raw.replace(privatePayload, " ")
             var quiet = false
             var message: String? = null
-            var start = -1
-            var next = 0
-            while (next < cleaned.length) {
-                val token = (if (start < 0) decisions else body).find(cleaned, next) ?: break
-                next = token.range.last + 1
-                when (token.value) {
-                    "<companion_quiet/>" -> quiet = true
-                    "<companion_message>" -> {
-                        if (start >= 0 || message != null) return Invalid("主动消息格式不明确")
-                        start = next
+            var body: StringBuilder? = null
+            // A child close ends only that child. Text after it still belongs to
+            // its parent, even if it contains an otherwise complete decision.
+            val hidden = ArrayDeque<String>()
+            val examples = ArrayDeque<String>()
+            var literalEnd = 0
+            var i = 0
+            while (i < raw.length) {
+                val ch = raw[i]
+                val visible = hidden.isEmpty()
+                val literal = visible && i < literalEnd
+                val tag = if (ch == '<') privateTag.matchAt(raw, i) else null
+                if (tag != null) {
+                    val name = tag.groupValues[2].lowercase()
+                    val closing = tag.groupValues[1] == "/"
+                    if (visible && name in quotedElements) {
+                        if (!literal) {
+                            if (closing) {
+                                if (examples.removeLastOrNull() != name) return Invalid("引用边界不明确，未发送")
+                            } else if (!tag.value.endsWith("/>")) examples.addLast(name)
+                        }
+                        body?.append(tag.value)
+                    } else if (closing) {
+                        if (hidden.removeLastOrNull() != name) return Invalid("私密材料边界不明确，未发送")
+                    } else {
+                        if (visible) body?.append(' ')
+                        if (!tag.value.endsWith("/>")) hidden.addLast(name)
                     }
-                    "</companion_message>" -> {
-                        message = ChatUtils.removeThinkingContent(cleaned.substring(start, token.range.first))
-                        start = -1
+                    i = tag.range.last + 1
+                    continue
+                }
+                if (visible && !literal && examples.isEmpty() && ch == '<') {
+                    when {
+                        raw.startsWith(OPEN, i) -> {
+                            if (body != null || message != null) return Invalid("主动消息格式不明确")
+                            body = StringBuilder()
+                            i += OPEN.length
+                            continue
+                        }
+                        body != null && raw.startsWith(CLOSE, i) -> {
+                            message = ChatUtils.removeThinkingContent(body.toString())
+                            body = null
+                            i += CLOSE.length
+                            continue
+                        }
+                        body == null && raw.startsWith(QUIET, i) -> {
+                            quiet = true
+                            i += QUIET.length
+                            continue
+                        }
                     }
                 }
+                val end = when {
+                    literal -> i + 1
+                    ch == '\\' -> minOf(i + 2, raw.length)
+                    ch == '>' && visible && body == null && raw.linePrefixBlank(i) ->
+                        raw.indexOfAny(charArrayOf('\r', '\n'), i).let { if (it < 0) raw.length else it }
+                    ch == '`' || ch == '~' -> raw.codeEnd(i)
+                    raw.opensQuote(i) -> raw.quoteEnd(i)
+                    else -> i + 1
+                }
+                // Unfinished examples are never promoted. A single punctuation
+                // mark in an actual message, on the other hand, is ordinary prose.
+                if (end < 0 && body == null && visible) break
+                if (visible && body != null) {
+                    // Keep quoted decisions verbatim but still strip private
+                    // payloads inside the quotation before saving the message.
+                    if (end > i + 1) literalEnd = end
+                    body.append(ch)
+                    i++
+                } else i = if (end < 0) i + 1 else end
             }
-            if (start >= 0) return Invalid("主动消息未结束，无法确认本次决定，未发送")
+            if (body != null) return Invalid("主动消息未结束，无法确认本次决定，未发送")
             if (quiet && message != null) return Invalid("同时出现安静和主动消息，无法确认本次决定，未发送")
             if (quiet) return Quiet
             val text = message ?: return Invalid("没有明确的主动消息或安静决定")
             if (text.isBlank() || text.length > 4000) return Invalid("主动消息为空或过长")
             return Message(text)
+        }
+
+        private fun String.opensQuote(i: Int): Boolean {
+            if (this[i] !in quotes) return false
+            val previous = getOrNull(i - 1) ?: return true
+            if (this[i] == '\'' && (previous.latinLetter() || previous.isDigit())) return false
+            return this[i] != '"' || !previous.isDigit()
+        }
+
+        private fun Char.latinLetter() = this in 'a'..'z' || this in 'A'..'Z'
+
+        private fun String.quoteEnd(start: Int): Int {
+            val ends = ArrayDeque<Char>()
+            ends.addLast(quotes.getValue(this[start]))
+            var i = start + 1
+            while (i < length) {
+                val ch = this[i]
+                when {
+                    ch == '\\' -> i += 2
+                    ch == '`' || ch == '~' -> i = codeEnd(i).takeIf { it >= 0 } ?: (i + 1)
+                    ch == ends.last() -> {
+                        val contraction = (ch == '\'' || ch == '’') &&
+                            this[i - 1].latinLetter() && getOrNull(i + 1)?.latinLetter() == true
+                        if (!contraction) ends.removeLast()
+                        if (ends.isEmpty()) return i + 1
+                        i++
+                    }
+                    else -> {
+                        if (opensQuote(i)) ends.addLast(quotes.getValue(ch))
+                        i++
+                    }
+                }
+            }
+            return -1
+        }
+
+        private fun String.linePrefixBlank(offset: Int): Boolean {
+            for (i in offset - 1 downTo 0) when (this[i]) {
+                '\n', '\r' -> return true
+                ' ', '\t' -> continue
+                else -> return false
+            }
+            return true
+        }
+
+        // Use the delimiter width rules of ActivityNoteStream. Like the state
+        // stream, a fenced block closes on a delimiter line, not a code example.
+        private fun String.codeEnd(start: Int): Int {
+            val ch = this[start]
+            var i = start + 1
+            while (i < length && this[i] == ch) i++
+            val width = i - start
+            if (ch == '~' && width < 3) return i
+            val fence = width >= 3 && linePrefixBlank(start)
+            var multiline = false
+            while (i < length) {
+                if (this[i] == '\n' || this[i] == '\r') multiline = true
+                if (this[i] != ch) { i++; continue }
+                val from = i
+                while (i < length && this[i] == ch) i++
+                if (fence && multiline) {
+                    if (i - from < width || !linePrefixBlank(from)) continue
+                    var tail = i
+                    while (tail < length && (this[tail] == ' ' || this[tail] == '\t')) tail++
+                    if (tail == length || this[tail] == '\r' || this[tail] == '\n') return i
+                } else if (i - from == width) return i
+            }
+            return -1
         }
     }
 }
