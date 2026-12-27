@@ -89,7 +89,7 @@ private suspend fun readDreamPage(context: Context, browse: DreamArchiveBrowse, 
     withContext(Dispatchers.IO) {
         val result = DreamArchive(context).userBrowsePage(browse, offset)
         val entries = jsonRows(result.getJSONArray("items")).map { row ->
-            DreamEntry(row, row.getLong("at").takeIf { it > 0 }?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() })
+            DreamEntry(row, row.optLong("at").takeIf { it > 0 }?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() })
         }
         DreamPage(browse, offset, (result.opt("next_offset") as? Number)?.toInt(), entries)
     }
@@ -345,10 +345,14 @@ private fun DreamArchiveDetail(
     var wakingSnapshot by remember { mutableStateOf<VisibleActivityBrowse?>(null) }
     var wakingGeneration by remember { mutableIntStateOf(0) }
     var wakingActive by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    val wakingArchive = remember(context) { VisibleActivityArchive(context) }
+    val wakingRevision by VisibleActivityArchive.changes.collectAsState()
+    var verifiedWakingRevision by remember { mutableLongStateOf(-1L) }
 
     fun clearWakingBrowse() {
         wakingBrowse = DreamWakingBrowse()
         wakingSnapshot = null
+        verifiedWakingRevision = -1L
         wakingGeneration++
     }
 
@@ -370,35 +374,44 @@ private fun DreamArchiveDetail(
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    val wakingRequest = wakingBrowse.requestOffset
+    val wakingRequest = wakingBrowse.request
     val wakingRead = wakingGeneration
-    LaunchedEffect(showWakingNotes, wakingActive, wakingRead, wakingRequest) {
+    val requestedRevision = wakingRevision
+    LaunchedEffect(showWakingNotes, wakingActive, wakingRead, wakingRequest, requestedRevision) {
         if (!showWakingNotes || !wakingActive) return@LaunchedEffect
         if (wakingRequest == null) {
-            if (!wakingBrowse.started) wakingBrowse = wakingBrowse.requestNext()
+            if (verifiedWakingRevision != requestedRevision) {
+                if (wakingBrowse.pages.isEmpty()) verifiedWakingRevision = requestedRevision
+                else wakingBrowse = wakingBrowse.revalidate()
+            }
             return@LaunchedEffect
         }
+        fun isCurrent() = showWakingNotes && wakingActive && wakingRead == wakingGeneration &&
+            wakingBrowse.request == wakingRequest && VisibleActivityArchive.changes.value == requestedRevision
         try {
-            val seen = wakingBrowse.pages.flatten().mapTo(mutableSetOf()) { it.id }
             val retained = wakingSnapshot
-            val (snapshot, result) = withContext(Dispatchers.IO) {
-                val archive = VisibleActivityArchive(context)
-                val snapshot = retained ?: archive.open(role, VisibleActivitySource.WAKING_NOTES)
-                snapshot to
-                searchDreamWakingNotes(wakingRequest, seen) { offset ->
-                    val page = PrivateStateView.project(archive.page(snapshot, offset))
+            val snapshot = retained ?: withContext(Dispatchers.IO) {
+                wakingArchive.open(role, VisibleActivitySource.WAKING_NOTES)
+            }
+            if (!isCurrent()) return@LaunchedEffect
+            wakingSnapshot = snapshot
+            val browse = wakingBrowse
+            val result = withContext(Dispatchers.IO) {
+                readDreamWakingBrowse(browse) { offset ->
+                    val page = PrivateStateView.project(wakingArchive.page(snapshot, offset))
                     archivedDreamWakingPage(page, role, entry.kind, entry.id)
                 }
             }
-            if (showWakingNotes && wakingActive && wakingRead == wakingGeneration) {
-                wakingSnapshot = snapshot
-                wakingBrowse = wakingBrowse.complete(result)
+            if (isCurrent()) {
+                wakingBrowse = result
+                verifiedWakingRevision = requestedRevision
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (showWakingNotes && wakingActive && wakingRead == wakingGeneration) {
-                wakingBrowse = wakingBrowse.fail()
+            if (isCurrent()) {
+                wakingBrowse = wakingBrowse.copy(notes = emptyList(), request = null, retry = wakingRequest)
+                verifiedWakingRevision = requestedRevision
             }
         }
     }
@@ -462,7 +475,11 @@ private fun DreamArchiveDetail(
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
                     verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
                     if (showWakingNotes) {
-                        item { RelatedDreamWakingNotes(wakingBrowse, zone, onChange = { wakingBrowse = it }) }
+                        item {
+                            RelatedDreamWakingNotes(wakingBrowse, zone,
+                                revalidating = !wakingActive || verifiedWakingRevision != wakingRevision,
+                                onChange = { wakingBrowse = it })
+                        }
                     } else {
                         val detail = read.record
                         val segments = detail?.optJSONArray("segments")
@@ -517,7 +534,7 @@ private fun DreamArchiveDetail(
                                     else -> "梦境原文"
                                 }
                                 item { Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() }) }
-                                segment.getString("text").chunked(2500).forEach { part ->
+                                dreamTextChunks(segment.getString("text")).forEach { part ->
                                     item { SelectionContainer { Text(part, style = MaterialTheme.typography.bodyLarge) } }
                                 }
                             }
@@ -607,8 +624,11 @@ private fun DreamProcessActions(
 }
 
 @Composable
-private fun RelatedDreamWakingNotes(browse: DreamWakingBrowse, zone: ZoneId, onChange: (DreamWakingBrowse) -> Unit) {
-    val searching = !browse.started || browse.requestOffset != null
+private fun RelatedDreamWakingNotes(
+    browse: DreamWakingBrowse, zone: ZoneId, revalidating: Boolean, onChange: (DreamWakingBrowse) -> Unit,
+) {
+    val searching = browse.request != null || revalidating && browse.pages.isNotEmpty()
+    val notes = if (!revalidating) browse.notes else emptyList()
     val canContinue = browse.nextOffset != null
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("从醒来时愿意在私域里展示的随记中查找。随记可能同时涉及几场梦。", style = MaterialTheme.typography.bodySmall)
@@ -617,15 +637,17 @@ private fun RelatedDreamWakingNotes(browse: DreamWakingBrowse, zone: ZoneId, onC
                 Text("正在查找引用这场梦的随记…", style = MaterialTheme.typography.bodySmall)
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            browse.atLastPage && browse.failed -> {
+            browse.retry != null -> {
                 Text("暂时无法读取梦醒随记。", color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { onChange(browse.retryRequest()) }) { Text("重新读取随记") }
             }
             browse.atLastPage && browse.incomplete -> Text(
-                if (browse.notes.isEmpty()) "目前未找到，随记尚未查完。" else "更早的随记尚未查完。"
+                if (notes.isEmpty()) "目前未找到，随记尚未查完。" else "更早的随记尚未查完。"
             )
-            browse.notes.isEmpty() && !canContinue -> Text("已查完，没有标明这场梦为来源的随记。")
+            notes.isEmpty() && browse.pages.isNotEmpty() -> Text("这一页没有仍可显示的相关随记。")
+            notes.isEmpty() && !canContinue -> Text("已查完，没有标明这场梦为来源的随记。")
         }
-        browse.notes.forEach { note ->
+        notes.forEach { note ->
             OutlinedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (note.at > 0) Text(Instant.ofEpochMilli(note.at).atZone(zone).format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)),
@@ -638,14 +660,11 @@ private fun RelatedDreamWakingNotes(browse: DreamWakingBrowse, zone: ZoneId, onC
         }
         if (browse.pageIndex > 0 || !browse.atLastPage || canContinue && !searching) FlowRow {
             if (browse.pageIndex > 0) TextButton(enabled = !searching,
-                onClick = { onChange(browse.copy(pageIndex = browse.pageIndex - 1)) }) { Text("上一页随记") }
-            if (!browse.atLastPage) TextButton(onClick = { onChange(browse.copy(pageIndex = browse.pageIndex + 1)) }) { Text("下一页随记") }
-            else if (canContinue && !searching) TextButton(onClick = { onChange(browse.requestNext()) }) {
-                Text(when {
-                    browse.failed -> "重新读取随记"
-                    browse.incomplete -> "继续查找随记"
-                    else -> "查找更早的随记"
-                })
+                onClick = { onChange(browse.requestPage(browse.pageIndex - 1)) }) { Text("上一页随记") }
+            if (!browse.atLastPage) TextButton(enabled = !searching,
+                onClick = { onChange(browse.requestPage(browse.pageIndex + 1)) }) { Text("下一页随记") }
+            else if (canContinue && !searching && browse.retry == null) TextButton(onClick = { onChange(browse.requestNext()) }) {
+                Text(if (browse.incomplete) "继续查找随记" else "查找更早的随记")
             }
         }
     }

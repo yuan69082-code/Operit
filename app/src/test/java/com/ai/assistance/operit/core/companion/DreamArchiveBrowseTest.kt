@@ -15,6 +15,22 @@ import java.io.File
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class DreamArchiveBrowseTest {
+    @Test fun legacyMissingDateKeepsCardsAndDetailReadable() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = CompanionStore(context)
+        val archive = DreamArchive(context)
+        val role = "missing-date-dream-test"
+        val id = "undated-dream"
+        store.activityWrite(role, "dream_process", id, "private") {
+            JSONObject().put("id", id).put("parent", "private").put("owner", role).put("status", "completed")
+        }
+
+        val page = archive.userBrowsePage(archive.openUserBrowse(role), 0)
+        assertEquals(0L, page.getJSONArray("items").getJSONObject(0).getLong("at"))
+        assertEquals(0L, archive.page(role, 0).getJSONArray("items").getJSONObject(0).getLong("at"))
+        assertEquals(0L, checkNotNull(archive.detail(role, "dream_process", id)).getLong("at"))
+    }
+
     @Test fun openingASecondPageSurvivesInsertionAndSyncReplacement() {
         val context = RuntimeEnvironment.getApplication()
         val store = CompanionStore(context)

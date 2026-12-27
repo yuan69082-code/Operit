@@ -2,6 +2,7 @@ package com.ai.assistance.operit.ui.features.settings.screens
 
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -53,38 +54,51 @@ internal fun dreamSceneExcerpt(value: Any?): String? = (value as? String)
         if (end < text.length) text.take(end) + "…" else text
     }
 
+internal fun dreamTextChunks(text: String, size: Int = 2500): List<String> {
+    require(size >= 2)
+    return buildList {
+        var start = 0
+        while (start < text.length) {
+            var end = start + minOf(size, text.length - start)
+            if (end < text.length && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end--
+            add(text.substring(start, end))
+            start = end
+        }
+    }
+}
+
 internal data class DreamWakingExcerpt(val text: String, val citedVersions: List<Long>)
 
 internal data class DreamWakingNote(val id: String, val at: Long, val excerpt: DreamWakingExcerpt)
 
-internal data class DreamWakingPage(val notes: List<DreamWakingNote>, val nextOffset: Int?)
+internal data class DreamWakingPage(val notes: List<DreamWakingNote>, val nextOffset: Int?, val sourceOffset: Int? = null)
+
+internal sealed interface DreamWakingRequest {
+    val offset: Int
+
+    data class Search(override val offset: Int) : DreamWakingRequest
+    data class Show(override val offset: Int) : DreamWakingRequest
+}
 
 internal data class DreamWakingBrowse(
-    val pages: List<List<DreamWakingNote>> = emptyList(),
+    val pages: List<Int> = emptyList(),
     val pageIndex: Int = 0,
+    val notes: List<DreamWakingNote> = emptyList(),
     val nextOffset: Int? = 0,
-    val requestOffset: Int? = null,
-    val started: Boolean = false,
-    val failed: Boolean = false,
+    val request: DreamWakingRequest? = DreamWakingRequest.Search(0),
+    val retry: DreamWakingRequest? = null,
     val incomplete: Boolean = false,
 ) {
-    val notes: List<DreamWakingNote> get() = pages.getOrNull(pageIndex).orEmpty()
     val atLastPage: Boolean get() = pageIndex >= pages.lastIndex
 
-    fun requestNext() = copy(requestOffset = nextOffset, started = true, failed = false, incomplete = false)
+    fun requestNext() = copy(notes = emptyList(), request = nextOffset?.let { DreamWakingRequest.Search(it) }, retry = null)
 
-    fun fail() = copy(pages = emptyList(), pageIndex = 0, requestOffset = null, failed = true)
+    fun requestPage(index: Int) = copy(pageIndex = index, notes = emptyList(),
+        request = DreamWakingRequest.Show(pages[index]), retry = null)
 
-    fun complete(result: DreamWakingPage): DreamWakingBrowse {
-        val found = result.notes
-        return copy(
-            pages = if (found.isEmpty()) pages else pages + listOf(found),
-            pageIndex = if (found.isEmpty()) pageIndex else pages.size,
-            nextOffset = result.nextOffset,
-            requestOffset = null,
-            incomplete = found.isEmpty() && result.nextOffset != null,
-        )
-    }
+    fun revalidate() = pages.getOrNull(pageIndex)?.let { copy(notes = emptyList(), request = DreamWakingRequest.Show(it)) } ?: this
+
+    fun retryRequest() = copy(notes = emptyList(), request = retry, retry = null)
 }
 
 internal fun archivedDreamWakingPage(page: JSONObject, role: String, kind: String, id: String): DreamWakingPage {
@@ -98,22 +112,59 @@ internal fun archivedDreamWakingPage(page: JSONObject, role: String, kind: Strin
 }
 
 /** Search a bounded batch of source pages, preserving an explicit continuation for longer archives. */
-internal suspend fun searchDreamWakingNotes(
-    start: Int,
-    seen: Set<String>,
-    load: (Int) -> DreamWakingPage,
-): DreamWakingPage {
+internal suspend fun searchDreamWakingNotes(start: Int, load: (Int) -> DreamWakingPage): DreamWakingPage {
     var offset = start
     repeat(12) {
         currentCoroutineContext().ensureActive()
         val source = load(offset)
         val next = source.nextOffset
         check(next == null || next > offset)
-        val notes = source.notes.filterNot { it.id in seen }
-        if (notes.isNotEmpty() || next == null) return DreamWakingPage(notes, next)
+        if (source.notes.isNotEmpty()) return source.copy(sourceOffset = offset)
+        if (next == null) return source
         offset = next
     }
     return DreamWakingPage(emptyList(), offset)
+}
+
+private suspend fun <T> wakingRead(block: suspend () -> T): Result<T> = try {
+    Result.success(block())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (failure: Exception) {
+    Result.failure(failure)
+}
+
+internal suspend fun readDreamWakingBrowse(browse: DreamWakingBrowse, load: (Int) -> DreamWakingPage): DreamWakingBrowse {
+    return when (val request = requireNotNull(browse.request)) {
+        is DreamWakingRequest.Show -> {
+            val checked = wakingRead { load(request.offset) }
+            browse.copy(notes = checked.getOrNull()?.notes.orEmpty(), request = null,
+                retry = if (checked.isFailure) request else browse.retry)
+        }
+        is DreamWakingRequest.Search -> {
+            val found = wakingRead { searchDreamWakingNotes(request.offset, load) }.getOrNull()
+            val matchOffset = found?.sourceOffset
+            if (matchOffset != null) {
+                browse.copy(pages = browse.pages + matchOffset, pageIndex = browse.pages.size, notes = found.notes,
+                    nextOffset = found.nextOffset, request = null, incomplete = false)
+            } else {
+                // The search and the previously displayed page are independent reads.
+                val current = browse.pages.getOrNull(browse.pageIndex)
+                val checked = current?.let { wakingRead { load(it) } }
+                browse.copy(
+                    notes = checked?.getOrNull()?.notes.orEmpty(),
+                    nextOffset = if (found == null) browse.nextOffset else found.nextOffset,
+                    request = null,
+                    retry = when {
+                        found == null -> request
+                        current != null && checked?.isFailure == true -> DreamWakingRequest.Show(current)
+                        else -> null
+                    },
+                    incomplete = found?.nextOffset != null,
+                )
+            }
+        }
+    }
 }
 
 /** Only the existing user-facing waking note can supply an excerpt beside this dream. */

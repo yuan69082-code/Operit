@@ -40,9 +40,15 @@ class DreamArchiveFollowupTest {
         assertNull(dreamNextSegmentOffset(20, 20))
     }
 
+    @Test fun sceneChunksKeepTheUnicodePairTogetherAtTheDisplayBoundary() {
+        val prefix = "场".repeat(2499)
+        assertEquals(listOf(prefix, "🌱末尾"), dreamTextChunks(prefix + "🌱末尾"))
+        assertEquals(listOf(prefix + "末", "尾"), dreamTextChunks(prefix + "末尾"))
+    }
+
     @Test fun oneSearchFindsTheExactReferenceAfterTenNonmatchingPages() = runBlocking {
         val calls = mutableListOf<Int>()
-        val found = searchDreamWakingNotes(0, emptySet()) { offset ->
+        val found = searchDreamWakingNotes(0) { offset ->
             calls.add(offset)
             val page = JSONObject().put("items", JSONArray()
                 .put(note("other-role", owner = "other"))
@@ -58,35 +64,79 @@ class DreamArchiveFollowupTest {
         assertEquals((0..80 step 8).toList(), calls)
         assertEquals(listOf("matched"), found.notes.map { it.id })
         assertEquals(listOf(3L), found.notes.single().excerpt.citedVersions)
+        assertEquals(80, found.sourceOffset)
         assertNull(found.nextOffset)
     }
 
     @Test fun aBoundedOrExhaustedSearchKeepsTheVisibleNotePage() = runBlocking {
         val note = DreamWakingNote("already-found", 1, DreamWakingExcerpt("先找到的随记", listOf(3L)))
-        val visible = DreamWakingBrowse().requestNext().complete(DreamWakingPage(listOf(note), 8))
-        val pending = searchDreamWakingNotes(8, setOf(note.id)) { offset -> DreamWakingPage(listOf(note), offset + 8) }
-        val partial = visible.requestNext().complete(pending)
+        val first = DreamWakingPage(listOf(note), 8)
+        val visible = readDreamWakingBrowse(DreamWakingBrowse()) { first }
+        val partial = readDreamWakingBrowse(visible.requestNext()) { offset ->
+            if (offset == 0) first else DreamWakingPage(emptyList(), offset + 8)
+        }
 
         assertEquals(listOf(note), partial.notes)
         assertTrue(partial.incomplete)
         assertEquals(104, partial.nextOffset)
 
-        val empty = searchDreamWakingNotes(104, setOf(note.id)) { DreamWakingPage(emptyList(), null) }
-        val exhausted = partial.requestNext().complete(empty)
+        val exhausted = readDreamWakingBrowse(partial.requestNext()) { offset ->
+            if (offset == 0) first else DreamWakingPage(emptyList(), null)
+        }
         assertFalse(exhausted.incomplete)
         assertNull(exhausted.nextOffset)
         assertEquals(listOf(note), exhausted.notes)
     }
 
-    @Test fun aFailedRecheckDropsCachedProseAndKeepsTheExactRetryOffset() {
+    @Test fun aFailedSearchKeepsPageAAndRetriesTheSameOffsetAfterRevalidatingA() = runBlocking {
         val note = DreamWakingNote("could-be-withdrawn", 1, DreamWakingExcerpt("先找到的随记", listOf(3L)))
-        val visible = DreamWakingBrowse().requestNext().complete(DreamWakingPage(listOf(note), 8))
-        val failed = visible.requestNext().fail()
+        val updated = note.copy(excerpt = note.excerpt.copy(text = "重新核对的随记"))
+        val visible = readDreamWakingBrowse(DreamWakingBrowse()) { DreamWakingPage(listOf(note), 8) }
+        val calls = mutableListOf<Int>()
+        val failed = readDreamWakingBrowse(visible.requestNext()) { offset ->
+            calls.add(offset)
+            if (offset == 8) error("读取失败")
+            DreamWakingPage(listOf(updated), 8)
+        }
+        assertEquals(listOf(8, 0), calls)
+        assertEquals(listOf(0), failed.pages)
+        assertEquals(listOf(updated), failed.notes)
+        assertEquals(DreamWakingRequest.Search(8), failed.retry)
 
-        assertTrue(failed.failed)
-        assertTrue(failed.notes.isEmpty())
-        assertTrue(failed.pages.isEmpty())
-        assertEquals(8, failed.requestNext().requestOffset)
+        val recovered = readDreamWakingBrowse(failed.retryRequest()) { offset ->
+            assertEquals(8, offset)
+            DreamWakingPage(listOf(note.copy(id = "next")), null)
+        }
+        assertEquals(listOf(0, 8), recovered.pages)
+        assertEquals(1, recovered.pageIndex)
+        assertNull(recovered.retry)
+    }
+
+    @Test fun backAndSamePageRecheckNeverRevealWithdrawnCachedText() = runBlocking {
+        val a = DreamWakingNote("first", 1, DreamWakingExcerpt("此前可见", listOf(3L)))
+        val first = readDreamWakingBrowse(DreamWakingBrowse()) { DreamWakingPage(listOf(a), 8) }
+        val second = readDreamWakingBrowse(first.requestNext()) { DreamWakingPage(listOf(a.copy(id = "second")), null) }
+        val back = second.requestPage(0)
+        assertTrue(back.notes.isEmpty())
+        val withdrawn = readDreamWakingBrowse(back) { offset ->
+            assertEquals(0, offset)
+            val page = JSONObject().put("items", JSONArray().put(note("first").put("withdrawn", true)))
+            archivedDreamWakingPage(PrivateStateView.project(page), "role", "dream_process", "original")
+        }
+        assertEquals(listOf(0, 8), withdrawn.pages)
+        assertTrue(withdrawn.notes.isEmpty())
+        val interrupted = readDreamWakingBrowse(first.requestNext()) { error("无法核对") }
+        assertEquals(DreamWakingRequest.Search(8), interrupted.retry)
+        assertTrue(interrupted.notes.isEmpty())
+
+        val staleDisplay = first.revalidate()
+        assertTrue(staleDisplay.notes.isEmpty())
+        val updated = readDreamWakingBrowse(staleDisplay) { offset ->
+            assertEquals(0, offset)
+            DreamWakingPage(emptyList(), 8)
+        }
+        assertTrue(updated.notes.isEmpty())
+        assertEquals(listOf(0), updated.pages)
     }
 
     private fun note(

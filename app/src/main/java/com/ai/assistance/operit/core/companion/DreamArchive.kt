@@ -135,7 +135,7 @@ internal class DreamArchive(private val context: Context) {
             else -> "参与式梦"
         }
         return JSONObject().put("id", row.getString("id")).put("kind", kind)
-            .put("at", row.getLong("at")).put("status", row.optString("status", "saved"))
+            .put("at", row.optLong("at")).put("status", row.optString("status", "saved"))
             .put("design", row.optJSONObject("design")).put("cross_night", row.opt("cross_night"))
             .put("subject_turns", row.optInt("next_step") / 2)
             .put("planned_turns", row.optJSONObject("design")?.optInt("interactions") ?: row.optJSONObject("plan")?.optInt("steps") ?: 0)
