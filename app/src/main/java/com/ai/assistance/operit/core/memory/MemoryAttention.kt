@@ -225,9 +225,11 @@ internal class AttentionReader(private val db: SupportSQLiteDatabase) {
     internal fun material(actor: String, source: JSONObject, lane: String, reason: String, length: Int, keys: List<String> = emptyList()): JSONObject {
         val uuid = source.getString("uuid")
         val version = source.getInt("version")
+        // Old quotes stay searchable in history. Only this revision's citations
+        // can establish that a chat excerpt is already covered by this material.
         val points = db.query("""SELECT p.point,s.chat,s.at FROM dm_point p
             LEFT JOIN dm_source s ON s.actor=p.actor AND s.id=p.source AND s.author IN ('user','ai','assistant')
-            WHERE p.actor=? AND p.uuid=? ORDER BY p.point LIMIT 4""", arrayOf<Any>(actor, uuid)).use { c ->
+            WHERE p.actor=? AND p.uuid=? AND p.version=? ORDER BY p.point LIMIT 4""", arrayOf<Any>(actor, uuid, version)).use { c ->
             JSONArray().apply {
                 while (c.moveToNext()) {
                     put("daily-point:" + c.getString(0))
