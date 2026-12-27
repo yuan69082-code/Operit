@@ -24,9 +24,14 @@ class AutonomousJournal(private val context: Context) {
     fun page(role: String, offset: Int = 0): JSONObject {
         require(offset >= 0)
         val rows = store.activityPage(role, "visible_runs", "private", offset)
-        for (row in rows.take(8)) describePeerRun(row) { store.activityRead(role, "peer_checkpoint", it) }
-        return JSONObject().put("items", JSONArray(rows.take(8)))
+        return JSONObject().put("items", JSONArray(augmentVisibleRuns(role, rows.take(8))))
             .put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
+    }
+
+    /** Also used by the dated archive, whose keys have already been paged. */
+    internal fun augmentVisibleRuns(role: String, rows: List<JSONObject>): List<JSONObject> {
+        for (row in rows) describePeerRun(row) { store.activityRead(role, "peer_checkpoint", it) }
+        return rows
     }
 
     internal fun diagnostic(role: String, stage: String, failure: Exception) {
