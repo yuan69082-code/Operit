@@ -215,6 +215,20 @@ class DocumentReadEntryPointsTest {
         assertArrayEquals(bytes, file.readBytes())
     }
 
+    @Test fun repositoryDestinationNeverFallsBackToTheLocalSource() {
+        val source = temp.newFile("original").apply { writeText("KEEP-0123456789") }
+        for (target in listOf("repo:missing-for-test", "unknown")) {
+            val result = handler.executeTool(AITool("copy_file", listOf(
+                ToolParameter("source", source.absolutePath),
+                ToolParameter("destination", source.absolutePath),
+                ToolParameter("source_environment", "android"),
+                ToolParameter("dest_environment", target)
+            )))
+            assertFalse(result.success)
+            assertEquals("KEEP-0123456789", source.readText())
+        }
+    }
+
     @Test fun malformedWriteInputsCannotBecomeTruncation() {
         val target = temp.newFile("existing.txt").apply { writeText("KEEP-0123456789") }
         for (bad in listOf("!", "!!!!", " ", "A", "Y?WJj", "YWJj==")) {

@@ -1346,7 +1346,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         val dstEnv = destEnvironment ?: environment ?: "android"
         
         // 如果是 Linux 环境或跨环境操作，委托给父类处理
-        if (srcEnv.lowercase() == "linux" || dstEnv.lowercase() == "linux") {
+        if (!srcEnv.equals("android", true) || !dstEnv.equals("android", true)) {
             return super.copyFile(tool)
         }
         

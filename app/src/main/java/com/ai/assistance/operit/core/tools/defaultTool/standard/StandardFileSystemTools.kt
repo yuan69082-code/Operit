@@ -51,6 +51,7 @@ import com.ai.assistance.operit.util.HttpMultiPartDownloader
 import com.ai.assistance.operit.util.FFmpegUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -2298,301 +2299,67 @@ open class StandardFileSystemTools(protected val context: Context) {
         destEnvironment: String,
         recursive: Boolean
     ): ToolResult {
-        // 目标路径保持原样，让 Linux 文件系统提供者处理 ~ 的展开
-        val finalDestPath = destPath
-
+        val fromLinux = isLinuxEnvironment(sourceEnvironment)
+        var started = false
+        var files = 0L
+        var bytes = 0L
         return try {
-            AppLogger.d(
-                TAG,
-                "Cross-environment copy: $sourceEnvironment:$sourcePath -> $destEnvironment:$finalDestPath"
-            )
-
-            // 1. 检查源文件是否存在
-            val sourceExists = if (isLinuxEnvironment(sourceEnvironment)) {
-                getLinuxFileSystem().exists(sourcePath)
-            } else {
-                File(sourcePath).exists()
-            }
-
-            if (!sourceExists) {
-                return ToolResult(
-                    toolName = toolName,
-                    success = false,
-                    result = FileOperationData(
-                        operation = "copy",
-                        path = sourcePath,
-                        successful = false,
-                        details = "Failed to read source file"
-                    ),
-                    error = "Failed to read source file"
-                )
-            }
-
-            // 2. 检查是否是目录
-            val isDirectory = if (isLinuxEnvironment(sourceEnvironment)) {
-                getLinuxFileSystem().isDirectory(sourcePath)
-            } else {
-                File(sourcePath).isDirectory
-            }
-
-            if (isDirectory) {
-                if (!recursive) {
-                    return ToolResult(
-                        toolName = toolName,
-                        success = false,
-                        result = FileOperationData(
-                            operation = "copy",
-                            path = sourcePath,
-                            successful = false,
-                            details = "Cannot copy directory without recursive flag"
-                        ),
-                        error = "Cannot copy directory without recursive flag"
-                    )
-                }
-
-                // 目录复制：递归复制所有文件
-                return copyDirectoryCrossEnvironment(
-                    toolName,
-                    sourcePath,
-                    finalDestPath,
-                    sourceEnvironment,
-                    destEnvironment
-                )
-            }
-
-            // 3. 获取文件大小
-            val fileSize = if (isLinuxEnvironment(sourceEnvironment)) {
-                getLinuxFileSystem().getFileSize(sourcePath)
-            } else {
-                File(sourcePath).length()
-            }
-
-            // 4. 统一分块传输（10MB 缓冲）
-            val BUFFER_SIZE = 10 * 1024 * 1024
-            var totalBytes = 0L
-
-            if (isLinuxEnvironment(sourceEnvironment)) {
-                // 从 Linux 读取并写入
-                val content = getLinuxFileSystem().readFile(sourcePath) ?: return ToolResult(
-                    toolName = toolName,
-                    success = false,
-                    result = FileOperationData(
-                        operation = "copy",
-                        path = sourcePath,
-                        successful = false,
-                        details = "Failed to read source file"
-                    ),
-                    error = "Failed to read source file"
-                )
-                val bytes = content.toByteArray(Charsets.UTF_8)
-
-                if (isLinuxEnvironment(destEnvironment)) {
-                    val result = getLinuxFileSystem().writeFileBytes(finalDestPath, bytes)
-                    if (!result.success) {
-                        return ToolResult(
-                            toolName = toolName,
-                            success = false,
-                            result = FileOperationData(
-                                operation = "copy",
-                                path = sourcePath,
-                                successful = false,
-                                details = result.message
-                            ),
-                            error = result.message
-                        )
+            // A connection change must not redirect the next child to another server.
+            val provider = getLinuxFileSystem()
+            suspend fun copyEntry(src: String, dst: String) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val local = File(if (fromLinux) dst else src)
+                val directory = if (fromLinux) provider.isDirectory(src) else local.isDirectory
+                if (directory) {
+                    if (!recursive) throw IOException("Cannot copy directory without recursive flag")
+                    val names = (if (fromLinux) provider.listDirectory(src)?.map { it.name }
+                        else local.list()?.toList()) ?: throw IOException("Could not list source directory: $src")
+                    if (names.any { it.isEmpty() || it == "." || it == ".." || '/' in it }) {
+                        throw IOException("Invalid entry in source directory: $src")
                     }
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    started = true
+                    if (fromLinux) {
+                        if (!local.mkdirs() && !local.isDirectory) throw IOException("Cannot create $dst")
+                    } else {
+                        val result = provider.createDirectory(dst, createParents = true)
+                        if (!result.success) throw IOException(result.message)
+                    }
+                    for (name in names) {
+                        copyEntry("${src.trimEnd('/')}/$name", "${dst.trimEnd('/')}/$name")
+                    }
+                    return
+                }
+                // The two provider APIs accept bytes. Do not decode arbitrary data as UTF-8
+                // or open the destination until the source is completely available.
+                val size = if (fromLinux) provider.getFileSize(src) else local.length()
+                val data = if (fromLinux) {
+                    provider.readFileBytes(src) ?: throw IOException("Could not read source: $src")
+                } else local.readBytes()
+                if (size > 0 && data.size.toLong() != size) throw IOException("Source size changed: $src")
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                started = true
+                if (fromLinux) {
+                    local.parentFile?.mkdirs()
+                    local.writeBytes(data)
                 } else {
-                    File(finalDestPath).apply { parentFile?.mkdirs() }.writeBytes(bytes)
+                    val result = provider.writeFileBytes(dst, data)
+                    if (!result.success) throw IOException(result.message)
                 }
-                totalBytes = bytes.size.toLong()
-            } else {
-                // 从 Android 读取并写入
-                val sourceFile = File(sourcePath)
-                sourceFile.inputStream().use { input ->
-                    val buffer = ByteArray(BUFFER_SIZE)
-                    val outputStream = if (isLinuxEnvironment(destEnvironment)) {
-                        java.io.ByteArrayOutputStream()
-                    } else {
-                        File(finalDestPath).apply { parentFile?.mkdirs() }.outputStream()
-                    }
-
-                    outputStream.use { output ->
-                        var bytesRead: Int
-                        while (input.read(buffer).also { bytesRead = it } != -1) {
-                            output.write(buffer, 0, bytesRead)
-                            totalBytes += bytesRead
-                        }
-                    }
-
-                    if (isLinuxEnvironment(destEnvironment)) {
-                        val bytes = (outputStream as java.io.ByteArrayOutputStream).toByteArray()
-                        val result = getLinuxFileSystem().writeFileBytes(finalDestPath, bytes)
-                        if (!result.success) {
-                            return ToolResult(
-                                toolName = toolName,
-                                success = false,
-                                result = FileOperationData(
-                                    operation = "copy",
-                                    path = sourcePath,
-                                    successful = false,
-                                    details = result.message
-                                ),
-                                error = result.message
-                            )
-                        }
-                    }
-                }
+                files++
+                bytes += data.size
             }
-
-            // 5. 验证成功
-            AppLogger.d(TAG, "Successfully copied file cross-environment: $totalBytes bytes")
-            return ToolResult(
-                toolName = toolName,
-                success = true,
-                result = FileOperationData(
-                    operation = "copy",
-                    path = sourcePath,
-                    successful = true,
-                    details = "Successfully copied file from $sourceEnvironment:$sourcePath to $destEnvironment:$finalDestPath ($totalBytes bytes)"
-                ),
-                error = ""
-            )
+            copyEntry(sourcePath, destPath)
+            val details = "Copied $sourceEnvironment:$sourcePath to $destEnvironment:$destPath ($files files, $bytes bytes)"
+            ToolResult(toolName, true, FileOperationData(operation = "copy", path = sourcePath,
+                successful = true, details = details, destination = destPath), error = "")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            AppLogger.e(TAG, "Error copying file cross-environment", e)
-            return ToolResult(
-                toolName = toolName,
-                success = false,
-                result = FileOperationData(
-                    operation = "copy",
-                    path = sourcePath,
-                    successful = false,
-                    details = "Error copying file cross-environment: ${e.message}"
-                ),
-                error = "Error copying file cross-environment: ${e.message}"
-            )
-        }
-    }
-
-    /**
-     * 跨环境递归复制目录
-     */
-    private suspend fun copyDirectoryCrossEnvironment(
-        toolName: String,
-        sourcePath: String,
-        destPath: String,
-        sourceEnvironment: String,
-        destEnvironment: String
-    ): ToolResult {
-        // 目标路径保持原样，让 Linux 文件系统提供者处理 ~ 的展开
-        val finalDestPath = destPath
-
-        return try {
-            AppLogger.d(
-                TAG,
-                "Cross-environment directory copy: $sourceEnvironment:$sourcePath -> $destEnvironment:$finalDestPath"
-            )
-
-            // 1. 创建目标目录
-            if (isLinuxEnvironment(destEnvironment)) {
-                val result = getLinuxFileSystem().createDirectory(finalDestPath, createParents = true)
-                if (!result.success) {
-                    return ToolResult(
-                        toolName = toolName,
-                        success = false,
-                        result = FileOperationData(
-                            operation = "copy",
-                            path = sourcePath,
-                            successful = false,
-                            details = "Failed to create destination directory: ${result.message}"
-                        ),
-                        error = "Failed to create destination directory: ${result.message}"
-                    )
-                }
-            } else {
-                val destDir = File(finalDestPath)
-                if (!destDir.exists()) {
-                    destDir.mkdirs()
-                }
-            }
-
-            // 2. 列出源目录内容
-            val entries = if (isLinuxEnvironment(sourceEnvironment)) {
-                getLinuxFileSystem().listDirectory(sourcePath)?.map { fileInfo ->
-                    Pair(fileInfo.name, fileInfo.isDirectory)
-                } ?: emptyList()
-            } else {
-                File(sourcePath).listFiles()?.map { file ->
-                    Pair(file.name, file.isDirectory)
-                } ?: emptyList()
-            }
-
-            // 3. 递归复制每个条目
-            var copiedFiles = 0
-            var copiedDirs = 0
-            for ((name, isDir) in entries) {
-                val srcFullPath =
-                    if (sourcePath.endsWith("/")) "$sourcePath$name" else "$sourcePath/$name"
-                val dstFullPath =
-                    if (finalDestPath.endsWith("/")) "$finalDestPath$name" else "$finalDestPath/$name"
-
-                if (isDir) {
-                    val result = copyDirectoryCrossEnvironment(
-                        toolName,
-                        srcFullPath,
-                        dstFullPath,
-                        sourceEnvironment,
-                        destEnvironment
-                    )
-                    if (result.success) {
-                        copiedDirs++
-                    } else {
-                        AppLogger.w(TAG, "Failed to copy directory: $srcFullPath")
-                    }
-                } else {
-                    val result = copyFileCrossEnvironment(
-                        toolName,
-                        srcFullPath,
-                        dstFullPath,
-                        sourceEnvironment,
-                        destEnvironment,
-                        recursive = false
-                    )
-                    if (result.success) {
-                        copiedFiles++
-                    } else {
-                        AppLogger.w(TAG, "Failed to copy file: $srcFullPath")
-                    }
-                }
-            }
-
-            AppLogger.d(
-                TAG,
-                "Successfully copied directory: $copiedFiles files, $copiedDirs subdirectories"
-            )
-            return ToolResult(
-                toolName = toolName,
-                success = true,
-                result = FileOperationData(
-                    operation = "copy",
-                    path = sourcePath,
-                    successful = true,
-                    details = "Successfully copied directory from $sourceEnvironment:$sourcePath to $destEnvironment:$finalDestPath ($copiedFiles files, $copiedDirs subdirectories)"
-                ),
-                error = ""
-            )
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Error copying directory cross-environment", e)
-            return ToolResult(
-                toolName = toolName,
-                success = false,
-                result = FileOperationData(
-                    operation = "copy",
-                    path = sourcePath,
-                    successful = false,
-                    details = "Error copying directory cross-environment: ${e.message}"
-                ),
-                error = "Error copying directory cross-environment: ${e.message}"
-            )
+            val status = if (started) "Destination may be incomplete. Check it before retrying." else "Destination untouched."
+            val error = "Cross-environment copy failed: ${e.message}. $status"
+            ToolResult(toolName, false, FileOperationData(operation = "copy", path = sourcePath,
+                successful = false, details = error, destination = destPath), error = error)
         }
     }
 
@@ -2624,29 +2391,26 @@ open class StandardFileSystemTools(protected val context: Context) {
         }
 
         // 确定源和目标环境
-        val srcEnv = sourceEnvironment ?: environment ?: "android"
-        val dstEnv = destEnvironment ?: environment ?: "android"
-
-        if ((isSafEnvironment(srcEnv) || isSafEnvironment(dstEnv)) &&
-            (isLinuxEnvironment(srcEnv) || isLinuxEnvironment(dstEnv))) {
-            return ToolResult(
-                toolName = tool.name,
-                success = false,
-                result = FileOperationData(
-                    operation = "copy",
-                    path = sourcePath,
-                    successful = false,
-                    details = "Repository environment cannot be used with linux environment"
-                ),
-                error = "Repository environment cannot be used with linux environment"
-            )
+        val srcEnv = (sourceEnvironment ?: environment).orEmpty().ifBlank { "android" }
+        val dstEnv = (destEnvironment ?: environment).orEmpty().ifBlank { "android" }
+        if (listOf(srcEnv, dstEnv).any { !it.equals("android", true) && !isLinuxEnvironment(it) && !isSafEnvironment(it) }) {
+            return ToolInputs.rejected(tool, "Unknown copy environment. Use android, linux or repo:<id>.")
         }
 
-        // 检查是否是跨环境复制
-        val isCrossEnvironment = srcEnv.lowercase() != dstEnv.lowercase()
-
-        // 如果是跨环境复制，使用特殊处理
-        if (isCrossEnvironment) {
+        val usesSaf = isSafEnvironment(srcEnv) || isSafEnvironment(dstEnv) ||
+            sourcePath.startsWith("content://", true) || destPath.startsWith("content://", true)
+        if (usesSaf) {
+            if (isLinuxEnvironment(srcEnv) || isLinuxEnvironment(dstEnv)) {
+                return ToolInputs.rejected(tool, "Repository environment cannot be used with linux environment")
+            }
+            return safTools.copyFile(tool)
+        }
+        if (isLinuxEnvironment(srcEnv) != isLinuxEnvironment(dstEnv)) {
+            for ((env, path, field) in listOf(Triple(srcEnv, sourcePath, "source"), Triple(dstEnv, destPath, "destination"))) {
+                val invalid = if (isLinuxEnvironment(env)) PathValidator.validateLinuxPath(path, tool.name, field)
+                    else PathValidator.validateAndroidPath(path, tool.name, field)
+                if (invalid != null) return invalid
+            }
             return copyFileCrossEnvironment(
                 toolName = tool.name,
                 sourcePath = sourcePath,
@@ -2671,9 +2435,6 @@ open class StandardFileSystemTools(protected val context: Context) {
             )
         }
 
-        if (isSafEnvironment(srcEnv) || isSafEnvironment(dstEnv) || isSafEnvironment(environment)) {
-            return safTools.copyFile(tool)
-        }
         PathValidator.validateAndroidPath(sourcePath, tool.name, "source")?.let { return it }
         PathValidator.validateAndroidPath(destPath, tool.name, "destination")?.let { return it }
 
