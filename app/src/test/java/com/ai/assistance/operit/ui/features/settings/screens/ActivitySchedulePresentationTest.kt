@@ -47,6 +47,7 @@ class ActivitySchedulePresentationTest {
         assertEquals("已保存的主动联系安排", receipt.label)
         assertTrue(receipt.showTime)
         assertTrue(receipt.showPurpose)
+        assertEquals("这次安排的结果暂时无法核对", activitySchedulePresentation(saved.put("saved", false)).label)
     }
 
     private fun calendarReceipt(count: Any, source: String) = JSONObject()

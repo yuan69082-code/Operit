@@ -18,6 +18,7 @@ internal fun activitySchedulePresentation(record: JSONObject): ActivityScheduleP
         else -> ""
     }
     val unavailable = ActivitySchedulePresentation("这次安排的结果暂时无法核对", showTime = false, showPurpose = false)
+    if (record.has("saved") && record.opt("saved") != true) return unavailable
     val calendar = record.opt("calendar")
     if (record.has("cancelled")) {
         if (calendar != true || record.opt("saved") != true || source !in setOf("contact", "exploration") ||
