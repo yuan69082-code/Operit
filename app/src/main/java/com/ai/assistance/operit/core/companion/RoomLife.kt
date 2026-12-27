@@ -6,7 +6,9 @@ import com.ai.assistance.operit.data.preferences.AssistantScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.ZoneId
@@ -60,7 +62,7 @@ internal class RoomLife(private val context: Context) {
         check(AssistantScope.callerId() == null)
         return withContext(Dispatchers.IO) {
             val state = InternalStateStore(context)
-            suspend fun valid() = AssistantWindowRouter.chat(context, role) == chat && !state.requireRecipient(role, chat)
+            suspend fun valid() = AssistantWindowRouter.wakeChat(context, role) == chat
             if (!valid()) return@withContext null
             val result = store.syncLocked(SubjectStateBoundary.scope(role, "internal-state")) {
                 val enabled = state.enabled(role)
@@ -76,7 +78,13 @@ internal class RoomLife(private val context: Context) {
         }
     }
 
-    fun observe(role: String, chat: String): Flow<RoomMoment?> = flow {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observe(role: String, chat: String): Flow<RoomMoment?> =
+        AssistantWindowRouter.privateOwner(context, role, chat).flatMapLatest { matches ->
+            if (matches) observeChanges(role, chat) else flowOf(null)
+        }
+
+    private fun observeChanges(role: String, chat: String): Flow<RoomMoment?> = flow {
         val updates = Channel<Unit>(Channel.CONFLATED)
         val preferences = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "internal_state:$role" || key == "assistant_window:$role" || key == null) updates.trySend(Unit)

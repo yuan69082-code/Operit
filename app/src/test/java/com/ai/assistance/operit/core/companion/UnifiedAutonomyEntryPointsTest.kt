@@ -12,7 +12,9 @@ import com.ai.assistance.operit.data.repository.ChatHistoryManager
 import com.ai.assistance.operit.services.ChatServiceCore
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
@@ -184,6 +186,22 @@ class UnifiedAutonomyEntryPointsTest {
         assertEquals(1, wake.ids.size)
         play.finishWake(wake, "handled")
         assertNull(play.claimWake())
+    }
+
+    @Test fun roomClearsOnReassignmentEvenWithoutAnInboxPreferenceChange(): Unit = runBlocking {
+        val other = CharacterCardManager.getInstance(context).createCharacterCard(CharacterCard("", "另一助手"))
+        val dao = com.ai.assistance.operit.data.db.AppDatabase.getDatabase(context).chatDao()
+        val observed = mutableListOf<String?>()
+        withTimeout(10_000L) {
+            RoomLife(context).observe(role, chat).take(3).collect { view ->
+                observed += view?.role
+                when (observed.size) {
+                    1 -> dao.setChatOwner(chat, "另一助手", other, null)
+                    2 -> dao.setChatOwner(chat, "统一日程测试", role, null)
+                }
+            }
+        }
+        assertEquals(listOf(role, null, role), observed)
     }
 
     @Test fun reassignmentDoesNotTransferOrConsumeAnOldPrivateWake(): Unit = runBlocking {
