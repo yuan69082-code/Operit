@@ -96,6 +96,8 @@ class LifeOriginTest {
         assertNotNull(ref.message(chat, key, at, 1, 0, role, item.getString("text")))
         assertNull(ref.message(chat, -key, at, 1, 0, role, item.getString("text")))
         assertNull(ref.message(chat, key, at, 1, 0, "user", item.getString("text")))
+        assertNull(PrivateRecordReference.read(role, origin(item.put("author", "user"))))
+        item.put("author", role)
         for (bad in listOf("0", "-0", "+7", "-07", "1E8", Long.MIN_VALUE.toString())) {
             locator.put("message_id", bad)
             assertNull(PrivateRecordReference.read(role, origin(item)))

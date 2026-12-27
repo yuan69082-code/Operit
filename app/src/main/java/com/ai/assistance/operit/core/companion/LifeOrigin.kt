@@ -84,7 +84,8 @@ internal data class LifeOrigin private constructor(
                     (id.startsWith("input:") || id == "message:$chat:user:$sourceAt") } ?: return null
                 // persistWakeMessage reserves a negative primary key for an explicit contact.
                 "message" -> chat.takeIf {
-                    id.toLongOrNull()?.takeIf { it != 0L && it != Long.MIN_VALUE }?.toString() == id
+                    id.toLongOrNull()?.takeIf { key -> key > 0L ||
+                        (key < 0L && key != Long.MIN_VALUE && route.text("author") == role) }?.toString() == id
                 } ?: return null
                 "study_reply" -> route.text("book") ?: return null
                 "activity_part" -> route.text("activity_id")?.takeIf { id.startsWith("$it:") } ?: return null
