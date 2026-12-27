@@ -7,7 +7,7 @@ import android.os.ParcelFileDescriptor
 import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolResult
-import com.ai.assistance.operit.util.OCRUtils
+import com.ai.assistance.operit.util.ChineseScreenOcr
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -54,7 +54,8 @@ internal object DocumentAccess {
                     val bitmap = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
                     try {
                         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        OCRUtils.recognizeText(context, bitmap, OCRUtils.Quality.HIGH)
+                        // Use the same local recognizer as HIGH mode, preserving failure vs. no text.
+                        ChineseScreenOcr.recognize(context, bitmap)
                     } finally {
                         bitmap.recycle()
                     }

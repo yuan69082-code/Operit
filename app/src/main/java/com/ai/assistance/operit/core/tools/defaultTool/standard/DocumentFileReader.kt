@@ -159,7 +159,8 @@ internal object DocumentFileReader {
                     ocr(file, number)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: IOException) {
+                } catch (_: Exception) {
+                    // Rendering or recognition failed for this page. Preserve other native text.
                     ocrUnavailable = true
                     skipped = true
                     ""

@@ -128,6 +128,21 @@ class DocumentReadEntryPointsTest {
         assertEquals("2| b\n3| c", (throughEnd.result as FilePartContentData).content)
     }
 
+    @Test fun recognizerFailureAndBlankPageHaveDifferentReceipts() = runBlocking {
+        val file = temp.newFile("scan.pdf")
+        PDDocument().use { doc -> doc.addPage(PDPage()); doc.save(file) }
+        suspend fun call(ocr: suspend (File, Int) -> String) = DocumentFileReader.read(
+            AITool("read_file"), file, file.path, "android", "pdf", ocr)
+        val blank = call { _, _ -> "" }
+        val failed = call { _, _ -> error("recognizer unavailable") }
+        assertFalse(blank.success)
+        assertFalse(failed.success)
+        assertFalse("识别未完成" in blank.error.orEmpty())
+        assertTrue("识别未完成" in failed.error.orEmpty())
+        val cancelled = runCatching { call { _, _ -> throw kotlinx.coroutines.CancellationException() } }
+        assertTrue(cancelled.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+    }
+
     @Test fun longWordLineCanBeReassembledWithoutDroppingEmoji() {
         val source = temp.newFile("report.DOCX")
         val value = (1..8500).joinToString("") { "片段$it😀" }
