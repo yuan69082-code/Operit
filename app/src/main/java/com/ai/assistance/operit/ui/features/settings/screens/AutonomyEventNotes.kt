@@ -15,10 +15,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.ai.assistance.operit.core.companion.ActivityNotes
-import com.ai.assistance.operit.core.companion.AutonomousJournal
 import com.ai.assistance.operit.core.companion.CalendarSurprises
 import com.ai.assistance.operit.core.companion.PrivateStateView
 import com.ai.assistance.operit.util.AppLogger
+import com.ai.assistance.operit.core.companion.VisibleActivityArchive
+import com.ai.assistance.operit.core.companion.VisibleActivityBrowse
+import com.ai.assistance.operit.core.companion.VisibleActivitySource
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.time.*
@@ -59,7 +61,11 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onR
                 } }
                 error = ""
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { AppLogger.e("AutonomyNote", "读取事件随记失败", failure); error = "随记暂时未能读取，原记录保留。" }
+            catch (failure: Exception) {
+                AppLogger.e("AutonomyNote", "读取事件随记失败", failure)
+                heads = emptyList()
+                error = "随记暂时未能读取，原记录保留。"
+            }
             finally { loading = false }
             delay(10_000)
         } }
@@ -127,15 +133,16 @@ internal fun AutonomyEventNote(role: String, item: JSONObject, zone: ZoneId, onR
 internal fun AutonomyDateRecords(role: String, date: LocalDate, zone: ZoneId) {
     val context = LocalContext.current
     val title = date.format(DateTimeFormatter.ofPattern("M月d日"))
+    val archive = remember(context) { VisibleActivityArchive(context) }
     com.ai.assistance.operit.ui.components.VioDatePill(title)
     key(role, date, zone) {
         AutonomyRecordFeed(
-            date, zone, title = "可见活动与随记",
-            readPage = { offset -> PrivateStateView.project(ActivityNotes.page(context, role, "activity", null, offset)) },
+            date, zone, title = "可见活动与随记", archive = archive,
+            open = { archive.open(role, VisibleActivitySource.NOTES) },
         ) { head -> ActivityNoteCard(role, head, displayZone = zone) }
         AutonomyRecordFeed(
-            date, zone, title = "唤醒与运行记录",
-            readPage = { offset -> PrivateStateView.project(AutonomousJournal(context).page(role, offset)) },
+            date, zone, title = "唤醒与运行记录", archive = archive,
+            open = { archive.open(role, VisibleActivitySource.RUN_LOG) },
         ) { row ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("${Instant.ofEpochMilli(row.getLong("at")).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))} · ${row.getString("source")}",
@@ -157,25 +164,42 @@ private fun AutonomyRecordFeed(
     date: LocalDate,
     zone: ZoneId,
     title: String,
-    readPage: (Int) -> JSONObject,
+    archive: VisibleActivityArchive,
+    open: () -> VisibleActivityBrowse,
     showRecord: @Composable (JSONObject) -> Unit,
 ) {
+    var browse by remember { mutableStateOf<VisibleActivityBrowse?>(null) }
     var next by remember { mutableStateOf<Int?>(0) }
     var rows by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf(false) }
+    var replaceOnSuccess by remember { mutableStateOf(false) }
     var request by remember { mutableIntStateOf(0) }
+    fun identity(row: JSONObject) = row.optString("storage_kind") + ":" + row.getString("id")
+
     LaunchedEffect(request) {
-        val offset = next ?: return@LaunchedEffect
+        var offset = next ?: return@LaunchedEffect
         busy = true
         error = false
         try {
-            val result = withContext(Dispatchers.IO) {
-                readAutonomyRecordBatch(date.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(), offset, readPage)
+            val snapshot = browse ?: withContext(Dispatchers.IO) { open() }.also { browse = it }
+            val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
+            val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            while (true) {
+                val result = withContext(Dispatchers.IO) {
+                    readAutonomyRecordBatch(start, end, offset) {
+                        PrivateStateView.project(archive.page(snapshot, it))
+                    }
+                }
+                next = result.nextOffset
+                if (result.items.isNotEmpty() || result.nextOffset == null) {
+                    rows = (if (replaceOnSuccess) result.items else rows + result.items)
+                        .associateBy(::identity).values.sortedByDescending { it.optLong("at") }
+                    replaceOnSuccess = false
+                    break
+                }
+                offset = result.nextOffset
             }
-            rows = (rows + result.items).distinctBy { it.optString("id") }.sortedByDescending { it.optLong("at") }
-            next = result.nextOffset
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -190,16 +214,19 @@ private fun AutonomyRecordFeed(
         LinearProgressIndicator(Modifier.fillMaxWidth())
         Text("正在查找当天的记录", style = MaterialTheme.typography.bodySmall)
     } else if (error) {
-        Text("这一批记录未能读取。", color = MaterialTheme.colorScheme.error)
+        Text(if (rows.isEmpty()) "这一批记录未能读取。" else "这一批记录未能读取。以下保留上一批成功读取的记录。",
+            color = MaterialTheme.colorScheme.error)
         TextButton(onClick = { request++ }) { Text("重新读取这一批") }
     } else if (rows.isEmpty()) {
         Text(if (next == null) "这一天没有留存这类记录。" else "已读的几页里没有找到当天记录。")
     }
-    rows.forEach { row -> key(row.getString("id")) { showRecord(row) } }
+    rows.forEach { row -> key(identity(row)) { showRecord(row) } }
     if (!busy && !error && next != null) {
         TextButton(onClick = { request++ }) { Text("继续查更早的记录") }
     }
-    if (!busy && (rows.isNotEmpty() || next == null)) {
-        TextButton(onClick = { rows = emptyList(); next = 0; request++ }) { Text("从最新记录重新查看") }
+    if (!busy) {
+        TextButton(onClick = { browse = null; next = 0; replaceOnSuccess = true; request++ }) {
+            Text("从最新记录重新查看")
+        }
     }
 }

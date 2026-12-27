@@ -16,14 +16,18 @@ class AutonomousJournal(private val context: Context) {
     fun page(role: String, offset: Int = 0): JSONObject {
         require(offset >= 0)
         val rows = store.activityPage(role, "visible_runs", "private", offset)
-        for (row in rows.take(8)) if (row.optBoolean("other_phone")) {
+        return JSONObject().put("items", JSONArray(augmentVisibleRuns(role, rows.take(8))))
+            .put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
+    }
+
+    internal fun augmentVisibleRuns(role: String, rows: List<JSONObject>): List<JSONObject> {
+        for (row in rows) if (row.optBoolean("other_phone")) {
             val progress = store.activityRead(role, "peer_checkpoint", row.getString("activity"))
             row.put("detail", "另一台手机 · " + listOf(row.optString("detail"),
                 progress?.optString("progress").orEmpty(), progress?.optString("next_step").orEmpty())
                 .filter { it.isNotBlank() }.joinToString(" · "))
         }
-        return JSONObject().put("items", JSONArray(rows.take(8)))
-            .put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
+        return rows
     }
 
     internal fun diagnostic(role: String, stage: String, failure: Exception) {

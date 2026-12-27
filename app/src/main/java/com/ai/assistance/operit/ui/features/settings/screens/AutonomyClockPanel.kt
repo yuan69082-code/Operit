@@ -192,7 +192,9 @@ internal fun AutonomyDayPanel(role: String) {
         day?.let { agendaPeriods(displayed, it.date, it.zone) }.orEmpty()
     }
     val scope = rememberCoroutineScope()
-    val scrolled by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 } }
+    val scrolled by remember(list) {
+        derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0 }
+    }
 
     fun changeDate(next: LocalDate?) {
         selected = next

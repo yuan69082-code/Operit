@@ -405,6 +405,22 @@ class CompanionStore(context: Context) {
         return synchronized(lock(scope)) { history(scope).use { it.dreamArchivePage(offset) } }
     }
 
+    internal fun visibleActivityKeys(role: String, source: VisibleActivitySource): List<VisibleActivityKey> {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) { history(scope).use { it.visibleActivityKeys(source) } }
+    }
+
+    internal fun visibleActivityRows(role: String, keys: List<VisibleActivityKey>): List<JSONObject> {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) {
+            history(scope).use { archive ->
+                keys.mapNotNull { key -> archive.categoryRow(key.kind, key.id)?.takeIf { it.optString("parent") == "private" } }
+            }
+        }
+    }
+
     internal fun dreamArchiveKeys(role: String): List<DreamArchiveKey> {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val scope = SubjectStateBoundary.scope(role, "internal-state")

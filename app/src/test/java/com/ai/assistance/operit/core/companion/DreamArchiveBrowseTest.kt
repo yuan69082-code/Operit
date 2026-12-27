@@ -2,6 +2,7 @@ package com.ai.assistance.operit.core.companion
 
 import android.app.Application
 import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -54,7 +55,57 @@ class DreamArchiveBrowseTest {
         assertEquals(1003L, changed.getLong("at"))
         assertEquals("completed", changed.getString("status"))
         assertEquals(ids(first), ids(archive.userBrowsePage(browse, 0)))
-        assertEquals(listOf("dream-3", "dream-new"), ids(archive.userBrowsePage(archive.openUserBrowse(role), 0)).take(2))
+        assertEquals(listOf("dream-new", "dream-12"), ids(archive.userBrowsePage(archive.openUserBrowse(role), 0)).take(2))
         assertEquals(listOf("dream-3"), ids(archive.userBrowsePage(archive.openUserBrowse(other), 0)))
     }
+    @Test fun dateFilterIncludesDreamsInOlderPagesAndExcludesTheFollowingMidnight() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val store = CompanionStore(context)
+        val archive = DreamArchive(context)
+        val role = "date-filter-dream-test"
+        fun save(id: String, time: Long) {
+            store.activityWrite(role, "dream_process", id, "private") {
+                JSONObject().put("id", id).put("parent", "private").put("owner", role)
+                    .put("at", time).put("status", "completed")
+            }
+        }
+        save("target-day", 1500L)
+        repeat(12) { save("next-day-$it", 2000L + it) }
+        val browse = archive.openUserBrowse(role)
+        val date = archive.filterUserBrowse(browse, 1000L, 2000L)
+        val rows = archive.userBrowsePage(date, 0).getJSONArray("items")
+        assertEquals(1, rows.length())
+        assertEquals("target-day", rows.getJSONObject(0).getString("id"))
+    }
+
+    @Test fun theCommittedTwentyFirstStepCanBeOpenedAndPartialStepsDoNotCount() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = CompanionStore(context)
+        val archive = DreamArchive(context)
+        val role = "segment-tail-dream-test"
+        val id = "synthetic-dream"
+        store.activityWrite(role, "dream_process", id, "private") {
+            JSONObject().put("id", id).put("parent", "private").put("owner", role).put("at", 100L)
+                .put("status", "completed").put("next_step", 20)
+        }
+        fun step(index: Int, status: String) {
+            val stepId = "$id:$index"
+            store.activityWrite(role, "dream_step", stepId, id) {
+                JSONObject().put("id", stepId).put("parent", id).put("owner", role).put("at", 100L + index)
+                    .put("status", status).put("actor", "environment").put("text", "场景 $index")
+            }
+        }
+        repeat(20) { step(it, "completed") }
+        step(20, "partial")
+        assertTrue(checkNotNull(archive.detail(role, "dream_process", id)).isNull("next_segment_offset"))
+        step(20, "completed")
+        val first = checkNotNull(archive.detail(role, "dream_process", id))
+        assertEquals(20, first.getJSONArray("segments").length())
+        assertEquals(20, first.getInt("next_segment_offset"))
+        val next = checkNotNull(archive.detail(role, "dream_process", id, first.getInt("next_segment_offset")))
+        assertEquals("场景 20", next.getJSONArray("segments").getJSONObject(0).getString("text"))
+        assertEquals("场景 0", archive.userBrowsePage(archive.openUserBrowse(role), 0)
+            .getJSONArray("items").getJSONObject(0).getString("first_scene"))
+    }
+
 }

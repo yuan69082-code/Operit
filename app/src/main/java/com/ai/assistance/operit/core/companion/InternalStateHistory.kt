@@ -838,13 +838,59 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             arrayOf(scope, offset.toString()))
     }
 
+    fun visibleActivityKeys(source: VisibleActivitySource): List<VisibleActivityKey> {
+        if (!file.exists()) return emptyList()
+        val kind = when (source) {
+            VisibleActivitySource.NOTES -> "kind='activity'"
+            VisibleActivitySource.WAKING_NOTES -> "kind='waking_note'"
+            VisibleActivitySource.RUN_LOG -> "kind IN ('runtime_run','peer_run')"
+        }
+        return db().rawQuery("SELECT kind,id FROM category_current WHERE scope=? AND parent='private' AND $kind ORDER BY rowid DESC",
+            arrayOf(scope)).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(VisibleActivityKey(cursor.getString(0), cursor.getString(1)))
+            }
+        }
+    }
+
     fun dreamArchiveKeys(): List<DreamArchiveKey> {
         if (!file.exists()) return emptyList()
         return db().rawQuery(DREAM_ARCHIVE_KEYS_QUERY, arrayOf(scope)).use { cursor ->
             buildList {
-                while (cursor.moveToNext()) add(DreamArchiveKey(cursor.getString(0), cursor.getString(1)))
-            }
+                while (cursor.moveToNext()) {
+                    val kind = cursor.getString(0)
+                    val id = cursor.getString(1)
+                    // Normal entries place the timestamp before the body. Read the full old
+                    // entry only when its field order put the timestamp beyond the prefix.
+                    val at = dreamArchiveTimestamp(cursor.getString(2)) ?: categoryRow(kind, id)?.optLong("at") ?: 0
+                    add(DreamArchiveKey(kind, id, at))
+                }
+            }.sortedByDescending { it.at }
         }
+    }
+
+    private fun dreamArchiveTimestamp(prefix: String): Long? {
+        try {
+            JsonReader(prefix.reader()).use { reader ->
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    if (reader.nextName() == "at") {
+                        val at = reader.nextLong()
+                        // Require a complete token boundary before trusting a shortened payload.
+                        reader.peek()
+                        return at
+                    }
+                    reader.skipValue()
+                }
+            }
+        } catch (_: java.io.IOException) {
+            // The prefix can end inside a value.
+        } catch (_: NumberFormatException) {
+            // Consistent with JSONObject.optLong on legacy input.
+        } catch (_: IllegalStateException) {
+            // Old exports can encode incomplete timestamp fields.
+        }
+        return null
     }
 
     fun strongDreamEpisode(start: Long, now: Long): JSONObject? {

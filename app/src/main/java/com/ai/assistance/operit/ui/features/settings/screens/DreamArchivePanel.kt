@@ -6,6 +6,8 @@ import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,9 +20,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.ai.assistance.operit.core.companion.ActivityNotes
+import com.ai.assistance.operit.core.companion.VisibleActivityArchive
+import com.ai.assistance.operit.core.companion.VisibleActivityBrowse
+import com.ai.assistance.operit.core.companion.VisibleActivitySource
 import com.ai.assistance.operit.core.companion.DREAM_ARCHIVE_PAGE_SIZE
 import com.ai.assistance.operit.core.companion.DreamArchive
 import com.ai.assistance.operit.core.companion.DreamArchiveBrowse
@@ -31,6 +36,7 @@ import com.ai.assistance.operit.ui.components.VioDatePill
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import kotlinx.coroutines.CancellationException
@@ -99,21 +105,35 @@ private fun DreamArchiveList(role: String) {
     val zone = remember { ZoneId.systemDefault() }
     val scope = rememberCoroutineScope()
     var browse by remember(role) { mutableStateOf<DreamArchiveBrowse?>(null) }
+    var filteredBrowse by remember(role) { mutableStateOf<Pair<LocalDate, DreamArchiveBrowse>?>(null) }
+    var selectedDay by remember(role) { mutableStateOf<LocalDate?>(null) }
+    var showDatePicker by remember(role) { mutableStateOf(false) }
+    var unfilteredOffset by remember(role) { mutableIntStateOf(0) }
     var offset by remember(role) { mutableIntStateOf(0) }
     var refresh by remember(role) { mutableIntStateOf(0) }
-    var page by remember(role, offset) { mutableStateOf<DreamPage?>(null) }
+    var page by remember(role) { mutableStateOf<DreamPage?>(null) }
     var error by remember(role, offset) { mutableStateOf(false) }
     var loading by remember(role, offset) { mutableStateOf(true) }
     var open by remember(role) { mutableStateOf<OpenDream?>(null) }
+    var returnTo by remember(role) { mutableStateOf<Pair<String, String>?>(null) }
     var openingAdjacent by remember(role) { mutableStateOf(false) }
     var adjacentError by remember(role) { mutableStateOf("") }
-    LaunchedEffect(role, offset, refresh) {
+    val day = selectedDay
+    val pageOffset = offset
+    LaunchedEffect(role, day, pageOffset, refresh) {
         error = false
         loading = true
         try {
-            val snapshot = browse ?: withContext(Dispatchers.IO) { DreamArchive(context).openUserBrowse(role) }
+            val archive = DreamArchive(context)
+            val snapshot = browse ?: withContext(Dispatchers.IO) { archive.openUserBrowse(role) }
                 .also { browse = it }
-            page = readDreamPage(context, snapshot, offset, zone)
+            val selection = if (day == null) snapshot else {
+                filteredBrowse?.takeIf { it.first == day }?.second ?: dreamArchiveDayBounds(day, zone).let { bounds ->
+                    archive.filterUserBrowse(snapshot, bounds.startInclusive, bounds.endExclusive)
+                        .also { filteredBrowse = day to it }
+                }
+            }
+            page = readDreamPage(context, selection, pageOffset, zone)
             error = false
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -123,31 +143,75 @@ private fun DreamArchiveList(role: String) {
             loading = false
         }
     }
+    fun selectDay(next: LocalDate?) {
+        if (loading || day == next) return
+        if (day == null) unfilteredOffset = offset
+        page = null
+        offset = if (next == null) unfilteredOffset else 0
+        selectedDay = next
+        loading = true
+    }
+
+    val dateFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
     Text("查看已留存的梦境。刷新可看后来新增的梦。", style = MaterialTheme.typography.bodySmall)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        OutlinedButton(enabled = !loading, onClick = { showDatePicker = true }) {
+            Text(day?.let { "日期：${it.format(dateFormat)}" } ?: "筛选日期")
+        }
+        if (day != null) TextButton(enabled = !loading, onClick = { selectDay(null) }) { Text("清除日期筛选") }
+    }
+    if (showDatePicker) DreamArchiveDatePicker(day ?: LocalDate.now(zone),
+        onDismiss = { showDatePicker = false },
+        onSelect = {
+            showDatePicker = false
+            selectDay(it)
+        },
+    )
     if (error) Text("暂时无法读取梦境档案。", color = MaterialTheme.colorScheme.error)
-    val shown = page
+    val shown = page?.takeIf { it.offset == offset }
     when {
         loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-        shown != null && shown.entries.isEmpty() && !error -> Text(
-            if (offset == 0 && shown.nextOffset == null) "还没有已留存的梦境。" else "这一页没有可读取的梦境记录。"
-        )
+        shown != null && shown.entries.isEmpty() && !error -> Text(when {
+            offset > 0 || shown.nextOffset != null -> "这一页没有可读取的梦境记录。"
+            day != null -> "这一天没有已留存的梦境。"
+            else -> "还没有已留存的梦境。"
+        })
     }
     if (shown != null) shown.entries.forEachIndexed { index, entry ->
         if (index == 0 || entry.day != shown.entries[index - 1].day) {
-            VioDatePill(entry.day?.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)) ?: "日期未留存")
+            val entryDay = entry.day
+            if (entryDay == null) VioDatePill("日期未留存")
+            else FilterChip(
+                selected = day == entryDay,
+                enabled = !loading,
+                onClick = { selectDay(if (day == entryDay) null else entryDay) },
+                label = { Text(entryDay.format(dateFormat)) },
+                modifier = Modifier.semantics { heading() },
+            )
         }
         key(entry.kind, entry.id) {
+            val requester = remember { BringIntoViewRequester() }
+            val entryKey = entry.kind to entry.id
+            if (returnTo == entryKey) LaunchedEffect(entryKey) {
+                withFrameNanos { }
+                requester.bringIntoView()
+                if (returnTo == entryKey) returnTo = null
+            }
             OutlinedCard(
                 onClick = {
                     adjacentError = ""
                     open = OpenDream(shown, index)
                 },
                 enabled = !loading,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(requester),
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(entry.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     DreamArchiveMetadata(entry.row, zone, includeDate = false)
+                    dreamSceneExcerpt(entry.row.opt("first_scene"))?.let { excerpt ->
+                        Text(excerpt, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -159,6 +223,8 @@ private fun DreamArchiveList(role: String) {
         TextButton(enabled = !loading, onClick = {
             if (!error) {
                 browse = null
+                filteredBrowse = null
+                unfilteredOffset = 0
                 offset = 0
                 page = null
             }
@@ -210,10 +276,29 @@ private fun DreamArchiveList(role: String) {
                 adjacentError = adjacentError,
                 onPrevious = { adjacent(-1) },
                 onNext = { adjacent(1) },
-                onClose = { open = null },
+                onClose = {
+                    page = selection.page
+                    offset = selection.page.offset
+                    returnTo = selection.entry.kind to selection.entry.id
+                    open = null
+                },
             )
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DreamArchiveDatePicker(initial: LocalDate, onDismiss: () -> Unit, onSelect: (LocalDate) -> Unit) {
+    val picker = rememberDatePickerState(initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
+    DatePickerDialog(onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(enabled = picker.selectedDateMillis != null, onClick = {
+                picker.selectedDateMillis?.let { onSelect(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()) }
+            }) { Text("查看当天") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    ) { DatePicker(picker) }
 }
 
 @Composable
@@ -256,6 +341,67 @@ private fun DreamArchiveDetail(
     var choiceError by remember { mutableStateOf("") }
     var choiceNotice by remember { mutableStateOf("") }
     var showWakingNotes by remember { mutableStateOf(false) }
+    var wakingBrowse by remember { mutableStateOf(DreamWakingBrowse()) }
+    var wakingSnapshot by remember { mutableStateOf<VisibleActivityBrowse?>(null) }
+    var wakingGeneration by remember { mutableIntStateOf(0) }
+    var wakingActive by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+
+    fun clearWakingBrowse() {
+        wakingBrowse = DreamWakingBrowse()
+        wakingSnapshot = null
+        wakingGeneration++
+    }
+
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    clearWakingBrowse()
+                    wakingActive = true
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    wakingActive = false
+                    clearWakingBrowse()
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    val wakingRequest = wakingBrowse.requestOffset
+    val wakingRead = wakingGeneration
+    LaunchedEffect(showWakingNotes, wakingActive, wakingRead, wakingRequest) {
+        if (!showWakingNotes || !wakingActive) return@LaunchedEffect
+        if (wakingRequest == null) {
+            if (!wakingBrowse.started) wakingBrowse = wakingBrowse.requestNext()
+            return@LaunchedEffect
+        }
+        try {
+            val seen = wakingBrowse.pages.flatten().mapTo(mutableSetOf()) { it.id }
+            val retained = wakingSnapshot
+            val (snapshot, result) = withContext(Dispatchers.IO) {
+                val archive = VisibleActivityArchive(context)
+                val snapshot = retained ?: archive.open(role, VisibleActivitySource.WAKING_NOTES)
+                snapshot to
+                searchDreamWakingNotes(wakingRequest, seen) { offset ->
+                    val page = PrivateStateView.project(archive.page(snapshot, offset))
+                    archivedDreamWakingPage(page, role, entry.kind, entry.id)
+                }
+            }
+            if (showWakingNotes && wakingActive && wakingRead == wakingGeneration) {
+                wakingSnapshot = snapshot
+                wakingBrowse = wakingBrowse.complete(result)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (showWakingNotes && wakingActive && wakingRead == wakingGeneration) {
+                wakingBrowse = wakingBrowse.fail()
+            }
+        }
+    }
 
     val pageOffset = segmentOffset
     LaunchedEffect(role, entry.kind, entry.id, segmentOffset, refresh, lifecycle) {
@@ -299,14 +445,24 @@ private fun DreamArchiveDetail(
                     maxLines = 3, overflow = TextOverflow.Ellipsis)
                 DreamArchiveMetadata(read.record ?: entry.row, zone, includeDate = true)
                 FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !showWakingNotes, onClick = { showWakingNotes = false }, label = { Text("梦中画面与经过") })
-                    FilterChip(selected = showWakingNotes, onClick = { showWakingNotes = true }, label = { Text("梦醒随记") })
+                    FilterChip(selected = !showWakingNotes, onClick = {
+                        if (showWakingNotes) {
+                            showWakingNotes = false
+                            clearWakingBrowse()
+                        }
+                    }, label = { Text("梦中画面与经过") })
+                    FilterChip(selected = showWakingNotes, onClick = {
+                        if (!showWakingNotes) {
+                            clearWakingBrowse()
+                            showWakingNotes = true
+                        }
+                    }, label = { Text("梦醒随记") })
                 }
                 val listState = key(showWakingNotes, segmentOffset) { rememberLazyListState() }
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
                     verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
                     if (showWakingNotes) {
-                        item { RelatedDreamWakingNotes(role, entry, zone) }
+                        item { RelatedDreamWakingNotes(wakingBrowse, zone, onChange = { wakingBrowse = it }) }
                     } else {
                         val detail = read.record
                         val segments = detail?.optJSONArray("segments")
@@ -366,17 +522,18 @@ private fun DreamArchiveDetail(
                                 }
                             }
                         }
-                        val next = (detail?.opt("next_segment_offset") as? Number)?.toInt()
-                        if (next != null || segmentOffset > 0) item {
-                            FlowRow {
-                                TextButton(enabled = !saving && segmentOffset > 0,
-                                    onClick = { segmentOffset = (segmentOffset - DREAM_SEGMENTS_PER_PAGE).coerceAtLeast(0) }) {
-                                    Text("前面的片段")
-                                }
-                                TextButton(enabled = !saving && !read.loading && next != null,
-                                    onClick = { next?.let { segmentOffset = it } }) { Text("后面的片段") }
-                            }
+                    }
+                }
+                val nextSegment = dreamNextSegmentOffset(read.record?.opt("next_segment_offset"), segmentOffset)
+                if (!showWakingNotes && (nextSegment != null || segmentOffset > 0)) {
+                    HorizontalDivider()
+                    FlowRow {
+                        TextButton(enabled = !saving && segmentOffset > 0,
+                            onClick = { segmentOffset = (segmentOffset - DREAM_SEGMENTS_PER_PAGE).coerceAtLeast(0) }) {
+                            Text("前面的片段")
                         }
+                        TextButton(enabled = !saving && !read.loading && nextSegment != null,
+                            onClick = { nextSegment?.let { segmentOffset = it } }) { Text("后面的片段") }
                     }
                 }
                 HorizontalDivider()
@@ -450,56 +607,46 @@ private fun DreamProcessActions(
 }
 
 @Composable
-private fun RelatedDreamWakingNotes(role: String, entry: DreamEntry, zone: ZoneId) {
-    val context = LocalContext.current
-    var offset by remember(role, entry.kind, entry.id) { mutableIntStateOf(0) }
-    var refresh by remember(role, entry.kind, entry.id) { mutableIntStateOf(0) }
-    var notes by remember(role, entry.kind, entry.id, offset) { mutableStateOf<List<Pair<Long, DreamWakingExcerpt>>?>(null) }
-    var nextOffset by remember(role, entry.kind, entry.id, offset) { mutableStateOf<Int?>(null) }
-    var error by remember(role, entry.kind, entry.id, offset) { mutableStateOf(false) }
-    LaunchedEffect(role, entry.kind, entry.id, offset, refresh) {
-        error = false
-        try {
-            val (visibleNotes, next) = withContext(Dispatchers.IO) {
-                val page = PrivateStateView.project(ActivityNotes.page(context, role, "waking_note", null, offset))
-                val visible = jsonRows(page.getJSONArray("items")).mapNotNull { note ->
-                    archivedDreamWakingExcerpt(note, role, entry.kind, entry.id)?.let { note.optLong("at") to it }
-                }
-                visible to (page.opt("next_offset") as? Number)?.toInt()
-            }
-            notes = visibleNotes
-            nextOffset = next
-            error = false
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            error = true
-        }
-    }
+private fun RelatedDreamWakingNotes(browse: DreamWakingBrowse, zone: ZoneId, onChange: (DreamWakingBrowse) -> Unit) {
+    val searching = !browse.started || browse.requestOffset != null
+    val canContinue = browse.nextOffset != null
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("从醒来时愿意在私域里展示的随记中查找。随记可能同时涉及几场梦。", style = MaterialTheme.typography.bodySmall)
         when {
-            error -> {
-                Text("暂时无法读取梦醒随记。", color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = { refresh++ }) { Text("重新读取") }
+            searching -> {
+                Text("正在查找引用这场梦的随记…", style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            notes == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            notes?.isEmpty() == true -> Text("这一页没有标明这场梦为来源的随记。")
+            browse.atLastPage && browse.failed -> {
+                Text("暂时无法读取梦醒随记。", color = MaterialTheme.colorScheme.error)
+            }
+            browse.atLastPage && browse.incomplete -> Text(
+                if (browse.notes.isEmpty()) "目前未找到，随记尚未查完。" else "更早的随记尚未查完。"
+            )
+            browse.notes.isEmpty() && !canContinue -> Text("已查完，没有标明这场梦为来源的随记。")
         }
-        if (!error) notes.orEmpty().forEach { (at, excerpt) ->
+        browse.notes.forEach { note ->
             OutlinedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (at > 0) Text(Instant.ofEpochMilli(at).atZone(zone).format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)),
+                    if (note.at > 0) Text(Instant.ofEpochMilli(note.at).atZone(zone).format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)),
                         style = MaterialTheme.typography.labelMedium)
-                    Text("这则随记引用 " + excerpt.citedVersions.joinToString("、") { "第 $it 版" },
+                    Text("这则随记引用 " + note.excerpt.citedVersions.joinToString("、") { "第 $it 版" },
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    SelectionContainer { Text(excerpt.text) }
+                    SelectionContainer { Text(note.excerpt.text) }
                 }
             }
         }
-        if (offset > 0 || nextOffset != null) FlowRow {
-            TextButton(enabled = offset > 0, onClick = { offset = (offset - DREAM_ARCHIVE_PAGE_SIZE).coerceAtLeast(0) }) { Text("上一页随记") }
-            TextButton(enabled = nextOffset != null && !error, onClick = { offset = requireNotNull(nextOffset) }) { Text("下一页随记") }
+        if (browse.pageIndex > 0 || !browse.atLastPage || canContinue && !searching) FlowRow {
+            if (browse.pageIndex > 0) TextButton(enabled = !searching,
+                onClick = { onChange(browse.copy(pageIndex = browse.pageIndex - 1)) }) { Text("上一页随记") }
+            if (!browse.atLastPage) TextButton(onClick = { onChange(browse.copy(pageIndex = browse.pageIndex + 1)) }) { Text("下一页随记") }
+            else if (canContinue && !searching) TextButton(onClick = { onChange(browse.requestNext()) }) {
+                Text(when {
+                    browse.failed -> "重新读取随记"
+                    browse.incomplete -> "继续查找随记"
+                    else -> "查找更早的随记"
+                })
+            }
         }
     }
 }
