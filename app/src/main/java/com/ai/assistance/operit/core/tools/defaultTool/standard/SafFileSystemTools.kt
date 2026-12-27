@@ -1534,6 +1534,24 @@ class SafFileSystemTools(
         }
     }
 
+    private suspend fun readDocument(tool: AITool, uri: Uri, path: String, env: String): ToolResult? {
+        val name = if (path.startsWith("content://")) queryDisplayName(uri) ?: path else path
+        val extension = name.substringAfterLast('/', name).substringAfterLast('.', "").lowercase()
+        val format = if (extension in DocumentFileReader.formats) extension else when (queryMimeType(uri)) {
+            "application/pdf" -> "pdf"
+            "application/msword" -> "doc"
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+            "application/vnd.ms-excel" -> "xls"
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+            else -> return null
+        }
+        return DocumentAccess.staged(context, tool, path, env, format) { temp ->
+            val input = contentResolver.openInputStream(uri) ?: throw java.io.FileNotFoundException()
+            input.use { source -> temp.outputStream().use { output -> source.copyTo(output) } }
+        }
+    }
+
     suspend fun readFileFull(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val textOnly = tool.parameters.find { it.name == "text_only" }?.value?.toBoolean() ?: false
@@ -1544,6 +1562,7 @@ class SafFileSystemTools(
 
         return withContext(Dispatchers.IO) {
             try {
+                readDocument(tool, uri, path, envLabel)?.let { return@withContext it }
                 if (textOnly) {
                     val sample = readUpToBytes(uri, 512).first
                     if (!FileUtils.isTextLike(sample)) {
@@ -1558,6 +1577,8 @@ class SafFileSystemTools(
                 }
                 val content = bytes.toString(Charsets.UTF_8)
                 ToolResult(toolName = tool.name, success = true, result = FileContentData(path = path, content = content, size = querySize(uri) ?: bytes.size.toLong(), env = envLabel), error = "")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 AppLogger.e("SafFileSystemTools", "Error reading repository file full: $path", e)
                 ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Error reading file: ${e.message}")
@@ -1575,9 +1596,10 @@ class SafFileSystemTools(
 
         return withContext(Dispatchers.IO) {
             try {
+                readDocument(tool, uri, path, envLabel)?.let { return@withContext it }
                 val (bytes, truncated) = readUpToBytes(uri, maxFileSizeBytes)
                 if (bytes.isNotEmpty() && !FileUtils.isTextLike(bytes.take(512).toByteArray())) {
-                    return@withContext ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "File does not appear to be a text file. Use readFileFull tool for special file types.")
+                    return@withContext ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "[$envLabel] $path · 未识别为文本或支持的文档。请核对文件类型；仅在需要原始字节时使用 read_file_binary。")
                 }
                 val content = bytes.toString(Charsets.UTF_8)
                 var contentWithLineNumbers = addLineNumbers(content)
@@ -1585,6 +1607,8 @@ class SafFileSystemTools(
                     contentWithLineNumbers += "\n\n... (file content truncated) ..."
                 }
                 ToolResult(toolName = tool.name, success = true, result = FileContentData(path = path, content = contentWithLineNumbers, size = contentWithLineNumbers.length.toLong(), env = envLabel), error = "")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 AppLogger.e("SafFileSystemTools", "Error reading repository file: $path", e)
                 ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Error reading file: ${e.message}")
@@ -1605,6 +1629,7 @@ class SafFileSystemTools(
 
         return withContext(Dispatchers.IO) {
             try {
+                readDocument(tool, uri, path, envLabel)?.let { return@withContext it }
                 val reader = openBufferedReader(uri)
                     ?: return@withContext ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Failed to open uri: $path")
 
@@ -1650,6 +1675,8 @@ class SafFileSystemTools(
                     ),
                     error = ""
                 )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 AppLogger.e("SafFileSystemTools", "Error reading repository file part: $path", e)
                 ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Error reading file part: ${e.message}")

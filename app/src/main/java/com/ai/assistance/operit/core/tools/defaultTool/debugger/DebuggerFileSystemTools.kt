@@ -1,5 +1,7 @@
 package com.ai.assistance.operit.core.tools.defaultTool.debugger
 
+import com.ai.assistance.operit.core.tools.defaultTool.standard.DocumentAccess
+import com.ai.assistance.operit.core.tools.defaultTool.standard.DocumentFileReader
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -395,10 +397,17 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         }
     }
 
-    /**
-     * Reads the full content of a file as a new tool, handling different file types.
-     * This function does not enforce a size limit.
-     */
+    private suspend fun readDocument(tool: AITool, path: String): ToolResult? {
+        val file = File(path)
+        val format = readExtension(file)
+        if (format !in DocumentFileReader.formats) return null
+        if (file.canRead()) return DocumentAccess.read(context, tool, file, path, "android", format)
+        return DocumentAccess.staged(context, tool, path, "android", format) { temp ->
+            val result = AndroidShellExecutor.executeShellCommand("cat ${shQuote(path)} > ${shQuote(temp.absolutePath)}")
+            if (!result.success) throw java.io.IOException()
+        }
+    }
+
     override suspend fun readFileFull(tool: AITool): ToolResult {
         val environment = tool.parameters.find { it.name == "environment" }?.value
         if (environment == "linux") {
@@ -427,6 +436,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         }
         
         try {
+            readDocument(tool, path)?.let { return it }
             // First check if the file exists using shell command
             val existsResult =
                     AndroidShellExecutor.executeShellCommand(
@@ -509,6 +519,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                 )
             }
 
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file", e)
             return ToolResult(
@@ -548,6 +560,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         }
 
         try {
+            readDocument(tool, path)?.let { return it }
             val fileExt = path.substringAfterLast('.', "").lowercase()
 
             // For special types, full read then truncate text is the only way.
@@ -585,7 +598,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
-                        error = "File does not appear to be a text file. Use readFileFull tool for special file types."
+                        error = "[$path] 未识别为文本或支持的文档。请核对文件类型；仅在需要原始字节时使用 read_file_binary。"
                     )
                 }
             }
@@ -624,6 +637,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                             ),
                     error = ""
             )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file", e)
             return ToolResult(
@@ -665,6 +680,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         }
 
         return try {
+            readDocument(tool, path)?.let { return it }
             // 0. 特殊文件类型检查
             // 如果是Word/PDF/图片等特殊文件，使用父类（StandardFileSystemTools）的逻辑处理
             // 因为Shell命令(cat/sed)无法正确解析这些二进制格式
@@ -765,6 +781,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                             ),
                     error = ""
             )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file part", e)
             return ToolResult(

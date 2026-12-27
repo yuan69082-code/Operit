@@ -111,6 +111,15 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
         }
     }
 
+    private suspend fun readDocument(tool: AITool, path: String): ToolResult? {
+        val format = path.substringAfterLast('.', "").lowercase()
+        if (format !in DocumentFileReader.formats) return null
+        return DocumentAccess.staged(context, tool, path, "linux", format) { temp ->
+            val bytes = fs.readFileBytes(path) ?: throw java.io.IOException()
+            temp.writeBytes(bytes)
+        }
+    }
+
     /** 读取Linux文件的完整内容 */
     override suspend fun readFileFull(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
@@ -146,16 +155,17 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
+            readDocument(tool, path)?.let { return it }
             val fileExt = path.substringAfterLast('.', "").lowercase()
             
-            // 特殊文件类型处理（图片、PDF等）暂时不支持在Linux环境
+            // 图片识别需要本地 Android 文件
             // 因为这些需要Android本地文件访问
-            if (fileExt in listOf("doc", "docx", "pdf", "jpg", "jpeg", "png", "gif", "bmp")) {
+            if (fileExt in listOf("jpg", "jpeg", "png", "gif", "bmp")) {
                 return ToolResult(
                     toolName = tool.name,
                     success = false,
                     result = StringResultData(""),
-                    error = "Special file types (images, PDF, Word) are not supported in Linux environment. Please use local environment."
+                    error = "Image recognition is available for local Android files."
                 )
             }
 
@@ -194,6 +204,8 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 ),
                 error = ""
             )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file (full)", e)
             return ToolResult(
@@ -367,10 +379,11 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
+            readDocument(tool, path)?.let { return it }
             val fileExt = path.substringAfterLast('.', "").lowercase()
 
             // 特殊文件类型不支持
-            if (fileExt in listOf("doc", "docx", "pdf", "jpg", "jpeg", "png", "gif", "bmp")) {
+            if (fileExt in listOf("jpg", "jpeg", "png", "gif", "bmp")) {
                 // 对于特殊类型，先尝试读取完整文件
                 return readFileFull(tool)
             }
@@ -407,6 +420,8 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 // 文件大小合适，读取完整内容
                 return readFileFull(tool)
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file", e)
             return ToolResult(
@@ -454,6 +469,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
+            readDocument(tool, path)?.let { return it }
             // 获取总行数
             val totalLines = fs.getLineCount(path)
 
@@ -497,6 +513,8 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 ),
                 error = ""
             )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file part", e)
             ToolResult(
@@ -1155,7 +1173,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
             toolName = tool.name,
             success = false,
             result = StringResultData(""),
-            error = "Opening files is not supported in Linux environment. Use readFile instead."
+            error = "Opening files is not supported in Linux environment. Use read_file to inspect content."
         )
     }
 

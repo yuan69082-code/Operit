@@ -75,12 +75,6 @@ import com.ai.assistance.operit.terminal.utils.SSHFileConnectionManager
 import com.ai.assistance.operit.core.tools.defaultTool.PathValidator
 import com.ai.assistance.operit.util.LocaleUtils
 import com.ai.assistance.operit.util.ripgrep.NativeRipgrep
-import org.apache.poi.openxml4j.exceptions.InvalidFormatException
-import org.apache.poi.openxml4j.exceptions.NotOfficeXmlFileException
-import org.apache.poi.openxml4j.opc.OPCPackage
-import org.apache.poi.openxml4j.opc.PackageAccess
-import org.apache.poi.poifs.filesystem.FileMagic
-import org.apache.poi.xwpf.usermodel.XWPFRelation
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -93,8 +87,6 @@ open class StandardFileSystemTools(protected val context: Context) {
         protected const val TAG = "FileSystemTools"
         // 特殊文件类型扩展名列表（需要特殊处理提取文本的文件类型）
         protected val SPECIAL_FILE_EXTENSIONS = listOf(
-            "doc", "docx",      // Word documents
-            "pdf",              // PDF documents
             "jpg", "jpeg",      // Image files
             "png", "gif", "bmp",
             "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus",
@@ -824,28 +816,14 @@ open class StandardFileSystemTools(protected val context: Context) {
 
     /** 判断是否为需要特殊处理的文件类型 */
     protected fun isSpecialFileType(fileExtension: String): Boolean {
-        return fileExtension.lowercase() in SPECIAL_FILE_EXTENSIONS
+        return fileExtension.lowercase() in DocumentFileReader.formats || fileExtension.lowercase() in SPECIAL_FILE_EXTENSIONS
     }
 
-    private fun readExtension(file: File): String {
-        val ext = file.extension.lowercase()
-        // 云同步用摘要作为文件名。只在该目录内核验 Word 主文档，不能仅凭 ZIP 文件头判断。
-        if (ext.isNotEmpty() || !file.name.matches(Regex("[a-f0-9]{64}")) ||
-            file.canonicalFile.parentFile != File(context.filesDir, "cloud_sync_assets").canonicalFile ||
-            file.length() < 4 || FileMagic.valueOf(file) != FileMagic.OOXML
-        ) return ext
-
-        return try {
-            OPCPackage.open(file, PackageAccess.READ).use { pkg ->
-                val word = XWPFRelation.DOCUMENT
-                val isDocx = pkg.getPartsByRelationshipType(word.relation).any { it.contentType == word.contentType }
-                if (isDocx) "docx" else ext
-            }
-        } catch (_: NotOfficeXmlFileException) {
-            ext
-        } catch (_: InvalidFormatException) {
-            ext
-        }
+    protected fun readExtension(file: File): String {
+        val extension = file.extension.lowercase()
+        // Synced assets and some attachment providers supply a digest or a name with no suffix.
+        if (extension.isNotEmpty() || !file.isFile || !file.canRead()) return extension
+        return DocumentFileReader.detect(file) ?: extension
     }
 
     /** 统计文件总行数 */
@@ -987,113 +965,7 @@ open class StandardFileSystemTools(protected val context: Context) {
         fileExt: String
     ): ToolResult? {
         return when (fileExt) {
-            "doc", "docx" -> {
-                AppLogger.d(
-                    TAG,
-                    "Detected Word document, attempting to extract text"
-                )
-                val tempFilePath =
-                    "${path}_converted_${System.currentTimeMillis()}.txt"
-                try {
-                    val sourceFile = File(path)
-                    val tempFile = File(tempFilePath)
-                    val success = com.ai.assistance.operit.util.DocumentConversionUtil
-                        .extractTextFromWord(sourceFile, tempFile, fileExt)
-
-                    if (success && tempFile.exists()) {
-                        AppLogger.d(
-                            TAG,
-                            "Successfully extracted text from Word document"
-                        )
-                        val content = tempFile.readText()
-                        tempFile.delete() // Clean up
-                        ToolResult(
-                            toolName = tool.name,
-                            success = true,
-                            result =
-                            FileContentData(
-                                path = path,
-                                content = content,
-                                size = content.length.toLong(),
-                            ),
-                            error = ""
-                        )
-                    } else {
-                        AppLogger.w(
-                            TAG,
-                            "Word text extraction failed, returning error"
-                        )
-                        ToolResult(
-                            toolName = tool.name,
-                            success = false,
-                            result = StringResultData(""),
-                            error = "Failed to extract text from Word document"
-                        )
-                    }
-                } catch (e: Exception) {
-                    AppLogger.e(TAG, "Error during Word document text extraction", e)
-                    ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Error extracting text from Word document: ${e.message}"
-                    )
-                }
-            }
-
-            "pdf" -> {
-                AppLogger.d(
-                    TAG,
-                    "Detected PDF document, attempting to extract text"
-                )
-                val tempFilePath =
-                    "${path}_converted_${System.currentTimeMillis()}.txt"
-                try {
-                    val sourceFile = File(path)
-                    val tempFile = File(tempFilePath)
-                    val success = com.ai.assistance.operit.util.DocumentConversionUtil
-                        .extractTextFromPdf(context, sourceFile, tempFile)
-
-                    if (success && tempFile.exists()) {
-                        AppLogger.d(
-                            TAG,
-                            "Successfully extracted text from PDF document"
-                        )
-                        val content = tempFile.readText()
-                        tempFile.delete() // Clean up
-                        ToolResult(
-                            toolName = tool.name,
-                            success = true,
-                            result =
-                            FileContentData(
-                                path = path,
-                                content = content,
-                                size = content.length.toLong(),
-                            ),
-                            error = ""
-                        )
-                    } else {
-                        AppLogger.w(
-                            TAG,
-                            "PDF text extraction failed, returning error"
-                        )
-                        ToolResult(
-                            toolName = tool.name,
-                            success = false,
-                            result = StringResultData(""),
-                            error = "Failed to extract text from PDF document"
-                        )
-                    }
-                } catch (e: Exception) {
-                    AppLogger.e(TAG, "Error during PDF document text extraction", e)
-                    ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Error extracting text from PDF document: ${e.message}"
-                    )
-                }
-            }
+            in DocumentFileReader.formats -> DocumentAccess.read(context, tool, File(path), path, "android", fileExt)
 
             "jpg", "jpeg", "png", "gif", "bmp" -> {
                 // 获取可选的intent参数和direct_image参数
@@ -1522,6 +1394,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                     error = "File does not appear to be a text file. Use specialized tools for binary files."
                 )
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file (full)", e)
             return ToolResult(
@@ -1636,7 +1510,10 @@ open class StandardFileSystemTools(protected val context: Context) {
 
             val fileExt = readExtension(file)
 
-            // For special types, full read then truncate text is the only way.
+            if (fileExt in DocumentFileReader.formats)
+                return DocumentAccess.read(context, tool, file, path, "android", fileExt)
+
+            // Media tools already provide the recognised content.
             if (isSpecialFileType(fileExt)) {
                 val fullResult = readFileFull(tool)
                 if (!fullResult.success) return fullResult
@@ -1673,7 +1550,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                     success = false,
                     result = StringResultData(""),
                     error =
-                    "File does not appear to be a text file. Use readFileFull tool for special file types."
+                    "[$path] 未识别为文本或受支持的文档。请核对原文件格式；仅在需要原始字节时使用 read_file_binary。"
                 )
             }
 
@@ -1701,6 +1578,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                 ),
                 error = ""
             )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file", e)
             return ToolResult(
@@ -1759,6 +1638,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                 val totalLines: Int
 
                 val fileExt = readExtension(file)
+                if (fileExt in DocumentFileReader.formats)
+                    return@withContext DocumentAccess.read(context, tool, file, path, "android", fileExt)
                 if (isSpecialFileType(fileExt)) {
                     val specialResult = handleSpecialFileRead(tool, path, fileExt)
                     if (specialResult != null && !specialResult.success) return@withContext specialResult
@@ -1825,6 +1706,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                     ),
                     error = ""
                 )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Error reading file part", e)
                 return@withContext ToolResult(
