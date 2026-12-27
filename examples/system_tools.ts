@@ -114,7 +114,8 @@
             "description": { "zh": "获取设备当前位置信息。", "en": "Get current device location." },
             "parameters": [
                 { "name": "high_accuracy", "description": { "zh": "是否使用高精度模式，默认false", "en": "Use high accuracy mode (default: false)" }, "type": "boolean", "required": false },
-                { "name": "timeout", "description": { "zh": "超时时间（秒），默认10", "en": "Timeout in seconds (default: 10)" }, "type": "number", "required": false }
+                { "name": "timeout", "description": { "zh": "超时时间（秒），默认10", "en": "Timeout in seconds (default: 10)" }, "type": "number", "required": false },
+                { "name": "include_address", "description": { "zh": "是否将坐标解析为地址，默认 true。只需坐标时设为 false。", "en": "Resolve coordinates to an address (default: true). Set to false for coordinates only." }, "type": "boolean", "required": false }
             ]
         },
         {
@@ -714,7 +715,7 @@ const SystemTools = (function () {
         execute_intent: (params: { type?: 'activity' | 'broadcast' | 'service' | string, action?: string, uri?: string, package_name?: string, component?: string, flags?: number | number[] | string, extras?: any }) => wrapToolExecution(execute_intent, params),
         get_notifications: (params: { limit?: number, include_ongoing?: boolean }) => wrapToolExecution(get_notifications, params),
         get_app_usage_time: (params: { package_name?: string, since_hours?: number, limit?: number, include_system_apps?: boolean }) => wrapToolExecution(get_app_usage_time, params),
-        get_device_location: (params: { high_accuracy?: boolean, timeout?: number }) => wrapToolExecution(get_device_location, params),
+        get_device_location: (params: { high_accuracy?: boolean, timeout?: number, include_address?: boolean }) => wrapToolExecution(get_device_location, params),
         request_bluetooth_permission: (params: Record<string, never>) => wrapToolExecution(request_bluetooth_permission, params),
         get_bluetooth_state: (params: Record<string, never>) => wrapToolExecution(get_bluetooth_state, params),
         request_enable_bluetooth: (params: Record<string, never>) => wrapToolExecution(request_enable_bluetooth, params),
