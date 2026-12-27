@@ -11,14 +11,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.ai.assistance.operit.data.preferences.observedPreferencesDataStore as preferencesDataStore
 import com.ai.assistance.operit.data.model.AITool
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -189,23 +187,42 @@ class ToolPermissionSystem internal constructor(
      */
     suspend fun checkToolPermission(tool: AITool): ToolPermissionCheckResult {
         AppLogger.d(TAG, "Starting permission check: ${tool.name}")
-        
-        val preferences = context.toolPermissionsDataStore.data.first()
-        val masterSwitch = PermissionLevel.fromString(preferences[MASTER_SWITCH] ?: DEFAULT_MASTER_SWITCH)
-        val key = toolPermissionKey(tool.name)
-        val overrideLevel = preferences[key]?.let { PermissionLevel.fromString(it) }
-        
-        // Local diagnostic reports need no confirmation loop, but explicit forbids/overrides remain effective.
-        val permissionLevel = overrideLevel ?: if (tool.name == "companion_bug" && masterSwitch != PermissionLevel.FORBID)
-            PermissionLevel.ALLOW else masterSwitch
-        
-        return when (permissionLevel) {
-            PermissionLevel.ALLOW -> ToolPermissionCheckResult.GRANTED
-            PermissionLevel.ASK -> requestPermission(tool)
-            PermissionLevel.FORBID -> ToolPermissionCheckResult.DENIED
+        val level = effectivePermission(tool.name, context.toolPermissionsDataStore.data.first())
+        return level.immediateDecision() ?: requestPermission(tool)
+    }
+
+    private fun effectivePermission(toolName: String, preferences: Preferences): PermissionLevel {
+        val master = PermissionLevel.fromString(preferences[MASTER_SWITCH] ?: DEFAULT_MASTER_SWITCH)
+        preferences[toolPermissionKey(toolName)]?.let { return PermissionLevel.fromString(it) }
+        return if (toolName == "companion_bug" && master != PermissionLevel.FORBID) PermissionLevel.ALLOW else master
+    }
+
+    private fun PermissionLevel.immediateDecision(): ToolPermissionCheckResult? = when (this) {
+        PermissionLevel.ALLOW -> ToolPermissionCheckResult.GRANTED
+        PermissionLevel.FORBID -> ToolPermissionCheckResult.DENIED
+        PermissionLevel.ASK -> null
+    }
+
+    private suspend fun applyPromptDecision(toolName: String, decision: PermissionRequestResult): ToolPermissionCheckResult {
+        if (decision == PermissionRequestResult.DENY) return ToolPermissionCheckResult.DENIED
+        val store = context.toolPermissionsDataStore
+        val preferences = if (decision == PermissionRequestResult.ALWAYS_ALLOW) {
+            // Recheck in the same transaction so a newer explicit forbid cannot be overwritten.
+            store.edit { current ->
+                if (effectivePermission(toolName, current) == PermissionLevel.ASK) {
+                    current[toolPermissionKey(toolName)] = PermissionLevel.ALLOW.name
+                }
+            }
+        } else {
+            store.data.first()
+        }
+        return if (effectivePermission(toolName, preferences) == PermissionLevel.FORBID) {
+            ToolPermissionCheckResult.DENIED
+        } else {
+            ToolPermissionCheckResult.GRANTED
         }
     }
-    
+
     /**
      * Request permission from the user to execute a tool
      */
@@ -214,6 +231,8 @@ class ToolPermissionSystem internal constructor(
         return withTimeoutOrNull(PERMISSION_REQUEST_TIMEOUT_MS) {
             promptMutex.withLock {
                 withContext(Dispatchers.Main) {
+                    val level = effectivePermission(tool.name, context.toolPermissionsDataStore.data.first())
+                    level.immediateDecision()?.let { return@withContext it }
                     val overlay = createOverlay(context)
                     activeOverlay = overlay
                     try {
@@ -225,16 +244,7 @@ class ToolPermissionSystem internal constructor(
                         } else {
                             val decision = CompletableDeferred<PermissionRequestResult>()
                             overlay.show(tool, operationDescription) { decision.complete(it) }
-                            when (decision.await()) {
-                                PermissionRequestResult.ALLOW -> ToolPermissionCheckResult.GRANTED
-                                PermissionRequestResult.DENY -> ToolPermissionCheckResult.DENIED
-                                PermissionRequestResult.ALWAYS_ALLOW -> {
-                                    CoroutineScope(Dispatchers.IO).launch {
-                                        saveToolPermission(tool.name, PermissionLevel.ALLOW)
-                                    }
-                                    ToolPermissionCheckResult.GRANTED
-                                }
-                            }
+                            applyPromptDecision(tool.name, decision.await())
                         }
                     } finally {
                         // A late callback or dismiss belongs to this window, even for identical tools.
