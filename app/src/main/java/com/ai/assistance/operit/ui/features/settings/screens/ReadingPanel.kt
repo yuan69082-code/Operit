@@ -167,6 +167,7 @@ internal fun ReadingPanel(
             if (filter.isBlank()) Text("输入标题或关键词。共读作品和写作各自在对应标签中查看。", Modifier.padding(horizontal = 18.dp))
         }
         val result = shelf
+        val detailOpen = recordKey != null || selected != null || diary != null || editingDiary
         when (section) {
           "共读" -> StudyPanel(role, name, "reading", revision)
           "写作" -> StudyPanel(role, name, "writing", revision)
@@ -187,22 +188,25 @@ internal fun ReadingPanel(
                 }
             }
             if (result != null && (section != "书架" || result.diaries.isNotEmpty())) {
-                BookshelfLayer("日记", result.diaries, if (filter.isBlank()) "还没有写下日记。" else "没有找到相符的日记", diary = true) { item ->
+                BookshelfLayer("日记", result.diaries, if (filter.isBlank()) "还没有写下日记。" else "没有找到相符的日记",
+                    diary = true, detailOpen = detailOpen) { item ->
                     recordKey = StudyRecordKey(item.getString("id"), StudyRecordKind.Diary)
                 }
             }
             if (section == "日记" && result != null) TextButton(onClick = { diary = null; editingDiary = true }, modifier = Modifier.padding(horizontal = 16.dp)) { Text("写日记") }
             if (readBooks && result != null) {
-                BookshelfLayer("待读", result.queued, if (filter.isBlank()) "还没有待读线索。可以添加链接。" else "没有找到相符的待读") { item ->
+                BookshelfLayer("待读", result.queued, if (filter.isBlank()) "还没有待读线索。可以添加链接。" else "没有找到相符的待读",
+                    detailOpen = detailOpen) { item ->
                     recordKey = StudyRecordKey(item.getString("id"), StudyRecordKind.Entry)
                 }
                 ReadingPager(result, "queue", loading) { queueOffset = it }
-                BookshelfLayer("已读", result.history, if (filter.isBlank()) "还没有已读记录。" else "没有找到相符的已读") { item ->
+                BookshelfLayer("已读", result.history, if (filter.isBlank()) "还没有已读记录。" else "没有找到相符的已读",
+                    detailOpen = detailOpen) { item ->
                     recordKey = StudyRecordKey(item.getString("id"), StudyRecordKind.Entry)
                 }
                 ReadingPager(result, "history", loading) { historyOffset = it }
                 if ((result.pages["retained"]?.optLong("total") ?: 0L) > 0L) {
-                    BookshelfLayer("已移出待读的线索", result.retained, "这一页没有记录。") { item ->
+                    BookshelfLayer("已移出待读的线索", result.retained, "这一页没有记录。", detailOpen = detailOpen) { item ->
                         recordKey = StudyRecordKey(item.getString("id"), StudyRecordKind.Entry)
                     }
                     ReadingPager(result, "retained", loading) { retainedOffset = it }
@@ -315,27 +319,44 @@ private fun ReadingPager(shelf: StudyShelfPage, section: String, loading: Boolea
 
 @Composable
 private fun ReadingVersions(reading: ReadingRoom, id: String, kind: String) {
+    ReadingVersionPages(id, kind) { offset -> reading.versions(id, kind, offset) }
+}
+
+@Composable
+internal fun ReadingVersionPages(id: String, kind: String, readPage: (Int) -> JSONObject) {
     var expanded by remember(id, kind) { mutableStateOf(false) }
-    var offset by remember(id, kind) { mutableIntStateOf(0) }
+    var requestedOffset by remember(id, kind) { mutableStateOf<Int?>(0) }
+    var opened by remember(id, kind) { mutableStateOf<Pair<Int, JSONObject>?>(null) }
     var retry by remember(id, kind) { mutableIntStateOf(0) }
-    var page by remember(id, kind, offset, retry) { mutableStateOf<JSONObject?>(null) }
-    var error by remember(id, kind, offset, retry) { mutableStateOf<String?>(null) }
-    LaunchedEffect(id, kind, expanded, offset, retry) {
+    var error by remember(id, kind, requestedOffset, retry) { mutableStateOf<String?>(null) }
+    val reader by rememberUpdatedState(readPage)
+    fun collapse() {
+        if (opened != null) requestedOffset = null
+        expanded = false
+    }
+    LaunchedEffect(id, kind, expanded, requestedOffset, retry) {
+        val offset = requestedOffset ?: return@LaunchedEffect
         if (expanded) try {
             error = null
-            page = withContext(Dispatchers.IO) { reading.versions(id, kind, offset) }
+            val load = reader
+            val page = withContext(Dispatchers.IO) { load(offset) }
+            opened = offset to page
+            requestedOffset = null
         }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message?.takeIf(String::isNotBlank) ?: "暂时读不到旧版本" }
     }
-    TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起变化记录" else "查看进度与随记的旧版本") }
+    TextButton(onClick = { if (expanded) collapse() else expanded = true }) { Text(if (expanded) "收起变化记录" else "查看进度与随记的旧版本") }
     if (expanded) {
-        if (page == null && error == null) Text("正在读取旧版本…")
+        val loading = requestedOffset != null && error == null
+        if (loading) Text("正在读取旧版本…")
         error?.let {
             Text("读取失败 · $it", color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { retry++ }) { Text("重新读取旧版本") }
+            if (opened != null) TextButton(onClick = { requestedOffset = null }) { Text("返回已打开的版本页") }
         }
-        page?.let { data ->
+        opened?.let { (offset, data) ->
+            if (requestedOffset != null) Text("下方仍显示上次打开的版本页。", style = MaterialTheme.typography.bodySmall)
             data.optString("notice").takeIf { it.isNotBlank() }?.let { Text(it) }
             val rows = data.getJSONArray("history")
             if (rows.length() == 0) Text("没有留存更早的版本。")
@@ -344,10 +365,10 @@ private fun ReadingVersions(reading: ReadingRoom, id: String, kind: String) {
                 key(id, kind, version.getLong("revision")) { ReadingVersionRecord(version) }
             }
             Row {
-                TextButton(enabled = offset > 0, onClick = { offset = maxOf(0, offset - 5) }) { Text("较新版本") }
-                TextButton(enabled = !data.isNull("next_history_offset"), onClick = { offset = data.getInt("next_history_offset") }) { Text("更早版本") }
+                TextButton(enabled = requestedOffset == null && offset > 0, onClick = { requestedOffset = maxOf(0, offset - 5) }) { Text("较新版本") }
+                TextButton(enabled = requestedOffset == null && !data.isNull("next_history_offset"), onClick = { requestedOffset = data.getInt("next_history_offset") }) { Text("更早版本") }
             }
-            if (rows.length() > 0) TextButton(onClick = { expanded = false }) { Text("收起上方变化记录") }
+            if (rows.length() > 0) TextButton(onClick = ::collapse) { Text("收起上方变化记录") }
         }
     }
 }
@@ -358,7 +379,8 @@ internal fun ReadingVersionRecord(version: JSONObject) {
     val record = version.getJSONObject("record")
     val fields = listOf("progress" to "学习进度", "note" to "助手随记", "user_note" to "你的批注")
         .filter { (field, _) -> record.has(field) }
-    val long = fields.sumOf { (field, _) -> record.optString(field).length } >= 1_000
+    val body = fields.joinToString("\n") { (field, _) -> record.optString(field) }
+    val long = body.length >= 1_000 || readingTextNeedsFold(body)
     var expanded by remember(revision, long) { mutableStateOf(!long) }
     Text("第 $revision 版 · ${bookDate(version.getLong("recorded_at"))}" + if (version.optBoolean("legacy_import")) " · 旧内容承接，非历史形成时间" else "")
     if (expanded) {

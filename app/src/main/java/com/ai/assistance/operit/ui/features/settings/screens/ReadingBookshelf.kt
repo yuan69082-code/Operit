@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -45,6 +47,7 @@ import coil.ImageLoader
 import coil.compose.SubcomposeAsyncImage
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.core.companion.ReadingRoom
+import com.ai.assistance.operit.ui.components.VioBottomActions
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.text.DateFormat
@@ -64,8 +67,11 @@ internal fun ReadingTheme(content: @Composable () -> Unit) {
 
 /** Books are real records. The background is decoration and never contributes article content. */
 @Composable
-internal fun BookshelfLayer(label: String, entries: List<JSONObject>, empty: String, diary: Boolean = false, open: (JSONObject) -> Unit) {
+internal fun BookshelfLayer(label: String, entries: List<JSONObject>, empty: String, diary: Boolean = false,
+                            detailOpen: Boolean = false, open: (JSONObject) -> Unit) {
     var listOpen by remember(label) { mutableStateOf(false) }
+    val listScroll = key(label) { rememberLazyListState() }
+    val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(label, fontFamily = FontFamily.Serif, fontSize = 23.sp, color = BookInk)
@@ -89,15 +95,16 @@ internal fun BookshelfLayer(label: String, entries: List<JSONObject>, empty: Str
             }
         }
     }
-    if (listOpen) Dialog(onDismissRequest = { listOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    if (listOpen && !detailOpen) Dialog(onDismissRequest = { listOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         ReadingTheme {
             Surface(Modifier.fillMaxSize(), color = BookPaper) {
                 Column(Modifier.safeDrawingPadding().padding(horizontal = 18.dp)) {
                     SpaceHeader("$label · 本页标题", { listOpen = false })
-                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp),
+                    LazyColumn(Modifier.weight(1f).semantics { contentDescription = "$label · 标题列表" },
+                        state = listScroll, verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 16.dp)) {
                         items(entries, key = { it.getString("id") }) { item ->
-                            OutlinedCard(onClick = { listOpen = false; open(item) }, modifier = Modifier.fillMaxWidth()) {
+                            OutlinedCard(onClick = { open(item) }, modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(item.getString("title"), style = MaterialTheme.typography.titleMedium)
                                     if (diary) Text(item.getString("date"), style = MaterialTheme.typography.labelMedium)
@@ -105,6 +112,12 @@ internal fun BookshelfLayer(label: String, entries: List<JSONObject>, empty: Str
                             }
                         }
                     }
+                    val threshold = with(LocalDensity.current) { 160.dp.roundToPx() }
+                    val scrolled by remember(listScroll, threshold) {
+                        derivedStateOf { listScroll.firstVisibleItemIndex > 0 || listScroll.firstVisibleItemScrollOffset >= threshold }
+                    }
+                    VioBottomActions(scrolled, onGoUp = { scope.launch { listScroll.scrollToItem(0) } },
+                        onClose = { listOpen = false }, closeLabel = "关闭标题列表")
                 }
             }
         }
@@ -152,6 +165,8 @@ internal fun ReadingBookDialog(
     val readerScroll = scrollState ?: key(navigationKey) { rememberScrollState() }
     val scope = rememberCoroutineScope()
     val canReturnToTop by remember(readerScroll) { derivedStateOf { readerScroll.value > 0 } }
+    val threshold = with(LocalDensity.current) { 160.dp.roundToPx() }
+    val showBottomActions by remember(readerScroll, threshold) { derivedStateOf { readerScroll.value >= threshold } }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         ReadingTheme {
             Surface(Modifier.fillMaxSize(), color = Color(0xFFE0D6C1)) {
@@ -179,12 +194,17 @@ internal fun ReadingBookDialog(
                             content(textSize)
                         }
                         footer()
+                        VioBottomActions(showBottomActions, onGoUp = { scope.launch { readerScroll.scrollTo(0) } },
+                            onClose = dismiss, closeLabel = backLabel)
                     }
                 }
             }
         }
     }
 }
+
+internal fun readingTextNeedsFold(text: String): Boolean =
+    text.length >= 1_200 || text.lineSequence().take(9).count() >= 9
 
 @Composable
 internal fun ReadingArticle(item: JSONObject, name: String, textSize: Int, fetch: () -> Unit, source: () -> Unit, saveNote: (String) -> Unit, skip: () -> Unit) {
@@ -195,10 +215,11 @@ internal fun ReadingArticle(item: JSONObject, name: String, textSize: Int, fetch
     var userNote by rememberSaveable(item.getString("id")) { mutableStateOf(item.optString("user_note")) }
     var annotate by rememberSaveable(item.getString("id")) { mutableStateOf(false) }
     var bodyExpanded by rememberSaveable(item.getString("id")) { mutableStateOf(true) }
+    var noteExpanded by rememberSaveable(item.getString("id")) { mutableStateOf(true) }
     val blocks = item.optJSONArray("page_blocks")
     val text = if (item.has("body")) item.getString("body") else item.optString("summary")
     val material = if (item.has("body") || blocks != null) "正文" else "摘要"
-    val canFold = text.length >= 2_000 || (blocks?.length() ?: 0) >= 12
+    val canFold = readingTextNeedsFold(text) || (blocks?.length() ?: 0) >= 12
     if (canFold) TextButton(onClick = { bodyExpanded = !bodyExpanded }) {
         Text(if (bodyExpanded) "收起$material" else "展开$material")
     }
@@ -229,10 +250,16 @@ internal fun ReadingArticle(item: JSONObject, name: String, textSize: Int, fetch
         Text("$name 的随记", fontSize = 13.sp)
         if (item.has("ai_note_at")) Text(bookDate(item.getLong("ai_note_at")), fontSize = 12.sp)
     }
-    if (item.optString("note").isBlank()) Text("这一页还没有留下随记。", color = Color(0xFF697366), fontSize = 14.sp)
-    else {
-        SelectionContainer { Text(item.getString("note"), fontFamily = ReadingHandwriting, fontSize = (textSize + 6).sp, lineHeight = (textSize + 17).sp, color = BookInk) }
+    val note = item.optString("note")
+    val canFoldNote = readingTextNeedsFold(note)
+    if (canFoldNote) TextButton(onClick = { noteExpanded = !noteExpanded }) {
+        Text(if (noteExpanded) "收起助手随记" else "展开助手随记")
+    }
+    if (note.isBlank()) Text("这一页还没有留下随记。", color = Color(0xFF697366), fontSize = 14.sp)
+    else if (noteExpanded || !canFoldNote) {
+        SelectionContainer { Text(note, fontFamily = ReadingHandwriting, fontSize = (textSize + 6).sp, lineHeight = (textSize + 17).sp, color = BookInk) }
         Text(name, Modifier.fillMaxWidth(), fontFamily = ReadingHandwriting, fontSize = 26.sp, textAlign = TextAlign.End)
+        if (canFoldNote) TextButton(onClick = { noteExpanded = false }) { Text("收起上方助手随记") }
     }
     HorizontalDivider(color = BookGold.copy(alpha = .35f))
     TextButton(onClick = { annotate = !annotate }) { Text(if (annotate) "收起我的批注" else "我的批注${if (item.optString("user_note").isBlank()) "" else " · 已保存"}") }

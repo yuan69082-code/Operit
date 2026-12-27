@@ -9,22 +9,30 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.filter
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ai.assistance.operit.ui.features.settings.screens.ReadingArticle
+import com.ai.assistance.operit.ui.features.settings.screens.BookshelfLayer
 import com.ai.assistance.operit.ui.features.settings.screens.ReadingBookDialog
 import com.ai.assistance.operit.ui.features.settings.screens.ReadingVersionRecord
+import com.ai.assistance.operit.ui.features.settings.screens.ReadingVersionPages
 import com.ai.assistance.operit.ui.features.settings.screens.RoomPageBackToTop
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.ConcurrentLinkedQueue
 
 @RunWith(AndroidJUnit4::class)
 class BookReadingControlsAndroidTest {
@@ -51,8 +59,9 @@ class BookReadingControlsAndroidTest {
     }
 
     @Test fun foldingLongTextKeepsTheOriginalSourceActionAndAllowsReopeningTheText() {
-        val body = "这一段保留准确原文。".repeat(230)
-        val record = JSONObject().put("id", "article-a").put("url", "https://example.com/source").put("body", body)
+        val body = "文".repeat(1_999)
+        val note = "记".repeat(6_000)
+        val record = JSONObject().put("id", "article-a").put("url", "https://example.com/source").put("body", body).put("note", note)
         var sourceClicks = 0
         compose.setContent {
             ReadingBookDialog("合成长文", "部分正文", dismiss = {}) { size ->
@@ -63,6 +72,10 @@ class BookReadingControlsAndroidTest {
         compose.onNodeWithText(body).assertDoesNotExist()
         compose.onNodeWithText("到来源继续阅读 ↗").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(1, sourceClicks) }
+        compose.onNodeWithText("收起助手随记").performScrollTo().performClick()
+        compose.onNodeWithText(note).assertDoesNotExist()
+        compose.onNodeWithText("展开助手随记").performScrollTo().performClick()
+        compose.onNodeWithText(note).assertExists()
         compose.onNodeWithText("展开正文").performScrollTo().performClick()
         compose.onNodeWithText(body).assertExists()
     }
@@ -99,7 +112,7 @@ class BookReadingControlsAndroidTest {
     }
 
     @Test fun longVersionCanCollapseAtItsEndWhileOtherVersionsRemainVisible() {
-        val progress = "第七版的真实资料。".repeat(140)
+        val progress = "字\n".repeat(400)
         val longVersion = JSONObject().put("revision", 7).put("recorded_at", 1)
             .put("record", JSONObject().put("progress", progress))
         val shortVersion = JSONObject().put("revision", 8).put("recorded_at", 2)
@@ -115,7 +128,51 @@ class BookReadingControlsAndroidTest {
         compose.onNodeWithText("学习进度：$progress").assertExists()
         compose.onNodeWithText("收起第 7 版内容").performScrollTo().performClick()
         compose.onNodeWithText("学习进度：$progress").assertDoesNotExist()
-        compose.onNodeWithText("第 7 版", substring = true).assertExists()
+        compose.onNodeWithText("第 7 版 ·", substring = true).assertExists()
         compose.onNodeWithText("助手随记：后一版随记").assertExists()
+    }
+
+    @Test fun failedHistoryPageCanRetainAndReturnToTheFirstPage() {
+        val requests = ConcurrentLinkedQueue<Int>()
+        val first = JSONObject().put("history", JSONArray().put(JSONObject().put("revision", 6).put("recorded_at", 1)
+            .put("record", JSONObject().put("progress", "第一个可读页面")))).put("next_history_offset", 5)
+        compose.setContent {
+            Column {
+                ReadingVersionPages("source-a", "source") { offset ->
+                    requests.add(offset)
+                    if (offset == 0) first else error("第二页持续失败")
+                }
+            }
+        }
+        compose.onNodeWithText("查看进度与随记的旧版本").performClick()
+        compose.waitUntil(3_000) { compose.onAllNodesWithText("学习进度：第一个可读页面").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("更早版本").performClick()
+        compose.waitUntil(3_000) { compose.onAllNodesWithText("读取失败 · 第二页持续失败").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("学习进度：第一个可读页面").assertExists()
+        compose.onNodeWithText("返回已打开的版本页").performClick()
+        compose.onNodeWithText("收起变化记录").performClick()
+        compose.onNodeWithText("查看进度与随记的旧版本").performClick()
+        compose.onNodeWithText("学习进度：第一个可读页面").assertExists()
+        compose.runOnIdle { assertEquals(listOf(0, 5), requests.toList()) }
+    }
+
+    @Test fun closingNestedReaderFromBottomReturnsToTheTitleListPosition() {
+        val items = (1..40).map { JSONObject().put("id", "book-$it").put("title", "合成书 $it") }
+        val openBook = mutableStateOf<JSONObject?>(null)
+        compose.setContent {
+            BookshelfLayer("待读", items, "没有书", detailOpen = openBook.value != null) { openBook.value = it }
+            openBook.value?.let { book ->
+                ReadingBookDialog(book.getString("title"), "原始来源", dismiss = { openBook.value = null },
+                    backLabel = "返回标题列表") {
+                    repeat(80) { Text("本书段落 ${it + 1}") }
+                }
+            }
+        }
+        compose.onNodeWithText("查看标题").performClick()
+        compose.onNodeWithContentDescription("待读 · 标题列表").performScrollToIndex(27)
+        compose.onNodeWithText("合成书 28").assertIsDisplayed().performClick()
+        compose.onNodeWithText("本书段落 80").performScrollTo()
+        compose.onAllNodesWithText("返回标题列表").filter(hasClickAction())[0].assertIsDisplayed().performClick()
+        compose.onNodeWithText("合成书 28").assertIsDisplayed()
     }
 }

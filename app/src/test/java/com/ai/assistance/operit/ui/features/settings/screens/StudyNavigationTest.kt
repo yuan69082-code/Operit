@@ -31,6 +31,13 @@ class StudyNavigationTest {
     }
 
     @Test
+    fun longTextFoldsByLinesAsWellAsLength() {
+        assertTrue(readingTextNeedsFold("字\n".repeat(400)))
+        assertTrue(readingTextNeedsFold("长".repeat(1_999)))
+        assertFalse(readingTextNeedsFold("短段落\n".repeat(3)))
+    }
+
+    @Test
     fun newWritingChapterWithoutNotesOffersItsExactVersion() {
         val book = writingBook(listOf(chapter("next", "v2")), emptyList()).put("unread", 1)
         val updates = studyUnread(book)

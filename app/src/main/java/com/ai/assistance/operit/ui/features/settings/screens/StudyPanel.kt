@@ -77,7 +77,9 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
         val unread = unreadByBook.sumOf { (_, updates) -> updates.chapterVersions.size + updates.noteIds.size }
         if (unread > 0) Text("有 $unread 条新的作品更新或留言", Modifier.padding(horizontal = 16.dp))
         if (booksLoaded) {
-            BookshelfLayer(if (section == "reading") "一起读" else "一起写", items, if (section == "reading") "还没有共读作品，可以导入文件或链接。" else "还没有写作作品，可以新建一篇。") {
+            BookshelfLayer(if (section == "reading") "一起读" else "一起写", items,
+                if (section == "reading") "还没有共读作品，可以导入文件或链接。" else "还没有写作作品，可以新建一篇。",
+                detailOpen = selectedId != null) {
                 selectedId = it.getString("id")
             }
         } else if (shelfError == null) {
@@ -175,6 +177,7 @@ private fun StudyCreateDialog(store: StudyStore, role: String, section: String, 
 }
 
 private data class StudyAnchor(val version: String?, val start: Int = 0, val end: Int = 0, val quote: String = "", val replyTo: String? = null)
+private data class OpenedStudyChapter(val id: String, val version: String, val page: Int)
 
 internal data class UnseenStudyChapter(val id: String, val version: String)
 
@@ -231,6 +234,7 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
     var chapter by remember(id, version, chapterRetry) { mutableStateOf<JSONObject?>(null) }
     var loadingError by remember { mutableStateOf("") }
     var chapterError by remember(id, version, chapterRetry) { mutableStateOf<String?>(null) }
+    var previousChapter by remember(id) { mutableStateOf<OpenedStudyChapter?>(null) }
     var editing by remember { mutableStateOf(false) }
     var newChapter by remember { mutableStateOf(false) }
     var annotation by remember { mutableStateOf<StudyAnchor?>(null) }
@@ -244,10 +248,25 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
     val pages = remember(body) { com.ai.assistance.operit.core.companion.StudyReaderPolicy.pages(body) }
     val safePage = page.coerceIn(0, pages.lastIndex)
     val span = pages[safePage]
+    fun rememberOpenChapter() {
+        val chapterKey = chapterId ?: return
+        val opened = chapter ?: return
+        previousChapter = OpenedStudyChapter(chapterKey, opened.getString("version"), safePage)
+    }
     fun openChapter(chapterKey: String, exactVersion: String? = null) {
-        if (screen != "chapter") chapterParent = screen
+        if (screen == "chapter") rememberOpenChapter()
+        else { chapterParent = screen; previousChapter = null }
         chapterId = chapterKey; pinnedVersion = exactVersion
         target = null; page = 0; screen = "chapter"; jumpSequence++
+    }
+    fun pickVersion(exactVersion: String?) {
+        rememberOpenChapter()
+        pinnedVersion = exactVersion; page = 0; target = null
+    }
+    fun returnToChapter(opened: OpenedStudyChapter) {
+        previousChapter = null
+        chapterId = opened.id; pinnedVersion = opened.version; page = opened.page
+        target = null; jumpSequence++
     }
     fun reply(note: JSONObject) {
         annotation = StudyAnchor(if (note.isNull("version")) null else note.getString("version"),
@@ -261,13 +280,15 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
         if (owner == null) { loadingError = "找不到这条批注对应的原稿"; return }
         chapterId = owner.getString("id")
         chapterParent = "notes"
+        previousChapter = null
         pinnedVersion = noteVersion
         target = StudyAnchor(noteVersion, note.getInt("start"), note.getInt("end"), note.getString("quote"))
         page = 0; screen = "chapter"; jumpSequence++
     }
-    LaunchedEffect(id, version, chapterRetry) {
+    LaunchedEffect(id, chapterId, version, chapterRetry) {
         chapter = null; loadingError = ""; chapterError = null
-        if (version != null) try {
+        if (version == null && chapterId != null) chapterError = "章节已变化，请返回目录核对"
+        else if (version != null) try {
             chapter = withContext(Dispatchers.IO) { readStudyChapterVersion(version) { store.chapter(id, it) } }
         }
         catch (cancelled: CancellationException) { throw cancelled }
@@ -288,12 +309,20 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
     }
     val index = chapters.indexOfFirst { it.getString("id") == chapterId }
     val parent = studyBookBackTarget(screen, chapterParent)
-    fun back() { if (parent == null) dismiss() else { screen = parent; target = null } }
+    val readableBeforeFailure = previousChapter?.takeIf { screen == "chapter" && chapterError != null && it.version != version }
+    fun back() {
+        when {
+            readableBeforeFailure != null -> returnToChapter(readableBeforeFailure)
+            parent == null -> dismiss()
+            else -> { screen = parent; target = null }
+        }
+    }
     ReadingBookDialog(book.getString("title"), "${if (book.getString("section") == "reading") "共读" else "写作"} · ${if (book.getString("category") == "sex") "Sex" else "日常"}", ::back,
         navigationKey = "$screen:$version:$paged:$safePage:$jumpSequence",
-        backLabel = when (parent) {
-            "notes" -> "返回批注与回复"
-            "contents" -> "返回目录"
+        backLabel = when {
+            readableBeforeFailure != null -> "返回刚才的原稿"
+            parent == "notes" -> "返回批注与回复"
+            parent == "contents" -> "返回目录"
             else -> "返回书架"
         },
         scrollState = when (screen) {
@@ -396,9 +425,9 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                     FilterChip(paged, { paged = true; page = 0 }, label = { Text("分页阅读") })
                 }
                 if (brief != null && brief.getJSONArray("history").length() > 0) Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    FilterChip(version == currentVersion, { pinnedVersion = null; page = 0; target = null }, label = { Text("当前稿") })
+                    FilterChip(version == currentVersion, { pickVersion(null) }, label = { Text("当前稿") })
                     val history = brief.getJSONArray("history")
-                    for (i in 0 until history.length()) FilterChip(version == history.getString(i), { pinnedVersion = history.getString(i); page = 0; target = null }, label = { Text("旧稿 ${i + 1}") })
+                    for (i in 0 until history.length()) FilterChip(version == history.getString(i), { pickVersion(history.getString(i)) }, label = { Text("旧稿 ${i + 1}") })
                 }
                 chapter?.let { record ->
                     Text(record.getString("title"), style = MaterialTheme.typography.titleLarge)
