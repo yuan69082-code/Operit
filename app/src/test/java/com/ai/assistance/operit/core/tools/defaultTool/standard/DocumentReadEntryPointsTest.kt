@@ -4,6 +4,9 @@ import android.app.Application
 import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
 import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.FileContentData
+import com.ai.assistance.operit.core.tools.FileOperationData
+import com.ai.assistance.operit.core.tools.StringResultData
+import com.ai.assistance.operit.data.model.ToolResult
 import com.ai.assistance.operit.core.tools.FilePartContentData
 import com.ai.assistance.operit.core.tools.registerAllTools
 import com.ai.assistance.operit.data.model.AITool
@@ -15,6 +18,7 @@ import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import java.io.File
+import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.runBlocking
 import org.apache.poi.xwpf.usermodel.XWPFDocument
 import org.junit.Assert.*
@@ -110,5 +114,33 @@ class DocumentReadEntryPointsTest {
         val part = read(plain, "read_file_part", "start_line" to "2", "end_line" to "2")
         assertEquals("2| b", (part.result as FilePartContentData).content)
         assertEquals(plain.readText(), (read(plain, "read_file_full").result as FileContentData).content)
+    }
+
+    @Test fun textEditsCannotWriteBackExtractedDocumentsOrGuessExistence(): Unit = runBlocking {
+        val file = temp.newFile("report.pdf")
+        pdf(file)
+        val bytes = file.readBytes()
+        val tools = object : StandardFileSystemTools(RuntimeEnvironment.getApplication() as Application) {
+            var unknown = false
+            override suspend fun fileExists(tool: AITool): ToolResult =
+                if (unknown) ToolResult(tool.name, false, StringResultData(""), "offline") else super.fileExists(tool)
+            override suspend fun readFileFull(tool: AITool): ToolResult {
+                assertTrue(tool.parameters.contains(ToolParameter("text_only", "true")))
+                val result = super.readFileFull(tool)
+                assertFalse(result.success)
+                return result
+            }
+            override suspend fun writeFile(tool: AITool): ToolResult =
+                throw AssertionError("Unexpected write")
+        }
+        fun input(type: String) = AITool("apply_file", listOf(ToolParameter("type", type),
+            ToolParameter("path", file.absolutePath), ToolParameter("old", "Short"), ToolParameter("new", "New")))
+        assertFalse(tools.applyFile(input("replace")).single().success)
+        tools.unknown = true
+        val receipt = tools.applyFile(input("create")).single()
+        assertFalse(receipt.success)
+        assertTrue(receipt.error.orEmpty().contains("offline"))
+        assertEquals(false, (receipt.result as FileOperationData).changed)
+        assertArrayEquals(bytes, file.readBytes())
     }
 }

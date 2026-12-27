@@ -27,7 +27,7 @@ object SystemToolPromptsInternal {
                         ),
                         ToolPrompt(
                             name = "apply_file",
-                            description = "Applies edits to a file by finding and replacing/deleting a matched content block.",
+                            description = "Edit a plain-text file by replacing or deleting a matched block. Extracted PDF and Office text cannot be written back as the original document.",
                             parametersStructured =
                                 listOf(
                                     ToolParameterSchema(name = "path", type = "string", description = "file path", required = true),
@@ -3028,7 +3028,7 @@ object SystemToolPromptsInternal {
                         ),
                         ToolPrompt(
                             name = "apply_file",
-                            description = "通过查找并替换/删除匹配的内容块来编辑文件。",
+                            description = "查找并替换或删除纯文本文件中的内容块。不能把 PDF 或 Office 提取的正文当作原件写回。",
                             parametersStructured =
                                 listOf(
                                     ToolParameterSchema(name = "path", type = "string", description = "文件路径", required = true),

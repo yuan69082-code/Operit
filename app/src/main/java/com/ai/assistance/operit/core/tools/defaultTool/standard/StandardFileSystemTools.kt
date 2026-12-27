@@ -3799,6 +3799,15 @@ open class StandardFileSystemTools(protected val context: Context) {
         val typeParam = tool.parameters.find { it.name == "type" }?.value
         val oldParam = tool.parameters.find { it.name == "old" }?.value
         val newParam = tool.parameters.find { it.name == "new" }?.value
+        // The write receipt is authoritative. An optional diff is not a second write.
+        fun writtenDiff(before: String, after: String): String? = try {
+            FileBindingService(context).generateUnifiedDiff(before, after)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            AppLogger.e(TAG, "File written, unable to generate preview", failure)
+            null
+        }
         ToolProgressBus.update(tool.name, 0f, "Preparing...")
         try {
             PathValidator.validateAndroidPath(path, tool.name)?.let {
@@ -3856,9 +3865,22 @@ open class StandardFileSystemTools(protected val context: Context) {
                     )
                 )
 
-            if (!fileExistsResult.success ||
-                !(fileExistsResult.result as FileExistsData).exists
-            ) {
+            val status = fileExistsResult.result as? FileExistsData
+            if (!fileExistsResult.success || status == null) {
+                val reason = fileExistsResult.error?.takeIf { it.isNotBlank() } ?: "No file status returned"
+                val message = "Cannot verify target $path. No write attempted. $reason"
+                emit(ToolResult(tool.name, false, FileOperationData(
+                    operation = "apply",
+                    env = environment.orEmpty().trim().ifBlank { "android" },
+                    path = path,
+                    successful = false,
+                    details = message,
+                    changed = false
+                ), error = message))
+                return@flow
+            }
+
+            if (!status.exists) {
                 if (operationType != "create") {
                     emit(
                         ToolResult(
@@ -3914,9 +3936,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                         )
                     )
 
-                val diffContent = FileBindingService(context).generateUnifiedDiff("", newContent)
-
                 if (writeResult.success) {
+                    val diffContent = writtenDiff("", newContent)
                     ToolProgressBus.update(tool.name, 1f, "Completed")
                     emit(
                         ToolResult(
@@ -3983,6 +4004,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                 readFileFull(
                     AITool(
                         name = "read_file_full", parameters = listOf(
+                            // Replacing an original with its extracted text destroys the document.
+                            ToolParameter("text_only", "true"),
                             ToolParameter("path", path),
                             ToolParameter("environment", environment ?: "")
                         )
@@ -4171,8 +4194,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 )
 
             ToolProgressBus.update(tool.name, 0.92f, "Generating diff...")
-            val diffContent =
-                FileBindingService(context).generateUnifiedDiff(originalContent, mergedContent)
+            val diffContent = writtenDiff(originalContent, mergedContent)
             ToolProgressBus.update(tool.name, 1f, "Completed")
 
             emit(
@@ -4193,6 +4215,7 @@ open class StandardFileSystemTools(protected val context: Context) {
         }
     }
         .catch { e ->
+            if (e is kotlinx.coroutines.CancellationException) throw e
             AppLogger.e(TAG, "Error applying file binding", e)
             val path = tool.parameters.find { it.name == "path" }?.value ?: "unknown"
             emit(
