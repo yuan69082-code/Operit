@@ -156,7 +156,6 @@ internal class DailyMemoryTransfer(private val context: Context) {
         WHERE j.source='operit:'||x.profile)"""
 
     private suspend fun syncOriginals(actor: String): Boolean {
-        if(DailyMemoryCloud(context).status(actor).optString("state")=="local") return false
         val rows=db.query("SELECT c.* FROM dm_transfer_content c JOIN dm_transfer_item i ON i.actor=c.actor AND i.id=c.item JOIN dm_transfer_job j ON j.actor=i.actor AND j.id=i.job WHERE c.actor=? AND c.acked=0 AND $unambiguous AND j.state IN ('importing','done') ORDER BY j.created,c.item,c.category,c.seq LIMIT 4",arrayOf<Any>(actor)).use { c -> buildList { while(c.moveToNext()) add(row(c)) } }
         for(value in rows) {
             val packet=JSONObject(value.toString()); packet.remove("actor"); packet.remove("acked"); packet.put("type","legacy")
@@ -274,12 +273,13 @@ internal class DailyMemoryTransfer(private val context: Context) {
     suspend fun tick(actor: String): Boolean {
         if(!store.enabled(actor) || !DailyMemoryCloud.mayWork(db, actor)) return false
         DailyMemoryResources.requireSpace(context)
+        val syncing = DailyMemoryCloud(context).status(actor).optString("state") != "local"
         if (db.query("""SELECT 1 FROM dm_transfer_job j WHERE j.actor=? AND j.source GLOB 'operit:?*'
-                AND (j.state='importing' OR (j.state='done' AND EXISTS (
+                AND (j.state='importing' OR (?=1 AND j.state='done' AND EXISTS (
                     SELECT 1 FROM dm_transfer_item i JOIN dm_transfer_content c ON i.actor=c.actor AND i.id=c.item
                     WHERE i.actor=j.actor AND i.job=j.id AND c.acked=0))) LIMIT 1""",
-                arrayOf<Any>(actor)).use { it.moveToFirst() }) MemorySpaceClaims.refresh(context)
-        val synced = syncOriginals(actor)
+                arrayOf<Any>(actor, if (syncing) 1 else 0)).use { it.moveToFirst() }) MemorySpaceClaims.refresh(context)
+        val synced = syncing && syncOriginals(actor)
         val item = db.query("SELECT i.* FROM dm_transfer_item i JOIN dm_transfer_job j ON j.actor=i.actor AND j.id=i.job WHERE i.actor=? AND $unambiguous AND j.state='importing' AND i.state='pending' AND i.attempts<3 AND i.retry_at<=? ORDER BY j.created,i.id LIMIT 1", arrayOf<Any>(actor, System.currentTimeMillis())).use { if(it.moveToFirst()) row(it) else null }
         if(item == null) {
             db.execSQL("""UPDATE dm_transfer_job SET state=CASE WHEN EXISTS(

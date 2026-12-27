@@ -43,9 +43,6 @@ object AssistantScope {
         val cards = CharacterCardManager.getInstance(context)
         cards.ensureIndependentSettings(id)
         val profile = requireNotNull(cards.getCharacterCard(id).memoryProfileId) { "助手记忆库未初始化" }
-        if (profile != "assistant_$id" && profile != com.ai.assistance.operit.core.memory.DailyMemoryContract.profile(id)) {
-            com.ai.assistance.operit.core.memory.MemorySpaceClaims.refresh(context).requireOwner(id, profile)
-        }
-        return profile
+        return com.ai.assistance.operit.core.memory.MemorySpaceClaims.requireBinding(context, id, profile)
     }
 }

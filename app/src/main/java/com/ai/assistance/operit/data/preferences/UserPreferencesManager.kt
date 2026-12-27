@@ -513,7 +513,7 @@ class UserPreferencesManager private constructor(private val context: Context) {
 
     suspend fun deleteMemorySpace(memorySpaceId: String) {
         if (memorySpaceId == DEFAULT_PROFILE_ID) return
-        require(MemorySpaceClaims.refresh(context).unclaimed(memorySpaceId)) {
+        require(MemorySpaceClaims.refresh(context).vacant(memorySpaceId)) {
             "该记忆库正在被助手使用，请先为助手选择另一个独立记忆库"
         }
         context.userPreferencesDataStore.edit { preferences ->

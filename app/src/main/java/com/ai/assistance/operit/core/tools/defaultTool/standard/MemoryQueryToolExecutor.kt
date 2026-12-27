@@ -11,19 +11,15 @@ import com.ai.assistance.operit.core.tools.MemoryLinkQueryResultData
 import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.core.tools.ToolExecutor
 import com.ai.assistance.operit.data.model.AITool
-import com.ai.assistance.operit.data.model.CharacterCardMemoryProfileBindingMode
 import com.ai.assistance.operit.data.model.Memory
 import com.ai.assistance.operit.data.model.ToolResult
 import com.ai.assistance.operit.data.model.ToolValidationResult
-import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.data.preferences.MemorySearchSettingsPreferences
 import com.ai.assistance.operit.data.preferences.MemorySpaceProfileDocumentRepository
 import com.ai.assistance.operit.data.repository.MemoryRepository
-import kotlinx.coroutines.flow.first
 import java.text.ParsePosition
 import java.text.SimpleDateFormat
 import java.util.*
-import com.ai.assistance.operit.data.preferences.preferencesManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -52,34 +48,11 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
     private val memoryRepositories = ConcurrentHashMap<String, MemoryRepository>()
     private val settingsRepositories = ConcurrentHashMap<String, MemorySearchSettingsPreferences>()
 
-    private fun resolveActiveMemorySpaceId(): String {
-        return kotlinx.coroutines.runBlocking { preferencesManager.activeMemorySpaceIdFlow.first() }
-    }
-
     private fun resolveCallerCardId(tool: AITool): String? =
         com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
 
-    private suspend fun resolveRoleCardProfileId(callerCardId: String?): String? {
-        val resolvedCardId = callerCardId?.takeIf { it.isNotBlank() } ?: return null
-        CharacterCardManager.getInstance(context).ensureIndependentSettings(resolvedCardId)
-        val characterCard = CharacterCardManager.getInstance(context).getCharacterCard(resolvedCardId)
-        val bindingMode =
-            CharacterCardMemoryProfileBindingMode.normalize(characterCard.memoryProfileBindingMode)
-        val boundProfileId = characterCard.memoryProfileId?.takeIf { it.isNotBlank() }
-        return if (
-            bindingMode == CharacterCardMemoryProfileBindingMode.FIXED_PROFILE &&
-            boundProfileId != null
-        ) {
-            boundProfileId
-        } else {
-            null
-        }
-    }
-
-    private suspend fun resolveActiveProfileId(tool: AITool): String {
-        return resolveRoleCardProfileId(resolveCallerCardId(tool))
-            ?: resolveActiveMemorySpaceId()
-    }
+    private suspend fun resolveActiveProfileId(tool: AITool): String =
+        com.ai.assistance.operit.data.preferences.AssistantScope.memoryId(context, resolveCallerCardId(tool))
 
     private fun getMemoryRepository(profileId: String): MemoryRepository =
         memoryRepositories.computeIfAbsent(profileId) { MemoryRepository(context, it) }
@@ -181,7 +154,11 @@ class MemoryQueryToolExecutor(private val context: Context) : ToolExecutor {
                 val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(context)
                 val caller = resolveCallerCardId(tool)
                 if (caller != null && daily.config(caller) != null) return@runBlocking executeDaily(tool, caller)
-                if (daily.actorForProfile(resolveActiveProfileId(tool)) != null)
+                val profile = try { resolveActiveProfileId(tool) } catch (e: IllegalArgumentException) {
+                    return@runBlocking ToolResult(toolName = tool.name, success = false, result = StringResultData(""),
+                        error = e.message ?: "无法核对当前记忆库的归属。")
+                }
+                if (daily.actorForProfile(profile) != null)
                     return@runBlocking ToolResult(toolName = tool.name, success = false, result = StringResultData(""),
                         error = "当日记忆库只能由它绑定的助手查阅或提交；请在对应助手的窗口操作。")
             }

@@ -103,12 +103,16 @@ class AssistantRoom(private val context: Context, val role: String) {
 
     suspend fun aliases(): JSONObject {
         val card = CharacterCardManager.getInstance(context).getCharacterCard(role)
-        return store.read("memory-alias:${requireNotNull(card.memoryProfileId) { "助手尚未分配记忆库" }}")
+        val profile = com.ai.assistance.operit.core.memory.MemorySpaceClaims.requireBinding(context, role,
+            requireNotNull(card.memoryProfileId) { "助手尚未分配记忆库" })
+        return store.read("memory-alias:$profile")
     }
     suspend fun saveAlias(alias: String, name: String?) = mutex.withLock {
         require(alias.length in 2..48 && (name == null || name.length in 2..48)) { "别名与全名须为2–48字" }
         val card = CharacterCardManager.getInstance(context).getCharacterCard(role)
-        store.update("memory-alias:${requireNotNull(card.memoryProfileId)}") {
+        val profile = com.ai.assistance.operit.core.memory.MemorySpaceClaims.requireBinding(context, role,
+            requireNotNull(card.memoryProfileId) { "助手尚未分配记忆库" })
+        store.update("memory-alias:$profile") {
             if (name == null) it.remove(alias) else it.put(alias, name)
             require(it.length() <= 200) { "称呼表最多200项" }
         }
@@ -176,4 +180,3 @@ object RoomTheme {
             i.keys().asSequence().associateWith { i.getInt(it) }, f.keys().asSequence().associateWith { f.getDouble(it).toFloat() })
     }
 }
-

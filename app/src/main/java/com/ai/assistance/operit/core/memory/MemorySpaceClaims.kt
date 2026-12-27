@@ -20,8 +20,9 @@ internal class MemorySpaceClaims private constructor(
         return owners[profile].orEmpty().all { it == actor }
     }
 
-    fun unclaimed(profile: String) = profile.isNotBlank() && !profile.startsWith("assistant_") &&
-        !profile.startsWith("daily_") && profile !in mixed && profile !in owners
+    fun vacant(profile: String) = profile.isNotBlank() && profile !in mixed && profile !in owners
+
+    fun unclaimed(profile: String) = vacant(profile) && !profile.startsWith("assistant_") && !profile.startsWith("daily_")
 
     fun requireOwner(actor: String, profile: String) {
         require(allows(actor, profile)) { "这座记忆库有其他助手的归属记录。原资料已保留，请选择独立库。" }
@@ -30,6 +31,15 @@ internal class MemorySpaceClaims private constructor(
     companion object {
         fun install(db: SupportSQLiteDatabase) {
             db.execSQL("CREATE TABLE IF NOT EXISTS dm_legacy_conflict(profile TEXT PRIMARY KEY)")
+        }
+
+        /** Recheck the binding, not merely ownership. A card may have switched
+         * while a legacy retrieval or a rebuild was suspended. */
+        suspend fun requireBinding(context: Context, actor: String, profile: String): String {
+            val bindings = CharacterCardManager.getInstance(context).memoryBindings()
+            require(bindings[actor] == profile) { "助手的记忆库已切换，请重新读取。" }
+            if (profile != DailyMemoryContract.profile(actor)) read(context, bindings).requireOwner(actor, profile)
+            return profile
         }
 
         suspend fun refresh(context: Context): MemorySpaceClaims =
