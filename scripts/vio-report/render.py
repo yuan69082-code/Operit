@@ -52,6 +52,9 @@ def markdown(source):
             token.type = "html_block"
             diagrams.append(token.content.strip())
             token.content = f'<figure data-graph="{len(diagrams)-1}"></figure>'
+        if token.type == "inline" and token.content.endswith("\\"):
+            if groups[-1] and groups[-1][-1].tag == "h1":
+                raise ValueError("多行一级标题请使用下划线式标题，避免单独印出反斜杠")
         if token.children and any(c.type == "image" for c in token.children):
             raise ValueError("设备截图请经 --evidence 加入")
         groups[-1].append(token)
@@ -105,6 +108,14 @@ def print_chromium(pages, diagrams, tgz, final, pdf):
     return result
 
 
+def verify_targets(links, expected, count, page_number):
+    # Chromium usually writes named destinations, not a direct GoTo action.
+    targets = {link.get("page", -1) + 1 for link in links
+               if link["kind"] in (pymupdf.LINK_GOTO, pymupdf.LINK_NAMED)}
+    if set(expected) != targets or any(not 1 <= page <= count for page in targets):
+        raise ValueError(f"第 {page_number} 页的 PDF 目录与正文目标不一致")
+
+
 def verify_pdf(pdf, result):
     """Inspect the PDF itself, including Chinese glyph mapping and vector drawing paths."""
     # Chromium may embed CJK glyphs as Type 3 paths. Poppler identifies those
@@ -128,11 +139,10 @@ def verify_pdf(pdf, result):
                 if wanted and wanted not in actual:
                     raise ValueError(f"第 {i} 页未检出完整中文 {wanted[:24]}")
             entry["paths"] = len(page.get_drawings())
-            if entry["labels"] and entry["paths"] < 3:
+            if entry["labels"] and (entry["paths"] < 3 or page.get_images()):
                 raise ValueError(f"第 {i} 页未检出矢量图形")
             links = page.get_links()
-            if any(link["kind"] == pymupdf.LINK_GOTO and not 0 <= link["page"] < len(doc) for link in links):
-                raise ValueError(f"第 {i} 页的跳转目标未生成")
+            verify_targets(links, entry["destinations"], len(doc), i)
             entry["links"] = len(links)
 
 

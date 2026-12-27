@@ -18,7 +18,7 @@ export MERMAID_TGZ="$WORK/mermaid-11.17.2.tgz"
 
 ## 准备正文和生成巡检稿
 
-每页恰好一个一级标题，独立一行的 `---` 前后各空一行分页。页内链接用 `#p1` 等页号。仅使用短文本、段落、列表、引用、表格、HTTP(S) 链接和带 mermaid 标记的独立流程图围栏。不要手工贴 SVG、图片、图表代码或将大段数据当正文。流程图至少两个节点和一条连接，复杂图拆页。模板见 [sample.md](sample.md)。
+每页恰好一个一级标题。需手动换行时，标题第一行末加反斜杠，最后一行下方另起一行 `===`，标题前不要加井号。独立一行的 `---` 前后各空一行分页。页内链接用 `#p1` 等页号。仅使用短文本、段落、列表、引用、表格、HTTP(S) 链接和带 mermaid 标记的独立流程图围栏。不要手工贴 SVG、图片、图表代码或将大段数据当正文。流程图至少两个节点和一条连接，复杂图拆页。模板见 [sample.md](sample.md)。
 
 ```sh
 "$PY" -B scripts/vio-report/render.py scripts/vio-report/sample.md "$WORK/draft.pdf" \
@@ -26,7 +26,7 @@ export MERMAID_TGZ="$WORK/mermaid-11.17.2.tgz"
 "$PY" -B scripts/vio-report/ui_map.py HEAD "$WORK/ui-map.csv"
 ```
 
-每轮换新的核验目录。脚本校验 Mermaid 官方包的 SHA-512，使用本地 `mermaid.render` 生成 SVG，检查节点、箭头、标签、页面边界和跳转，再以 CSS 页尺寸打印。成品用 Poppler 检查嵌入字体及 Unicode 映射，用 PyMuPDF 核对页数、中文正文与图签、矢量路径和源码泄漏。最后按 120 dpi 从 PDF 渲染所有页。生成失败时不会用半成品替换上次成功的 PDF。仍须逐页放大检查缺字、错位、连线遮字、孤行、入口和结论，不可只看目录或 HTML 预览。
+每轮换新的核验目录。脚本校验 Mermaid 官方包的 SHA-512，使用本地 `mermaid.render` 生成 SVG，检查节点、箭头、标签、页面边界和跳转，再以 CSS 页尺寸打印。成品用 Poppler 检查嵌入字体及 Unicode 映射，用 PyMuPDF 核对页数、中文正文与图签、矢量路径、命名及直接跳转目标和源码泄漏。最后按 120 dpi 从 PDF 渲染所有页。生成失败时不会用半成品替换上次成功的 PDF。仍须逐页放大检查缺字、错位、连线遮字、孤行、入口和结论，不可只看目录或 HTML 预览。
 
 `ui_map.py` 在指定提交只读扫描 Android UI 目录的 Kotlin 文件，CSV 给出六类候选行号。空列不证明功能不存在，命中也不证明体验有问题。需继续核对实际手机入口、回调、记录归属和返回路径。动态插件、设备时序与桌面界面不在该静态检索的证明范围内。
 

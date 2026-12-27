@@ -6,11 +6,13 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import pymupdf
+
 from PIL import Image
 from playwright.sync_api import Error
 
 from evidence import comparison, load_evidence
-from render import javascript, markdown, render
+from render import javascript, markdown, render, verify_targets
 from ui_map import candidates
 
 
@@ -72,6 +74,18 @@ class Booklet(unittest.TestCase):
     def test_archive_and_pdf_are_separate(self):
         with self.assertRaisesRegex(ValueError, "独立路径"):
             render(self.src, self.pdf, self.pdf)
+
+    def test_split_title_and_printed_destinations(self):
+        with self.assertRaisesRegex(ValueError, "多行一级标题"):
+            markdown("# 第一行" + chr(92) + "\n第二行")
+        body, _ = markdown("第一行" + chr(92) + "\n第二行\n===")
+        self.assertIn("<br", body[0])
+        named = {"kind": pymupdf.LINK_NAMED, "page": 1}
+        direct = {"kind": pymupdf.LINK_GOTO, "page": 0}
+        verify_targets([named, direct], [1, 2], 2, 1)
+        for links in ([named], [direct], [{**named, "page": -1}, direct]):
+            with self.assertRaisesRegex(ValueError, "目录"):
+                verify_targets(links, [1, 2], 2, 1)
 
     def test_pinned_bundle(self):
         self.src.write_bytes(b"wrong")

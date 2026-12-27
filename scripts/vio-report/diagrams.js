@@ -46,7 +46,8 @@ async ({sources, family}) => {
     }
     for (const link of main.querySelectorAll("a")) {
       const to = link.getAttribute("href");
-      if (to.startsWith("#") ? !document.getElementById(to.slice(1)) : !/^https?:[/][/]/i.test(to)) {
+      if (to.startsWith("#") ? !/^#p[1-9][0-9]*$/.test(to) || !document.getElementById(to.slice(1))
+                             : !/^https?:[/][/]/i.test(to)) {
         errors.push(section.id + " 无效链接 " + to);
       }
     }
@@ -60,7 +61,9 @@ async ({sources, family}) => {
         errors.push(section.id + " 图中文字过小或裁切 " + label.textContent);
       }
     }
-    return {title: main.querySelector("h1")?.innerText, text:main.innerText,
+    const destinations = Array.from(section.querySelectorAll('a[href^="#p"]'),
+                                    link => Number(link.getAttribute("href").slice(2)));
+    return {title: main.querySelector("h1")?.innerText, text:main.innerText, destinations,
             labels:Array.from(main.querySelectorAll("svg text"), label => label.textContent).filter(t => t.trim())};
   });
   if (errors.length) throw new Error(errors.join("\n"));
