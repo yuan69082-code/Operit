@@ -260,7 +260,7 @@ private fun destinationHint(item: NavItem): String = when (item) {
 }
 
 @Composable
-private fun PrivatePage(onOpenModelSettings: () -> Unit) {
+internal fun PrivatePage(onOpenModelSettings: () -> Unit) {
     val context = LocalContext.current
     var role by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(context) {
