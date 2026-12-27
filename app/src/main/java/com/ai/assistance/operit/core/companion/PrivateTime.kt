@@ -491,6 +491,10 @@ internal class PrivateTime(private val context: Context) {
     }
 
     fun cancelReservations(role: String, source: String): JSONObject {
+        // The user's one-minute invitation and the assistant's reminders both use
+        // "contact". Declining an invitation is a separate, explicit slot decision.
+        fun cancellable(item: JSONObject) = item.optString("reservation_source") == source &&
+            item.optString("author") == "assistant" && item.optString("status") !in PrivateTimePolicy.terminal
         var offset = 0
         var count = 0
         val revisions = JSONArray()
@@ -499,12 +503,13 @@ internal class PrivateTime(private val context: Context) {
             if (page.isEmpty()) break
             for (p in page.take(8)) {
                 val date = p.getString("date")
-                if (p.getJSONArray("items").objects().none { it.optString("reservation_source") == source && it.optString("status") !in PrivateTimePolicy.terminal }) continue
+                if (p.getJSONArray("items").objects().none(::cancellable)) continue
                 val before = count
                 val saved = store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
-                    requireNotNull(current).getJSONArray("items").objects().filter {
-                        it.optString("reservation_source") == source && it.optString("status") !in PrivateTimePolicy.terminal
-                    }.forEach { it.put("status", "cancelled").put("progress", "明确暂停此来源的后续安排"); count++ }
+                    requireNotNull(current).getJSONArray("items").objects().filter(::cancellable).forEach {
+                        it.put("status", "cancelled").put("progress", "明确暂停此来源的后续安排")
+                        count++
+                    }
                     current
                 }
                 if (count > before) revisions.put(JSONArray().put(date).put(saved.getInt("version")))
