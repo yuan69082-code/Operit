@@ -153,6 +153,7 @@ object CompanionContext {
                         else -> history.recentAssistantActivity(roleId)
                     }).map { row ->
                         JSONObject().put("chat_id", row.chatId).put("message_id", row.messageId).put("timestamp", row.timestamp)
+                            .apply { if (internalEnabled) put("start", row.sourceStart).put("variant", row.variantIndex) }
                             .put("author", if (row.sender == "user") "user" else roleId).put("excerpt", row.content.substringBefore("<attachment"))
                             .put("state", if (row.completedAt > 0) "reply_saved" else "persisted_message")
                     })).put("study", StudyStore(context, roleId).recentActivity())
@@ -169,6 +170,7 @@ object CompanionContext {
                             .put("excerpt", true).put("not_new_occurrence", true)
                             .put("status", "retrieved").put("save_state", row.getString("state"))
                             .put("locator", JSONObject().put("tool", "companion_room message")
+                                .put("start", row.getInt("start")).put("variant", row.getInt("variant"))
                                 .put("chat_id", row.getString("chat_id")).put("message_id", row.get("message_id"))))
                     }
                     val study = activity.getJSONObject("study")
