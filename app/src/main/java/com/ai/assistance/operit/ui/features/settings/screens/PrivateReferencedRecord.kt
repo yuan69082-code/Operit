@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.ai.assistance.operit.core.companion.AssistantWindowRouter
 import com.ai.assistance.operit.core.companion.InternalStateStore
+import com.ai.assistance.operit.core.companion.LifeRecordReader
 import com.ai.assistance.operit.core.companion.PrivateStateView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -45,9 +46,14 @@ internal fun PrivateReferencedRecord(
             busy = true
             error = false
             head = null
+            original = null
             nextOffset = null
             try {
                 withContext(Dispatchers.IO) {
+                    reference.external?.let { route ->
+                        val item = LifeRecordReader(context).original(role, chat, route)
+                        return@withContext item?.takeIf { reference.visibleRecord(role, chat, it) } to null
+                    }
                     check(AssistantWindowRouter.chat(context, role) == chat)
                     val store = InternalStateStore(context)
                     check(!store.requireRecipient(role, chat))
@@ -77,7 +83,7 @@ internal fun PrivateReferencedRecord(
 
         val record = if (showCurrent) head else original
         if (record != null) {
-            val title = if (showCurrent) "当前这版 · 第 ${record.optLong("version")} 版" else "当时这版 · 第 ${reference.version} 版"
+            val title = if (showCurrent) "当前这版 · 第 ${record.optLong("version")} 版" else "当时引用 · ${reference.revisionLabel()}"
             AutonomySheet(title, onClose = close, scrollKey = record.optLong("version")) {
                 Text(privateReferenceNames.getValue(reference.kind), style = MaterialTheme.typography.titleSmall)
                 val at = record.optLong("at", record.optLong("updated"))
@@ -93,7 +99,7 @@ internal fun PrivateReferencedRecord(
             }
         } else {
             AutonomySheet("查找当时这版", onClose = close) {
-                Text("${privateReferenceNames.getValue(reference.kind)} · 第 ${reference.version} 版")
+                Text("${privateReferenceNames.getValue(reference.kind)} · ${reference.revisionLabel()}")
                 when {
                     busy -> {
                         LinearProgressIndicator(Modifier.fillMaxWidth())

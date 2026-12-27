@@ -15,7 +15,10 @@ internal object SubjectOrigins {
     }
 
     fun record(row: JSONObject): JSONObject? = pointer(row.optString("owner"), row.optString("storage_kind"),
-        row.optString("id"), row.opt("version"))
+        row.optString("id"), row.opt("version"))?.also { pointer ->
+            if (row.optString("storage_kind") == "activity_part")
+                LifeOrigin.attach(pointer, row, row, row.optString("source_chat"))
+        }
 
     fun origin(source: JSONObject, owner: String, chat: String): JSONObject? {
         if (source.optString("owner") != owner || source.optString("status") != "retrieved" ||
@@ -34,7 +37,7 @@ internal object SubjectOrigins {
             "saved_study_reply" -> pointer(owner, "study_reply", loc.optString("reply_id"), source.opt("at"))
             "actual_operation" -> pointer(owner, "action", loc.optString("action_id"), loc.opt("version"))
             else -> pointer(owner, loc.optString("kind"), loc.optString("id"), loc.opt("version"))
-        }
+        }?.also { pointer -> LifeOrigin.attach(pointer, source, loc, chat) }
     }
 
     /** Immutable input events have one version. A reference never grants the right
