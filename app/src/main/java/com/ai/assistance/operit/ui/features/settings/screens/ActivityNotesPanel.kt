@@ -149,6 +149,7 @@ internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boole
                                     if (receipt.showPurpose && purpose.isNotBlank()) {
                                         Text(purpose, style = MaterialTheme.typography.bodyMedium)
                                     }
+                                    ActivityCalendarOriginal(role, row)
                                 }
                                 "operation" -> {
                                     val outcome = when (c.optString("status")) { "started" -> "开始尝试"; "completed" -> "已完成"; "failed" -> "未成功"; "cancelled" -> "已取消"; "partial" -> "部分完成"; else -> "结果尚未确认" }

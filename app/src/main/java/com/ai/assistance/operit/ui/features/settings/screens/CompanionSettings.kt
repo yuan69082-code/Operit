@@ -45,6 +45,7 @@ internal fun CompanionSettingsDialog(
     var role by remember { mutableStateOf<String?>(null) }
     var roomTab by remember { mutableStateOf<String?>(null) }
     var chat by remember(role) { mutableStateOf<String?>(null) }
+    var ledgerOpen by remember(role, chat) { mutableStateOf(false) }
     var roleName by remember(role) { mutableStateOf("") }
     var overviewRevision by remember { mutableIntStateOf(0) }
     val overviewScroll = key(role) { rememberScrollState() }
@@ -83,8 +84,8 @@ internal fun CompanionSettingsDialog(
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         val selected = role
                         when (page) {
-                            AssistantSpacePage.OVERVIEW -> AssistantSpaceOverview(selected, overviewRevision,
-                                navigate = { page = it }, room = { roomTab = it })
+                            AssistantSpacePage.OVERVIEW -> AssistantSpaceOverview(selected, overviewRevision, chat,
+                                navigate = { page = it }, room = { roomTab = it }, openLedger = { ledgerOpen = true })
                             AssistantSpacePage.PHONE -> PhoneAwarenessPanel()
                             AssistantSpacePage.SOFTWARE -> SoftwareAwarenessPanel()
                             AssistantSpacePage.ENGINE -> if (selected == null) {
@@ -111,10 +112,17 @@ internal fun CompanionSettingsDialog(
     if (selectedRole != null && selectedTab != null) {
         AssistantRoomDialog(selectedRole, chat.orEmpty(), selectedTab) { roomTab = null; overviewRevision++ }
     }
+    val selectedChat = chat
+    if (ledgerOpen && selectedRole != null && !selectedChat.isNullOrBlank()) {
+        TownLedger(selectedRole, selectedChat) { ledgerOpen = false }
+    }
 }
 
 @Composable
-private fun AssistantSpaceOverview(role: String?, revision: Int, navigate: (AssistantSpacePage) -> Unit, room: (String) -> Unit) {
+private fun AssistantSpaceOverview(
+    role: String?, revision: Int, chat: String?, navigate: (AssistantSpacePage) -> Unit,
+    room: (String) -> Unit, openLedger: () -> Unit,
+) {
     val context = LocalContext.current
     val store = remember { CompanionStore(context) }
     var counts by remember(role) { mutableStateOf<List<Int>?>(null) }
@@ -142,6 +150,11 @@ private fun AssistantSpaceOverview(role: String?, revision: Int, navigate: (Assi
         counts?.let { "${it[1]} 条待读 · ${it[2]} 份资料" }, enabled = role != null, onClick = { room("书房") })
     SpaceLinkCard("私人打算", "想继续的事、进展和下一步", Icons.Default.Checklist,
         counts?.let { "${it[3]} 件进行中的事" }, enabled = role != null, onClick = { navigate(AssistantSpacePage.PLANS) })
+    if (role != null) {
+        SpaceLinkCard("主动联系记录",
+            if (chat.isNullOrBlank()) "这位助手还没有绑定聊天窗口" else "查看这位助手在绑定窗口留下的主动联系记录",
+            Icons.Default.ChatBubbleOutline, enabled = !chat.isNullOrBlank(), onClick = openLedger)
+    }
     if (role == null) Text("选择助手后，可打开房间、书房与私人打算。", style = MaterialTheme.typography.bodySmall)
     if (error.isNotBlank()) {
         Text(error, color = MaterialTheme.colorScheme.error)
