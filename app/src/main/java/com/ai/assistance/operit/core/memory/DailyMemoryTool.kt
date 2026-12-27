@@ -99,6 +99,7 @@ internal object DailyMemoryTool {
                 .put("sync_note", "organizer 是用户上次指定的设备，只有用户能转交或取消。双机仅 sync_state=writer 的本机可整理，reader 表示另一台负责，unassigned 表示还未指定。waiting 时等联网核对。config.last_error 是上次收集结果。接手后从新一轮开始。")
         }
         require(store.config(actor) != null) { "本助手尚未启用当日记忆，先在记忆设置查看接管状态" }
+        if (action in setOf("import_items", "import_original", "import_metadata")) MemorySpaceClaims.refresh(context)
         if (action !in setOf("revision_reviews", "revision_review", "revision_dependencies", "thread_list", "thread_get", "imports", "import_items", "import_original", "import_metadata", "backup_rows", "sources", "source", "pool", "pool_item", "get", "history", "search", "story", "links", "timeline", "batches", "operations", "receipt", "review_status", "review_batch", "maintenance_status", "maintenance_item"))
             require(store.enabled(actor)) { "记忆整理已暂停，仍可查阅。恢复整理后再提交；旧自动入库不会重新开启。" }
         // Local actions have no server commit to check the choice again. Verify

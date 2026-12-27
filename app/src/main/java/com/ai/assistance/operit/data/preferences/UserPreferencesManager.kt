@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.data.preferences
 
 import android.content.Context
+import com.ai.assistance.operit.core.memory.MemorySpaceClaims
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
@@ -405,10 +406,16 @@ class UserPreferencesManager private constructor(private val context: Context) {
     val activeMemorySpaceIdFlow: Flow<String> =
         AssistantScope.idFlow(context).flatMapLatest { memorySpaceForAssistant(it) }
 
-    internal fun visibleMemorySpaces(own: String): Flow<List<String>> = memorySpaceListFlow.map { ids ->
-        val used = CharacterCardManager.getInstance(context).getAllCharacterCards().mapNotNull { it.memoryProfileId }.toSet()
-        ids.filter { it == own || (it !in used && !it.startsWith("assistant_") && !it.startsWith("daily_")) }
-    }
+    internal fun visibleMemorySpaces(own: String): Flow<List<String>> =
+        kotlinx.coroutines.flow.combine(memorySpaceListFlow, CharacterCardManager.getInstance(context).memoryBindingsFlow) { ids, bindings ->
+            val claims = MemorySpaceClaims.read(context, bindings, remember = false)
+            val actor = bindings.entries.singleOrNull { it.value == own }?.key
+            ids.filter { id -> claims.unclaimed(id) || (id == own && when {
+                actor != null -> claims.allows(actor, id)
+                id.startsWith("assistant_group:") -> claims.allows(id.removePrefix("assistant_"), id)
+                else -> false
+            }) }
+        }
 
     val assistantMemorySpaceListFlow: Flow<List<String>> =
         activeMemorySpaceIdFlow.flatMapLatest { visibleMemorySpaces(it) }
@@ -506,8 +513,7 @@ class UserPreferencesManager private constructor(private val context: Context) {
 
     suspend fun deleteMemorySpace(memorySpaceId: String) {
         if (memorySpaceId == DEFAULT_PROFILE_ID) return
-        val characterCardManager = CharacterCardManager.getInstance(context)
-        require(characterCardManager.getAllCharacterCards().none { it.memoryProfileId == memorySpaceId }) {
+        require(MemorySpaceClaims.refresh(context).unclaimed(memorySpaceId)) {
             "该记忆库正在被助手使用，请先为助手选择另一个独立记忆库"
         }
         context.userPreferencesDataStore.edit { preferences ->

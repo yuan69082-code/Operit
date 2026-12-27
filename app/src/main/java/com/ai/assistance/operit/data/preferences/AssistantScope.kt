@@ -42,6 +42,10 @@ object AssistantScope {
         if (isGroup(id)) return prefs.ensureAssistantMemorySpace(id, "群聊记忆")
         val cards = CharacterCardManager.getInstance(context)
         cards.ensureIndependentSettings(id)
-        return requireNotNull(cards.getCharacterCard(id).memoryProfileId) { "助手记忆库未初始化" }
+        val profile = requireNotNull(cards.getCharacterCard(id).memoryProfileId) { "助手记忆库未初始化" }
+        if (profile != "assistant_$id" && profile != com.ai.assistance.operit.core.memory.DailyMemoryContract.profile(id)) {
+            com.ai.assistance.operit.core.memory.MemorySpaceClaims.refresh(context).requireOwner(id, profile)
+        }
+        return profile
     }
 }

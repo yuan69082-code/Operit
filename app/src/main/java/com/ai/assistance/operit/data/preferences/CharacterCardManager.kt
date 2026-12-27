@@ -1,6 +1,8 @@
 package com.ai.assistance.operit.data.preferences
 
 import android.content.Context
+import com.ai.assistance.operit.core.memory.MemorySpaceClaims
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.core.edit
 import com.ai.assistance.operit.data.backup.OperitBackupDirs
@@ -328,10 +330,40 @@ class CharacterCardManager private constructor(private val context: Context) {
         }
     }
 
-    suspend fun selectMemorySpace(id: String, profileId: String) {
-        require(getAllCharacterCards().none { it.id != id && it.memoryProfileId == profileId }) { "该记忆库属于另一位助手" }
+    private fun memoryBindings(preferences: Preferences): Map<String, String> =
+        (preferences[CHARACTER_CARD_LIST] ?: setOf(DEFAULT_CHARACTER_CARD_ID)).mapNotNull { id ->
+            preferences[stringPreferencesKey("character_card_${id}_memory_profile_id")]?.let { id to it }
+        }.toMap()
+
+    internal val memoryBindingsFlow = dataStore.data.map { memoryBindings(it) }.distinctUntilChanged()
+    internal suspend fun memoryBindings() = memoryBindingsFlow.first()
+
+    // Run while holding DataStore's serialized edit. Two concurrently open pickers
+    // must not both be able to claim the same formerly vacant library.
+    private suspend fun checkProfile(preferences: Preferences, id: String, profile: String?) {
+        val claims = MemorySpaceClaims.read(context, memoryBindings(preferences))
+        if (profile != null) claims.requireOwner(id, profile)
+    }
+
+    internal suspend fun activateProfile(id: String, previous: String, activate: () -> Unit) {
+        dataStore.edit { preferences ->
+            require(memoryBindings(preferences)[id] == previous) { "记忆库已切换，请重新打开设置。" }
+            checkProfile(preferences, id, previous)
+            activate()
+        }
+    }
+
+    suspend fun selectMemorySpace(id: String, profileId: String, pinBrowser: Boolean = false) {
         require(profileId in userPreferencesManager.memorySpaceListFlow.first()) { "记忆库不存在" }
         dataStore.edit { preferences ->
+            require(id in (preferences[CHARACTER_CARD_LIST] ?: setOf(DEFAULT_CHARACTER_CARD_ID))) { "助手不存在" }
+            checkProfile(preferences, id, profileId)
+            if (pinBrowser) {
+                check(AssistantScope.callerId() == null) { "只允许用户指定查看的助手" }
+                val selected = preferences[memoryBrowserKey]
+                require(selected == null || selected == id) { "查看对象已切换，请重新选择记忆库。" }
+                preferences[memoryBrowserKey] = id
+            }
             preferences[stringPreferencesKey("character_card_${id}_memory_profile_binding_mode")] = CharacterCardMemoryProfileBindingMode.FIXED_PROFILE
             preferences[stringPreferencesKey("character_card_${id}_memory_profile_id")] = profileId
         }
@@ -666,6 +698,7 @@ class CharacterCardManager private constructor(private val context: Context) {
         ChatHistoryManager.getInstance(context).pinLegacyChatOwners()
         val previousName = getCharacterCard(card.id).name
         dataStore.edit { preferences ->
+            checkProfile(preferences, card.id, card.memoryProfileId)
             preferences[stringPreferencesKey("character_card_${card.id}_name")] = card.name
             preferences[stringPreferencesKey("character_card_${card.id}_description")] = card.description
             preferences[stringPreferencesKey("character_card_${card.id}_character_setting")] = card.characterSetting
@@ -717,6 +750,7 @@ class CharacterCardManager private constructor(private val context: Context) {
         com.ai.assistance.operit.core.companion.ExplorationStore(context).disableRemovedRole(id)
         var deletedActiveCard = false
         dataStore.edit { preferences ->
+            checkProfile(preferences, id, null)
             // 从列表中移除
             val currentList = preferences[CHARACTER_CARD_LIST]?.toMutableSet() ?: mutableSetOf(DEFAULT_CHARACTER_CARD_ID)
             currentList.remove(id)
@@ -1073,6 +1107,7 @@ class CharacterCardManager private constructor(private val context: Context) {
         var activatedCardId: String? = null
         dataStore.edit { preferences ->
             val id = card.id
+            checkProfile(preferences, id, card.memoryProfileId)
             val currentList = preferences[CHARACTER_CARD_LIST]?.toMutableSet() ?: mutableSetOf(DEFAULT_CHARACTER_CARD_ID)
             if (!currentList.contains(id)) {
                 currentList.add(id)
@@ -1623,4 +1658,4 @@ class CharacterCardManager private constructor(private val context: Context) {
             AppLogger.e("CharacterCardManager", "为活跃角色卡保存Waifu配置失败", e)
         }
     }
-} 
+}

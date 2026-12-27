@@ -175,7 +175,7 @@ internal fun DailyMemoryTransferControls(actor: String, visible: Boolean = true,
         if(uri!=null) run { withContext(Dispatchers.IO) {
             val ready=requireNotNull(file)
             requireNotNull(context.contentResolver.openOutputStream(uri,"wt")).use { output -> ready.inputStream().use { it.copyTo(output,65536) } }
-            message="已写出加密副本。本机恢复演练已通过；请把口令另存，附件需要单独备份。"
+            message = "已写出加密副本。导出前已回读本机文件并核对清单。目标副本尚未回读，也未执行恢复演练。请另存口令，附件需单独备份。"
         } }
     }
     val restoreLauncher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -184,7 +184,7 @@ internal fun DailyMemoryTransferControls(actor: String, visible: Boolean = true,
             stagedRestore = null
             run {
                 stagedRestore = DailyMemoryBackup(context).stage(actor, uri, password.toCharArray())
-                message = "文件、清单和原话引用已验证。确认所属助手后可恢复；当前记录优先，旧权限和行动不会恢复。"
+                message = "已核对所选文件、清单、原话引用和正式记忆回执。尚未恢复。请确认所属助手，现有记录优先，旧权限和行动不会恢复。"
             }
         }
     }
@@ -206,7 +206,10 @@ internal fun DailyMemoryTransferControls(actor: String, visible: Boolean = true,
         DailyPoolMigration(
             actor, revision, busy,
             adopt = { id -> run(migrationChanged = true) {
-                withContext(Dispatchers.IO) { DailyMemoryTransfer(context).adopt(actor, id) }
+                withContext(Dispatchers.IO) {
+                    MemorySpaceClaims.refresh(context)
+                    DailyMemoryTransfer(context).adopt(actor, id)
+                }
                 message = "已确认归入当前助手，后台按断点分批搬运。"
             } },
             pause = { id -> run(migrationChanged = true) {

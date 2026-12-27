@@ -9,6 +9,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.ai.assistance.operit.core.memory.MemorySpaceClaims
 import com.ai.assistance.operit.data.db.AppDatabase
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,7 +37,8 @@ internal fun <T : Any> PoolLoad(id: Any, read: () -> T, content: @Composable (T)
 internal fun PoolAccess(actor: String, content: @Composable (DailyPoolReader) -> Unit) {
     if (actor.isBlank()) return
     val context = LocalContext.current
-    PoolLoad(actor, {
+    JournalLoad(actor, "暂时无法读取这部分记录。", {
+        MemorySpaceClaims.refresh(context)
         DailyPoolReader(AppDatabase.getDatabase(context).openHelper.readableDatabase, actor)
     }, content)
 }

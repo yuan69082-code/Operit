@@ -27,7 +27,7 @@ internal class JournalArchive(private val context: Context, val actor: String, p
         check(AssistantWindowRouter.chat(context, actor) == expected)
         check(!InternalStateStore(context).requireRecipient(actor, expected))
     }
-    private suspend fun <T> read(block: () -> T): T {
+    private suspend fun <T> read(block: suspend () -> T): T {
         require(actor.isNotBlank() && !actor.startsWith("group:"))
         if (chat != null) checkChat(chat)
         val data = block()
@@ -71,7 +71,10 @@ internal class JournalArchive(private val context: Context, val actor: String, p
         data.put("items", org.json.JSONArray(entries))
     }
 
-    suspend fun original(id: String, offset: Int) = read { DailyMemoryTransfer(context).original(actor, id, offset) }
+    suspend fun original(id: String, offset: Int) = read {
+        MemorySpaceClaims.refresh(context)
+        DailyMemoryTransfer(context).original(actor, id, offset)
+    }
 
     suspend fun effects(key: JournalKey, offset: Int): Pair<String, List<JSONObject>> {
         val window = chat ?: requireNotNull(AssistantWindowRouter.chat(context, actor))

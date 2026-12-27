@@ -2,6 +2,7 @@ package com.ai.assistance.operit.ui.features.settings.screens
 
 import android.database.Cursor
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.ai.assistance.operit.core.memory.MemorySpaceClaims
 import org.json.JSONException
 import org.json.JSONObject
 import java.time.LocalDate
@@ -68,9 +69,24 @@ internal class DailyPoolReader(private val db: SupportSQLiteDatabase, private va
             ON s.kind='draft' AND d.actor=s.actor AND d.id=s.target
             WHERE s.actor=? AND s.thread=? ORDER BY s.kind,s.target""", offset, actor, thread)
 
-    fun source(id: String) = rows(
-        "SELECT id,author,at,day,text,chat,digest FROM dm_source WHERE actor=? AND id=?", actor, id)
-        .singleOrNull()
+    fun source(id: String): JSONObject? {
+        // Resolve the owner before opening an imported body. Pin the same locator in
+        // the second read, even if a concurrent restore replaces a source.
+        val locator = rows("SELECT author,chat FROM dm_source WHERE actor=? AND id=?", actor, id)
+            .singleOrNull() ?: return null
+        val chat = locator.getString("chat")
+        val author = locator.getString("author")
+        if (author == "legacy_record" && chat.startsWith("history:")) {
+            val item = chat.removePrefix("history:")
+            if (item.isNotBlank()) MemorySpaceClaims.requireItem(db, actor, item)
+        }
+        return rows(
+            """SELECT d.id,d.author,d.at,d.day,d.text,d.chat,d.digest,c.id AS current_private_chat
+                FROM dm_source d LEFT JOIN chats c
+                ON c.id=d.chat AND c.characterCardId=d.actor AND c.characterGroupId IS NULL
+                WHERE d.actor=? AND d.id=? AND d.chat=? AND d.author=?""", actor, id, chat, author)
+            .singleOrNull()
+    }
 
     fun history(id: String, thread: Boolean, offset: Int): PoolRows =
         if (thread) page("SELECT id,version,payload FROM dm_thread_history WHERE actor=? AND id=? ORDER BY version DESC",
@@ -105,33 +121,45 @@ internal class DailyPoolReader(private val db: SupportSQLiteDatabase, private va
             ) WHERE ?=0 OR state='failed' OR failed>0 ORDER BY created DESC,id""",
         offset, actor, if (failedOnly) 1 else 0)
 
-    fun items(job: String, failedOnly: Boolean, offset: Int) = page(
-        """SELECT id,title,origin,at,state,position,attempts,retry_at,error,
-            substr(body,1,160) AS excerpt FROM dm_transfer_item
-            WHERE actor=? AND job=? AND (?=0 OR error!='' OR attempts>0) ORDER BY id""",
-        offset, actor, job, if (failedOnly) 1 else 0)
+    fun items(job: String, failedOnly: Boolean, offset: Int): PoolRows {
+        MemorySpaceClaims.requireJob(db, actor, job)
+        return page(
+            """SELECT id,title,origin,at,state,position,attempts,retry_at,error,
+                substr(body,1,160) AS excerpt FROM dm_transfer_item
+                WHERE actor=? AND job=? AND (?=0 OR error!='' OR attempts>0) ORDER BY id""",
+            offset, actor, job, if (failedOnly) 1 else 0)
+    }
 
     // An import may span many registrations. A part records the original receipt.
     // Only matching live heads can be described as currently searchable on this device.
-    fun registrations(item: String, offset: Int) = page(
-        """SELECT p.start,p.uuid,p.receipt,o.result,s.version AS published,
-                CASE WHEN s.vector IS NULL THEN 0 ELSE 1 END AS vector_present
-            FROM dm_transfer_part p
-            LEFT JOIN dm_operation o ON o.actor=p.actor AND o.id=p.receipt AND o.state='saved'
-            LEFT JOIN dm_record r ON r.actor=p.actor AND r.uuid=p.uuid
-            LEFT JOIN dm_search s ON s.actor=r.actor AND s.uuid=r.uuid AND s.version=r.version
-            WHERE p.actor=? AND p.item=? ORDER BY p.start""",
-        offset, actor, item)
+    fun registrations(item: String, offset: Int): PoolRows {
+        MemorySpaceClaims.requireItem(db, actor, item)
+        return page(
+            """SELECT p.start,p.uuid,p.receipt,o.result,s.version AS published,
+                    CASE WHEN s.vector IS NULL THEN 0 ELSE 1 END AS vector_present
+                FROM dm_transfer_part p
+                LEFT JOIN dm_operation o ON o.actor=p.actor AND o.id=p.receipt AND o.state='saved'
+                LEFT JOIN dm_record r ON r.actor=p.actor AND r.uuid=p.uuid
+                LEFT JOIN dm_search s ON s.actor=r.actor AND s.uuid=r.uuid AND s.version=r.version
+                WHERE p.actor=? AND p.item=? ORDER BY p.start""",
+            offset, actor, item)
+    }
 
     // Fixed-size slices use SQLite character offsets. Import progress uses UTF-16 instead.
-    fun body(item: String, part: Int) = rows(
-        """SELECT substr(body,?,1600) AS body,length(body)>? AS more
-            FROM dm_transfer_item WHERE actor=? AND id=?""",
-        part * 1600 + 1, (part + 1) * 1600, actor, item).singleOrNull()
+    fun body(item: String, part: Int): JSONObject? {
+        MemorySpaceClaims.requireItem(db, actor, item)
+        return rows(
+            """SELECT substr(body,?,1600) AS body,length(body)>? AS more
+                FROM dm_transfer_item WHERE actor=? AND id=?""",
+            part * 1600 + 1, (part + 1) * 1600, actor, item).singleOrNull()
+    }
 
-    fun original(item: String, part: Int) = rows(
-        """SELECT raw,origin,digest,last FROM dm_transfer_content
-            WHERE actor=? AND item=? AND category='original' AND seq=?""", actor, item, part).singleOrNull()
+    fun original(item: String, part: Int): JSONObject? {
+        MemorySpaceClaims.requireItem(db, actor, item)
+        return rows(
+            """SELECT raw,origin,digest,last FROM dm_transfer_content
+                WHERE actor=? AND item=? AND category='original' AND seq=?""", actor, item, part).singleOrNull()
+    }
 }
 
 internal fun JSONObject.poolArray(key: String): List<JSONObject> {
