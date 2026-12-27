@@ -5,6 +5,7 @@ import com.ai.assistance.operit.ui.theme.inspectRender
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -20,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -27,6 +29,7 @@ import coil.compose.AsyncImage
 import com.ai.assistance.operit.core.companion.*
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.core.tasks.TaskBoard
+import com.ai.assistance.operit.ui.components.VioBottomActions
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -149,6 +152,7 @@ fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间
                             }
                         }
                     }
+                    if (tab == "房间" || tab == "书房") RoomPageBackToTop(scroll)
                 }
             }
         }
@@ -157,6 +161,14 @@ fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间
     if (error.isNotBlank()) AlertDialog(onDismissRequest = { error = "" },
         title = { Text("未能完成") }, text = { Text(error) },
         confirmButton = { TextButton(onClick = { error = "" }) { Text("知道了") } })
+}
+
+@Composable
+internal fun RoomPageBackToTop(scroll: ScrollState) {
+    val scope = rememberCoroutineScope()
+    val threshold = with(LocalDensity.current) { 160.dp.roundToPx() }
+    val showAction by remember(scroll, threshold) { derivedStateOf { scroll.value >= threshold } }
+    VioBottomActions(visible = showAction, onGoUp = { scope.launch { scroll.scrollTo(0) } })
 }
 
 @Composable

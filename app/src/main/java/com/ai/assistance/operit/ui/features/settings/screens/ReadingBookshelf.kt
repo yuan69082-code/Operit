@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,6 +45,7 @@ import coil.ImageLoader
 import coil.compose.SubcomposeAsyncImage
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.core.companion.ReadingRoom
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
@@ -148,6 +150,8 @@ internal fun ReadingBookDialog(
     var textSize by rememberSaveable { mutableIntStateOf(18) }
     var sizing by remember { mutableStateOf(false) }
     val readerScroll = scrollState ?: key(navigationKey) { rememberScrollState() }
+    val scope = rememberCoroutineScope()
+    val canReturnToTop by remember(readerScroll) { derivedStateOf { readerScroll.value > 0 } }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         ReadingTheme {
             Surface(Modifier.fillMaxSize(), color = Color(0xFFE0D6C1)) {
@@ -158,6 +162,9 @@ internal fun ReadingBookDialog(
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = dismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, backLabel) }
                             Text(backLabel, Modifier.weight(1f), fontFamily = FontFamily.Serif)
+                            IconButton(enabled = canReturnToTop, onClick = { scope.launch { readerScroll.scrollTo(0) } }) {
+                                Icon(Icons.Default.KeyboardArrowUp, "回到顶部")
+                            }
                             IconButton(onClick = { sizing = !sizing }) { Icon(Icons.Default.TextFields, "调整阅读字号") }
                         }
                         if (sizing) Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -187,8 +194,15 @@ internal fun ReadingArticle(item: JSONObject, name: String, textSize: Int, fetch
     DisposableEffect(imageLoader) { onDispose { imageLoader.shutdown() } }
     var userNote by rememberSaveable(item.getString("id")) { mutableStateOf(item.optString("user_note")) }
     var annotate by rememberSaveable(item.getString("id")) { mutableStateOf(false) }
+    var bodyExpanded by rememberSaveable(item.getString("id")) { mutableStateOf(true) }
     val blocks = item.optJSONArray("page_blocks")
-    if (blocks != null) {
+    val text = if (item.has("body")) item.getString("body") else item.optString("summary")
+    val material = if (item.has("body") || blocks != null) "正文" else "摘要"
+    val canFold = text.length >= 2_000 || (blocks?.length() ?: 0) >= 12
+    if (canFold) TextButton(onClick = { bodyExpanded = !bodyExpanded }) {
+        Text(if (bodyExpanded) "收起$material" else "展开$material")
+    }
+    if ((bodyExpanded || !canFold) && blocks != null) {
         for (i in 0 until blocks.length()) {
             val block = blocks.getJSONObject(i)
             if (block.getString("type") == "text") BookParagraph(block.getString("text"), textSize)
@@ -201,11 +215,11 @@ internal fun ReadingArticle(item: JSONObject, name: String, textSize: Int, fetch
                 if (block.optString("alt").isNotBlank()) Text(block.getString("alt"), fontSize = 12.sp, color = Color(0xFF697366))
             }
         }
-    } else {
+    } else if (bodyExpanded || !canFold) {
         // Published records did not contain display blocks. Render their stored text without rewriting them.
-        val text = if (item.has("body")) item.getString("body") else item.optString("summary")
         if (text.isBlank()) Text("这里只留了链接，还没有取得可阅读的文字。") else BookParagraph(text, textSize)
     }
+    if (bodyExpanded && canFold) TextButton(onClick = { bodyExpanded = false }) { Text("收起上方$material") }
     if (!item.getString("url").startsWith("hy:")) {
         Button(onClick = source, shape = RoundedCornerShape(12.dp)) { Text("到来源继续阅读 ↗") }
         TextButton(onClick = fetch) { Text(if (item.has("body")) "重新读取网页可用正文" else "读取网页可用正文") }

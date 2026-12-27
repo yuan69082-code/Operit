@@ -8,6 +8,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class ReadingRoomTest {
     @get:Rule val folder = TemporaryFolder()
@@ -64,6 +67,57 @@ class ReadingRoomTest {
         assertThrows(IllegalStateException::class.java) { b.entry(id) }
         b.add("星空", "https://example.com/sky", "摘要"); a.open(id, "summary", true)
         assertFalse(b.entry(id).has("delivered_at")); assertEquals(1, b.entries().size)
+    }
+    @Test fun editingPausedSourcePreservesProgressAndOtherAssistantState() {
+        val context = context()
+        val room = ReadingRoom(context, "a")
+        val other = ReadingRoom(context, "b")
+        val origin = room.saveSource(null, "上游", "topic", "public topic", 24, true).getString("id")
+        val id = room.saveSource(null, "原名", "topic", "public topic", 24, false, parent = origin).getString("id")
+        val otherId = other.saveSource(null, "原名", "topic", "public topic", 24, true).getString("id")
+        room.progress(id, "保留进度")
+
+        val saved = room.editSource(id, "新名", "topic", "new public topic", 48)
+        assertFalse(saved.getBoolean("enabled"))
+        assertEquals("新名", saved.getString("title"))
+        assertEquals(48, saved.getInt("hours"))
+        assertEquals("保留进度", saved.getString("progress"))
+        assertEquals(origin, saved.getString("parent"))
+        assertThrows(IllegalArgumentException::class.java) {
+            other.editSource(id, "不能跨助手", "topic", "new public topic", 48)
+        }
+        assertEquals("原名", other.source(otherId).getString("title"))
+        assertTrue(other.source(otherId).getBoolean("enabled"))
+
+        room.saveSource(id, "新名", "topic", "new public topic", 48, true)
+        assertTrue(room.source(id).getBoolean("enabled"))
+    }
+
+    @Test fun pauseAfterEditorOpenedRemainsPausedWhenMetadataIsSaved() {
+        val room = ReadingRoom(context(), "a")
+        val id = room.saveSource(null, "原名", "topic", "public topic", 24, true).getString("id")
+        val editorOpened = CountDownLatch(1)
+        val pauseCommitted = CountDownLatch(1)
+        val workers = Executors.newFixedThreadPool(2)
+        try {
+            val edit = workers.submit {
+                val snapshot = room.source(id)
+                assertTrue(snapshot.getBoolean("enabled"))
+                editorOpened.countDown()
+                assertTrue(pauseCommitted.await(3, TimeUnit.SECONDS))
+                room.editSource(id, "编辑后的名称", snapshot.getString("kind"), snapshot.getString("address"), 12)
+            }
+            val pause = workers.submit {
+                assertTrue(editorOpened.await(3, TimeUnit.SECONDS))
+                try { room.saveSource(id, "原名", "topic", "public topic", 24, false) }
+                finally { pauseCommitted.countDown() }
+            }
+            pause.get(5, TimeUnit.SECONDS)
+            edit.get(5, TimeUnit.SECONDS)
+        } finally { workers.shutdownNow() }
+        assertFalse(room.source(id).getBoolean("enabled"))
+        assertEquals("编辑后的名称", room.source(id).getString("title"))
+        assertEquals(12, room.source(id).getInt("hours"))
     }
     @Test fun expiredQueueDoesNotEraseReadHistory() {
         val context = context(); val room = ReadingRoom(context, "a")

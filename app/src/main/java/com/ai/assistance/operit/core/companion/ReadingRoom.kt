@@ -60,7 +60,14 @@ class ReadingRoom(private val context: Context, private val role: String) {
         val row = it.researchRow("entry", id) ?: error("资料不存在或不属于当前助手")
         edit(row); it.researchWrite("entry", row)
     } else store.update("reading-entry:$role:$id", edit)
-    fun saveSource(id: String?, title: String, kind: String, address: String, hours: Int, enabled: Boolean, parent: String? = null, actor: String = "user"): JSONObject {
+    fun saveSource(id: String?, title: String, kind: String, address: String, hours: Int, enabled: Boolean, parent: String? = null, actor: String = "user"): JSONObject =
+        writeSource(id, title, kind, address, hours, enabled, parent, actor)
+
+    /** Edit metadata against the stored source in the same write lock as a separate pause/resume. */
+    internal fun editSource(id: String, title: String, kind: String, address: String, hours: Int): JSONObject =
+        writeSource(id, title, kind, address, hours, enabled = null, parent = null, actor = "user")
+
+    private fun writeSource(id: String?, title: String, kind: String, address: String, hours: Int, enabled: Boolean?, parent: String?, actor: String): JSONObject {
         require(title.length in 1..160 && hours in 1..168 && kind in setOf("rss", "topic")) { "请填写来源名称、类型和1–168小时的间隔" }
         require(address.length in 2..1500)
         if (kind == "rss") address.toHttpUrl().also { require(it.scheme in setOf("http", "https") && it.username.isEmpty() && it.password.isEmpty()) }
@@ -77,8 +84,9 @@ class ReadingRoom(private val context: Context, private val role: String) {
                 } else require(origin != sourceId && archive.researchRow("source", origin) != null) { "延伸自的来源不存在" }
                 result.put("parent", origin)
             }
-            result.put("title", title).put("kind", kind).put("address", address).put("hours", hours).put("enabled", enabled)
+            result.put("title", title).put("kind", kind).put("address", address).put("hours", hours)
                 .put("updated", System.currentTimeMillis()).put("updated_by", actor)
+            if (enabled != null) result.put("enabled", enabled)
             archive.researchWrite("source", result).also { AssistantRoom.revision.updateValue() }
         }
         lateinit var result: JSONObject
@@ -87,10 +95,10 @@ class ReadingRoom(private val context: Context, private val role: String) {
             val index = sources.indexOfFirst { it.getString("id") == sourceId }
             require(id == null || index >= 0) { "来源不存在" }
             require(index >= 0 || sources.size < 60) { "来源最多60个" }
+            val previous = sources.getOrNull(index)
             result = JSONObject().put("id", sourceId).put("title", title).put("kind", kind).put("address", address)
-                .put("hours", hours).put("enabled", enabled).put("checked", if (index < 0) 0L else sources[index].optLong("checked"))
+                .put("hours", hours).put("enabled", enabled ?: previous?.opt("enabled")).put("checked", previous?.optLong("checked") ?: 0L)
             // 学习进度和延伸来源跟着来源走，编辑开关不丢
-            val previous = if (index < 0) null else sources[index]
             if (previous != null && previous.optString("progress").isNotBlank()) result.put("progress", previous.optString("progress")).put("progress_at", previous.optLong("progress_at"))
             val origin = parent?.takeIf { it.isNotBlank() } ?: previous?.optString("parent")?.takeIf { it.isNotBlank() }
             if (origin != null) {

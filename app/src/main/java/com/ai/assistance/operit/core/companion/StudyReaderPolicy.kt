@@ -3,6 +3,14 @@ package com.ai.assistance.operit.core.companion
 /** Pages are views over immutable text; UTF-16 offsets never change when changing reading mode. */
 internal object StudyReaderPolicy {
     data class Page(val start: Int, val end: Int)
+
+    fun excerpt(text: String, limit: Int): String {
+        require(limit >= 0)
+        if (text.length <= limit) return text
+        val end = text.offsetByCodePoints(0, minOf(limit, text.codePointCount(0, text.length)))
+        return text.substring(0, end)
+    }
+
     fun pages(text: String, limit: Int = 1800): List<Page> {
         require(limit >= 2)
         if (text.isEmpty()) return listOf(Page(0, 0))

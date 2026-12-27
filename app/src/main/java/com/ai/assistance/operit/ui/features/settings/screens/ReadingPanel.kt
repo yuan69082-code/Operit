@@ -272,7 +272,10 @@ private fun ReadingSources(reading: ReadingRoom, chat: String, sources: List<JSO
             item.optString("parent").takeIf { it.isNotBlank() }?.let { p -> sources.firstOrNull { it.getString("id") == p }?.let { Text("延伸自：${it.getString("title")}", style = MaterialTheme.typography.bodySmall) } }
             item.optString("progress").takeIf { it.isNotBlank() }?.let { Text("进度：$it", style = MaterialTheme.typography.bodySmall, maxLines = 6) }
             ReadingVersions(reading, item.getString("id"), "source")
-            RoomSwitch("关注", item.optBoolean("enabled")) { enabled -> work { reading.saveSource(item.getString("id"), item.getString("title"), item.getString("kind"), item.getString("address"), item.getInt("hours"), enabled) } }
+            val following = item.optBoolean("enabled")
+            RoomSwitch(if (following) "正在关注" else "已暂停关注", following) { enabled ->
+                work { reading.saveSource(item.getString("id"), item.getString("title"), item.getString("kind"), item.getString("address"), item.getInt("hours"), enabled) }
+            }
             Row {
                 if (item.getString("kind") == "rss") TextButton(enabled = item.optBoolean("enabled"), onClick = { work { reading.refresh(item.getString("id"), false, chat) } }) { Text("现在刷新") }
                 TextButton(onClick = { setId(item.getString("id")); setTitle(item.getString("title")); setAddress(item.getString("address")); setKind(item.getString("kind")); setHours(item.getInt("hours").toString()) }) { Text("编辑") }
@@ -284,7 +287,17 @@ private fun ReadingSources(reading: ReadingRoom, chat: String, sources: List<JSO
         OutlinedTextField(title, setTitle, label = { Text("名称") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(address, setAddress, label = { Text(if (kind == "rss") "订阅地址" else "公开搜索词，不填写私聊原文") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(hours, setHours, label = { Text("检查间隔，1–168小时") })
-        Button(onClick = { work { reading.saveSource(sourceId, title, kind, address, hours.toInt(), true); withContext(Dispatchers.Main) { setId(null); setTitle(""); setAddress("") } } }) { Text("保存关注") }
+        if (sourceId != null) Text("启停由来源卡片上的开关控制。", style = MaterialTheme.typography.bodySmall)
+        Row {
+            Button(onClick = { work {
+                val interval = hours.toIntOrNull()?.takeIf { it in 1..168 }
+                    ?: throw IllegalArgumentException("检查间隔请填 1–168 小时")
+                if (sourceId == null) reading.saveSource(null, title, kind, address, interval, true)
+                else reading.editSource(sourceId, title, kind, address, interval)
+                withContext(Dispatchers.Main) { setId(null); setTitle(""); setAddress("") }
+            } }) { Text(if (sourceId == null) "添加并关注" else "保存来源资料") }
+            if (sourceId != null) TextButton(onClick = { setId(null); setTitle(""); setAddress("") }) { Text("取消编辑") }
+        }
 
 }
 
@@ -327,16 +340,31 @@ private fun ReadingVersions(reading: ReadingRoom, id: String, kind: String) {
             val rows = data.getJSONArray("history")
             if (rows.length() == 0) Text("没有留存更早的版本。")
             for (i in 0 until rows.length()) {
-                val version = rows.getJSONObject(i); val record = version.getJSONObject("record")
-                Text("第 ${version.getLong("revision")} 版 · ${bookDate(version.getLong("recorded_at"))}" + if (version.optBoolean("legacy_import")) " · 旧内容承接，非历史形成时间" else "")
-                listOf("progress" to "学习进度", "note" to "助手随记", "user_note" to "你的批注").forEach { (field, label) ->
-                    if (record.has(field)) Text("$label：${record.optString(field)}")
-                }
+                val version = rows.getJSONObject(i)
+                key(id, kind, version.getLong("revision")) { ReadingVersionRecord(version) }
             }
             Row {
                 TextButton(enabled = offset > 0, onClick = { offset = maxOf(0, offset - 5) }) { Text("较新版本") }
                 TextButton(enabled = !data.isNull("next_history_offset"), onClick = { offset = data.getInt("next_history_offset") }) { Text("更早版本") }
             }
+            if (rows.length() > 0) TextButton(onClick = { expanded = false }) { Text("收起上方变化记录") }
         }
+    }
+}
+
+@Composable
+internal fun ReadingVersionRecord(version: JSONObject) {
+    val revision = version.getLong("revision")
+    val record = version.getJSONObject("record")
+    val fields = listOf("progress" to "学习进度", "note" to "助手随记", "user_note" to "你的批注")
+        .filter { (field, _) -> record.has(field) }
+    val long = fields.sumOf { (field, _) -> record.optString(field).length } >= 1_000
+    var expanded by remember(revision, long) { mutableStateOf(!long) }
+    Text("第 $revision 版 · ${bookDate(version.getLong("recorded_at"))}" + if (version.optBoolean("legacy_import")) " · 旧内容承接，非历史形成时间" else "")
+    if (expanded) {
+        fields.forEach { (field, label) -> Text("$label：${record.optString(field)}") }
+        if (long) TextButton(onClick = { expanded = false }) { Text("收起第 $revision 版内容") }
+    } else {
+        TextButton(onClick = { expanded = true }) { Text("展开第 $revision 版内容") }
     }
 }

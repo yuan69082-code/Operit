@@ -305,7 +305,7 @@ class StudyStore(private val context: Context, val role: String) {
             store.readArrayTail(bookKey(id), "notes", 3).objects().forEach { n ->
                 notes.put(JSONObject().put("book", id).put("reply_id", n.getString("id")).put("version", n.opt("version"))
                     .put("reply_to", n.opt("reply_to")).put("author", n.getString("author")).put("at", n.getLong("at"))
-                    .put("text_excerpt", n.getString("text").take(800)).put("saved", true))
+                    .put("text_excerpt", StudyReaderPolicy.excerpt(n.getString("text"), 800)).put("saved", true))
             }
             store.readArrayTail(bookKey(id), "events", 3).objects().forEach { e ->
                 events.put(JSONObject().put("book", id).put("event_id", e.getString("id")).put("state", e.getString("state"))
