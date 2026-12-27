@@ -15,13 +15,13 @@ internal data class ChatUsageStep(
     val oneHourWrite: Long? = null,
 )
 
-internal class ChatTurnUsage(val steps: List<ChatUsageStep>) {
+internal class ChatTurnUsage(val steps: List<ChatUsageStep>, legacyTotals: Pair<Long, Long>? = null) {
     private val inputSum = sum { it.input }
     private val outputSum = sum { it.output }
     private val readSum = sum { it.read ?: 0L }
     private val writeSum = sum { it.write ?: 0L }
-    val input = inputSum ?: Long.MAX_VALUE
-    val output = outputSum ?: Long.MAX_VALUE
+    val input = if (steps.isEmpty() && legacyTotals != null) legacyTotals.first else inputSum ?: Long.MAX_VALUE
+    val output = if (steps.isEmpty() && legacyTotals != null) legacyTotals.second else outputSum ?: Long.MAX_VALUE
     val reads = readSum ?: Long.MAX_VALUE
     val writes = writeSum ?: Long.MAX_VALUE
     val readReports = steps.count { it.read != null }
@@ -55,7 +55,7 @@ internal class ChatTurnUsage(val steps: List<ChatUsageStep>) {
 
 /** One instance belongs to one MessageExecutionContext. A cancelled or stale
  * callback must never finish a different send or overwrite another chat. */
-internal class ChatTurnMeter {
+internal class ChatTurnMeter(private val legacyTotals: Pair<Long, Long>? = null) {
     private val completed = mutableListOf<ChatUsageStep>()
     private var current: Request? = null
 
@@ -65,7 +65,12 @@ internal class ChatTurnMeter {
     @Synchronized
     fun snapshot(includeActive: Boolean = false): ChatTurnUsage {
         val live = if (includeActive) current?.preview() else null
-        return ChatTurnUsage(if (live == null) completed.toList() else completed + live)
+        return ChatTurnUsage(if (live == null) completed.toList() else completed + live, legacyTotals)
+    }
+
+    @Synchronized
+    fun appendCompleted(usage: ChatTurnUsage) {
+        completed.addAll(usage.steps)
     }
 
     @Synchronized

@@ -3179,13 +3179,57 @@ class EnhancedAIService private constructor(private val context: Context) {
         return TurnTokenSnapshot(usage.input, usage.output, usage.messageCache)
     }
 
+    // The JS bridge gets a capability for this run's newly allocated children only.
+    // Never reconstruct per-request evidence by subtracting or summing sentinel values.
+    @androidx.annotation.Keep
+    class DeepSearchUsage internal constructor(
+        private val host: EnhancedAIService,
+        private val meter: ChatTurnMeter
+    ) {
+        private val children = mutableMapOf<String, EnhancedAIService>()
+        private var closed = false
+
+        @Synchronized
+        fun openChild(id: String): EnhancedAIService {
+            require(id.startsWith("__deepsearch_internal__:"))
+            check(!closed && host.currentTurnUsage === meter)
+            val child = EnhancedAIService(host.context)
+            check(CHAT_INSTANCES.putIfAbsent(id, child) == null)
+            children[id] = child
+            return child
+        }
+
+        @Synchronized
+        fun collectChild(id: String) {
+            val child = children.remove(id) ?: return
+            if (!closed && host.currentTurnUsage === meter) meter.appendCompleted(child.completedChatUsage())
+        }
+
+        @Synchronized
+        fun finish() {
+            closed = true
+            if (host.currentTurnUsage !== meter) return
+            val usage = meter.snapshot()
+            host._perRequestTokenCounts.value = Pair(usage.input, usage.output)
+        }
+    }
+
+    @androidx.annotation.Keep
+    fun beginDeepSearchUsage(): DeepSearchUsage {
+        val meter = ChatTurnMeter()
+        currentTurnUsage = meter
+        return DeepSearchUsage(this, meter)
+    }
+
+    @Suppress("UNUSED_PARAMETER")
     fun setCurrentTurnTokenCounts(
         inputTokens: Long,
         outputTokens: Long,
         cachedInputTokens: Long = -1L
     ) {
-        val meter = ChatTurnMeter()
-        meter.seed(inputTokens, outputTokens, cachedInputTokens)
+        // Older plugins can only send totals. Their sum may include -1 for missing reads,
+        // so neither the numerator nor the number of reporting requests is recoverable.
+        val meter = ChatTurnMeter(legacyTotals = inputTokens.coerceAtLeast(0) to outputTokens.coerceAtLeast(0))
         currentTurnUsage = meter
         val usage = meter.snapshot()
         _perRequestTokenCounts.value = Pair(usage.input, usage.output)

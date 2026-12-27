@@ -133,37 +133,10 @@ async function sendPlanningMessage(
   return collectStreamToString(stream, options.onChunk);
 }
 
-interface TokenUsageTotals {
-  input: number;
-  output: number;
-  cachedInput: number;
-}
-
-function createEmptyTokenUsageTotals(): TokenUsageTotals {
-  return {
-    input: 0,
-    output: 0,
-    cachedInput: 0
-  };
-}
-
-function readServiceTokenUsage(service: unknown): TokenUsageTotals {
-  const bridge = service as {
-    getCurrentInputTokenCount?: () => unknown;
-    getCurrentOutputTokenCount?: () => unknown;
-    getCurrentCachedInputTokenCount?: () => unknown;
-  } | null;
-  return {
-    input: Number(bridge?.getCurrentInputTokenCount?.() ?? 0),
-    output: Number(bridge?.getCurrentOutputTokenCount?.() ?? 0),
-    cachedInput: Number(bridge?.getCurrentCachedInputTokenCount?.() ?? 0)
-  };
-}
-
-function addTokenUsageTotals(target: TokenUsageTotals, usage: TokenUsageTotals) {
-  target.input += usage.input;
-  target.output += usage.output;
-  target.cachedInput += usage.cachedInput;
+interface DeepSearchUsage {
+  openChild(id: string): unknown;
+  collectChild(id: string): void;
+  finish(): void;
 }
 
 export class PlanModeManager {
@@ -171,8 +144,7 @@ export class PlanModeManager {
   private isCancelled = false;
   private context: unknown;
   private enhancedAIService: unknown;
-  private internalTokenUsage = createEmptyTokenUsageTotals();
-  private internalRequestCount = 0;
+  private usage: DeepSearchUsage | null = null;
   private internalServiceSequence = 0;
   private activeInternalChatIds = new Set<string>();
 
@@ -227,8 +199,7 @@ export class PlanModeManager {
     onChunk?: (chunk: string) => void
   ): Promise<string> {
     this.isCancelled = false;
-    this.internalTokenUsage = createEmptyTokenUsageTotals();
-    this.internalRequestCount = 0;
+    this.usage = (this.enhancedAIService as { beginDeepSearchUsage(): DeepSearchUsage }).beginDeepSearchUsage();
     let output = "";
     const append = (chunk: string) => {
       output += chunk;
@@ -331,7 +302,8 @@ export class PlanModeManager {
         .setInputProcessingState(idleState);
       return output;
     } finally {
-      this.applyAggregatedTokenUsage();
+      this.usage.finish();
+      this.usage = null;
       this.isCancelled = false;
       this.taskExecutor.setChunkEmitter(undefined);
     }
@@ -340,9 +312,10 @@ export class PlanModeManager {
   private readonly sendMessageWithScopedService: ScopedTaskMessageSender =
     async (scopeKey: string, options: ScopedTaskMessageOptions): Promise<string> => {
       const internalChatId = this.createInternalChatId(scopeKey);
-      this.internalRequestCount += 1;
+      const usage = this.usage;
+      if (!usage) throw new Error("Deep search has no active turn");
+      const service = usage.openChild(internalChatId);
       this.activeInternalChatIds.add(internalChatId);
-      const service = EnhancedAIServiceClass.getChatInstance(this.context, internalChatId);
       try {
         return await sendPlanningMessage(
           service,
@@ -353,10 +326,11 @@ export class PlanModeManager {
         );
       } finally {
         this.activeInternalChatIds.delete(internalChatId);
-        addTokenUsageTotals(this.internalTokenUsage, readServiceTokenUsage(service));
         try {
+          usage.collectChild(internalChatId);
+        } finally {
           EnhancedAIServiceClass.releaseChatInstance(internalChatId);
-        } catch (_e) {}
+        }
       }
     };
 
@@ -364,23 +338,6 @@ export class PlanModeManager {
     this.internalServiceSequence += 1;
     const normalizedScope = String(scopeKey || "request").replace(/[^a-zA-Z0-9:_-]/g, "_");
     return `__deepsearch_internal__:${Date.now()}:${this.internalServiceSequence}:${normalizedScope}`;
-  }
-
-  private applyAggregatedTokenUsage() {
-    if (this.internalRequestCount <= 0) {
-      return;
-    }
-    const bridge = this.enhancedAIService as {
-      setCurrentTurnTokenCounts?: (inputTokens: number, outputTokens: number, cachedInputTokens: number) => void;
-    } | null;
-    bridge?.setCurrentTurnTokenCounts?.(
-      this.internalTokenUsage.input,
-      this.internalTokenUsage.output,
-      this.internalTokenUsage.cachedInput
-    );
-    console.log(
-      `${TAG} aggregatedTokenUsage requests=${this.internalRequestCount} input=${this.internalTokenUsage.input} output=${this.internalTokenUsage.output} cachedInput=${this.internalTokenUsage.cachedInput}`
-    );
   }
 
   private buildPlanningRequest(userMessage: string): string {
