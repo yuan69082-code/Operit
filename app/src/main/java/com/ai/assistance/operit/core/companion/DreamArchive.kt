@@ -5,6 +5,22 @@ import com.ai.assistance.operit.data.preferences.AssistantScope
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Only keys are frozen. Updates can replace a SQLite rowid, but cannot move a dream in this view. */
+internal const val DREAM_ARCHIVE_PAGE_SIZE = 8
+internal const val DREAM_ARCHIVE_KEYS_QUERY =
+    "SELECT kind,id FROM category_current WHERE scope=? AND kind IN ('dream','dream_process') ORDER BY rowid DESC"
+
+internal data class DreamArchiveKey(val kind: String, val id: String)
+
+internal class DreamArchiveBrowse(val role: String, private val keys: List<DreamArchiveKey>) {
+    fun keysAt(offset: Int): List<DreamArchiveKey> {
+        require(offset in 0..keys.size)
+        return keys.subList(offset, offset + minOf(DREAM_ARCHIVE_PAGE_SIZE, keys.size - offset))
+    }
+
+    fun nextOffset(offset: Int): Int? = (offset + keysAt(offset).size).takeIf { it < keys.size }
+}
+
 internal class DreamArchive(private val context: Context) {
     private val store = CompanionStore(context)
 
@@ -38,8 +54,21 @@ internal class DreamArchive(private val context: Context) {
         require(AssistantScope.callerId() == null) { "完整梦境仅在用户私域页面显示" }
         store.readPrivateCategories(role)
         val rows = store.dreamArchivePage(role, offset)
-        return JSONObject().put("items", JSONArray(rows.take(8).map(::card)))
-            .put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
+        return JSONObject().put("items", JSONArray(rows.take(DREAM_ARCHIVE_PAGE_SIZE).map(::card)))
+            .put("next_offset", if (rows.size > DREAM_ARCHIVE_PAGE_SIZE) offset + DREAM_ARCHIVE_PAGE_SIZE else JSONObject.NULL)
+    }
+
+    internal fun openUserBrowse(role: String): DreamArchiveBrowse {
+        require(AssistantScope.callerId() == null) { "完整梦境仅在用户私域页面显示" }
+        store.readPrivateCategories(role)
+        return DreamArchiveBrowse(role, store.dreamArchiveKeys(role))
+    }
+
+    internal fun userBrowsePage(browse: DreamArchiveBrowse, offset: Int): JSONObject {
+        require(AssistantScope.callerId() == null) { "完整梦境仅在用户私域页面显示" }
+        val rows = store.dreamArchiveRows(browse.role, browse.keysAt(offset))
+        return JSONObject().put("items", JSONArray(rows.map(::card)))
+            .put("next_offset", browse.nextOffset(offset) ?: JSONObject.NULL)
     }
 
     fun detail(role: String, kind: String, id: String, offset: Int = 0): JSONObject? {

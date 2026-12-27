@@ -838,6 +838,15 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             arrayOf(scope, offset.toString()))
     }
 
+    fun dreamArchiveKeys(): List<DreamArchiveKey> {
+        if (!file.exists()) return emptyList()
+        return db().rawQuery(DREAM_ARCHIVE_KEYS_QUERY, arrayOf(scope)).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(DreamArchiveKey(cursor.getString(0), cursor.getString(1)))
+            }
+        }
+    }
+
     fun strongDreamEpisode(start: Long, now: Long): JSONObject? {
         if (!file.exists()) return null
         db().rawQuery("SELECT payload FROM history WHERE scope=? AND kind='category_versions' AND lookup LIKE 'episode:%' ORDER BY rowid DESC",
