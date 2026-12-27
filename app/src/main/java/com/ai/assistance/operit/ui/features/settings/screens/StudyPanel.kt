@@ -73,7 +73,8 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
         if (section == "reading") TextButton(onClick = { starterShelf = true }, enabled = !busy, modifier = Modifier.padding(horizontal = 16.dp)) { Text("选本准备好的书 · 离线导入") }
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
         val items = books.filter { it.getString("section") == section && it.getString("category") == category }
-        val unread = items.sumOf { it.optInt("unread") }
+        val unreadByBook = items.map { it to studyUnread(it) }
+        val unread = unreadByBook.sumOf { (_, updates) -> updates.chapterVersions.size + updates.noteIds.size }
         if (unread > 0) Text("有 $unread 条新的作品更新或留言", Modifier.padding(horizontal = 16.dp))
         if (booksLoaded) {
             BookshelfLayer(if (section == "reading") "一起读" else "一起写", items, if (section == "reading") "还没有共读作品，可以导入文件或链接。" else "还没有写作作品，可以新建一篇。") {
@@ -86,10 +87,15 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
             Text("书架读取失败 · $message", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { reload++ }) { Text("重新读取书架") }
         }
-        items.filter { it.optInt("unread") > 0 }.forEach { item ->
-            TextButton(onClick = { selectedId = item.getString("id") }) {
-                Text("● ", color = MaterialTheme.colorScheme.error)
-                Text("${item.getString("title")} · ${item.optInt("unread")} 条未读")
+        unreadByBook.forEach { (item, updates) ->
+            if (updates.chapterVersions.isNotEmpty() || updates.noteIds.isNotEmpty()) {
+                val labels = listOfNotNull(
+                    "${updates.chapterVersions.size} 章未看".takeIf { updates.chapterVersions.isNotEmpty() },
+                    "${updates.noteIds.size} 条未读留言".takeIf { updates.noteIds.isNotEmpty() },
+                )
+                TextButton(onClick = { selectedId = item.getString("id") }) {
+                    Text(item.getString("title") + " · " + labels.joinToString(" · "))
+                }
             }
         }
     }
@@ -170,6 +176,30 @@ private fun StudyCreateDialog(store: StudyStore, role: String, section: String, 
 
 private data class StudyAnchor(val version: String?, val start: Int = 0, val end: Int = 0, val quote: String = "", val replyTo: String? = null)
 
+internal data class UnseenStudyChapter(val id: String, val version: String)
+
+internal data class StudyUnread(val chapterVersions: List<UnseenStudyChapter>, val noteIds: Set<String>)
+
+internal fun studyUnread(book: JSONObject): StudyUnread {
+    val chapterVersions = StudyAnnotations.rows(book.optJSONArray("chapters")).mapNotNull { chapter ->
+        val id = chapter.optString("id")
+        val version = chapter.optString("version")
+        val author = chapter.optString("author")
+        if (id.isNotBlank() && version.isNotBlank() && author.isNotBlank() && author != "user" && author != "source" &&
+            chapter.optBoolean("published") && !StudyAnnotations.viewed(book, version)
+        ) UnseenStudyChapter(id, version) else null
+    }
+    val noteIds = StudyAnnotations.rows(book.optJSONArray("notes"))
+        .filter { StudyAnnotations.unread(book, it) }.mapTo(mutableSetOf()) { it.getString("id") }
+    return StudyUnread(chapterVersions, noteIds)
+}
+
+internal fun readStudyChapterVersion(version: String, read: (String) -> JSONObject): JSONObject =
+    read(version).also { chapter ->
+        check(chapter.optString("version") == version) { "读取的原稿与指定版本不一致" }
+        check(chapter.opt("text") is String) { "章节正文不存在" }
+    }
+
 internal fun studyBookBackTarget(screen: String, chapterParent: String): String? = when (screen) {
     "chapter" -> chapterParent
     "notes" -> "contents"
@@ -182,18 +212,21 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
     val id = book.getString("id")
     val chapters = studyObjects(book.getJSONArray("chapters"))
     val notes = studyObjects(book.getJSONArray("notes"))
+    val unread = studyUnread(book)
+    val unseenChapterIds = unread.chapterVersions.mapTo(mutableSetOf()) { it.id }
     var screen by rememberSaveable(id) { mutableStateOf("contents") }
     var chapterParent by rememberSaveable(id) { mutableStateOf("contents") }
     val contentsScroll = rememberScrollState()
     val notesScroll = rememberScrollState()
     var chapterId by rememberSaveable(id) { mutableStateOf<String?>(null) }
-    var oldVersion by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    var pinnedVersion by rememberSaveable(id) { mutableStateOf<String?>(null) }
     var paged by rememberSaveable(id) { mutableStateOf(false) }
     var page by rememberSaveable(id) { mutableIntStateOf(0) }
     var target by remember { mutableStateOf<StudyAnchor?>(null) }
     var jumpSequence by remember { mutableIntStateOf(0) }
     val brief = chapters.firstOrNull { it.getString("id") == chapterId }
-    val version = oldVersion ?: brief?.getString("version")
+    val currentVersion = brief?.getString("version")
+    val version = pinnedVersion ?: currentVersion
     var chapterRetry by remember(id) { mutableIntStateOf(0) }
     var chapter by remember(id, version, chapterRetry) { mutableStateOf<JSONObject?>(null) }
     var loadingError by remember { mutableStateOf("") }
@@ -211,9 +244,9 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
     val pages = remember(body) { com.ai.assistance.operit.core.companion.StudyReaderPolicy.pages(body) }
     val safePage = page.coerceIn(0, pages.lastIndex)
     val span = pages[safePage]
-    fun openChapter(index: Int) {
+    fun openChapter(chapterKey: String, exactVersion: String? = null) {
         if (screen != "chapter") chapterParent = screen
-        chapterId = chapters[index].getString("id"); oldVersion = null
+        chapterId = chapterKey; pinnedVersion = exactVersion
         target = null; page = 0; screen = "chapter"; jumpSequence++
     }
     fun reply(note: JSONObject) {
@@ -228,13 +261,15 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
         if (owner == null) { loadingError = "找不到这条批注对应的原稿"; return }
         chapterId = owner.getString("id")
         chapterParent = "notes"
-        oldVersion = if (owner.getString("version") == noteVersion) null else noteVersion
+        pinnedVersion = noteVersion
         target = StudyAnchor(noteVersion, note.getInt("start"), note.getInt("end"), note.getString("quote"))
         page = 0; screen = "chapter"; jumpSequence++
     }
     LaunchedEffect(id, version, chapterRetry) {
         chapter = null; loadingError = ""; chapterError = null
-        if (version != null) try { chapter = withContext(Dispatchers.IO) { store.chapter(id, version) } }
+        if (version != null) try {
+            chapter = withContext(Dispatchers.IO) { readStudyChapterVersion(version) { store.chapter(id, it) } }
+        }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             AppLogger.e("StudyBook", "章节读取失败", failure)
@@ -275,13 +310,13 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                     TextButton(enabled = safePage < pages.lastIndex, onClick = { target = null; page = safePage + 1 }) { Text("下一页") }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    if (screen == "chapter") TextButton(enabled = index > 0, onClick = { openChapter(index - 1) }) { Text("上一章") }
+                    if (screen == "chapter") TextButton(enabled = index > 0, onClick = { openChapter(chapters[index - 1].getString("id")) }) { Text("上一章") }
                     TextButton(onClick = { screen = "contents"; target = null }) { Text("目录") }
                     TextButton(onClick = { screen = "notes"; target = null }) {
-                        if (notes.any { StudyAnnotations.unread(book, it) }) Text("● ", color = MaterialTheme.colorScheme.error)
+                        if (unread.noteIds.isNotEmpty()) Text("● ", color = MaterialTheme.colorScheme.error)
                         Text("批注与回复")
                     }
-                    if (screen == "chapter") TextButton(enabled = index >= 0 && index < chapters.lastIndex, onClick = { openChapter(index + 1) }) { Text("下一章") }
+                    if (screen == "chapter") TextButton(enabled = index >= 0 && index < chapters.lastIndex, onClick = { openChapter(chapters[index + 1].getString("id")) }) { Text("下一章") }
                 }
             }
         }) { size ->
@@ -295,16 +330,28 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
         when (screen) {
             "contents" -> {
                 Text("目录 · ${chapters.size} 章", style = MaterialTheme.typography.titleLarge)
-                if (book.optInt("unread") > 0) TextButton(onClick = { screen = "notes" }) { Text("查看 ${book.optInt("unread")} 条更新与留言") }
+                unread.chapterVersions.firstOrNull()?.let { next ->
+                    TextButton(onClick = { openChapter(next.id, next.version) }) { Text("阅读未看章节 · ${unread.chapterVersions.size} 章") }
+                }
+                if (unread.noteIds.isNotEmpty()) {
+                    TextButton(onClick = { screen = "notes" }) { Text("查看未读留言 · ${unread.noteIds.size} 条") }
+                }
                 chapters.forEachIndexed { i, item ->
+                    val chapterKey = item.getString("id")
                     val viewed = StudyAnnotations.viewed(book, item.getString("version"))
                     val versions = (0 until item.getJSONArray("history").length()).map { item.getJSONArray("history").getString(it) } + item.getString("version")
-                    val newNotes = notes.any { it.optString("version") in versions && StudyAnnotations.unread(book, it) }
-                    OutlinedButton(onClick = { openChapter(i) }, modifier = Modifier.fillMaxWidth(),
+                    val newNotes = notes.any { it.optString("version") in versions && it.getString("id") in unread.noteIds }
+                    OutlinedButton(onClick = { openChapter(chapterKey) }, modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = if (viewed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                             containerColor = if (viewed) MaterialTheme.colorScheme.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent)) {
                         if (newNotes) Text("● ", color = MaterialTheme.colorScheme.error)
-                        Text("${i + 1}. ${item.getString("title")}" + (if (!item.optBoolean("published")) " · 草稿" else "") + if (viewed) " · 已看" else "")
+                        val status = when {
+                            !item.optBoolean("published") -> " · 草稿"
+                            chapterKey in unseenChapterIds -> " · 未看"
+                            viewed -> " · 已看"
+                            else -> ""
+                        }
+                        Text("${i + 1}. ${item.getString("title")}$status")
                     }
                 }
                 if (chapters.isEmpty()) Text("还没有章节，可以开始写第一篇。")
@@ -325,7 +372,12 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
             "notes" -> {
                 StudyReplyControls(store, listOf(book), busy, run, id)
                 Text("批注、回复与读后感 · ${notes.size} 条", style = MaterialTheme.typography.titleMedium)
-                if (book.optInt("unread") > 0) TextButton(enabled = !busy, onClick = { run { store.acknowledge(id) } }) { Text("标记已读") }
+                if (unread.noteIds.isNotEmpty()) {
+                    TextButton(enabled = !busy, onClick = {
+                        val displayedNoteIds = unread.noteIds
+                        run { store.acknowledgeNotes(id, displayedNoteIds) }
+                    }) { Text("将这 ${unread.noteIds.size} 条留言标为已读") }
+                }
                 if (notes.isEmpty()) Text("还没有留言，读到有意思的地方可以划线。")
                 StudyAnnotations.threads(notes).groupBy { listOf(it.root.optString("version"), it.root.getInt("start"), it.root.getInt("end"), it.root.getString("quote")) }
                     .forEach { (anchor, threads) -> key(anchor) {
@@ -344,9 +396,9 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                     FilterChip(paged, { paged = true; page = 0 }, label = { Text("分页阅读") })
                 }
                 if (brief != null && brief.getJSONArray("history").length() > 0) Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    FilterChip(oldVersion == null, { oldVersion = null; page = 0; target = null }, label = { Text("当前稿") })
+                    FilterChip(version == currentVersion, { pinnedVersion = null; page = 0; target = null }, label = { Text("当前稿") })
                     val history = brief.getJSONArray("history")
-                    for (i in 0 until history.length()) FilterChip(oldVersion == history.getString(i), { oldVersion = history.getString(i); page = 0; target = null }, label = { Text("旧稿 ${i + 1}") })
+                    for (i in 0 until history.length()) FilterChip(version == history.getString(i), { pinnedVersion = history.getString(i); page = 0; target = null }, label = { Text("旧稿 ${i + 1}") })
                 }
                 chapter?.let { record ->
                     Text(record.getString("title"), style = MaterialTheme.typography.titleLarge)
@@ -362,14 +414,14 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                     if (!paged || safePage == pages.lastIndex) StudyPhotos(record.getJSONArray("photos"))
                     Row {
                         TextButton(enabled = !busy, onClick = { run { store.userEvent(id, "用户读完本章", record.getString("version")) } }) { Text("读完，告诉他") }
-                        if (book.getString("section") == "writing" && oldVersion == null) TextButton(enabled = !busy, onClick = { newChapter = false; editing = true }) { Text("编辑本章") }
+                        if (book.getString("section") == "writing" && version == currentVersion) TextButton(enabled = !busy, onClick = { newChapter = false; editing = true }) { Text("编辑本章") }
                     }
                 }
                 if (chapter == null && chapterError == null && loadingError.isEmpty()) CircularProgressIndicator()
             }
         }
     }
-    if (editing) StudyChapterEditor(store, id, if (newChapter) null else chapter, busy, error, run) { editing = false; oldVersion = null }
+    if (editing) StudyChapterEditor(store, id, if (newChapter) null else chapter, busy, error, run) { editing = false; pinnedVersion = null }
     annotation?.let { anchor -> key(anchor) {
         StudyNoteEditor(store, id, anchor.version, anchor.start, anchor.end, anchor.quote, busy, error, run, replyTo = anchor.replyTo) { annotation = null }
     } }
