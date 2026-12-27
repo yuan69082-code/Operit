@@ -86,8 +86,12 @@ internal class PrivateTime(private val context: Context) {
         return JSONObject().put("configuration", c ?: JSONObject.NULL)
             .put("setup_required", c == null).put("date", selected ?: JSONObject.NULL)
             .put("plan", selected?.let { visiblePlan(role, it, viewer, System.currentTimeMillis()) } ?: JSONObject.NULL)
-            .put("grid_minutes", 15).put("grid_count", 96).put("grid_capacity", 2)
+            .put("grid_minutes", PrivateTimePolicy.GRID_MINUTES).put("grid_count", 96).put("grid_capacity", PrivateTimePolicy.GRID_CAPACITY)
             .put("now", System.currentTimeMillis()).apply {
+                if ((menu || viewer != null) && c != null && selected != null) {
+                    PrivateTimePolicy.irregularDay(ZoneId.of(c.getString("zone")), LocalDate.parse(selected))
+                        ?.let { put("local_day", it) }
+                }
                 if (menu) {
                     val options = WanderSettings.read(context, role)
                     put("wander", JSONObject().put("enabled", options.enabled).put("self_schedule", options.selfSchedule)

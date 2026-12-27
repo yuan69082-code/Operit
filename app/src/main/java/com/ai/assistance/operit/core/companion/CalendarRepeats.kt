@@ -147,6 +147,12 @@ internal class CalendarRepeats(private val context: Context) {
                 val manual = rule.optString("author", "user") == "user"
                 if (!manual) item.remove("message")
                 if (time.planItem(role, next.toString(), item.getString("id")) == null) {
+                    // A newly corrected interval can be in the future although an older release
+                    // already filed a missed ticket. Never replay a used or ambiguous ticket.
+                    if (CalendarRepeatPolicy.legacyEnd(rule, next) <= item.getLong("start")) {
+                        val ticket = store.activityRead(role, "calendar_recovery", "$next:${item.getString("id")}")
+                        if (ticket != null && CalendarRepeatPolicy.correctedMissedEnd(ticket, listOf(rule)) != item.getLong("end")) continue
+                    }
                     try {
                         time.savePlan(role, JSONObject().put("date", next.toString())
                             .put("expected_version", time.status(role, next.toString(), false).optJSONObject("plan")?.optInt("version") ?: 0)

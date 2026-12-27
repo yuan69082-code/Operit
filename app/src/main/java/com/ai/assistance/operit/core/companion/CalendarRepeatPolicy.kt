@@ -34,11 +34,23 @@ internal object CalendarRepeatPolicy {
     }
 
     fun date(r: JSONObject, at: Long): LocalDate = Instant.ofEpochMilli(at).atZone(ZoneId.of(r.getString("zone"))).toLocalDate()
-    fun start(r: JSONObject, date: LocalDate): Long = date.atTime(LocalTime.parse(r.getString("start"))).atZone(ZoneId.of(r.getString("zone"))).toInstant().toEpochMilli()
-    fun end(r: JSONObject, date: LocalDate): Long = date.atTime(LocalTime.parse(r.getString("end"))).atZone(ZoneId.of(r.getString("zone"))).toInstant().toEpochMilli()
+    fun start(r: JSONObject, date: LocalDate): Long = PrivateTimePolicy.window(r, date).start
+    fun end(r: JSONObject, date: LocalDate): Long = PrivateTimePolicy.window(r, date).end
 
     /** Inclusive search; weekly uses at most seven checks, interval uses arithmetic. */
     fun occurrence(r: JSONObject, date: LocalDate, forward: Boolean): LocalDate? {
+        val zone = ZoneId.of(r.getString("zone"))
+        val time = LocalTime.parse(r.getString("start"))
+        if (LocalTime.parse(r.getString("end")).toNanoOfDay() / 1_000_000 <= time.toNanoOfDay() / 1_000_000) return null
+        var candidate = date
+        while (true) {
+            val day = scheduledDate(r, candidate, forward) ?: return null
+            if (day.atTime(time).atZone(zone).toLocalDate() == day) return day
+            candidate = day.plusDays(if (forward) 1 else -1)
+        }
+    }
+
+    private fun scheduledDate(r: JSONObject, date: LocalDate, forward: Boolean): LocalDate? {
         val from = LocalDate.parse(r.getString("from"))
         val anchor = LocalDate.parse(r.optString("anchor", r.getString("from")))
         val until = r.optString("until").takeIf { it.isNotBlank() }?.let(LocalDate::parse)
@@ -73,11 +85,46 @@ internal object CalendarRepeatPolicy {
         return d.takeIf { it >= from && (until == null || it <= until) }
     }
 
-    fun item(r: JSONObject, date: LocalDate): JSONObject = JSONObject()
-        .put("id", "r-${r.getString("id")}-${r.getInt("revision")}-$date")
-        .put("start", start(r, date)).put("end", end(r, date)).put("activity", r.optString("activity", "other"))
-        .put("goal", r.getString("message")).put("message", r.getString("message"))
-        .put("checks", JSONArray()).put("targets", JSONArray())
+    fun item(r: JSONObject, date: LocalDate): JSONObject {
+        val w = PrivateTimePolicy.window(r, date)
+        require(w.end > w.start) { "该日期没有可用的重复时段，请核对当地时间" }
+        return JSONObject().put("id", "r-${r.getString("id")}-${r.getInt("revision")}-$date")
+            .put("start", w.start).put("end", w.end).put("activity", r.optString("activity", "other"))
+            .put("goal", r.getString("message")).put("message", r.getString("message"))
+            .put("checks", JSONArray()).put("targets", JSONArray())
+    }
+
+    fun legacyEnd(r: JSONObject, day: LocalDate): Long =
+        day.atTime(LocalTime.parse(r.getString("end"))).atZone(ZoneId.of(r.getString("zone"))).toInstant().toEpochMilli()
+
+    /** Only the untouched offline ticket created by missed() can prove an old gap inversion.
+     * A changed rule, prior work, or an unrelated corrupt interval is not permission to retry. */
+    fun correctedMissedEnd(row: JSONObject, rules: List<JSONObject>, original: JSONObject? = null): Long? {
+        if (row.optString("parent") != "pending" || row.optInt("version") != 1 || row.optInt("attempts", -1) != 0) return null
+        val missedFields = setOf("id", "date", "slot_id", "item", "source", "attempts", "ready_at", "reason", "parent", "version", "storage_kind")
+        if (row.keys().asSequence().any { it !in missedFields }) return null
+        val source = row.optString("source")
+        val rule = rules.singleOrNull { "repeat:${it.getString("id")}:${it.getInt("revision")}" == source } ?: return null
+        if (rule.optString("activity") == "wander") return null
+        val day = try { LocalDate.parse(row.optString("date")) } catch (_: java.time.format.DateTimeParseException) { return null }
+        if (occurrence(rule, day, true) != day) return null
+        val w = PrivateTimePolicy.window(rule, day)
+        val oldEnd = legacyEnd(rule, day)
+        if (oldEnd > w.start || w.end <= w.start || row.optLong("ready_at") != oldEnd || w.start < rule.optLong("created_at")) return null
+        val expected = item(rule, day).put("end", oldEnd).put("author", rule.optString("author", "user"))
+        if (expected.getString("author") != "user") expected.remove("message")
+        val slot = expected.getString("id")
+        if (row.optString("slot_id") != slot || row.optString("id") != "$day:$slot" ||
+            InnerStructure.serialized(expected) != InnerStructure.serialized(row.optJSONObject("item"))) return null
+        if (original != null) {
+            // A restart can materialize the repaired appointment before another offline gap.
+            // Only an untouched plan or the sweep's expiry marker is still the same omission.
+            expected.put("end", w.end).put("reservation_source", source).put("notice_keys", JSONArray()).put("status", "planned")
+            if (original.optString("pause_reason") == "time_expired") expected.put("status", "paused").put("pause_reason", "time_expired")
+            if (InnerStructure.serialized(expected) != InnerStructure.serialized(original)) return null
+        }
+        return w.end
+    }
 
     fun recoveryLimit(duration: Long): Int = when {
         duration <= 30 * 60_000L -> 1
