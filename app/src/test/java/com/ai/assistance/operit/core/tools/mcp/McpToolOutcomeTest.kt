@@ -5,6 +5,7 @@ import android.content.Context
 import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
 import com.ai.assistance.operit.core.tools.ToolExecutionLimits
 import com.ai.assistance.operit.data.model.AITool
+import com.ai.assistance.operit.data.model.ToolParameter
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -88,5 +89,32 @@ class McpToolOutcomeTest {
         whenever(session.callTool(eq("append"), any())).thenAnswer { throw CancellationException("cancelled") }
         assertThrows(CancellationException::class.java) { executor.invoke(tool) }
         verify(session, times(1)).callTool(eq("append"), any())
+    }
+
+    @Test fun declaredTypesAndNestedJsonReachTheToolIntact(): Unit = runBlocking {
+        val executor = executor()
+        val schema = """{"type":"object","properties":{"id":{"type":"string"},"literal":{"type":["null","string"]},"items":{"type":"array"},"meta":{"type":"object"},"count":{"type":"integer"},"scale":{"type":"number"},"flag":{"anyOf":[{"type":"boolean"},{"type":"null"}]}}}"""
+        whenever(session.listTools()).thenReturn(listOf(McpRuntimeTool("append", "", schema)))
+        whenever(session.callTool(eq("append"), any())).thenReturn(McpRuntimeCallResult(true, JSONObject()))
+        val args = mapOf("id" to "0007", "literal" to "false", "items" to """["03",null,"true"]""",
+            "meta" to """{"selector":"[1]","unset":null}""", "count" to "4294967296", "scale" to "1e3", "flag" to "null")
+        assertTrue(executor.invoke(AITool(tool.name, args.map { ToolParameter(it.key, it.value) })).success)
+        val sent = argumentCaptor<Map<String, Any?>>()
+        verify(session).callTool(eq("append"), sent.capture())
+        assertEquals(mapOf("id" to "0007", "literal" to "false", "items" to listOf("03", null, "true"),
+            "meta" to mapOf("selector" to "[1]", "unset" to null), "count" to 4294967296L, "scale" to 1000.0, "flag" to null), sent.firstValue)
+    }
+
+    @Test fun invalidBooleanAndCancelledDiscoveryDoNotDispatch(): Unit = runBlocking {
+        val executor = executor()
+        val schema = """{"type":"object","properties":{"flag":{"type":"boolean"}}}"""
+        whenever(session.listTools()).thenReturn(listOf(McpRuntimeTool("append", "", schema)))
+            .thenAnswer { throw CancellationException("cancelled during discovery") }
+        val rejected = executor.invoke(AITool(tool.name, listOf(ToolParameter("flag", "perhaps"))))
+        assertFalse(rejected.success)
+        assertTrue(rejected.mayCorrectInput)
+        assertTrue(rejected.error.orEmpty().contains("flag"))
+        assertThrows(CancellationException::class.java) { executor.invoke(tool) }
+        verify(session, never()).callTool(any(), any())
     }
 }
