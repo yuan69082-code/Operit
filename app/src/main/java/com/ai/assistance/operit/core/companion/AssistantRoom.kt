@@ -66,9 +66,11 @@ class AssistantRoom(private val context: Context, val role: String) {
     suspend fun restore() = mutex.withLock {
         val undo = RoomAppearanceUndo.load(store.read("room-undo:$role"), read())
         if (undo.hasTheme) editTheme(undo::restoreTheme)
-        store.update(scope, undo::restoreRoom)
-        store.update("room-undo:$role") { RoomAppearanceUndo.clear(it) }
-        revision.update { it + 1 }
+        if (undo.hasRoom) store.update(scope, undo::restoreRoom)
+        val notice = undo.reviewNotice()
+        if (notice == null) store.update("room-undo:$role") { RoomAppearanceUndo.clear(it) }
+        if (undo.hasRoom || undo.hasTheme) revision.update { it + 1 }
+        if (notice != null) error(notice)
     }
 
     fun diaries(): List<JSONObject> = store.read("diary-index:$role").optJSONArray("items").objects().sortedByDescending { it.optString("date") }

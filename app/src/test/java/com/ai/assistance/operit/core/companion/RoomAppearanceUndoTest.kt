@@ -78,7 +78,7 @@ class RoomAppearanceUndoTest {
         assertEquals(latest.copy(floats = emptyMap()), reopen(undo).restoreTheme(latest))
     }
 
-    @Test fun legacyRoomOnlyKeepsIndependentThemesAndOldRoomRestore() {
+    @Test fun legacyCannotTreatAnIndependentRoomNameAsItsOwnEdit() {
         val raw = JSONObject().put("font_scale", 1.3)
         val old = JSONObject().put("title", "原名").put("theme", raw)
         val current = JSONObject(old.toString()).put("title", "改名").put("ai_diary", true)
@@ -86,7 +86,8 @@ class RoomAppearanceUndoTest {
         val undo = RoomAppearanceUndo.load(legacy, current)
         assertFalse(undo.hasTheme)
         undo.restoreRoom(current)
-        assertEquals("原名", current.getString("title"))
+        assertEquals("改名", current.getString("title"))
+        assertTrue(undo.reviewNotice().orEmpty().contains("房间名字"))
         assertTrue(current.getBoolean("ai_diary"))
     }
 
@@ -102,14 +103,31 @@ class RoomAppearanceUndoTest {
         assertEquals(latest.withString("chat_style", "bubble"), undo.restoreTheme(latest))
     }
 
-    @Test fun legacyRoomRestoresMissingFieldsAndChecksForRacingEdits() {
+    @Test fun legacyRestoresProvableCoverAndPreservesAnIndependentName() {
         val old = JSONObject().put("title", "原名").put("cover", "原封面")
-        val current = JSONObject().put("title", "旧版本改名")
+        val current = JSONObject().put("title", "已同步的名字").put("cover", "本机新封面")
         val legacy = JSONObject().put("room", old).put("theme", RoomTheme.encode(ThemePreferenceValues()))
         val undo = RoomAppearanceUndo.load(legacy, current)
         current.put("title", "还原时同步到的新名")
         undo.restoreRoom(current)
         assertEquals("原封面", current.getString("cover"))
         assertEquals("还原时同步到的新名", current.getString("title"))
+        assertTrue(undo.reviewNotice().orEmpty().contains("已还原能核实的改动"))
+    }
+
+    @Test fun sameRawPatchCannotProveANativeReapplyButNewPointCan() {
+        val raw = JSONObject().put("font_scale", 1.3)
+        val room = JSONObject().put("theme", raw)
+        val original = ThemePreferenceValues().withFloat("font_scale", 1.1f)
+        val old = JSONObject().put("room", room).put("theme", RoomTheme.encode(original))
+        val pending = RoomAppearanceUndo.load(old, JSONObject(room.toString()))
+        assertFalse(pending.hasTheme)
+        assertFalse(pending.hasRoom)
+        assertTrue(pending.reviewNotice().orEmpty().contains("1.1"))
+        val current = RoomTheme.apply(original, raw)
+        val precise = RoomAppearanceUndo()
+        assertTrue(precise.captureTheme(original, current))
+        assertFalse(precise.captureRoom(room, JSONObject(room.toString())))
+        assertEquals(original, reopen(precise).restoreTheme(current))
     }
 }

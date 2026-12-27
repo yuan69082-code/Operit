@@ -5,6 +5,21 @@ import org.json.JSONObject
 
 /** One room edit. Native theme values can also be changed by the studio and settings. */
 internal class RoomAppearanceUndo(private val edit: JSONObject = JSONObject()) {
+    private val uncertain = linkedSetOf<String>()
+    private var legacyTheme: ThemePreferenceValues? = null
+    private var restoredKnownValue = false
+
+    val hasRoom get() = edit.has("applied")
+
+    fun reviewNotice(): String? {
+        if (uncertain.isEmpty()) return null
+        val names = uncertain.joinToString("、") { RoomPolicy.fields.getValue(it) }
+        val scale = legacyTheme?.float("font_scale")
+        val result = if (restoredKnownValue) "已还原能核实的改动。" else ""
+        return "${result}旧版只记录调整前的值，无法确认「$names」是否后来改过，已保留未确认的设置和旧还原点。" +
+            if (scale != null && "theme" in uncertain) "原字号比例为 $scale，可在聊天外观中核对。" else "请在房间布置中核对。"
+    }
+
     fun captureRoom(current: JSONObject, patch: JSONObject): Boolean {
         val before = JSONObject()
         val applied = JSONObject()
@@ -24,6 +39,7 @@ internal class RoomAppearanceUndo(private val edit: JSONObject = JSONObject()) {
         for (field in RoomPolicy.fields.keys) {
             if (!before.has(field) && !applied.has(field)) continue
             if (!same(current, applied, field)) continue
+            if (field != "theme") restoredKnownValue = true
             if (before.has(field)) current.put(field, before.get(field)) else current.remove(field)
         }
     }
@@ -52,7 +68,13 @@ internal class RoomAppearanceUndo(private val edit: JSONObject = JSONObject()) {
         // Keep a later image with its media type and switch, and a later font with its selector.
         val independent = before.withChangesFrom(applied, current)
         val keep = linkedFields.filter { applied.only(it) != current.only(it) }.flatten().toSet()
-        return independent.withChangesFrom(independent.only(keep), current.only(keep))
+        val restored = independent.withChangesFrom(independent.only(keep), current.only(keep))
+        if (legacyTheme != null) {
+            if (restored != current) restoredKnownValue = true
+            val keys = applied.strings.keys + applied.booleans.keys + applied.ints.keys + applied.floats.keys
+            if (restored.only(keys) != before) uncertain.add("theme")
+        }
+        return restored
     }
 
     fun save(point: JSONObject) {
@@ -82,15 +104,24 @@ internal class RoomAppearanceUndo(private val edit: JSONObject = JSONObject()) {
         }
 
         fun load(point: JSONObject, current: JSONObject): RoomAppearanceUndo {
-            // Older releases only saved the pre-image. Keep their room restore; infer native
-            // changes only from a changed raw room patch, never the whole previous theme.
+            // SettingsReplica may have replaced any shared room field after a legacy edit.
+            // Only cover and the raw theme patch are exclusive to the local room writer.
             if (point.has("room") && point.has("theme")) {
                 val before = point.getJSONObject("room")
-                val undo = RoomAppearanceUndo(JSONObject().put("before", before).put("applied", JSONObject(current.toString())))
-                if (!same(before, current, "theme")) current.optJSONObject("theme")?.let { patch ->
-                    val old = RoomTheme.decode(point.getJSONObject("theme"))
-                    undo.captureTheme(old, RoomTheme.apply(old, patch))
+                val old = RoomTheme.decode(point.getJSONObject("theme"))
+                val undo = RoomAppearanceUndo().also { it.legacyTheme = old }
+                val local = JSONObject()
+                for (field in RoomPolicy.fields.keys) {
+                    if (same(before, current, field)) continue
+                    if ((field == "cover" || field == "theme") && current.has(field)) local.put(field, current.get(field))
+                    else undo.uncertain.add(field)
                 }
+                undo.captureRoom(before, local)
+                val patch = local.optJSONObject("theme")
+                if (patch != null) undo.captureTheme(old, RoomTheme.apply(old, patch))
+                // A studio edit followed by reapplying the very same room patch leaves no
+                // native post-image. Do not silently consume it or overwrite an independent edit.
+                else if (current.has("theme") || !undo.hasRoom && undo.uncertain.isEmpty()) undo.uncertain.add("theme")
                 return undo
             }
             check(point.has("edit_v2")) { "还没有可还原的外观" }
