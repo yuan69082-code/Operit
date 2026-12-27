@@ -40,7 +40,7 @@ class ChatUsageSummaryTest {
             val steps = List(7) { if (it == missing) ChatUsageStep(400, 0, null, null, true, true)
                 else ChatUsageStep(100, 0, 60, null, true, true) }
             val report = context.turnCoverage(ChatTurnUsage(steps)).joinToString()
-            for (expected in listOf("6/7", "360 / 600", "60.00%", "36.00%–76.00%")) {
+            for (expected in listOf("6/7", "360 / 600", "60.00%", "36.00%", "76.00%")) {
                 assertTrue(report, report.contains(expected))
             }
             val absent = steps.mapIndexed { index, step -> if (index != missing) step else
@@ -66,10 +66,10 @@ class ChatUsageSummaryTest {
                 val index = captured.size
                 val body = Buffer().also { chain.request().body!!.writeTo(it) }
                 captured += JSONObject(body.readUtf8())
-                val usage = JSONObject().put("prompt_tokens", if (index == 0) 31755 else 80000)
-                    .put("completion_tokens", 10)
-                if (index != 3) usage.put("prompt_tokens_details",
-                    JSONObject().put("cached_tokens", if (index == 0) 10000 else 70000))
+                val usage = JSONObject().put("prompt_tokens", if (index == 2) 90000 else 70000)
+                    .put("completion_tokens", if (index == 0) 265 else 260)
+                if (index != 2) usage.put("prompt_tokens_details",
+                    JSONObject().put("cached_tokens", 32000 + 1000 * index))
                 val mime = if (streaming) "text/event-stream" else "application/json"
                 val reply = if (streaming) {
                     val tail = """{"choices":[],"usage":$usage}"""
@@ -112,11 +112,16 @@ class ChatUsageSummaryTest {
             assertEquals(7, captured.size)
             val usage = meter.snapshot()
             val chat = UUID.randomUUID().toString()
-            val recorded = message.copy(inputTokens = 511755)
+            val recorded = message.copy(inputTokens = 510000, outputTokens = 1825)
             ChatUsageEvidence.save(context, chat, recorded.sentAt, usage)
             val stored = ChatUsageEvidence.read(context, chat, recorded)!!
             val label = context.turnSummary(recorded, stored)
-            assertTrue(label.contains("511825") && label.contains("≥360000") && label.contains("1/7"))
+            assertTrue(label.contains("511825") && label.contains("≥211000"))
+            assertEquals(6, stored.readReports)
+            val details = context.turnCoverage(stored).joinToString()
+            for (expected in listOf("6/7", "211000 / 420000", "50.23%", "41.37%", "59.02%")) {
+                assertTrue(details, details.contains(expected))
+            }
             assertFalse(label.contains("%"))
         }
     }
@@ -127,7 +132,7 @@ class ChatUsageSummaryTest {
         ChatUsageEvidence.save(context, chat, message.sentAt, partial)
         val copy = ChatUsageEvidence.read(context, chat, message)!!
         val text = context.turnSummary(message, copy)
-        assertTrue(text.contains("≥360") && text.contains("1/7"))
+        assertTrue(text.contains("≥360") && context.turnCoverage(copy).first().contains("6/7"))
         assertFalse(text.contains("%"))
         assertEquals(copy.steps, ChatUsageEvidence.read(context, chat, message.copy(sender = "user"))!!.steps)
         assertNull(ChatUsageEvidence.read(context, "other-$chat", message))
