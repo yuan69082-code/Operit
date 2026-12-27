@@ -60,53 +60,74 @@ class ReadingRoom(private val context: Context, private val role: String) {
         val row = it.researchRow("entry", id) ?: error("资料不存在或不属于当前助手")
         edit(row); it.researchWrite("entry", row)
     } else store.update("reading-entry:$role:$id", edit)
-    fun saveSource(id: String?, title: String, kind: String, address: String, hours: Int, enabled: Boolean, parent: String? = null, actor: String = "user"): JSONObject {
+    /** The tool can explicitly choose both the source details and its subscription state. */
+    fun saveSource(id: String?, title: String, kind: String, address: String, hours: Int, enabled: Boolean, parent: String? = null, actor: String = "user"): JSONObject =
+        writeSource(id, title, kind, address, hours, enabled, parent, actor)
+
+    /** An editor opened before a pause must not reactivate that source on save. */
+    fun editSource(id: String?, title: String, kind: String, address: String, hours: Int): JSONObject =
+        writeSource(id, title, kind, address, hours, enabled = null, parent = null, actor = "user")
+
+    fun setSourceEnabled(id: String, enabled: Boolean): JSONObject = changeSource(id, "user") { row, _ ->
+        if (row.opt("enabled") == enabled) return@changeSource false
+        row.put("enabled", enabled)
+        true
+    }
+
+    private fun writeSource(id: String?, title: String, kind: String, address: String, hours: Int,
+        enabled: Boolean?, parent: String?, actor: String): JSONObject {
         require(title.length in 1..160 && hours in 1..168 && kind in setOf("rss", "topic")) { "请填写来源名称、类型和1–168小时的间隔" }
         require(address.length in 2..1500)
         if (kind == "rss") address.toHttpUrl().also { require(it.scheme in setOf("http", "https") && it.username.isEmpty() && it.password.isEmpty()) }
+        return changeSource(id, actor) { row, exists ->
+            val origin = parent?.takeIf { it.isNotBlank() } ?: row.optString("parent").takeIf { it.isNotBlank() }
+            if (origin != null) {
+                if (origin.startsWith("chat:")) {
+                    require(BranchSprout.validOrigin(origin)) { "聊天来源写成 chat:YYYY-MM-DD" }
+                    if (kind == "topic") BranchSprout.privacyProblem(address)?.let { throw IllegalArgumentException(it) }
+                } else require(origin != row.getString("id") && exists(origin)) { "延伸自的来源不存在" }
+                row.put("parent", origin)
+            }
+            if (enabled == null && id != null && row.optString("title") == title && row.optString("kind") == kind &&
+                row.optString("address") == address && row.optInt("hours") == hours) return@changeSource false
+            row.put("title", title).put("kind", kind).put("address", address).put("hours", hours)
+            if (enabled != null || id == null) row.put("enabled", enabled ?: true)
+            true
+        }
+    }
+
+    private fun changeSource(id: String?, actor: String, edit: (JSONObject, (String) -> Boolean) -> Boolean): JSONObject {
         val sourceId = id ?: UUID.randomUUID().toString()
-        if (usesArchive) return store.withResearch(role) { archive ->
-            val old = archive.researchRow("source", sourceId)
-            require(id == null || old != null) { "来源不存在" }
-            val result = old ?: JSONObject().put("id", sourceId).put("checked", 0L)
-            val origin = parent?.takeIf { it.isNotBlank() } ?: result.optString("parent").takeIf { it.isNotBlank() }
-            if (origin != null) {
-                if (origin.startsWith("chat:")) {
-                    require(BranchSprout.validOrigin(origin)) { "聊天来源写成 chat:YYYY-MM-DD" }
-                    if (kind == "topic") BranchSprout.privacyProblem(address)?.let { throw IllegalArgumentException(it) }
-                } else require(origin != sourceId && archive.researchRow("source", origin) != null) { "延伸自的来源不存在" }
-                result.put("parent", origin)
-            }
-            result.put("title", title).put("kind", kind).put("address", address).put("hours", hours).put("enabled", enabled)
-                .put("updated", System.currentTimeMillis()).put("updated_by", actor)
-            archive.researchWrite("source", result).also { AssistantRoom.revision.updateValue() }
-        }
-        lateinit var result: JSONObject
-        store.update(scope) { data ->
-            val sources = data.optJSONArray("sources").objects().toMutableList()
-            val index = sources.indexOfFirst { it.getString("id") == sourceId }
-            require(id == null || index >= 0) { "来源不存在" }
-            require(index >= 0 || sources.size < 60) { "来源最多60个" }
-            result = JSONObject().put("id", sourceId).put("title", title).put("kind", kind).put("address", address)
-                .put("hours", hours).put("enabled", enabled).put("checked", if (index < 0) 0L else sources[index].optLong("checked"))
-            // 学习进度和延伸来源跟着来源走，编辑开关不丢
-            val previous = if (index < 0) null else sources[index]
-            if (previous != null && previous.optString("progress").isNotBlank()) result.put("progress", previous.optString("progress")).put("progress_at", previous.optLong("progress_at"))
-            val origin = parent?.takeIf { it.isNotBlank() } ?: previous?.optString("parent")?.takeIf { it.isNotBlank() }
-            if (origin != null) {
-                if (origin.startsWith("chat:")) {
-                    // 枝芽：从某天的聊天长出来的来源
-                    require(BranchSprout.validOrigin(origin)) { "聊天来源写成 chat:YYYY-MM-DD" }
-                    if (kind == "topic") BranchSprout.privacyProblem(address)?.let { throw IllegalArgumentException(it) }
-                } else {
-                    require(origin != sourceId && sources.any { it.getString("id") == origin }) { "延伸自的来源不存在" }
+        fun newSource() = JSONObject().put("id", sourceId).put("checked", 0L)
+        var changed = false
+        // Use the migration lock order (state then legacy) through selection and writing.
+        val result = store.syncLocked(SubjectStateBoundary.scope(role, "internal-state")) {
+            if (usesArchive) store.withResearch(role) { archive ->
+                archive.activityTransaction {
+                    val old = archive.researchRow("source", sourceId)
+                    require(id == null || old != null) { "来源不存在" }
+                    val row = old ?: newSource()
+                    changed = edit(row) { archive.researchRow("source", it) != null }
+                    if (changed) archive.researchWrite("source", row.put("updated", System.currentTimeMillis()).put("updated_by", actor))
+                    else row
                 }
-                result.put("parent", origin)
+            } else {
+                lateinit var row: JSONObject
+                store.update(scope) { data ->
+                    val sources = data.optJSONArray("sources").objects().toMutableList()
+                    val old = sources.firstOrNull { it.getString("id") == sourceId }
+                    require(id == null || old != null) { "来源不存在" }
+                    require(old != null || sources.size < 60) { "来源最多60个" }
+                    row = old ?: newSource()
+                    changed = edit(row) { parent -> sources.any { it.getString("id") == parent } }
+                    if (old == null) sources.add(row)
+                    if (changed) data.put("sources", JSONArray(sources))
+                }
+                row
             }
-            if (index < 0) sources.add(result) else sources[index] = result
-            data.put("sources", JSONArray(sources))
         }
-        AssistantRoom.revision.updateValue(); return result
+        if (changed) AssistantRoom.revision.updateValue()
+        return result
     }
 
     /** 待读有效期：论坛帖子两天就凉了，普通材料留七天；也可以自己定 1–30 天。 */
