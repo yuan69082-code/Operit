@@ -1027,7 +1027,7 @@ object CompanionRuntime {
 
         // 联系账本只服务于“是否联系用户”的判断，不拿去给自主探索或私人事项定方向。
         val lastUserAt = history.lastOrNull { it.sender == "user" && it.displayMode != ChatMessageDisplayMode.HIDDEN_PLACEHOLDER }?.timestamp ?: 0L
-        val ledger = store.update("ledger:$chatId") { data ->
+        val ledger = ContactLedger.update(context, roleId, chatId) { data ->
             if (lastUserAt > data.optLong("last_user_at")) {
                 data.put("last_user_at", lastUserAt)
                 data.put("unanswered", 0)
@@ -1203,7 +1203,7 @@ object CompanionRuntime {
             // Keep the model's own note for exploration and submitted work too. The actual
             // learning/tool results stay in their existing stores; no new narrator is added.
             if (contactWake) raw?.let { Regex("<companion_open>([\\s\\S]*?)</companion_open>").find(ChatUtils.removeThinkingContent(it))?.groupValues?.get(1)?.trim() }?.let { open ->
-                store.update("ledger:$chatId") { it.put("open", if (open == "无") "" else open.take(500)) }
+                ContactLedger.update(context, roleId, chatId) { it.put("open", if (open == "无") "" else open.take(500)) }
             }
             val note = raw?.let { Regex("<companion_note>([\\s\\S]*?)</companion_note>").find(ChatUtils.removeThinkingContent(it))?.groupValues?.get(1)?.trim() }
             val body = buildString {
@@ -1321,7 +1321,7 @@ object CompanionRuntime {
                 is WakeReply.Invalid -> return AutonomousResponseException(reply.reason)
                 WakeReply.Quiet -> {
                     store.log(chatId, "安静", "本次未发送消息；使用工具${toolBudget.used}次")
-                    if (proactiveContactWake) store.update("ledger:$chatId") { it.put("quiet_streak", it.optInt("quiet_streak") + 1) }
+                    if (proactiveContactWake) ContactLedger.update(context, roleId, chatId) { it.put("quiet_streak", it.optInt("quiet_streak") + 1) }
                     rememberWake(raw, "我决定不吭声")
                     activityOutcome = "quiet"
                     return null
@@ -1337,7 +1337,7 @@ object CompanionRuntime {
             SubjectInteractionClock(context).record(roleId, "assistant", saved.message.timestamp)
             if (!saved.newlySaved) return null // A replay is not another contact or notification.
             rememberWake(raw, "聊天表达已保存，消息时间标识：${saved.message.timestamp}；不代表用户已读", text)
-            store.update("ledger:$chatId") {
+            ContactLedger.update(context, roleId, chatId) {
                 it.put("unanswered", it.optInt("unanswered") + 1)
                 it.put("quiet_streak", 0)
                 it.put("last_contact_at", System.currentTimeMillis())
