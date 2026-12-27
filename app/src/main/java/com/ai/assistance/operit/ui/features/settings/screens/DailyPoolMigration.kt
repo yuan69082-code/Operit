@@ -41,7 +41,7 @@ internal fun DailyPoolMigration(
                 if (problems) FilterChip(selected = errors, onClick = { errors = !errors },
                     label = { Text("只看异常记录") })
                 val errorsOnly = errors
-                key(errorsOnly) {
+                key(id, errorsOnly) {
                     PoolPages({ reader.items(id, errorsOnly, it) }, "当前条件下没有记录。",
                         { poolItem(it, reader.zone) }
                     ) { item ->
@@ -69,9 +69,9 @@ internal fun DailyPoolMigration(
 
 @Composable
 private fun PoolBody(reader: DailyPoolReader, item: String) {
-    var page by remember { mutableIntStateOf(0) }
+    var page by remember(reader, item) { mutableIntStateOf(0) }
     val current = page
-    PoolLoad(current, { requireNotNull(reader.body(item, current)) { "本机暂时查不到这条正文。" } }) {
+    PoolLoad(Triple(reader, item, current), { requireNotNull(reader.body(item, current)) { "本机暂时查不到这条正文。" } }) {
         Text(it.getString("body"), style = MaterialTheme.typography.bodyMedium)
         PoolArrows(current, it.getInt("more") == 1) { page = it }
     }
@@ -79,9 +79,9 @@ private fun PoolBody(reader: DailyPoolReader, item: String) {
 
 @Composable
 internal fun PoolOriginal(reader: DailyPoolReader, item: String) {
-    var page by remember { mutableIntStateOf(0) }
+    var page by remember(reader, item) { mutableIntStateOf(0) }
     val current = page
-    PoolLoad(current, { listOfNotNull(reader.original(item, current)) }) { parts ->
+    PoolLoad(Triple(reader, item, current), { listOfNotNull(reader.original(item, current)) }) { parts ->
         val part = parts.singleOrNull()
         if (part == null) {
             PoolNote("本机还没有这段原件，可查看同步进度。")
@@ -96,10 +96,10 @@ internal fun PoolOriginal(reader: DailyPoolReader, item: String) {
 
 @Composable
 private fun PoolRegistrations(actor: String, reader: DailyPoolReader, item: String) {
-    var selected by remember(item) { mutableStateOf<JournalKey?>(null) }
-    var page by remember(item) { mutableIntStateOf(0) }
+    var page by remember(reader, item) { mutableIntStateOf(0) }
     val current = page
-    PoolLoad(current, { reader.registrations(item, current * POOL_PAGE) }) { rows ->
+    PoolLoad(Triple(reader, item, current), { reader.registrations(item, current * POOL_PAGE) }) { rows ->
+        var selected by remember { mutableStateOf<JournalKey?>(null) }
         if (rows.items.isEmpty()) PoolNote("这台设备还没有可核对的分段登记。")
         else PoolNote("按原文顺序列出已搬运的分段。索引存在不代表某轮入选或被采纳。")
         rows.items.forEachIndexed { i, row ->
@@ -119,6 +119,6 @@ private fun PoolRegistrations(actor: String, reader: DailyPoolReader, item: Stri
             PoolTechnical("搬运起点 ${row.getLong("start")} · ${row.getString("receipt")}\n${row.getString("uuid")}")
         }
         PoolArrows(current, rows.more) { page = it }
+        selected?.let { point -> JournalOriginal(actor, null, point) { selected = null } }
     }
-    selected?.let { point -> JournalOriginal(actor, null, point) { selected = null } }
 }

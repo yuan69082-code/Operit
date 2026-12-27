@@ -18,10 +18,16 @@
 
 [看板](../../../app/src/main/java/com/ai/assistance/operit/ui/features/settings/screens/StateJournalBoard.kt) 使用 AndroidX 自带的 [FlowRow](https://github.com/androidx/androidx/blob/androidx-main/compose/foundation/foundation-layout/src/commonMain/kotlin/androidx/compose/foundation/layout/FlowLayout.kt) 换行排列标签和驱力。参照 [Effects.kt](https://github.com/androidx/androidx/blob/androidx-main/compose/runtime/runtime/src/commonMain/kotlin/androidx/compose/runtime/Effects.kt) 为异步读取设置助手、页面和刷新条件。两份 AndroidX 实现的文件头均为 Apache License 2.0。本次调用现有组件，没有引入新的运行依赖。
 
+## 切换助手、私聊和筛选
+
+VioShell 的助手入口已经按角色重建。原来在同一助手内切换私聊时，已完成读取的心绪、列表和来源不一定重新读取。现在只观察该助手实际选中的私聊，候选编辑和导入保留各自的草稿及已开始的写入。看板、列表和关联来源会随当前私聊变化刷新。列表还按类别、筛选项和历史模式分开，换类别后从第一页读取。独立调用 PrivateRows 的念头列表也沿用这个读取路径。
+
+读取前后均核对窗口，失效时舍弃旧结果。带有 local_chat 的记录仅在对应窗口展示，source_chat 只说明记录形成时的来源。来源指向当时的记忆时，带路由的每日记忆需要核对助手、窗口和存储归属。每日记忆原件和其他记录详情只打开其中一个。
+
 ## 验证边界
 
-- 使用蓝伞和修伞店改时的合成记录运行 StateJournalTest、StateJournalProjectionTest，共十五项通过。覆盖精确版本、不同助手和窗口、旧版与撤回、未量化、梦境与私密随记隐藏、已变更的摘录和分页。离线 JVM 使用生产投影函数和从源码单独取出的校验及引用转换函数
+- 使用蓝伞和修伞店改时的合成记录运行 StateJournalTest、StateJournalProjectionTest，共十八项通过。覆盖精确版本、不同助手和窗口、旧版与撤回、未量化、梦境与私密随记隐藏、已变更的摘录、分页、局部记录和记忆路由不符。离线 JVM 使用生产投影函数和从源码单独取出的校验及引用转换函数
 - 单独用合成存储替身运行看板读取函数，核对事件乱序、隐藏驱力、关停后不继续投影、群聊拒绝及切换私聊时舍弃旧结果。通过本地 Android Compose API 编译，项目服务使用接口替身。另用 Robolectric 对独立看板做 390 dp 宽度的主机绘制，检查七个驱力换行和人格分栏
-- 以上验证没有访问真实记忆、设备或模型。完整应用、真实存储、双机同步和真机上的点按返回需要独立验收
+- 以上验证没有访问真实记忆、设备或模型。窗口中途切换验证使用替身模拟，尚未在应用内做连续切换和输入恢复测试。完整应用、真实存储、双机同步和真机上的点按返回需要独立验收
 
 [DONE]

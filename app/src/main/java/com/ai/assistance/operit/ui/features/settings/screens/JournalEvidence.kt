@@ -57,11 +57,17 @@ internal fun JournalSource(archive: JournalArchive, proof: JournalProof, zone: j
 
 @Composable
 internal fun JournalEffects(archive: JournalArchive, point: JournalKey, item: JSONObject) {
+    val window = rememberJournalWindow(archive.actor)
+    key(archive.actor, point, window) { WindowEffects(archive, point, item, window) }
+}
+
+@Composable
+private fun WindowEffects(archive: JournalArchive, point: JournalKey, item: JSONObject, window: String?) {
     val actor = archive.actor
     var offset by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf<Pair<String, PrivateRecordReference>?>(null) }
     Text("只看当前私聊窗口。有材料送达或查阅记录，也不能据此断定采纳了它。", style = MaterialTheme.typography.bodySmall)
-    JournalLoad(offset, "当前私聊窗口的后续记录暂时无法读取。", { archive.effects(point, offset) }) { (chat, page) ->
+    JournalLoad(offset, "当前私聊窗口的后续记录暂时无法读取。", { archive.effects(point, offset).also { check(it.first == window) } }) { (chat, page) ->
         val refs = item.optJSONArray("state_refs")?.memoryRows().orEmpty()
         if (refs.isNotEmpty()) {
             Text("记下时关联的记录", style = MaterialTheme.typography.titleSmall)
@@ -75,17 +81,17 @@ internal fun JournalEffects(archive: JournalArchive, point: JournalKey, item: JS
             }
         }
         val events = page.take(8).filter { row ->
-            row.optJSONObject("origin")?.let { JournalKey.fromOrigin(actor, it) } == point ||
-                row.optJSONObject("target")?.let { JournalKey.fromOrigin(actor, it) } == point
+            row.optJSONObject("origin")?.let { JournalKey.fromOrigin(actor, it, chat) } == point ||
+                row.optJSONObject("target")?.let { JournalKey.fromOrigin(actor, it, chat) } == point
         }
         if (events.isEmpty()) Text("这一页没有这份原件的回想记录。")
         for (event in events) {
             val from = event.getJSONObject("origin")
-            val forward = JournalKey.fromOrigin(actor, from) == point
+            val forward = JournalKey.fromOrigin(actor, from, chat) == point
             val other = if (forward) event.optJSONObject("target") else from
             val action = recallEventNames[event.optString("kind")] ?: "回想记录"
             Text("${privateTime(event.optLong("at"))} · $action")
-            val pointer = other?.let { PrivateRecordReference.read(actor, it) }
+            val pointer = other?.takeIf { visibleJournalOrigin(actor, chat, it) }?.let { PrivateRecordReference.read(actor, it) }
             if (pointer != null) {
                 val name = privateReferenceNames[pointer.kind] ?: "原件"
                 TextButton(onClick = { selected = chat to pointer }) {

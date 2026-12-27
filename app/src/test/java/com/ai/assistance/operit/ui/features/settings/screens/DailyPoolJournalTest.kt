@@ -64,6 +64,17 @@ class DailyPoolJournalTest {
         assertNull(row.put("result", saved.put("receipt", "import:blue:0").put("uuid","other").toString()).poolRegistration())
     }
 
+    @Test fun missingOrDamagedRegistrationCannotOpenAnotherMemory() {
+        val row = JSONObject().put("uuid", "umbrella").put("receipt", "")
+        val result = JSONObject().put("uuid", "umbrella").put("version", 1).put("saved", true)
+        assertNull(row.put("result", result.toString()).poolRegistration())
+        assertNull(row.put("result", result.put("receipt", "").toString()).poolRegistration())
+        row.put("receipt", "1")
+        assertNull(row.put("result", result.put("receipt", 1).toString()).poolRegistration())
+        assertNull(row.put("result", "{").poolRegistration())
+        assertNull(row.put("result", JSONObject.NULL).poolRegistration())
+    }
+
     @Test fun stalledImportIsNotPresentedAsActiveOrDone() {
         val item = JSONObject().put("id", "item-secret").put("title", "id-secret").put("origin", "id-secret")
             .put("at", 0L).put("state", "pending").put("attempts", 3).put("position", 1800)

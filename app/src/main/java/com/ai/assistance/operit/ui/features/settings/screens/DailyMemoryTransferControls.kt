@@ -157,13 +157,20 @@ internal fun DailyMemoryTransferControls(actor: String, visible: Boolean = true,
         backup = withContext(Dispatchers.IO) { DailyMemoryBackup(context).state(actor) }
         changed()
     }
-    fun run(action: suspend () -> Unit = {}) { scope.launch {
-        busy=true; message=""
-        try { action(); refresh() }
-        catch(cancelled: CancellationException) { throw cancelled }
-        catch(e: Exception) { message=e.message.orEmpty().take(600) }
-        finally { busy=false; revision++ }
-    } }
+    fun run(migrationChanged: Boolean = false, action: suspend () -> Unit = {}) {
+        busy = true
+        message = ""
+        scope.launch {
+            try { action(); refresh() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (e: Exception) { message = e.message.orEmpty().take(600) }
+            finally {
+                busy = false
+                // An unrelated capacity or backup read must not close a migration the user just opened.
+                if (migrationChanged) revision++
+            }
+        }
+    }
     val exportLauncher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if(uri!=null) run { withContext(Dispatchers.IO) {
             val ready=requireNotNull(file)
@@ -172,10 +179,17 @@ internal fun DailyMemoryTransferControls(actor: String, visible: Boolean = true,
         } }
     }
     val restoreLauncher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null) run { stagedRestore=DailyMemoryBackup(context).stage(actor,uri,password.toCharArray()); message="文件、清单和原话引用已验证。确认所属助手后可恢复；当前记录优先，旧权限和行动不会恢复。" }
+        if (uri != null) {
+            // A failed second selection must never leave the first file as the restore target.
+            stagedRestore = null
+            run {
+                stagedRestore = DailyMemoryBackup(context).stage(actor, uri, password.toCharArray())
+                message = "文件、清单和原话引用已验证。确认所属助手后可恢复；当前记录优先，旧权限和行动不会恢复。"
+            }
+        }
     }
     val obLauncher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null) run { DailyMemoryBackup(context).stageOb(actor,uri,source); message="OB 完整清单已验证。请查看批次状态，核对新增和此前迁入的记录。原始材料保存在导出包内。" }
+        if(uri!=null) run(migrationChanged = true) { DailyMemoryBackup(context).stageOb(actor,uri,source); message="OB 完整清单已验证。请查看批次状态，核对新增和此前迁入的记录。原始材料保存在导出包内。" }
     }
     if (!visible) return
     OutlinedButton(onClick={ expanded=!expanded; if(expanded && !busy && actor.isNotBlank()) run() },enabled=actor.isNotBlank(),modifier=Modifier.fillMaxWidth()) { Text("迁移、备份与处理进度") }
@@ -186,16 +200,16 @@ internal fun DailyMemoryTransferControls(actor: String, visible: Boolean = true,
         TextButton(enabled=!busy,onClick={run { withContext(Dispatchers.IO) { DailyMemoryResources.setReserve(context,requireNotNull(reserve.toIntOrNull())) }; message="预留空间已保存；不清理原记忆。" }}) { Text("保存容量预警设置") }
         Text("迁移旧历史",style=MaterialTheme.typography.titleSmall)
         Text("程序分批搬运，保留原编号、日期和原始字段。迁入不算今天发生，不增加互动天数。旧资料不删除。",style=MaterialTheme.typography.bodySmall)
-        OutlinedButton(enabled=!busy,onClick={run { DailyMemoryTransfer(context).stageLegacy(actor); message="已读取旧本地库。请查看批次状态，核对归属和新增条数。" }}) { Text("读取本助手原本地库") }
+        OutlinedButton(enabled=!busy,onClick={run(migrationChanged = true) { DailyMemoryTransfer(context).stageLegacy(actor); message="已读取旧本地库。请查看批次状态，核对归属和新增条数。" }}) { Text("读取本助手原本地库") }
         OutlinedTextField(value=source,onValueChange={source=it.take(80)},singleLine=true,label={Text("OB来源实例名（同一库重导保持一致）")})
         OutlinedButton(enabled=!busy,onClick={obLauncher.launch(arrayOf("application/zip","application/octet-stream"))}) { Text("选择OB完整导出包") }
         DailyPoolMigration(
             actor, revision, busy,
-            adopt = { id -> run {
+            adopt = { id -> run(migrationChanged = true) {
                 withContext(Dispatchers.IO) { DailyMemoryTransfer(context).adopt(actor, id) }
                 message = "已确认归入当前助手，后台按断点分批搬运。"
             } },
-            pause = { id -> run {
+            pause = { id -> run(migrationChanged = true) {
                 withContext(Dispatchers.IO) { DailyMemoryTransfer(context).pause(actor, id) }
             } }
         )
@@ -204,7 +218,7 @@ internal fun DailyMemoryTransferControls(actor: String, visible: Boolean = true,
         OutlinedTextField(value=password,onValueChange={password=it.take(256)},singleLine=true,visualTransformation=PasswordVisualTransformation(),label={Text("备份/恢复口令（至少12字符，另行保管）")})
         Button(enabled=!busy && password.length>=12,onClick={run { file=DailyMemoryBackup(context).export(actor,password.toCharArray()); exportLauncher.launch(requireNotNull(file).name) }}) { Text("验证并导出加密备份") }
         OutlinedButton(enabled=!busy && password.length>=12,onClick={restoreLauncher.launch(arrayOf("application/octet-stream","*/*"))}) { Text("选择旧备份并检查") }
-        stagedRestore?.let { id -> OutlinedButton(enabled=!busy,onClick={run { DailyMemoryBackup(context).restore(actor,id); stagedRestore=null; message="记忆资料恢复完成，原有较新记录保留。语义向量需要按当前模型重建，可能产生模型费用。" }}) { Text("恢复已验证的记忆资料") } }
+        stagedRestore?.let { id -> OutlinedButton(enabled=!busy,onClick={run(migrationChanged = true) { DailyMemoryBackup(context).restore(actor,id); stagedRestore=null; message="记忆资料恢复完成，原有较新记录保留。语义向量需要按当前模型重建，可能产生模型费用。" }}) { Text("恢复已验证的记忆资料") } }
         OutlinedTextField(value=hours,onValueChange={hours=it.take(3)},label={Text("自动备份间隔（小时，6–168）")},singleLine=true)
         OutlinedTextField(value=keep,onValueChange={keep=it.take(2)},label={Text("保留完整备份份数（2–30）")},singleLine=true)
         Row {
@@ -214,9 +228,11 @@ internal fun DailyMemoryTransferControls(actor: String, visible: Boolean = true,
         backup?.getJSONArray("items")?.let { list ->
             for (i in 0 until minOf(3, list.length())) {
                 val row = list.getJSONObject(i)
-                PoolNote("备份 · ${poolBackupState(row.getString("state"))}")
-                PoolProblem(row.optString("error"))
-                PoolTechnical("备份  ${row.getString("id")} · ${row.getString("state")}")
+                key(row.getString("id")) {
+                    PoolNote("备份 · ${poolBackupState(row.getString("state"))}")
+                    PoolProblem(row.optString("error"))
+                    PoolTechnical("备份  ${row.getString("id")} · ${row.getString("state")}")
+                }
             }
         }
         Text("GitHub私有副本（自选）",style=MaterialTheme.typography.titleSmall)

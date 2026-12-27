@@ -53,4 +53,15 @@ class StateJournalProjectionTest {
         assertFalse(visible.toString().contains("隐藏的私密随记"))
         assertFalse(item.has("candidate_hash"))
     }
+
+    @Test fun routedDailyMemoryKeepsItsOriginalWindowAndStore() {
+        val route = JSONObject().put("chat", "first").put("store", "daily")
+        val origin = JSONObject().put("owner", "A").put("kind", "memory")
+            .put("id", "blue-umbrella").put("version", 4).put("route", route)
+        assertEquals(JournalKey("blue-umbrella", 4), JournalKey.fromOrigin("A", origin, "first"))
+        assertNull(JournalKey.fromOrigin("A", origin, "second"))
+        assertNull(JournalKey.fromOrigin("B", origin, "first"))
+        route.put("store", "legacy")
+        assertNull(JournalKey.fromOrigin("A", origin, "first"))
+    }
 }

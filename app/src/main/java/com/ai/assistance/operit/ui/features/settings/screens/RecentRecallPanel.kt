@@ -30,26 +30,31 @@ private val reasons = mapOf(
 @Composable
 internal fun RecentRecallPanel(role: String) {
     val context = LocalContext.current
-    var offset by remember(role) { mutableIntStateOf(0) }
+    val window = rememberJournalWindow(role)
+    var offset by remember(role, window) { mutableIntStateOf(0) }
     var revision by remember(role) { mutableIntStateOf(0) }
-    var filter by remember(role) { mutableStateOf<String?>(null) }
-    var rows by remember(role) { mutableStateOf(emptyList<JSONObject>()) }
-    var readChat by remember(role) { mutableStateOf<String?>(null) }
-    var memory by remember(role) { mutableStateOf<Pair<String, JournalKey>?>(null) }
-    var selection by remember(role) { mutableStateOf<Pair<String, PrivateRecordReference>?>(null) }
-    var message by remember(role) { mutableStateOf("") }
+    var filter by remember(role, window) { mutableStateOf<String?>(null) }
+    val request = listOf(role, window, offset, revision, filter)
+    var rows by remember(request) { mutableStateOf(emptyList<JSONObject>()) }
+    var readChat by remember(request) { mutableStateOf<String?>(null) }
+    var memory by remember(request) { mutableStateOf<Pair<String, JournalKey>?>(null) }
+    var selection by remember(request) { mutableStateOf<Pair<String, PrivateRecordReference>?>(null) }
+    var message by remember(request) { mutableStateOf("读取中…") }
     val fmt = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault()) }
-    LaunchedEffect(role, offset, revision, filter) {
+    LaunchedEffect(request) {
         message = "读取中…"
         rows = emptyList()
         try {
             val source = filter
+            val position = offset
             val (chat, page) = withContext(Dispatchers.IO) {
-                val chat = requireNotNull(AssistantWindowRouter.chat(context, role)) { "请先为这位助手建立私聊窗口" }
+                val chat = requireNotNull(window) { "请先为这位助手建立私聊窗口" }
                 check(!InternalStateStore(context).requireRecipient(role, chat))
                 val store = CompanionStore(context)
-                chat to if (source == null) store.recentRecall(role, chat, offset)
-                    else store.recallPage(role, chat, source, offset)
+                val events = if (source == null) store.recentRecall(role, chat, position)
+                    else store.recallPage(role, chat, source, position)
+                check(AssistantWindowRouter.chat(context, role) == chat) { "私聊窗口已变化，请刷新" }
+                chat to events
             }
             readChat = chat
             rows = page
@@ -71,7 +76,11 @@ internal fun RecentRecallPanel(role: String) {
         HorizontalDivider()
         Text(fmt.format(Instant.ofEpochMilli(row.getLong("at"))) + "   " + (recallEventNames[kind] ?: "回想记录") +
             reason?.let { " · $it" }.orEmpty(), style = MaterialTheme.typography.labelLarge)
-        listOfNotNull(origin, target).forEach { other ->
+        listOfNotNull(origin, target).forEach link@{ other ->
+            if (!visibleJournalOrigin(role, readChat, other)) {
+                Text("这条关联没有可打开的原件。", style = MaterialTheme.typography.bodySmall)
+                return@link
+            }
             val sourceKind = other.getString("kind")
             val sourceId = other.getString("id")
             val sourceKey = "$sourceKind:$sourceId"
@@ -81,7 +90,7 @@ internal fun RecentRecallPanel(role: String) {
             Column(Modifier.fillMaxWidth()) {
                 Text("$label · $type", style = MaterialTheme.typography.bodySmall)
                 val chat = readChat
-                val key = JournalKey.fromOrigin(role, other)
+                val key = JournalKey.fromOrigin(role, other, chat)
                 if (key != null && chat != null) {
                     TextButton(onClick = { memory = chat to key }) { Text("查看${label}记忆原文") }
                 } else if (pointer != null && chat != null) {

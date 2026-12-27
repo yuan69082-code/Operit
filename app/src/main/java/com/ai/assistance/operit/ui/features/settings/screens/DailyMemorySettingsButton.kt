@@ -64,6 +64,11 @@ internal fun MemoryBrowser(modifier: Modifier, content: @Composable (String) -> 
  * the exact UUID/version; no human edit field silently rewrites its memory. */
 @Composable
 internal fun DailyMemoryPanel(modifier: Modifier, owner: String) {
+    key(owner) { OwnerJournal(modifier, owner) }
+}
+
+@Composable
+private fun OwnerJournal(modifier: Modifier, owner: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val service = remember { DailyMemorySettings(context) }
@@ -75,9 +80,14 @@ internal fun DailyMemoryPanel(modifier: Modifier, owner: String) {
     var hour by remember { mutableStateOf("1") }
     var destination by rememberSaveable { mutableStateOf("all") }
     var revision by remember { mutableIntStateOf(0) }
+    var request by remember { mutableIntStateOf(0) }
     suspend fun refresh() {
-        status = withContext(Dispatchers.IO) { service.overview(actor) }
-        revision++
+        val ticket = ++request
+        val result = withContext(Dispatchers.IO) { service.overview(actor) }
+        if (request == ticket) {
+            status = result
+            revision++
+        }
     }
     fun run(block: suspend () -> Unit) {
         scope.launch {
@@ -125,7 +135,7 @@ internal fun DailyMemoryPanel(modifier: Modifier, owner: String) {
         if (config == null) Text("${name}的当日记忆库", style = MaterialTheme.typography.titleLarge)
         else {
             JournalHeader(name, current.getLong("published"), current.getLong("pool_pending"), section) {
-                if (!busy) run { refresh() }
+                if (section == it && !busy) run { refresh() }
                 destination = it
                 scope.launch { scroll.scrollTo(0) }
             }

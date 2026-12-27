@@ -6,12 +6,25 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/** Applies before presenting a link or its technical metadata, including external origins. */
+internal fun visibleJournalOrigin(actor: String, chat: String?, item: JSONObject): Boolean {
+    if (actor.isBlank() || item.optString("owner") != actor || item.optBoolean("withdrawn") ||
+        item.optBoolean("private_original_omitted") || item.optBoolean("private_material_omitted") ||
+        item.optString("parent").startsWith("group:")) return false
+    val local = item.optString("local_chat")
+    if (local.isNotBlank() && local != chat) return false
+    if (!item.has("route")) return true
+    val route = item.optJSONObject("route") ?: return false
+    return !chat.isNullOrBlank() && route.optString("chat") == chat
+}
+
 internal data class JournalKey(val uuid: String, val version: Int) {
     companion object {
-        fun fromOrigin(actor: String, item: JSONObject): JournalKey? {
-            if (actor.isBlank() || item.optString("owner") != actor || item.optString("kind") != "memory" ||
-                item.optBoolean("withdrawn") || item.optBoolean("private_original_omitted") ||
-                item.optBoolean("private_material_omitted") || item.optString("parent").startsWith("group:")) return null
+        fun fromOrigin(actor: String, item: JSONObject, chat: String? = null): JournalKey? {
+            if (item.optString("kind") != "memory" || !visibleJournalOrigin(actor, chat, item)) return null
+            // Older receipts have the four identity fields only. A routed reference
+            // must never be redirected from a legacy profile or a different chat.
+            if (item.has("route") && item.getJSONObject("route").optString("store") != "daily") return null
             val id = (item.opt("id") as? String)?.takeIf { it.isNotBlank() } ?: return null
             val number = item.opt("version") as? Number ?: return null
             val version = number.toInt()
@@ -60,7 +73,8 @@ internal fun journalEntry(item: JSONObject, zone: ZoneId): JournalEntry {
 /** ObjectBox revisions and imported history use distinct, existing wire formats.
  * Reject cross-owner or mismatched heads and never fill a missing field from today's text. */
 internal fun journalHistoryMemory(actor: String, key: JournalKey, snapshot: JSONObject): JSONObject? {
-    if (snapshot.optInt("version") != key.version || key.version <= 0) return null
+    val version = snapshot.opt("version") as? Number ?: return null
+    if (version.toDouble() != key.version.toDouble() || key.version <= 0) return null
     if (snapshot.has("uuid") && snapshot.optString("uuid") != key.uuid) return null
     val metadata = snapshot.optJSONObject("daily_metadata")
     if (metadata?.has("daily:actor") == true && metadata.optString("daily:actor") != actor) return null

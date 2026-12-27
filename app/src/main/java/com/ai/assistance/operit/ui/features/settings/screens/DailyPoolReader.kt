@@ -2,6 +2,7 @@ package com.ai.assistance.operit.ui.features.settings.screens
 
 import android.database.Cursor
 import androidx.sqlite.db.SupportSQLiteDatabase
+import org.json.JSONException
 import org.json.JSONObject
 import java.time.LocalDate
 import java.time.ZoneId
@@ -153,13 +154,15 @@ internal fun JSONObject.poolReceipts(): List<JournalKey> {
 }
 
 internal fun JSONObject.poolRegistration(): JournalKey? {
-    if (isNull("result")) return null
-    val result = poolResult() ?: return null
-    val uuid = optString("uuid")
+    val raw = opt("result") as? String ?: return null
+    val uuid = opt("uuid") as? String ?: return null
+    val receipt = opt("receipt") as? String ?: return null
+    if (raw.isBlank() || uuid.isBlank() || receipt.isBlank()) return null
+    // A damaged or missing operation is not evidence of a successful registration.
+    val result = try { JSONObject(raw) } catch (_: JSONException) { return null }
     val revision = result.opt("version") as? Number ?: return null
     val version = revision.toInt()
-    if (uuid.isBlank() || result.optString("uuid") != uuid || result.opt("saved") != true ||
-        result.optString("receipt") != optString("receipt") || version <= 0 || revision.toDouble() != version.toDouble())
-        return null
+    if (result.opt("uuid") != uuid || result.opt("saved") != true || result.opt("receipt") != receipt ||
+        version <= 0 || revision.toDouble() != version.toDouble()) return null
     return JournalKey(uuid, version)
 }

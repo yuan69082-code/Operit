@@ -158,4 +158,26 @@ class StateJournalTest {
         assertEquals(8, journalNext("inner", adopted.put("record_count", 9), 0))
         assertNull(journalNext("inner", adopted, 8))
     }
+
+    @Test fun selectedWindowMayNotChangeWhileReadingAndEmptyChatCannotOpen() {
+        assertEquals("first", journalWindowForRead("first", "first"))
+        assertTrue(runCatching { journalWindowForRead("first", "second") }.isFailure)
+        assertTrue(runCatching { journalWindowForRead("first", null) }.isFailure)
+        assertTrue(runCatching { journalWindowForRead(null, null) }.isFailure)
+    }
+
+    @Test fun windowLocalRowsAndWrappedHistoryRespectOwnerAndScope() {
+        val row = JSONObject().put("owner", "A").put("local_chat", "first")
+        val history = JSONObject().put("value", row)
+        assertTrue(journalVisibleRow("A", "first", row))
+        assertTrue(journalVisibleRow("A", "first", history))
+        assertFalse(journalVisibleRow("A", "second", row))
+        assertFalse(journalVisibleRow("A", "second", history))
+        assertFalse(journalVisibleRow("B", "first", history))
+        row.remove("local_chat")
+        row.put("source_chat", "first")
+        // A subject-wide adoption remains available across the owner's windows.
+        assertTrue(journalVisibleRow("A", "second", row))
+        assertFalse(journalVisibleRow("B", "second", row))
+    }
 }

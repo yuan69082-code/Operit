@@ -45,6 +45,7 @@ internal fun PrivateReferencedRecord(
             busy = true
             error = false
             head = null
+            original = null
             nextOffset = null
             try {
                 withContext(Dispatchers.IO) {

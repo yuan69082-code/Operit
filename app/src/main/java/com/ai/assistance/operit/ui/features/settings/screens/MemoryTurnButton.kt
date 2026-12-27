@@ -21,7 +21,7 @@ import java.util.Date
 
 @Composable
 internal fun MemoryTurnButton(actor: String) {
-    var open by remember { mutableStateOf(false) }
+    var open by remember(actor) { mutableStateOf(false) }
     OutlinedButton(onClick = { open = true }) { Text("本轮记忆查看") }
     if (!open) return
     val context = LocalContext.current

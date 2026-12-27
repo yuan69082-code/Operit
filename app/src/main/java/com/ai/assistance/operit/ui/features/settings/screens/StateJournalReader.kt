@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.ui.features.settings.screens
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,15 +15,14 @@ import org.json.JSONObject
 
 /** The ordinary episode directory is sorted by id. Read a bounded batch of actual
  * revisions and the last saved episode per displayed category, never the whole archive. */
-private suspend fun readJournal(context: Context, role: String, identity: Boolean): StateJournal {
-    val chat = AssistantWindowRouter.chat(context, role).orEmpty()
-    require(chat.isNotBlank())
+private suspend fun readJournal(context: Context, role: String, identity: Boolean, selected: String?): StateJournal {
+    val chat = journalWindowForRead(selected, AssistantWindowRouter.chat(context, role))
     val store = InternalStateStore(context)
     require(!store.requireRecipient(role, chat))
     val data = store.snapshot(role, chat, persist = false)
     val archive = CompanionStore(context)
     val scope = SubjectStateBoundary.scope(role, "internal-state")
-    fun projected(row: JSONObject): JSONObject? = if (journalProjectedForRole(role, row))
+    fun projected(row: JSONObject): JSONObject? = if (journalProjectedForRole(role, row) && journalVisibleRow(role, chat, row))
         PrivateStateView.project(row).takeIf { journalProjectedForRole(role, it) } else null
     val records = InnerRows(data, false)
     if (identity) {
@@ -39,7 +39,7 @@ private suspend fun readJournal(context: Context, role: String, identity: Boolea
             moreProposals = pending.count() > 8,
             changes = journalTimeline(history.mapNotNull { change ->
                 if (listOfNotNull(change.optJSONObject("before"), change.optJSONObject("after"))
-                        .any { !journalProjectedForRole(role, it) }) null
+                        .any { !journalProjectedForRole(role, it) || !journalVisibleRow(role, chat, it) }) null
                 else projected(change)?.let(::journalTransition)
             }),
         ).also { check(AssistantWindowRouter.chat(context, role) == chat) }
@@ -95,7 +95,31 @@ private suspend fun readJournal(context: Context, role: String, identity: Boolea
 }
 
 @Composable
+internal fun rememberJournalWindow(role: String): String? {
+    val context = LocalContext.current.applicationContext
+    val preferences = remember(context) { CompanionStore(context).preferences }
+    var chat by remember(context, role) { mutableStateOf(AssistantWindowRouter.chat(context, role)) }
+    DisposableEffect(preferences, role) {
+        // Listen to the selected destination only. Changing recent-window order or
+        // saving a setting must not invalidate a visible form or start a new read.
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == "assistant_window:$role") chat = AssistantWindowRouter.chat(context, role)
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        chat = AssistantWindowRouter.chat(context, role)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return chat
+}
+
+@Composable
 internal fun StateJournalPanel(role: String, identity: Boolean, revision: Int) {
+    val selected = rememberJournalWindow(role)
+    key(role, selected, identity) { StateJournalReadout(role, identity, revision, selected) }
+}
+
+@Composable
+private fun StateJournalReadout(role: String, identity: Boolean, revision: Int, selected: String?) {
     val context = LocalContext.current
     var refresh by remember { mutableIntStateOf(0) }
     var state by remember(role, identity, revision, refresh) { mutableStateOf<StateJournal?>(null) }
@@ -103,7 +127,7 @@ internal fun StateJournalPanel(role: String, identity: Boolean, revision: Int) {
     var opened by remember(role, identity, revision, refresh) { mutableStateOf<StateJournalEntry?>(null) }
     var evidence by remember(role, identity, revision, refresh) { mutableStateOf<StateJournalEntry?>(null) }
     LaunchedEffect(role, identity, revision, refresh) {
-        try { state = withContext(Dispatchers.IO) { readJournal(context, role, identity) } }
+        try { state = withContext(Dispatchers.IO) { readJournal(context, role, identity, selected) } }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { error = true }
     }

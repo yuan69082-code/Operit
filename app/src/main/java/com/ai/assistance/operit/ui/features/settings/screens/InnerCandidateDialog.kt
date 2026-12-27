@@ -28,6 +28,9 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
     val context = LocalContext.current
     val store = remember { InternalStateStore(context) }
     val scope = rememberCoroutineScope()
+    // Drafts belong to the assistant, not to a transient read of its current window.
+    // Pin only the destination of a submission, without cancelling an ongoing import.
+    val selected = rememberJournalWindow(role)
     var window by remember(role) { mutableStateOf(JSONObject()) }
     var refresh by remember { mutableIntStateOf(0) }
     var page by remember(role) { mutableStateOf("待处理候选") }
@@ -42,7 +45,7 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
     var sourceLabel by remember { mutableStateOf("") }
     var paste by remember { mutableStateOf("") }
     suspend fun chat() = withContext(Dispatchers.IO) {
-        requireNotNull(AssistantWindowRouter.chat(context, role)) { "请先建立该助手的私聊窗口" }
+        journalWindowForRead(selected, AssistantWindowRouter.chat(context, role))
     }
     suspend fun importText(reader: java.io.Reader) {
         val target = chat()
@@ -183,6 +186,7 @@ private fun SourceChoice(mode: String, change: (String) -> Unit, original: Strin
 @Composable
 private fun InnerCandidateForm(role: String, previous: JSONObject?, adopted: Boolean, close: () -> Unit, saved: () -> Unit) {
     val context = LocalContext.current
+    val selected = rememberJournalWindow(role)
     val scope = rememberCoroutineScope()
     val old = previous?.optJSONObject("content") ?: previous?.optJSONObject("record")
     var family by remember { mutableStateOf(old?.optString("family") ?: "personality") }
@@ -242,7 +246,9 @@ private fun InnerCandidateForm(role: String, previous: JSONObject?, adopted: Boo
                             val previousHash = if (adopted) null else previous?.getString("candidate_hash")
                             val digest = InnerStructure.hash(JSONObject().put("record", row).put("raw", raw ?: JSONObject.NULL)
                                 .put("label", label).put("previous", if (adopted) InnerStructure.hash(previous) else previousHash.orEmpty()))
-                            val chat = withContext(Dispatchers.IO) { requireNotNull(AssistantWindowRouter.chat(context, role)) { "请先建立这位助手的私聊窗口" } }
+                            val chat = withContext(Dispatchers.IO) {
+                                journalWindowForRead(selected, AssistantWindowRouter.chat(context, role))
+                            }
                             InternalStateStore(context).submitEstablishedContent(role, chat, "form:$digest", row, raw, label.takeIf { raw != null },
                                 replaces = if (adopted) null else previous?.getString("id"), previousHash = previousHash,
                                 expectedTargetVersion = if (adopted) previous?.getInt("version") else previous?.optInt("expected_version"))
@@ -289,17 +295,21 @@ private fun InnerSpecificFields(role: String, family: String, raw: String, updat
     if (family == "desire" || family == "need" && value.optString("level") == "specific") {
         var pick by remember { mutableStateOf(false) }
         val parent = value.optString("parent_ref")
-        var chosenName by remember(role, parent) { mutableStateOf(InnerFoundations.find(parent)?.name) }
+        val selected = rememberJournalWindow(role)
+        var chosenName by remember(role, selected, parent) { mutableStateOf(InnerFoundations.find(parent)?.name) }
         val context = LocalContext.current
-        LaunchedEffect(role, parent) {
+        LaunchedEffect(role, selected, parent) {
             if (parent.isBlank() || chosenName != null) return@LaunchedEffect
             try {
                 chosenName = withContext(Dispatchers.IO) {
-                    val chat = requireNotNull(AssistantWindowRouter.chat(context, role))
+                    val chat = journalWindowForRead(selected, AssistantWindowRouter.chat(context, role))
                     val store = InternalStateStore(context)
                     require(!store.requireRecipient(role, chat))
-                    PrivateStateView.project(store.inspectCategory(role, chat, "inner", parent, 0))
-                        .optJSONObject("item")?.optJSONObject("content")?.optString("kind")
+                    val item = PrivateStateView.project(store.inspectCategory(role, chat, "inner", parent, 0))
+                        .optJSONObject("item")
+                    journalWindowForRead(chat, AssistantWindowRouter.chat(context, role))
+                    item?.takeIf { it.optString("id") == parent && journalVisibleRow(role, chat, it) }
+                        ?.optJSONObject("content")?.optString("kind")
                 }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { chosenName = "名称读取失败，原关联保留" }

@@ -15,6 +15,7 @@ class JournalModelsTest {
         assertTrue(memory.getBoolean("protected"))
         assertEquals("commitment", memory.getString("kind"))
         assertNull(journalHistoryMemory("b", key, local))
+        assertNull(journalHistoryMemory("a", key, JSONObject(local.toString()).put("version", 2.5)))
         assertNull(journalHistoryMemory("a", key.copy(uuid = "other"), local))
         assertNull(journalHistoryMemory("a", key.copy(version = 3), local))
         val backup = JSONObject("""{"version":2,"memory":{"title":"蓝伞","text":"失物招领处"}}""")
@@ -27,11 +28,25 @@ class JournalModelsTest {
         val source = JSONObject("""{"owner":"a","kind":"memory","version":2,"id":"umbrella"}""")
         assertEquals(key, JournalKey.fromOrigin("a", source))
         assertNull(JournalKey.fromOrigin("b", source))
+        assertFalse(visibleJournalOrigin("a", "one", JSONObject(source.toString()).put("local_chat", "two")))
         listOf("withdrawn", "private_original_omitted", "private_material_omitted").forEach {
             assertNull(JournalKey.fromOrigin("a", JSONObject(source.toString()).put(it, true)))
         }
         assertNull(JournalKey.fromOrigin("a", JSONObject(source.toString()).put("parent", "group:g")))
         for (version in listOf(0, -1, 1.2, "2", 4294967298L)) assertNull(JournalKey.fromOrigin("a", source.put("version", version)))
+    }
+
+    @Test fun routedReferencesDoNotReplaceADifferentChatOrLegacyLibraryWithADailyRecord() {
+        val source = JSONObject("""{"owner":"a","kind":"memory","version":2,"id":"umbrella"}""")
+        val route = JSONObject().put("chat", "A-chat").put("store", "daily")
+        source.put("route", route)
+        assertEquals(key, JournalKey.fromOrigin("a", source, "A-chat"))
+        assertNull(JournalKey.fromOrigin("a", source, "other"))
+        assertNull(JournalKey.fromOrigin("a", source))
+        route.put("store", "a".repeat(64))
+        assertNull(JournalKey.fromOrigin("a", source, "A-chat"))
+        source.put("route", JSONObject.NULL)
+        assertNull(JournalKey.fromOrigin("a", source, "A-chat"))
     }
 
     @Test fun dateAndLegacyDisplayDoNotAlterStoredTitleOrRealWords() {

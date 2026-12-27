@@ -75,15 +75,16 @@ internal fun StateJournalSources(role: String, row: JSONObject) {
 @Composable
 private fun StateJournalEvidence(role: String, id: String, binding: JSONObject?) {
     val context = LocalContext.current
+    val selected = rememberJournalWindow(role)
     var retry by remember { mutableIntStateOf(0) }
-    var failed by remember(retry) { mutableStateOf(false) }
-    var source by remember(retry) { mutableStateOf<JSONObject?>(null) }
-    var chat by remember(retry) { mutableStateOf("") }
+    var failed by remember(selected, retry) { mutableStateOf(false) }
+    var source by remember(selected, retry) { mutableStateOf<JSONObject?>(null) }
+    var chat by remember(selected, retry) { mutableStateOf("") }
     val material = binding?.optString("source") == "retrieved_material"
-    LaunchedEffect(retry) {
+    LaunchedEffect(selected, retry) {
         try {
             val result = withContext(Dispatchers.IO) {
-                val target = requireNotNull(AssistantWindowRouter.chat(context, role))
+                val target = journalWindowForRead(selected, AssistantWindowRouter.chat(context, role))
                 val store = InternalStateStore(context)
                 require(!store.requireRecipient(role, target))
                 val item = if (material) {
@@ -97,7 +98,7 @@ private fun StateJournalEvidence(role: String, id: String, binding: JSONObject?)
                     if (binding?.has("hash") == true) require(InnerStructure.hash(event) == binding.getString("hash"))
                     PrivateStateView.project(event)
                 }
-                require(journalSourceMatches(role, id, item))
+                require(journalSourceMatches(role, id, item) && journalVisibleRow(role, target, item))
                 check(AssistantWindowRouter.chat(context, role) == target)
                 target to item
             }
@@ -141,8 +142,9 @@ private fun StateJournalEvidence(role: String, id: String, binding: JSONObject?)
     }
     if (material) {
         val origin = SubjectOrigins.origin(evidence, role, chat)
-        val key = origin?.let { JournalKey.fromOrigin(role, it) }
-        val reference = origin?.let { PrivateRecordReference.read(role, it) }
+        val key = origin?.takeIf { evidence.optJSONObject("locator")?.optString("tool") == "companion_memory" }
+            ?.let { JournalKey.fromOrigin(role, it, chat) }
+        val reference = if (key == null) origin?.let { PrivateRecordReference.read(role, it) } else null
         var open by remember { mutableStateOf(false) }
         if (key != null || reference != null) {
             TextButton(onClick = { open = true }) { Text(if (key != null) "打开当时那版记忆" else "打开当时的记录") }

@@ -203,6 +203,19 @@ internal fun journalPageRows(page: JSONObject): List<JSONObject> {
     return (0 until rows.length()).map { rows.getJSONObject(it) }
 }
 
+internal fun journalWindowForRead(selected: String?, actual: String?): String {
+    check(!selected.isNullOrBlank()) { "请先为这位助手建立一个私聊窗口" }
+    check(selected == actual) { "私聊窗口已变化，请刷新" }
+    return selected
+}
+
+internal fun journalVisibleRow(role: String, chat: String, row: JSONObject): Boolean =
+    role.isNotBlank() && chat.isNotBlank() && row.optString("owner", role) == role &&
+        row.optString("local_chat") in setOf("", chat) &&
+        row.optJSONObject("value")?.let { value ->
+            value.optString("owner", role) == role && value.optString("local_chat") in setOf("", chat)
+        } != false
+
 internal fun journalNext(kind: String, page: JSONObject, offset: Int): Int? {
     val next = page.optInt("next_offset", -1)
     if (next <= offset) return null

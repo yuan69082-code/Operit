@@ -76,8 +76,8 @@ internal fun PoolPages(
         if (entries.isEmpty()) PoolNote(empty)
         DailyPoolJournalContent(
             entries, selected, { selected = it },
-            previousPage = if (page > 0) ({ edge = -1; page-- }) else null,
-            nextPage = if (rows.more) ({ edge = 1; page++ }) else null
+            previousPage = if (current > 0) ({ edge = -1; page = current - 1 }) else null,
+            nextPage = if (rows.more) ({ edge = 1; page = current + 1 }) else null
         ) { item -> detail(rows.items[entries.indexOf(item)]) }
         if (selected == null) PoolArrows(current, rows.more) { edge = 0; page = it }
     }

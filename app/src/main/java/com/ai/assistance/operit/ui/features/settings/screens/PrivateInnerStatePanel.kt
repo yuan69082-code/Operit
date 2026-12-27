@@ -132,6 +132,13 @@ private fun InnerCollectionTabs(role: String, tabs: List<Pair<String, String>>) 
 @Composable
 internal fun PrivateRows(role: String, kind: String, id: String? = null, history: Boolean = false,
                          actions: (@Composable (JSONObject) -> Unit)? = null, revision: Int = 0) {
+    val selected = rememberJournalWindow(role)
+    key(role, selected, kind, id, history) { PrivatePageRows(role, selected, kind, id, history, actions, revision) }
+}
+
+@Composable
+private fun PrivatePageRows(role: String, selected: String?, kind: String, id: String?, history: Boolean,
+                            actions: (@Composable (JSONObject) -> Unit)?, revision: Int) {
     val context = LocalContext.current
     var offset by remember(role, kind, id) { mutableIntStateOf(0) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -142,9 +149,10 @@ internal fun PrivateRows(role: String, kind: String, id: String? = null, history
         loading = true; error = ""
         try {
             page = withContext(Dispatchers.IO) {
-                val chat = AssistantWindowRouter.chat(context, role).orEmpty()
-                check(chat.isNotBlank()) { "请先为这位助手建立一个私聊窗口" }
-                val result = PrivateStateView.project(InternalStateStore(context).inspectCategory(role, chat, kind, id, offset))
+                val chat = journalWindowForRead(selected, AssistantWindowRouter.chat(context, role))
+                val store = InternalStateStore(context)
+                check(!store.requireRecipient(role, chat)) { "请使用这位助手的私聊窗口" }
+                val result = PrivateStateView.project(store.inspectCategory(role, chat, kind, id, offset))
                 check(AssistantWindowRouter.chat(context, role) == chat) { "私聊窗口已变化，请刷新" }
                 result
             }
@@ -158,7 +166,7 @@ internal fun PrivateRows(role: String, kind: String, id: String? = null, history
         TextButton(enabled = !loading, onClick = { refresh++ }) { Text("刷新") }
     }
     if (error.isNotEmpty()) Text("读取未完成：$error", color = MaterialTheme.colorScheme.error)
-    val rows = page?.let(::journalPageRows).orEmpty()
+    val rows = page?.let(::journalPageRows).orEmpty().filter { journalVisibleRow(role, selected.orEmpty(), it) }
     if (!loading && error.isEmpty() && rows.isEmpty()) Text("这里尚无已保存的记录。未加载的历史不会被视为遗忘或放下。", style = MaterialTheme.typography.bodySmall)
     rows.forEachIndexed { index, raw ->
         val row = raw.optJSONObject("value") ?: raw
@@ -265,18 +273,25 @@ private fun RelationTarget(content: JSONObject) {
 @Composable
 internal fun PrivateRecordDialog(role: String, kind: String, row: JSONObject, history: Boolean = false, close: () -> Unit) {
     val context = LocalContext.current
+    val selected = rememberJournalWindow(role)
     var full by remember(role, kind, row) { mutableStateOf(row) }
     var loadError by remember(role, kind, row) { mutableStateOf("") }
     var retry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(role, kind, row, retry) {
+    LaunchedEffect(role, selected, kind, row, retry) {
         if (kind !in setOf("action", "legacy_handoff") || history) return@LaunchedEffect
         loadError = ""
         try {
             full = withContext(Dispatchers.IO) {
                 // List heads deliberately omit large inputs/results. Detail reads the
                 // durable receipt by ID, never expands a preview into invented content.
-                PrivateStateView.project(requireNotNull(InternalStateStore(context).inspectCategory(role,
-                    AssistantWindowRouter.chat(context, role).orEmpty(), kind, row.getString("id"), 0).optJSONObject("item")))
+                val chat = journalWindowForRead(selected, AssistantWindowRouter.chat(context, role))
+                val item = PrivateStateView.project(requireNotNull(InternalStateStore(context).inspectCategory(
+                    role, chat, kind, row.getString("id"), 0).optJSONObject("item")))
+                journalWindowForRead(chat, AssistantWindowRouter.chat(context, role))
+                check(journalVisibleRow(role, chat, item) && item.optString("id") == row.getString("id")) {
+                    "记录已变化，请刷新"
+                }
+                item
             }
         } catch (cancel: CancellationException) { throw cancel }
         catch (failure: Exception) { loadError = failure.message ?: "完整回执读取失败" }
@@ -377,14 +392,23 @@ internal fun PrivateRecordDialog(role: String, kind: String, row: JSONObject, hi
 @Composable
 private fun PrivateMember(role: String, member: JSONObject, number: Int) {
     val context = LocalContext.current
-    var current by remember(role, member.toString()) { mutableStateOf<JSONObject?>(null) }
-    var requested by remember { mutableIntStateOf(0) }
-    var error by remember { mutableStateOf("") }
-    LaunchedEffect(requested) {
+    val selected = rememberJournalWindow(role)
+    val identity = member.toString()
+    var current by remember(role, selected, identity) { mutableStateOf<JSONObject?>(null) }
+    var requested by remember(role, selected, identity) { mutableIntStateOf(0) }
+    var error by remember(role, selected, identity) { mutableStateOf("") }
+    LaunchedEffect(role, selected, identity, requested) {
         if (requested == 0) return@LaunchedEffect
+        current = null
+        error = ""
         try {
-            current = withContext(Dispatchers.IO) { InternalStateStore(context).inspectCategory(role,
-                AssistantWindowRouter.chat(context, role).orEmpty(), member.getString("kind"), member.getString("id"), 0).optJSONObject("item")?.let(PrivateStateView::project) }
+            current = withContext(Dispatchers.IO) {
+                val chat = journalWindowForRead(selected, AssistantWindowRouter.chat(context, role))
+                val result = InternalStateStore(context).inspectCategory(role, chat, member.getString("kind"),
+                    member.getString("id"), 0).optJSONObject("item")?.let(PrivateStateView::project)
+                journalWindowForRead(chat, AssistantWindowRouter.chat(context, role))
+                result?.takeIf { journalVisibleRow(role, chat, it) && it.optString("id") == member.getString("id") }
+            }
             error = if (current == null) "成员未能读取，关联仍保留。" else ""
         } catch (cancel: CancellationException) { throw cancel }
         catch (failure: Exception) { error = failure.message ?: "成员读取失败" }

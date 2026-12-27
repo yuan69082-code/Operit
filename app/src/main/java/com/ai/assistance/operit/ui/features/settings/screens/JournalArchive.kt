@@ -41,7 +41,8 @@ internal class JournalArchive(private val context: Context, val actor: String, p
         val current = JournalKey(key.uuid, head)
         val snapshot = if (key.version in 1 until head) {
             MemoryRepository(context, store.profile(actor)).dailyHistory(key.uuid, 0, key.version)
-                .getJSONArray("items").optJSONObject(0)?.takeIf { it.optInt("version") == key.version }
+                .takeIf { it.getString("uuid") == key.uuid && it.getLong("total") == 1L }
+                ?.getJSONArray("items")?.optJSONObject(0)?.takeIf { it.optInt("version") == key.version }
         } else null
         val memory = if (key == current)
             index.detail(actor, key.uuid, quotes, currentEvidenceOnly = true).also { check(it.getInt("version") == head) }
