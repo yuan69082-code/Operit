@@ -118,7 +118,8 @@ class CalendarActivityReceiptTest {
             .put("calendar", true).put("saved", true).put("schedule_kind", "exploration")
             .put("source", "exploration").put("cancelled", 2))
         val card = CalendarActivityReceipt.present(role, old).getJSONObject("content")
-        assertTrue(card.getBoolean("paused"))
+        assertFalse(card.has("paused"))
+        assertEquals(CalendarActivityReceipt.State.CANCELLED, CalendarActivityReceipt.summary(card).state)
         assertTrue(card.getString("purpose").contains("2"))
         assertFalse(old.getJSONObject("content").has("paused"))
         assertSame(old, CalendarActivityReceipt.present("other", old))
@@ -128,6 +129,7 @@ class CalendarActivityReceiptTest {
         assertFalse(shown.has("items"))
         assertFalse(shown.has("reservation"))
         assertTrue(shown.getString("purpose").contains("未单独标明"))
+        assertEquals(CalendarActivityReceipt.State.LEGACY_DAY, CalendarActivityReceipt.summary(shown).state)
         old.put("kind", "operation").put("content", JSONObject().put("actual_tool", "companion_schedule")
             .put("receipt", wholeDay.toString()).put("status", "completed"))
         assertFalse(CalendarActivityReceipt.present(role, old).toString().contains("不应显示的惊喜"))
@@ -139,15 +141,61 @@ class CalendarActivityReceiptTest {
             val cancelled = JSONObject().put("source", "contact").put("calendar", true).put("cancelled", n)
                 .put("schedule_kind", "contact")
             val result = CalendarActivityReceipt.content(role, cancelled)
-            assertTrue(result.getBoolean("paused"))
+            assertFalse(result.has("paused"))
             assertEquals(n, result.getInt("cancelled"))
             assertFalse(result.has("reservation"))
             assertFalse(result.has("at"))
-            assertTrue(result.getString("purpose").contains(if (n == 0) "没有" else "3"))
+            val summary = CalendarActivityReceipt.summary(result)
+            assertEquals(n, summary.cancelled)
+            assertEquals(if (n == 0) CalendarActivityReceipt.State.NOTHING_TO_CANCEL else CalendarActivityReceipt.State.CANCELLED,
+                summary.state)
+            assertTrue(summary.title.contains(if (n == 0) "没有" else "3"))
+            assertFalse(summary.title.contains("暂停"))
+            assertNull(summary.at)
+            assertNull(summary.purpose)
         }
         val legacy = JSONObject().put("paused", false).put("at", start).put("purpose", "保留单次预约")
         val expected = JSONObject(legacy.toString()).put("saved", true)
         assertEquals(expected.toString(), CalendarActivityReceipt.content(role, legacy).toString())
         assertFalse(legacy.has("saved"))
+    }
+
+    @Test fun mixedVersionsDistinguishAnActualPauseFromACalendarCancellation() {
+        for (source in listOf("exploration", "contact")) {
+            val c = JSONObject().put("schedule_kind", source).put("saved", true).put("paused", true)
+                .put("at", start).put("purpose", "暂停前的旧目的")
+            val paused = CalendarActivityReceipt.summary(c)
+            assertEquals(CalendarActivityReceipt.State.PAUSED, paused.state)
+            assertNull(paused.at)
+            assertNull(paused.purpose)
+            assertNull(paused.cancelled)
+            c.put("calendar", true).put("cancelled", 3)
+            val part = JSONObject().put("kind", "schedule").put("owner", role).put("content", c)
+            val shown = CalendarActivityReceipt.present(role, part).getJSONObject("content")
+            assertFalse(shown.has("paused"))
+            assertEquals(3, CalendarActivityReceipt.summary(shown).cancelled)
+            assertEquals(CalendarActivityReceipt.summary(c), CalendarActivityReceipt.summary(shown))
+            assertTrue(c.getBoolean("paused"))
+            val reservation = CalendarActivityReceipt.summary(save(day(source), source))
+            assertEquals(CalendarActivityReceipt.State.SCHEDULED, reservation.state)
+            assertEquals(start, reservation.at)
+            assertEquals("核对原件", reservation.purpose)
+            val independent = CalendarActivityReceipt.summary(JSONObject().put("schedule_kind", source)
+                .put("saved", true).put("paused", false).put("at", start))
+            assertEquals(CalendarActivityReceipt.State.SCHEDULED, independent.state)
+        }
+    }
+
+    @Test fun badCountsAndConflictingReceiptsAreNotPausedOrSuccessful() {
+        val c = JSONObject().put("calendar", true).put("saved", true).put("schedule_kind", "contact")
+            .put("source", "contact").put("paused", true)
+        for (bad in listOf(-1, 0.2, "7", 2147483648L, JSONObject.NULL)) {
+            assertEquals(CalendarActivityReceipt.State.UNAVAILABLE, CalendarActivityReceipt.summary(c.put("cancelled", bad)).state)
+        }
+        c.put("cancelled", 3).put("source", "exploration")
+        assertEquals(CalendarActivityReceipt.State.UNAVAILABLE, CalendarActivityReceipt.summary(c).state)
+        c.put("source", "contact").put("saved", false)
+        assertEquals(CalendarActivityReceipt.State.UNAVAILABLE, CalendarActivityReceipt.summary(c).state)
+        assertEquals(CalendarActivityReceipt.State.UNAVAILABLE, CalendarActivityReceipt.summary(save(day()).put("cancelled", 1)).state)
     }
 }

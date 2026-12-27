@@ -218,7 +218,9 @@ internal object ActivityNotes {
 
     suspend fun schedule(context: Context, ref: Ref, saved: JSONObject) {
         val receipt = CalendarActivityReceipt.content(ref.role, saved)
-        val version = saved.optString("generation").ifBlank { InnerStructure.hash(if (saved.optBoolean("calendar")) receipt else saved) }
+        val version = saved.optString("generation").ifBlank {
+            InnerStructure.hash(if (receipt.has("reservation")) receipt else saved)
+        }
         part(context, ref, "schedule:$version", "schedule", receipt)
     }
 

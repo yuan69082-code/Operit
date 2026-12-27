@@ -34,8 +34,53 @@ internal object CalendarActivityReceipt {
             .put("goal", item.getString("goal")).put("status", item.getString("status"))
     }
 
-    /** Older cancellation receipts have a count and source, but the card reads paused.
-     * Only translate that exact shape. Old day snapshots cannot identify a single slot. */
+    enum class State { CANCELLED, NOTHING_TO_CANCEL, PAUSED, SCHEDULED, LEGACY_DAY, UNAVAILABLE }
+    data class Summary(val state: State, val title: String, val cancelled: Int? = null,
+                       val at: Long? = null, val purpose: String? = null)
+
+    private fun count(value: Any?): Int? = (value as? Number)?.let { n ->
+        n.toInt().takeIf { it >= 0 && n.toDouble() == it.toDouble() }
+    }
+
+    /** Only an independent schedule can pause. Calendar cancellation reports a count, including zero.
+     * A missing or malformed receipt cannot establish either outcome. */
+    fun summary(c: JSONObject): Summary {
+        val unknown = Summary(State.UNAVAILABLE, "这次安排的结果暂时无法核对")
+        if (c.opt("saved") != true) return unknown
+        val source = c.optString("schedule_kind")
+        val name = when (source) {
+            "contact" -> "主动联系"
+            "exploration" -> "探索"
+            else -> return unknown
+        }
+        if (c.has("calendar") && c.opt("calendar") !is Boolean) return unknown
+        val calendar = c.optBoolean("calendar")
+        if (c.has("cancelled")) {
+            if (!calendar || c.has("reservation") || c.has("items") ||
+                (c.has("source") && c.optString("source") != source) ||
+                (!c.has("source") && c.opt("paused") != true)) return unknown
+            val n = count(c.opt("cancelled")) ?: return unknown
+            return if (n == 0) Summary(State.NOTHING_TO_CANCEL, "当时没有待取消的${name}预约", 0)
+            else Summary(State.CANCELLED, "已取消 $n 条${name}预约", n)
+        }
+        if (calendar && !c.has("reservation")) {
+            if (c.optJSONArray("items") == null && !c.optBoolean("legacy_day")) return unknown
+            return Summary(State.LEGACY_DAY, "旧回执未单独标明这次${name}预约，请在时间表中核对")
+        }
+        if (!calendar && c.opt("paused") == true) return Summary(State.PAUSED, "已暂停后续${name}安排")
+        if (c.opt("paused") != false) return unknown
+        val at = (c.opt("at") as? Number)?.toLong()?.takeIf { it > 0 } ?: return unknown
+        if (calendar) {
+            val ref = c.optJSONObject("reservation") ?: return unknown
+            if (ref.optString("source") != source || ref.optLong("start") != at ||
+                ref.optString("goal") != c.optString("purpose") || ref.optBoolean("surprise") ||
+                ref.optBoolean("locked") || ref.optBoolean("_calendar_remote")) return unknown
+        }
+        return Summary(State.SCHEDULED, "已保存的${name}安排", at = at,
+            purpose = (c.opt("purpose") as? String)?.takeIf { it.isNotBlank() })
+    }
+
+    /** Project for user inspection without rewriting saved evidence or changing tool replies. */
     fun present(role: String, part: JSONObject): JSONObject {
         if (part.optString("owner") != role) return part
         val saved = part.optJSONObject("content") ?: return part
@@ -54,14 +99,15 @@ internal object CalendarActivityReceipt {
         if (saved.optBoolean("calendar") && saved.optJSONArray("items") != null && !saved.has("reservation"))
             return JSONObject(part.toString()).put("content", JSONObject().put("calendar", true)
                 .put("schedule_kind", saved.opt("schedule_kind")).put("saved", saved.optBoolean("saved"))
-                .put("purpose", "旧回执未单独标明这次预约，请在时间表中核对。"))
-        val source = saved.optString("source")
-        if (!saved.optBoolean("calendar") || !saved.optBoolean("saved") || saved.has("paused") ||
-            saved.opt("cancelled") !is Number || source !in setOf("contact", "exploration") ||
-            saved.optString("schedule_kind") != source) return part
-        val receipt = content(role, saved)
+                .put("legacy_day", true).put("purpose", "旧回执未单独标明这次预约，请在时间表中核对。"))
+        if (!saved.has("cancelled")) return part
+        val receipt = summary(saved)
+        if (receipt.cancelled == null) return part
         return JSONObject(part.toString()).apply {
-            getJSONObject("content").put("paused", true).put("purpose", receipt.getString("purpose"))
+            getJSONObject("content").apply {
+                remove("paused")
+                put("source", getString("schedule_kind")).put("purpose", receipt.title)
+            }
         }
     }
 
@@ -70,11 +116,10 @@ internal object CalendarActivityReceipt {
         val kind = saved.getString("schedule_kind")
         val out = JSONObject().put("calendar", true).put("schedule_kind", kind).put("saved", true)
         if (saved.has("cancelled")) {
-            require(saved.getString("source") == kind)
-            val count = saved.getInt("cancelled")
-            val name = if (kind == "exploration") "探索" else "主动联系"
-            return out.put("paused", true).put("cancelled", count)
-                .put("purpose", if (count == 0) "没有待取消的${name}预约" else "已取消 ${count} 条${name}预约")
+            require(saved.getString("source") == kind && kind in setOf("contact", "exploration"))
+            requireNotNull(count(saved.opt("cancelled")))
+            // Keep the exact old key order as well as the ID on replay of a zero-count cancellation.
+            return JSONObject(saved.toString()).put("saved", true)
         }
         // Use the returned host locator; never infer the new item from order, title or time.
         val ref = saved.getJSONObject("reservation")
