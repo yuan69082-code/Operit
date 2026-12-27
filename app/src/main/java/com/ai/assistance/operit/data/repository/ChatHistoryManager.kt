@@ -760,6 +760,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
     private suspend fun persistMessageLocked(
         chatId: String,
         messageToPersist: ChatMessage,
+        userDestination: String? = null,
         onInserted: ((Long) -> Unit)? = null,
     ): ChatMessage {
         val nextOrderIndex = (messageDao.getMaxOrderIndex(chatId) ?: -1) + 1
@@ -776,8 +777,19 @@ class ChatHistoryManager private constructor(private val context: Context) {
             if (chat.characterCardId != null && chat.characterGroupId.isNullOrBlank() &&
                 messageToPersist.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL) {
                 val clock = com.ai.assistance.operit.core.companion.SubjectInteractionClock(context)
-                if (messageToPersist.sender == "user") clock.record(chat.characterCardId, "user", messageToPersist.timestamp)
-                else if (messageToPersist.sender in setOf("ai", "assistant") && messageToPersist.content.isNotBlank()) {
+                if (messageToPersist.sender == "user") {
+                    clock.record(chat.characterCardId, "user", messageToPersist.timestamp)
+                    if (userDestination == chat.characterCardId) {
+                        try {
+                            com.ai.assistance.operit.core.companion.ContactLedger.userMessageSaved(
+                                context, chat.characterCardId, chatId, messageToPersist.timestamp
+                            )
+                        } catch (failure: Exception) {
+                            // An auxiliary counter must never cause a committed message to be resent.
+                            AppLogger.e(TAG, "发言已保存，联系计数未更新", failure)
+                        }
+                    }
+                } else if (messageToPersist.sender in setOf("ai", "assistant") && messageToPersist.content.isNotBlank()) {
                     clock.record(chat.characterCardId, "assistant", messageToPersist.timestamp)
                     if (chatContentDao.latestVisibleMessageAt(chat.characterCardId, true) != null)
                         clock.record(chat.characterCardId, "exchange", messageToPersist.timestamp)
@@ -992,7 +1004,14 @@ class ChatHistoryManager private constructor(private val context: Context) {
         var rowId: Long? = null
         val saved = chatMutex(chatId).withLock {
             try {
-                persistMessageLocked(chatId, message) { id ->
+                val recipient = if (message.sender == "user" && !message.isVariantPreview &&
+                    message.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL) {
+                    val caller = com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
+                    chatDao.getChatById(chatId)?.takeIf {
+                        it.characterGroupId.isNullOrBlank() && (caller == null || caller == it.characterCardId)
+                    }?.characterCardId
+                } else null
+                persistMessageLocked(chatId, message, recipient) { id ->
                     rowId = id
                     activity?.insertedMessage(id, message)
                 }

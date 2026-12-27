@@ -1025,14 +1025,7 @@ object CompanionRuntime {
         InternalStateStore.noteEvent(context, roleId, chatId, wakeEventId, "wake", event)
 
         // 联系账本只服务于“是否联系用户”的判断，不拿去给自主探索或私人事项定方向。
-        val lastUserAt = history.lastOrNull { it.sender == "user" && it.displayMode != ChatMessageDisplayMode.HIDDEN_PLACEHOLDER }?.timestamp ?: 0L
-        val ledger = ContactLedger.update(context, roleId, chatId) { data ->
-            if (lastUserAt > data.optLong("last_user_at")) {
-                data.put("last_user_at", lastUserAt)
-                data.put("unanswered", 0)
-                data.put("quiet_streak", 0)
-            }
-        }
+        val ledger = ContactLedger.read(context, roleId, chatId)
         val ledgerText = if (!contactWake) "" else buildString {
             val now = System.currentTimeMillis()
             append("从她上次在本窗口发消息起，我主动找了她几次她都没回：").append(ledger.optInt("unanswered")).append("次")

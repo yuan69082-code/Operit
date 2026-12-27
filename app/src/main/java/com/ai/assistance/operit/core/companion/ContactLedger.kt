@@ -31,6 +31,17 @@ internal object ContactLedger {
             check(owns(data, role, chat)) { "联系记录的归属不能改变" }
         }
 
+    // Only a saved input to this recipient answers their previous contacts.
+    // A later reader of reassigned chat history cannot infer the addressee.
+    fun userMessageSaved(context: Context, role: String, chat: String, at: Long) {
+        if (read(context, role, chat).length() == 0) return
+        update(context, role, chat) { data ->
+            if (at > data.optLong("last_user_at") && at >= data.optLong("last_contact_at")) {
+                data.put("last_user_at", at).put("unanswered", 0).put("quiet_streak", 0)
+            }
+        }
+    }
+
     /** Older files cannot prove authorship. Keep them intact and separately inspectable
      * by the user. Never introduce their contents into another assistant's prompt. */
     fun legacyForUser(context: Context, chat: String): JSONObject {
