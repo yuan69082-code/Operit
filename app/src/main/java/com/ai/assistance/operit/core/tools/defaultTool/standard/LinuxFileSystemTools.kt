@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.tools.defaultTool.standard
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.core.tools.DirectoryListingData
@@ -529,7 +530,8 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
     /** 写入Linux文件 */
     override suspend fun writeFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val content = tool.parameters.find { it.name == "content" }?.value ?: ""
+        val content = tool.parameters.find { it.name == "content" }?.value
+            ?: return ToolInputs.missingWriteContent(tool, "content")
         val append = tool.parameters.find { it.name == "append" }?.value?.toBoolean() ?: false
         PathValidator.validateLinuxPath(path, tool.name)?.let { return it }
 
@@ -602,7 +604,8 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
     /** 写入二进制文件到Linux */
     override suspend fun writeFileBinary(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val base64Content = tool.parameters.find { it.name == "base64Content" }?.value ?: ""
+        val base64Content = tool.parameters.find { it.name == "base64Content" }?.value
+            ?: return ToolInputs.missingWriteContent(tool, "base64Content")
         PathValidator.validateLinuxPath(path, tool.name)?.let { return it }
 
         if (path.isBlank()) {

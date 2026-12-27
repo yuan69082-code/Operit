@@ -11,6 +11,10 @@ internal object ToolInputs {
     fun rejected(tool: AITool, error: String) =
         ToolResult(tool.name, false, StringResultData(""), error, correctableInput = true)
 
+    // An explicit empty value creates or clears a file. Omitting the field authorizes no write.
+    fun missingWriteContent(tool: AITool, field: String) =
+        rejected(tool, "缺少必填参数 $field，未写入文件。需要空文件时请明确传入空字符串。")
+
     fun expect(valid: Boolean, message: String) {
         if (!valid) throw Invalid(message)
     }
@@ -77,6 +81,12 @@ internal object ToolInputs {
     // Shared by foreground, scheduled, streamed and proxied calls. An executor
     // rejection here precedes invoke(), including for MCP and package tools.
     fun rejection(tool: AITool, executor: ToolExecutor): ToolResult? {
+        val payload = when (tool.name) {
+            "write_file" -> "content"
+            "write_file_binary" -> "base64Content"
+            else -> null
+        }
+        if (payload != null && tool.parameters.none { it.name == payload }) return missingWriteContent(tool, payload)
         val validation = executor.validateParameters(tool)
         if (!validation.valid) return rejected(tool, "Invalid parameters: ${validation.errorMessage}")
         return null

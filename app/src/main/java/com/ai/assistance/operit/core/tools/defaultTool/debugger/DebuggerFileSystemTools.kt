@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.tools.defaultTool.debugger
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import com.ai.assistance.operit.core.tools.defaultTool.standard.DocumentAccess
 import com.ai.assistance.operit.core.tools.defaultTool.standard.DocumentFileReader
 import android.content.ActivityNotFoundException
@@ -878,7 +879,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             return super.writeFile(tool)
         }
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
-        val content = tool.parameters.find { it.name == "content" }?.value ?: ""
+        val content = tool.parameters.find { it.name == "content" }?.value
+            ?: return ToolInputs.missingWriteContent(tool, "content")
         val append = tool.parameters.find { it.name == "append" }?.value?.toBoolean() ?: false
         
         // 如果是Operit内部存储路径，使用super的高权限方法

@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.tools.defaultTool.standard
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import android.content.Context
 import android.database.Cursor
 import android.net.Uri
@@ -182,7 +183,8 @@ class SafFileSystemTools(
 
     suspend fun writeFileBinary(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val base64Content = tool.parameters.find { it.name == "base64Content" }?.value ?: ""
+        val base64Content = tool.parameters.find { it.name == "base64Content" }?.value
+            ?: return ToolInputs.missingWriteContent(tool, "base64Content")
         val environment = tool.parameters.find { it.name == "environment" }?.value
         val envLabel = resolveEnvLabel(environment)
         if (path.isBlank()) {
@@ -832,7 +834,8 @@ class SafFileSystemTools(
 
     suspend fun writeFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val content = tool.parameters.find { it.name == "content" }?.value ?: ""
+        val content = tool.parameters.find { it.name == "content" }?.value
+            ?: return ToolInputs.missingWriteContent(tool, "content")
         val append = tool.parameters.find { it.name == "append" }?.value?.toBoolean() ?: false
         val environment = tool.parameters.find { it.name == "environment" }?.value
 

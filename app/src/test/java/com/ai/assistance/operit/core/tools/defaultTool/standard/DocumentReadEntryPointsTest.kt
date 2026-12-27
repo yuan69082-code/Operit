@@ -122,16 +122,21 @@ class DocumentReadEntryPointsTest {
         val bytes = file.readBytes()
         val tools = object : StandardFileSystemTools(RuntimeEnvironment.getApplication() as Application) {
             var unknown = false
+            var reads = 0
+            var writes = 0
             override suspend fun fileExists(tool: AITool): ToolResult =
                 if (unknown) ToolResult(tool.name, false, StringResultData(""), "offline") else super.fileExists(tool)
             override suspend fun readFileFull(tool: AITool): ToolResult {
+                reads++
                 assertTrue(tool.parameters.contains(ToolParameter("text_only", "true")))
                 val result = super.readFileFull(tool)
                 assertFalse(result.success)
                 return result
             }
-            override suspend fun writeFile(tool: AITool): ToolResult =
+            override suspend fun writeFile(tool: AITool): ToolResult {
+                writes++
                 throw AssertionError("Unexpected write")
+            }
         }
         fun input(type: String) = AITool("apply_file", listOf(ToolParameter("type", type),
             ToolParameter("path", file.absolutePath), ToolParameter("old", "Short"), ToolParameter("new", "New")))
@@ -140,7 +145,27 @@ class DocumentReadEntryPointsTest {
         val receipt = tools.applyFile(input("create")).single()
         assertFalse(receipt.success)
         assertTrue(receipt.error.orEmpty().contains("offline"))
+        assertEquals(1, tools.reads)
+        assertEquals(0, tools.writes)
         assertEquals(false, (receipt.result as FileOperationData).changed)
         assertArrayEquals(bytes, file.readBytes())
+    }
+
+    @Test fun omittedPayloadDoesNotEmptyAnExistingFileButExplicitEmptyIsValid() {
+        val file = temp.newFile("existing")
+        val original = "FIFTEEN_BYTES!!".toByteArray()
+        for ((tool, key) in listOf("write_file" to "content", "write_file_binary" to "base64Content")) {
+            file.writeBytes(original)
+            val rejected = read(file, tool)
+            assertTrue(rejected.mayCorrectInput)
+            assertTrue(rejected.error.orEmpty().contains(key))
+            assertArrayEquals(original, file.readBytes())
+            val empty = read(file, tool, key to "")
+            assertTrue(empty.error, empty.success)
+            assertEquals(0L, file.length())
+        }
+        val text = read(file, "write_file", "content" to "  ")
+        assertTrue(text.error, text.success)
+        assertEquals("  ", file.readText())
     }
 }

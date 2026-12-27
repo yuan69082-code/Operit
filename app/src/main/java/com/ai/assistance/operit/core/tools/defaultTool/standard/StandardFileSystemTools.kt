@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.tools.defaultTool.standard
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.api.chat.EnhancedAIService
@@ -1723,7 +1724,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun writeFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val content = tool.parameters.find { it.name == "content" }?.value ?: ""
+        val content = tool.parameters.find { it.name == "content" }?.value
+            ?: return ToolInputs.missingWriteContent(tool, "content")
         val append =
             tool.parameters.find { it.name == "append" }?.value?.toBoolean() ?: false
 
@@ -1863,7 +1865,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun writeFileBinary(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val base64Content = tool.parameters.find { it.name == "base64Content" }?.value ?: ""
+        val base64Content = tool.parameters.find { it.name == "base64Content" }?.value
+            ?: return ToolInputs.missingWriteContent(tool, "base64Content")
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
