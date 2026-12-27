@@ -9,8 +9,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,7 +40,6 @@ import com.ai.assistance.operit.core.tools.system.AndroidShellExecutor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
 import java.util.*
 
 /** 命令执行记录数据类 */
@@ -50,7 +47,10 @@ data class CommandRecord(
     val command: String,
     val result: AndroidShellExecutor.CommandResult,
     val timestamp: Long = System.currentTimeMillis()
-)
+) {
+    @Transient
+    internal val uiKey = UUID.randomUUID().toString()
+}
 
 /** 预设命令分类 */
 enum class CommandCategory(val stringResId: Int) {
@@ -119,7 +119,7 @@ fun ShellExecutorScreen(navController: NavController? = null) {
     // 执行命令函数
     fun executeCommand(command: String) {
         val trimmedCommand = command.trim()
-        if (trimmedCommand.isBlank()) return
+        if (trimmedCommand.isBlank() || isExecuting) return
         
         isExecuting = true
         focusManager.clearFocus()
@@ -453,22 +453,7 @@ fun ShellExecutorScreen(navController: NavController? = null) {
                     }
                 }
             } else {
-                // 命令历史记录
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    items(items = commandHistory) { record ->
-                        CommandResultCard(
-                            record = record,
-                            onReExecute = { executeCommand(record.command) }
-                        )
-                    }
-
-                    // 底部空间
-                    item { Spacer(modifier = Modifier.height(80.dp)) }
-                }
+                CommandResultHistory(commandHistory, canReExecute = !isExecuting, onReExecute = ::executeCommand)
             }
         }
     }
@@ -535,192 +520,3 @@ fun PresetCommandChip(presetCommand: PresetCommand, modifier: Modifier = Modifie
         }
     }
 }
-
-/** 命令结果卡片 */
-@Composable
-fun CommandResultCard(record: CommandRecord, onReExecute: () -> Unit = {}) {
-    val dateFormatter = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()) }
-    val formattedDate = remember(record) { dateFormatter.format(Date(record.timestamp)) }
-    
-    var expanded by remember { mutableStateOf(false) }
-    val backgroundColor = MaterialTheme.colorScheme.surface
-    
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = backgroundColor
-        ),
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = 2.dp
-        )
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // 命令和时间信息
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                    )
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Terminal,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                
-                Spacer(modifier = Modifier.width(12.dp))
-                
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = record.command,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    
-                    Text(
-                        text = formattedDate,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                
-                // 状态指示
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (record.result.success) Color(0xFF4CAF50)
-                            else Color(0xFFFF5252)
-                        )
-                )
-                
-                Spacer(modifier = Modifier.width(8.dp))
-                
-                // 展开/收起按钮
-                IconButton(onClick = { expanded = !expanded }) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (expanded) stringResource(R.string.shell_executor_collapse) else stringResource(R.string.shell_executor_expand)
-                    )
-                }
-            }
-
-            // 命令输出结果
-            AnimatedVisibility(visible = expanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
-                ) {
-                    // 标准输出
-                    if (record.result.stdout.isNotEmpty()) {
-                        Text(
-                            text = stringResource(R.string.shell_executor_stdout),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = record.result.stdout,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp
-                                ),
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-
-                    // 标准错误
-                    if (record.result.stderr.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Text(
-                            text = stringResource(R.string.shell_executor_stderr),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = record.result.stderr,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-
-                    // 退出代码
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = stringResource(R.string.shell_executor_exit_code, record.result.exitCode.toString()),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (record.result.exitCode == 0)
-                                MaterialTheme.colorScheme.onSurface
-                            else
-                                MaterialTheme.colorScheme.error
-                        )
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        // 重新执行按钮
-                        TextButton(
-                            onClick = onReExecute,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = stringResource(R.string.shell_executor_re_execute),
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                stringResource(R.string.shell_executor_re_execute),
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-} 
