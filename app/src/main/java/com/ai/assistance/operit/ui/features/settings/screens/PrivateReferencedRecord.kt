@@ -77,23 +77,24 @@ internal fun PrivateReferencedRecord(
 
         val record = if (showCurrent) head else original
         if (record != null) {
-            val title = if (showCurrent) "当前这版 · 第 ${record.optLong("version")} 版" else "当时这版 · 第 ${reference.version} 版"
+            val title = if (showCurrent) "当前这版" else "当时这版"
             AutonomySheet(title, onClose = close, scrollKey = record.optLong("version")) {
                 Text(privateReferenceNames.getValue(reference.kind), style = MaterialTheme.typography.titleSmall)
                 val at = record.optLong("at", record.optLong("updated"))
                 if (at > 0) Text("记录时间：${privateTime(at)}")
                 PrivateContent(record.optJSONObject("content") ?: record)
+                PrivateFold("技术详情") { Text("编号 ${reference.id} · 版本 ${record.optLong("version")}") }
                 val currentVersion = head?.optLong("version")
                 if (!showCurrent && currentVersion != null && currentVersion != reference.version) {
-                    TextButton(onClick = { showCurrent = true }) { Text("另看当前第 $currentVersion 版") }
+                    TextButton(onClick = { showCurrent = true }) { Text("另看当前记录") }
                 }
                 if (showCurrent && original != null) {
-                    TextButton(onClick = { showCurrent = false }) { Text("回看当时第 ${reference.version} 版") }
+                    TextButton(onClick = { showCurrent = false }) { Text("回看当时记录") }
                 }
             }
         } else {
             AutonomySheet("查找当时这版", onClose = close) {
-                Text("${privateReferenceNames.getValue(reference.kind)} · 第 ${reference.version} 版")
+                Text(privateReferenceNames.getValue(reference.kind))
                 when {
                     busy -> {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -110,7 +111,7 @@ internal fun PrivateReferencedRecord(
                         nextOffset?.let { next ->
                             TextButton(onClick = { offset = next }) { Text("继续查更早的版本") }
                         }
-                        TextButton(onClick = { showCurrent = true }) { Text("另看当前第 ${head?.optLong("version")} 版") }
+                        TextButton(onClick = { showCurrent = true }) { Text("另看当前记录") }
                     }
                 }
             }

@@ -33,11 +33,11 @@ internal fun InternalStatePanel(role: String, onOpenModelSettings: () -> Unit) {
     val sections = listOf("当前", "挂心的事", "人格与自我", "偏好", "关系", "牵挂与事件", "相互影响", "打算与行动", "休息")
     var section by remember(role) { mutableStateOf("当前") }
     var editor by remember(role) { mutableStateOf(false) }
-    Text("这里与聊天、书房和自主活动使用同一份状态。想法可以改变，曾经的经历仍有出处。", style = MaterialTheme.typography.bodySmall)
+    var stateRevision by remember(role) { mutableIntStateOf(0) }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         sections.forEach { label -> FilterChip(section == label, { section = label }, label = { Text(label) }) }
     }
-    OutlinedButton(onClick = { editor = true }) { Text("已有内容承接 · 候选全文与修订") }
+    if (section != "当前") OutlinedButton(onClick = { editor = true }) { Text("全部候选与修订") }
     key(role, section) {
         when (section) {
             "挂心的事" -> {
@@ -45,9 +45,10 @@ internal fun InternalStatePanel(role: String, onOpenModelSettings: () -> Unit) {
                 SubjectConcernsPanel(role)
             }
             "当前" -> {
-                var stateRevision by remember(role) { mutableIntStateOf(0) }
                 InternalStateActivationSwitch(role) { stateRevision++ }
-                Text("基础类别和这位助手实际采用的内容分开显示。原有规则继续使用同一份状态，未确认含义的条目保留原值和适用窗口。")
+                StateJournalPanel(role, identity = false, revision = stateRevision)
+                OutlinedButton(onClick = { editor = true }) { Text("全部候选与修订") }
+                Text("按类别查阅", style = MaterialTheme.typography.titleMedium)
                 InnerFamilyPanel(role, listOf("drive", "need", "desire", "emotion", "sentiment", "feeling"), revision = stateRevision)
                 PrivateFold("原有规则与承接来源") {
                     Text("有效规则和窗口局部状态继续保留。已映射类别共用同一个当前值；尚不明确的含义不会被自动改写。")
@@ -56,18 +57,18 @@ internal fun InternalStatePanel(role: String, onOpenModelSettings: () -> Unit) {
                 }
             }
             "人格与自我" -> {
-                Text("已采用的内容作为持续依据。初始设置仍保留；新的理解先成为候选，后续实际读取后才可采用。")
+                StateJournalPanel(role, identity = true, revision = stateRevision)
                 InitialIdentityReference(role)
                 PrivateFold("对话回顾称呼") { SummaryAddressPanel(role) }
-                InnerFamilyPanel(role, listOf("personality", "self_knowledge", "value", "stance"))
+                InnerFamilyPanel(role, listOf("personality", "self_knowledge", "value", "stance"), stateRevision)
             }
             "偏好" -> {
                 Text("长期喜欢、短暂兴趣、情境选择和配合他人分别记录；预览不会改写完整内容。")
-                InnerFamilyPanel(role, listOf("preference"))
+                InnerFamilyPanel(role, listOf("preference"), stateRevision)
             }
             "关系" -> {
                 Text("这是这位助手对不同对象的认识与感受，不代表对方也作出了相同判断。")
-                InnerFamilyPanel(role, listOf("relation"))
+                InnerFamilyPanel(role, listOf("relation"), stateRevision)
             }
             "牵挂与事件" -> {
                 InnerCollectionTabs(role, listOf("episode" to "不同的事情", "focus" to "重点安排", "thought" to "念头与关注"))
@@ -90,7 +91,7 @@ internal fun InternalStatePanel(role: String, onOpenModelSettings: () -> Unit) {
             }
         }
     }
-    if (editor) InnerCandidateDialog(role, close = { editor = false })
+    if (editor) InnerCandidateDialog(role, close = { editor = false; stateRevision++ })
 }
 
 @Composable
@@ -109,9 +110,13 @@ private fun InnerFamilyPanel(role: String, families: List<String>, revision: Int
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         families.forEach { item -> FilterChip(item == family, { family = item }, label = { Text(innerFamilyNames.getValue(item)) }) }
     }
-    Text("已安装的基础类别（不预填主观经历）", style = MaterialTheme.typography.titleMedium)
-    PrivateRows(role, "foundation", family, revision = revision)
-    Text("此助手已经采用的个人内容", style = MaterialTheme.typography.titleMedium)
+    if (family == "drive") {
+        PrivateFold("全部基础驱力与原有规则") { PrivateRows(role, "foundation", family, revision = revision) }
+    } else if (InnerFoundations.kinds.any { it.family == family }) {
+        Text("基础类别 · 有经历时可看原文", style = MaterialTheme.typography.titleMedium)
+        PrivateRows(role, "foundation", family, revision = revision)
+    }
+    Text("已采用与后来停用的内容", style = MaterialTheme.typography.titleMedium)
     PrivateRows(role, "inner_family", family, revision = revision)
 }
 
@@ -130,7 +135,7 @@ internal fun PrivateRows(role: String, kind: String, id: String? = null, history
     val context = LocalContext.current
     var offset by remember(role, kind, id) { mutableIntStateOf(0) }
     var refresh by remember { mutableIntStateOf(0) }
-    var page by remember(role, kind, id) { mutableStateOf<JSONObject?>(null) }
+    var page by remember(role, kind, id, offset) { mutableStateOf<JSONObject?>(null) }
     var error by remember(role, kind, id) { mutableStateOf("") }
     var loading by remember(role, kind, id) { mutableStateOf(true) }
     LaunchedEffect(role, kind, id, offset, refresh, revision) {
@@ -139,27 +144,31 @@ internal fun PrivateRows(role: String, kind: String, id: String? = null, history
             page = withContext(Dispatchers.IO) {
                 val chat = AssistantWindowRouter.chat(context, role).orEmpty()
                 check(chat.isNotBlank()) { "请先为这位助手建立一个私聊窗口" }
-                PrivateStateView.project(InternalStateStore(context).inspectCategory(role, chat, kind, id, offset))
+                val result = PrivateStateView.project(InternalStateStore(context).inspectCategory(role, chat, kind, id, offset))
+                check(AssistantWindowRouter.chat(context, role) == chat) { "私聊窗口已变化，请刷新" }
+                result
             }
         } catch (cancel: CancellationException) { throw cancel }
         catch (failure: Exception) { error = failure.message ?: "读取失败"; page = null }
         finally { loading = false }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(if (loading) "正在读取…" else page?.optLong("count", -1)?.takeIf { it >= 0 }?.let { "共 $it 条" }.orEmpty(), style = MaterialTheme.typography.labelMedium)
+        Text(if (loading) "正在读取…" else page?.optLong(if (kind == "inner") "record_count" else "count", -1)
+            ?.takeIf { it >= 0 }?.let { "共 $it 条" }.orEmpty(), style = MaterialTheme.typography.labelMedium)
         TextButton(enabled = !loading, onClick = { refresh++ }) { Text("刷新") }
     }
     if (error.isNotEmpty()) Text("读取未完成：$error", color = MaterialTheme.colorScheme.error)
-    val rows = page?.let { jsonRows(it.optJSONArray("items") ?: it.optJSONArray("records")) }.orEmpty()
+    val rows = page?.let(::journalPageRows).orEmpty()
     if (!loading && error.isEmpty() && rows.isEmpty()) Text("这里尚无已保存的记录。未加载的历史不会被视为遗忘或放下。", style = MaterialTheme.typography.bodySmall)
     rows.forEachIndexed { index, raw ->
         val row = raw.optJSONObject("value") ?: raw
         key(row.optString("id"), row.optLong("version"), index) { PrivateRecordCard(role, kind, row, history, actions) }
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    val next = page?.let { journalNext(kind, it, offset) }
+    if (offset > 0 || next != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         TextButton(enabled = offset > 0 && !loading, onClick = { offset = (offset - 8).coerceAtLeast(0) }) { Text("上一页") }
-        TextButton(enabled = page?.let { it.has("next_offset") && !it.isNull("next_offset") } == true && !loading,
-            onClick = { offset = page!!.getInt("next_offset") }) { Text("下一页") }
+        TextButton(enabled = next != null && !loading,
+            onClick = { next?.let { offset = it } }) { Text("下一页") }
     }
 }
 
@@ -167,13 +176,39 @@ internal fun PrivateRows(role: String, kind: String, id: String? = null, history
 private fun PrivateRecordCard(role: String, kind: String, row: JSONObject, history: Boolean,
                               actions: (@Composable (JSONObject) -> Unit)?) {
     var open by remember { mutableStateOf(false) }
+    var source by remember(role, row) { mutableStateOf(false) }
     val content = row.optJSONObject("content") ?: row.optJSONObject("record") ?: row.optJSONObject("request") ?: row
-    val title = content.optString("kind").ifBlank { content.optString("title").ifBlank {
+    val change = if (kind == "foundation_history" && content.optJSONObject("after") != null)
+        journalChange(row, InnerFoundations.find(row.optString("id"))?.name ?: "基础状态") else null
+    val title = change?.title ?: if (row.optString("storage_kind") == "focus") {
+        InnerFoundations.find(row.optString("parent"))?.name?.let { "$it · 重点次序" } ?: "重点次序"
+    } else if (kind in setOf("episode", "episode_category") || row.optString("storage_kind") == "episode") {
+        InnerFoundations.find(content.optString("category_ref"))?.name ?: innerFamilyNames[row.optString("category_family")] ?: "一件心事"
+    } else content.optString("kind").ifBlank { content.optString("title").ifBlank {
         content.optString("tool").ifBlank { innerFamilyNames[content.optString("family")] ?: privateValue(content.optString("state")).ifBlank { "一条记录" } }
     } }
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
+            if (change != null) {
+                Text(listOf(change.label, change.value).filter(String::isNotBlank).joinToString(" · "))
+                if (change.text.isNotBlank()) Text(change.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+            if (content.optString("family") == "relation") RelationTarget(content)
+            if (kind in setOf("inner_pending", "inner", "inner_family")) {
+                val status = when {
+                    kind == "inner_pending" -> "候选 · 尚未采用"
+                    content.optString("status") == "retired" -> "已停用"
+                    else -> "已认下"
+                }
+                Text(listOfNotNull(innerFamilyNames[content.optString("family")], status).joinToString(" · "),
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                if (content.optString("family") == "preference") {
+                    Text(listOf("orientation", "horizon", "ownership").mapNotNull { key ->
+                        (content.opt(key) as? String)?.let(::privateValue)
+                    }.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                }
+            }
             val preview = listOf("description", "understanding", "meaning", "text", "reason").firstNotNullOfOrNull {
                 content.optString(it).takeIf(String::isNotBlank)
             }.orEmpty()
@@ -188,15 +223,10 @@ private fun PrivateRecordCard(role: String, kind: String, row: JSONObject, histo
                     else -> "已安装能力，尚无已形成的主观经历"
                 }
                 Text(meaning, style = MaterialTheme.typography.labelMedium)
-                if (row.has("current_value")) {
-                    val value = row.getDouble("current_value")
-                    // The card is a readable view; the original precision stays in its detail.
-                    val display = if (row.optString("family") == "drive") {
-                        if (value > 0.0 && value < 0.001) "不足 0.1%"
-                        else java.text.DecimalFormat("0.#").format(value * 100) + "%"
-                    } else if (value > 0.0 && value < 0.0001) "不足 0.0001"
-                    else java.text.DecimalFormat("0.####").format(value)
-                    Text("当前强度：$display")
+                journalNumber(row.opt("current_value"), row.optString("family") == "drive")
+                    .takeIf(String::isNotBlank)?.let { Text("当前强度 $it") }
+                if (!row.optBoolean("subject_private_material")) row.optString("latest_understanding").takeIf(String::isNotBlank)?.let {
+                    Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (kind == "legacy_handoff") Text(
@@ -209,13 +239,27 @@ private fun PrivateRecordCard(role: String, kind: String, row: JSONObject, histo
                 style = MaterialTheme.typography.labelMedium)
             if (kind == "legacy_handoff" && row.has("current_value"))
                 Text("原规则当前值：${row.getDouble("current_value")} · " + if (row.optString("scope") == "session") "仅当前窗口" else "同助手共享")
-            Text((if (kind == "foundation") "类别定义与当前状态 · 原始记录见详情" else privateOrigin(row)) + row.optLong("adopted_at", row.optLong("created_at", row.optLong("at"))).takeIf { it > 0 }?.let { " · ${privateTime(it)}" }.orEmpty(),
+            Text((if (kind == "foundation") "类别定义与当前状态" else privateOrigin(row)) + row.optLong("adopted_at", row.optLong("created_at", row.optLong("at", row.optLong("updated_at")))).takeIf { it > 0 }?.let { " · ${journalTime(it)}" }.orEmpty(),
                 style = MaterialTheme.typography.labelSmall)
-            TextButton(onClick = { open = true }) { Text("查看全文与来源") }
+            Row {
+                TextButton(onClick = { open = true }) { Text("查看全文与来源") }
+                if (journalReferences(row).isNotEmpty()) TextButton(onClick = { source = true }) { Text("看依据") }
+            }
             actions?.invoke(row)
         }
     }
     if (open) PrivateRecordDialog(role, kind, row, history) { open = false }
+    if (source) StateJournalSourceDialog(role, StateJournalEntry(kind, row, title, "", privateOrigin(row),
+        row.optLong("adopted_at", row.optLong("created_at", row.optLong("at"))), history = history)) { source = false }
+}
+
+@Composable
+private fun RelationTarget(content: JSONObject) {
+    val target = content.optString("object_ref")
+    if (target.isBlank()) return
+    val names by CharacterCardManager.getInstance(LocalContext.current).characterNamesFlow.collectAsState(initial = emptyMap())
+    Text(if (target == "user") "园园" else names[target] ?: "已关联的助手 · 名称未读到",
+        style = MaterialTheme.typography.labelLarge)
 }
 
 @Composable
@@ -250,30 +294,63 @@ internal fun PrivateRecordDialog(role: String, kind: String, row: JSONObject, hi
                         TextButton(onClick = { retry++ }) { Text("重试") }
                     }
                     Text(privateOrigin(full))
+                    val at = full.optLong("adopted_at", full.optLong("created_at", full.optLong("at", full.optLong("updated_at"))))
+                    if (at > 0) Text(journalTime(at), style = MaterialTheme.typography.labelLarge)
+                    if (kind == "foundation") {
+                        journalNumber(full.opt("current_value"), full.optString("family") == "drive")
+                            .takeIf(String::isNotBlank)?.let { Text("当前强度 $it") }
+                    }
+                    full.optJSONObject("journal_transition")?.let { change ->
+                        Text("变化记录于 " + journalTime(change.optLong("at")))
+                        change.optJSONObject("before")?.optJSONObject("content")?.let {
+                            PrivateFold("原先的认识") { PrivateContent(it) }
+                        }
+                    }
                     PrivateContent(full.optJSONObject("content") ?: full.optJSONObject("record") ?: full)
                     full.optJSONObject("time_projection")?.let { projection ->
                         PrivateFold("当前时间作用 · 不代表事情已经解决") {
-                            Text("当前强度：${projection.getDouble("intensity")}")
-                            Text("依据：${projection.optString("basis")}")
-                            if (projection.has("union_id")) Text("关联联合：${projection.getString("union_id")}")
+                            Text("此刻推算的强度 " + journalNumber(projection.opt("intensity")))
+                            Text(when {
+                                projection.has("union_id") -> "按已记录的相互影响推算。"
+                                projection.optString("basis").startsWith("engine_emotion_natural") -> "按这种情绪的自然变化推算。"
+                                projection.optString("basis") == "subject_category_time_rule" -> "按这个类别采用的时间规则推算。"
+                                else -> "具体规则见技术详情。"
+                            })
                         }
                     }
                     full.optJSONObject("request")?.let { PrivateFold("实际操作请求") { PrivateContent(it) } }
                     full.optJSONObject("declaration")?.let { PrivateFold("当时明确形成的操作打算") { PrivateContent(it) } }
                     full.optJSONObject("receipt")?.let { PrivateFold("实际回执 · 不代表愿望满足") { PrivateContent(it) } }
-                    if (kind == "union") {
-                        Text("联合记录的是当时成员版本；查看当前成员不会将旧联合投影回去。", style = MaterialTheme.typography.bodySmall)
-                        jsonRows(full.optJSONObject("content")?.optJSONArray("members")).forEach { member ->
-                            PrivateMember(role, member)
+                    if (full.optString("storage_kind") == "focus") {
+                        val events = full.getJSONObject("content").getJSONArray("events")
+                        Text("当时的重点顺序", style = MaterialTheme.typography.titleMedium)
+                        if (events.length() == 0) Text("这次没有安排重点。")
+                        for (i in 0 until events.length()) {
+                            PrivateFold("第 ${i + 1} 件 · 查看这件事的当前记录") {
+                                PrivateRows(role, "episode", events.getString(i))
+                            }
+                        }
+                    }
+                    if (kind == "union" || full.optString("storage_kind") == "union") {
+                        Text("下面可以查阅各成员现在的状态。联合保留当时采用的内容。", style = MaterialTheme.typography.bodySmall)
+                        val members = jsonRows(full.optJSONObject("content")?.optJSONArray("members"))
+                        members.forEachIndexed { index, member ->
+                            PrivateMember(role, member, index + 1)
+                        }
+                        val keys = members.map { it.optString("kind") + ":" + it.optString("id") }
+                        jsonRows(full.optJSONObject("content")?.optJSONArray("effects")).forEach { effect ->
+                            val from = keys.indexOf(effect.optString("from")) + 1
+                            val to = keys.indexOf(effect.optString("to")) + 1
+                            if (from > 0 && to > 0) Text("成员 $from 对成员 $to 的影响 · " + effect.optString("meaning"))
                         }
                     }
                     PrivateSources(role, full)
                     val target = row.optString("id")
                     if (!history && target.isNotBlank()) {
-                        val rowKind = when (kind) { "inner_family", "inner" -> "inner_record"; else -> kind }
-                        PrivateFold("变化历史 · 按需读取") {
-                            PrivateRows(role, when (kind) { "action" -> "action_versions"; "foundation" -> "foundation_history"; else -> "category_versions" },
-                                if (kind in setOf("action", "foundation")) target else "$rowKind:$target", history = true)
+                        val rowKind = when (kind) { "inner_family", "inner" -> "inner_record"; "episode_category" -> "episode"; else -> kind }
+                        if (kind != "foundation") PrivateFold("变化历史 · 按需读取") {
+                            PrivateRows(role, if (kind == "action") "action_versions" else "category_versions",
+                                if (kind == "action") target else "$rowKind:$target", history = true)
                         }
                         if (kind == "foundation") {
                             PrivateFold("这个类别中已真实形成的不同事情") {
@@ -298,7 +375,7 @@ internal fun PrivateRecordDialog(role: String, kind: String, row: JSONObject, hi
 }
 
 @Composable
-private fun PrivateMember(role: String, member: JSONObject) {
+private fun PrivateMember(role: String, member: JSONObject, number: Int) {
     val context = LocalContext.current
     var current by remember(role, member.toString()) { mutableStateOf<JSONObject?>(null) }
     var requested by remember { mutableIntStateOf(0) }
@@ -312,7 +389,13 @@ private fun PrivateMember(role: String, member: JSONObject) {
         } catch (cancel: CancellationException) { throw cancel }
         catch (failure: Exception) { error = failure.message ?: "成员读取失败" }
     }
-    TextButton(onClick = { requested++ }) { Text("查看成员 ${member.getString("id")} · 关联时 v${member.getInt("version")}") }
+    val category = when (member.optString("kind")) {
+        "episode" -> "心理事件"
+        "foundation" -> InnerFoundations.find(member.optString("id"))?.name ?: "基础类别"
+        "inner" -> "个人认识"
+        else -> "原有状态"
+    }
+    TextButton(onClick = { requested++ }) { Text("查看成员 $number · $category") }
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     current?.let { PrivateContent(it.optJSONObject("content") ?: it) }
 }
@@ -332,7 +415,7 @@ private val readableFields = linkedMapOf("kind" to "类别", "description" to "�
     "object_ref" to "对象", "objects" to "相关对象", "goals" to "目标", "context" to "适用情境", "exceptions" to "例外与保留",
     "orientation" to "态度", "horizon" to "持续性", "ownership" to "自己的偏好或配合", "aspect" to "偏好方面",
     "label" to "关系称谓", "understanding" to "当前理解", "feeling" to "感受", "current_state" to "当前体验", "unresolved" to "仍有未解决部分",
-    "intensity" to "当前强度", "strength" to "强度", "value" to "数值", "before" to "变化之前", "after" to "变化之后",
+    "intensity" to "记录时的强度", "strength" to "强度", "value" to "数值", "before" to "变化之前", "after" to "变化之后",
     "original_definition" to "旧定义原件", "scoped_current_instances" to "当前可读窗口与全局值", "current_definition" to "当前有效定义", "inherited_rule" to "沿用的时间规则", "scope" to "原适用范围", "notice" to "承接说明",
     "time_rule" to "明确采用的时间规则", "curve" to "变化方式", "seconds" to "时间参数（秒）",
     "importance" to "重要性", "long_term_impact" to "长期意义",
@@ -340,7 +423,7 @@ private val readableFields = linkedMapOf("kind" to "类别", "description" to "�
     "state" to "当前选择", "capacity" to "重点位置", "events" to "重点次序", "text" to "当时原文", "choice" to "选择",
     "members" to "独立成员", "effects" to "实际采用的影响", "related" to "事情之间的联系", "interpretation" to "对结果的理解",
     "account" to "变化说明", "decision" to "决定", "next" to "后续想法", "error" to "实际限制", "execution_status" to "执行情况",
-    "capability" to "软件能力", "target" to "作用对象", "stage" to "构建或运行阶段", "version" to "版本",
+    "capability" to "软件能力", "target" to "作用对象", "stage" to "构建或运行阶段",
     "tool" to "实际能力", "parameters" to "实际输入", "data" to "实际输出", "success" to "技术操作成功",
     "from" to "作用来自", "to" to "作用到", "reality" to "材料性质", "available" to "当前可读取", "visibility_notice" to "可见范围")
 
@@ -350,16 +433,23 @@ internal fun PrivateContent(value: JSONObject) {
         Text("当前强度：未知或尚未量化", style = MaterialTheme.typography.bodyMedium)
     }
     readableFields.forEach { (field, label) ->
+        // Identifiers, version pins and machine payloads stay in the technical fold.
+        if (field in setOf("from", "to", "members", "events")) return@forEach
+        if (field == "object_ref" && value.optString("family") == "relation") {
+            RelationTarget(value)
+            return@forEach
+        }
         if (value.has(field) && !value.isNull(field)) {
             val item = value.get(field)
             Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             when (item) {
-                is JSONObject -> if (field in setOf("parameters", "data")) SelectionContainer { Text(item.toString(2)) } else PrivateContent(item)
+                is JSONObject -> if (field in setOf("parameters", "data")) {
+                    PrivateFold("技术详情 · $label") { SelectionContainer { Text(item.toString(2)) } }
+                } else PrivateContent(item)
                 is JSONArray -> for (i in 0 until item.length()) {
                     val entry = item.get(i)
                     if (entry is JSONObject) {
                         PrivateContent(entry)
-                        if (entry.has("ref")) Text("成员 ${entry.getString("ref")} · v${entry.optInt("version")}")
                     } else SelectionContainer { Text("${i + 1}. ${privateValue(entry.toString())}") }
                 }
                 else -> SelectionContainer { Text(privateValue(item.toString()).ifBlank { "未填写" }) }
@@ -370,46 +460,9 @@ internal fun PrivateContent(value: JSONObject) {
 
 @Composable
 private fun PrivateSources(role: String, row: JSONObject) {
-    val context = LocalContext.current
-    val content = row.optJSONObject("content") ?: row
-    val bindings = row.optJSONObject("bindings") ?: row.optJSONObject("evidence") ?: content.optJSONObject("source_bindings")
-        ?: row.optJSONObject("source_bindings")
-    val evidence = row.optJSONArray("evidence") ?: JSONArray()
-    val ids = ((0 until evidence.length()).map { index ->
-        val value = evidence.get(index)
-        if (value is JSONObject) value.optString("id") else value.toString()
-    } +
-        (bindings?.keys()?.asSequence()?.toList() ?: emptyList())).filter(String::isNotBlank).distinct()
     PrivateFold("来源与采用过程") {
         Text(privateOrigin(row))
-        row.optString("reason").takeIf(String::isNotBlank)?.let { Text(it) }
-        if (bindings != null) bindings.keys().forEach { key ->
-            val binding = bindings.optJSONObject(key) ?: return@forEach
-            if (binding.optString("source") == EstablishedContent.ORIGIN) {
-                Text("已有确定内容导入/写入 · 仅代表声明承接，未声称核实旧聊天。")
-                Text("实际提交：${privateTime(binding.getLong("submitted_at"))}")
-                Text(if (!binding.has("formed_at") || binding.isNull("formed_at")) "历史形成时间未知" else "声明形成时间：${privateTime(binding.getLong("formed_at"))}")
-            }
-        }
-        ids.forEach { id ->
-            var source by remember(id) { mutableStateOf<JSONObject?>(null) }
-            var request by remember(id) { mutableStateOf(false) }
-            var error by remember(id) { mutableStateOf("") }
-            LaunchedEffect(request) {
-                if (!request) return@LaunchedEffect
-                try { source = withContext(Dispatchers.IO) { InternalStateStore(context).inspectCategory(role,
-                    AssistantWindowRouter.chat(context, role).orEmpty(), "source", id, 0).optJSONObject("item")?.let(PrivateStateView::project) }
-                    if (source == null) error = "此引用不是聊天事件，完整来源快照在技术信息中保留。"
-                } catch (cancel: CancellationException) { throw cancel }
-                catch (failure: Exception) { error = failure.message ?: "来源读取失败" }
-            }
-            TextButton(onClick = { request = true }) { Text("查阅来源 $id") }
-            source?.let { original -> SelectionContainer { Text(original.optString("visibility_notice").ifBlank {
-                original.optString("inner_source").ifBlank { original.optString("detail") }
-            }) } }
-            if (error.isNotBlank()) Text(error, style = MaterialTheme.typography.bodySmall)
-        }
-        if (ids.isEmpty() && bindings == null) Text("这条记录没有额外原文依据；不补造经历。")
+        StateJournalSources(role, row)
     }
 }
 
@@ -417,12 +470,24 @@ internal fun privateOrigin(row: JSONObject): String = when (row.optString("origi
     EstablishedContent.ORIGIN -> "来自已有确定内容导入/写入"
     "initial_configuration" -> "来自初始设置"
     "user_proposal" -> "来自用户提供的信息"
-    "subject_development" -> "主体形成的变化"
-    "model_suggestion" -> "待理解的建议"
-    else -> when (row.optString("source")) { "subject_adoption" -> "已采用"; "user_edit" -> "用户修改"; else -> "实际保存的记录" }
-} + if (row.has("adopted_at")) " · 已采用 v${row.optInt("version")}" else if (row.has("candidate_version")) " · 候选 v${row.optInt("candidate_version")}" else ""
+    "subject_development" -> "来自助手自己的理解"
+    "model_suggestion" -> "来自模型建议"
+    else -> when (row.optString("source")) {
+        "subject_adoption", "subject_report", "subject_report_adoption" -> "来自助手自己的记录"
+        "user_edit" -> "用户修改"
+        else -> "实际保存的记录"
+    }
+} + when {
+    row.optJSONObject("journal_transition")?.optString("operation") == "discarded" -> " · 已撤下"
+    row.has("adopted_at") -> " · 已采用"
+    row.has("candidate_version") -> " · 候选"
+    else -> ""
+}
 
-internal fun privateValue(raw: String): String = mapOf("like" to "喜欢", "dislike" to "不喜欢", "neutral" to "无感", "uncertain" to "尚不确定",
+internal fun privateValue(raw: String): String = mapOf("user" to "用户", "like" to "喜欢", "dislike" to "不喜欢", "neutral" to "无感", "uncertain" to "尚不确定",
+    "not_formed" to "尚未形成", "catalogue_available" to "基础类别", "base_drive_running" to "按时间变化",
+    "inherited_rule_running" to "沿用原有规则", "inherited_rule_retired" to "原规则已停用",
+    "explicitly_formed" to "已形成", "has_real_appraisals" to "有具体经历",
     "long_term" to "长期", "short_term" to "短期", "contextual" to "视情境而定", "self" to "自己的偏好", "accommodation" to "为了配合别人",
     "foreground" to "当前关注", "background" to "留在背景", "aside" to "暂放", "unresolved" to "未解决", "processing" to "仍在处理", "resolved" to "已解决，经历仍保留",
     "active" to "持续", "retired" to "已结束，历史保留", "resting" to "正在休息", "awake" to "醒着", "broad" to "广义需要", "specific" to "细分需要",

@@ -134,6 +134,7 @@ private fun ConcernCard(role: String, entry: JSONObject) {
     var row by remember(role, entry.getString("id"), entry.getInt("version")) { mutableStateOf<JSONObject?>(null) }
     var error by remember(role, entry.getString("id")) { mutableStateOf("") }
     var chat by remember(role, entry.getString("id")) { mutableStateOf<String?>(null) }
+    var memory by remember(role, entry.getString("id")) { mutableStateOf<Pair<String, JournalKey>?>(null) }
     var selection by remember(role, entry.getString("id")) { mutableStateOf<Pair<String, PrivateRecordReference>?>(null) }
     LaunchedEffect(role, entry.getString("id"), entry.getInt("version"), expanded) {
         if (!expanded) { row = null; return@LaunchedEffect }
@@ -179,7 +180,7 @@ private fun ConcernCard(role: String, entry: JSONObject) {
                             if (a.optString(field).isNotBlank()) Text("$label：${a.getString(field)}")
                         if (a.has("tags")) Text("性质：${a.getJSONArray("tags")}")
                         if (content.has("attention_change")) Text("本次明确变更：${content.getString("attention_change")}")
-                        Text("版本 ${current.getInt("version")} · 原始来源：" + if (content.optString("original_source", current.optString("source")) == "user_initial_setting") "初始共同设置" else "主体报告")
+                        Text("原始来源 · " + if (content.optString("original_source", current.optString("source")) == "user_initial_setting") "初始共同设置" else "主体报告")
                     } }
                     PrivateFold("原件与关联") {
                         val origins = jsonRows(current.optJSONArray("origins"))
@@ -192,16 +193,20 @@ private fun ConcernCard(role: String, entry: JSONObject) {
                             val name = privateReferenceNames[origin.optString("kind")] ?: "记录"
                             val version = origin.optLong("version")
                             val pointer = PrivateRecordReference.read(role, origin)
-                            val label = if (version > 0) "$name · 第 $version 版" else "$name · 版本待确认"
+                            val label = if (version > 0) "$name 原件" else "$name · 版本待确认"
                             val privateChat = chat
-                            if (pointer != null && privateChat != null) {
+                            val key = JournalKey.fromOrigin(role, origin)
+                            if (key != null && privateChat != null) {
+                                TextButton(onClick = { memory = privateChat to key }) { Text("查看记忆原文") }
+                            } else if (pointer != null && privateChat != null) {
                                 TextButton(onClick = { selection = privateChat to pointer }) { Text("查看 $label") }
                             } else {
                                 Text("$label · 此处暂不能打开")
                             }
                         }
                     }
-                    PrivateFold("来源明细") {
+                    PrivateFold("来源技术详情") {
+                        Text("版本 ${current.getInt("version")}")
                         SelectionContainer { Column {
                             val bindings = content.optJSONObject("bindings")
                             if (bindings != null) for (id in bindings.keys()) {
@@ -220,6 +225,7 @@ private fun ConcernCard(role: String, entry: JSONObject) {
             }
         }
     }
+    memory?.let { (window, point) -> JournalOriginal(role, window, point) { memory = null } }
     selection?.let { (privateChat, pointer) ->
         PrivateReferencedRecord(role, privateChat, pointer) { selection = null }
     }

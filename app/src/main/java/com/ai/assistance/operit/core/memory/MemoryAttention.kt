@@ -59,7 +59,15 @@ internal class AttentionReader(private val db: SupportSQLiteDatabase) {
         val candidates = if (follow) recent.take(1) else recent
         val focus = candidates.firstNotNullOfOrNull { turn ->
             val items = turn.getJSONArray("rows").memoryRows().filter { it.optString("lane") in setOf("active", "related") && it.has("uuid") }
-            // A deliberate lookup in the same turn carries more information than an automatic guess.
+            // A bare "and then?" after a search followed by a specific read refers to
+            // the last opened record. Search neighbours are not part of its story.
+            if (follow) {
+                val opened = items.lastOrNull {
+                    it.optString("lane") == "active" && it.optString("why") == "get" && it.optInt("revision") > 0
+                }
+                if (opened != null) return@firstNotNullOfOrNull opened to listOf(opened)
+            }
+            // Keep explicit topic switches and search-only turns on the existing path.
             items.sortedByDescending { it.optString("lane") == "active" }.firstOrNull { row ->
                 follow || keys.any { row.optString("title").contains(it, true) }
             }
@@ -67,9 +75,11 @@ internal class AttentionReader(private val db: SupportSQLiteDatabase) {
         } ?: return emptyList()
         val anchor = index.row(actor, focus.first.getString("uuid")) ?: return emptyList()
         val newTopic = anchor.getString("uuid")
+        val specific = follow && focus.first.optString("why") == "get"
         val touched = recent.map { it.getJSONArray("rows").memoryRows() }.filter { items ->
             items.any { it.optString("uuid") == newTopic }
-        }.flatten().filter { it.has("uuid") && it.getString("lane") in setOf("active", "related") }
+        }.flatten().filter { it.has("uuid") && it.getString("lane") in setOf("active", "related") &&
+            !(specific && it.optString("why") == "search") }
             .map { it.getString("uuid") }.toSet()
         val page = DailyMemoryStory(db).page(actor, newTopic, 0)
         val nearby = page.getJSONArray("items").memoryRows()
@@ -225,9 +235,10 @@ internal class AttentionReader(private val db: SupportSQLiteDatabase) {
     internal fun material(actor: String, source: JSONObject, lane: String, reason: String, length: Int, keys: List<String> = emptyList()): JSONObject {
         val uuid = source.getString("uuid")
         val version = source.getInt("version")
+        // Old points stay in the archive. Only this revision can supply evidence for the current excerpt.
         val points = db.query("""SELECT p.point,s.chat,s.at FROM dm_point p
             LEFT JOIN dm_source s ON s.actor=p.actor AND s.id=p.source AND s.author IN ('user','ai','assistant')
-            WHERE p.actor=? AND p.uuid=? ORDER BY p.point LIMIT 4""", arrayOf<Any>(actor, uuid)).use { c ->
+            WHERE p.actor=? AND p.uuid=? AND p.version=? ORDER BY p.point LIMIT 4""", arrayOf<Any>(actor, uuid, version)).use { c ->
             JSONArray().apply {
                 while (c.moveToNext()) {
                     put("daily-point:" + c.getString(0))

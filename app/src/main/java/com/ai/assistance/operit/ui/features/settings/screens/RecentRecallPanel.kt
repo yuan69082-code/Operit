@@ -17,7 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-private val events = mapOf(
+internal val recallEventNames = mapOf(
     "surfaced" to "浮现", "opened" to "主动查阅", "associated" to "产生关联", "acted" to "已行动",
     "waking_note" to "留下梦醒随记", "decided" to "作出决定", "continued" to "继续",
     "reinterpreted" to "有了新理解", "rescheduled" to "调整回看时间", "paused" to "暂缓", "released" to "放下"
@@ -35,6 +35,7 @@ internal fun RecentRecallPanel(role: String) {
     var filter by remember(role) { mutableStateOf<String?>(null) }
     var rows by remember(role) { mutableStateOf(emptyList<JSONObject>()) }
     var readChat by remember(role) { mutableStateOf<String?>(null) }
+    var memory by remember(role) { mutableStateOf<Pair<String, JournalKey>?>(null) }
     var selection by remember(role) { mutableStateOf<Pair<String, PrivateRecordReference>?>(null) }
     var message by remember(role) { mutableStateOf("") }
     val fmt = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault()) }
@@ -68,7 +69,7 @@ internal fun RecentRecallPanel(role: String) {
         val kind = row.getString("kind")
         val reason = reasons[row.optString("reason")]
         HorizontalDivider()
-        Text(fmt.format(Instant.ofEpochMilli(row.getLong("at"))) + "   " + (events[kind] ?: kind) +
+        Text(fmt.format(Instant.ofEpochMilli(row.getLong("at"))) + "   " + (recallEventNames[kind] ?: "回想记录") +
             reason?.let { " · $it" }.orEmpty(), style = MaterialTheme.typography.labelLarge)
         listOfNotNull(origin, target).forEach { other ->
             val sourceKind = other.getString("kind")
@@ -78,13 +79,17 @@ internal fun RecentRecallPanel(role: String) {
             val type = privateReferenceNames[sourceKind] ?: "记录"
             val pointer = PrivateRecordReference.read(role, other)
             Column(Modifier.fillMaxWidth()) {
-                Text("$label · $type · 第 ${other.getLong("version")} 版", style = MaterialTheme.typography.bodySmall)
+                Text("$label · $type", style = MaterialTheme.typography.bodySmall)
                 val chat = readChat
-                if (pointer != null && chat != null) {
+                val key = JournalKey.fromOrigin(role, other)
+                if (key != null && chat != null) {
+                    TextButton(onClick = { memory = chat to key }) { Text("查看${label}记忆原文") }
+                } else if (pointer != null && chat != null) {
                     TextButton(onClick = { selection = chat to pointer }) { Text("查看${label}这版原件") }
                 } else {
                     Text("这里没有可打开的原件。", style = MaterialTheme.typography.bodySmall)
                 }
+                PrivateFold("技术详情") { Text("$sourceKey · 版本 ${other.optLong("version")}") }
                 if (filter != sourceKey) {
                     TextButton(onClick = { filter = sourceKey; offset = 0 }) { Text("筛选这条${label}的回想") }
                 }
@@ -92,6 +97,7 @@ internal fun RecentRecallPanel(role: String) {
         }
         if (target == null) Text("这条记录没有附上后续变化。", style = MaterialTheme.typography.bodySmall)
     }
+    memory?.let { (chat, point) -> JournalOriginal(role, chat, point) { memory = null } }
     selection?.let { (chat, pointer) ->
         PrivateReferencedRecord(role, chat, pointer) { selection = null }
     }

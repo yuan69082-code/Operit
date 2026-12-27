@@ -30,7 +30,7 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var window by remember(role) { mutableStateOf(JSONObject()) }
     var refresh by remember { mutableIntStateOf(0) }
-    var page by remember { mutableStateOf("待处理候选") }
+    var page by remember(role) { mutableStateOf("待处理候选") }
     var error by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -78,12 +78,21 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
         Surface(Modifier.fillMaxWidth(0.97f).fillMaxHeight(0.95f), shape = MaterialTheme.shapes.extraLarge) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("已有内容与候选", style = MaterialTheme.typography.titleLarge)
+                    Text("候选与已认下的内容", style = MaterialTheme.typography.titleMedium)
                     TextButton(enabled = !busy, onClick = close) { Text("关闭") }
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("完整内容保存；预览与模型摘要不覆盖原文。提交不是采用，修改版需在后续正常轮次重新读到。")
-                    OutlinedCard(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("待处理候选", "已采用内容", "导入与填写").forEach { label ->
+                            FilterChip(page == label, { page = label }, label = { Text(label) })
+                        }
+                    }
+                    Text(when (page) {
+                        "待处理候选" -> "这里的心里话还在考虑中。打开或修改只影响候选，助手之后读到时可以认下、放下或继续考虑。"
+                        "已采用内容" -> "这里保留已认下的原话，也标明了后来停用的内容。提出修改会另存为候选。"
+                        else -> "可以写下新的想法，也可以在承接窗口内补录已有内容。每次提交都先保存为候选。"
+                    }, style = MaterialTheme.typography.bodyMedium)
+                    if (page == "导入与填写") OutlinedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             when (window.optString("status")) {
                                 "not_opened" -> {
@@ -107,9 +116,6 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
                             }
                         }
                     }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("待处理候选", "已采用内容", "导入与填写").forEach { label -> FilterChip(page == label, { page = label }, label = { Text(label) }) }
-                    }
                     if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                     if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall)
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -127,7 +133,6 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
                             }
                         })
                         "已采用内容" -> {
-                            Text("采用版本保留原文。调整时创建新候选，旧版本和变化依据保留。")
                             PrivateRows(role, "inner", revision = refresh, actions = { row ->
                                 TextButton(enabled = !busy, onClick = { editing = row; editingAdopted = true; form = true }) { Text("提出修改候选") }
                             })
@@ -214,7 +219,7 @@ private fun InnerCandidateForm(role: String, previous: JSONObject?, adopted: Boo
                         }
                     } else OutlinedTextField(objectRef, { objectRef = it }, Modifier.fillMaxWidth(), label = { Text("对象（可留空）") })
                     InnerSpecificFields(role, family, specific) { specific = it }
-                    PrivateFold("保留的关联与完整类别字段") {
+                    PrivateFold("技术详情 · 关联与完整类别字段") {
                         Text("此处保留原有经历关联和特殊规则；修改会与其他字段一同校验，不会自动删掉未展示的内容。", style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(specific, { specific = it }, Modifier.fillMaxWidth(), label = { Text("完整字段") }, minLines = 3)
                     }
@@ -283,7 +288,24 @@ private fun InnerSpecificFields(role: String, family: String, raw: String, updat
     }
     if (family == "desire" || family == "need" && value.optString("level") == "specific") {
         var pick by remember { mutableStateOf(false) }
-        Text("所属的需要或驱力：${value.optString("parent_ref").ifBlank { "尚未选择" }}", style = MaterialTheme.typography.bodySmall)
+        val parent = value.optString("parent_ref")
+        var chosenName by remember(role, parent) { mutableStateOf(InnerFoundations.find(parent)?.name) }
+        val context = LocalContext.current
+        LaunchedEffect(role, parent) {
+            if (parent.isBlank() || chosenName != null) return@LaunchedEffect
+            try {
+                chosenName = withContext(Dispatchers.IO) {
+                    val chat = requireNotNull(AssistantWindowRouter.chat(context, role))
+                    val store = InternalStateStore(context)
+                    require(!store.requireRecipient(role, chat))
+                    PrivateStateView.project(store.inspectCategory(role, chat, "inner", parent, 0))
+                        .optJSONObject("item")?.optJSONObject("content")?.optString("kind")
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { chosenName = "名称读取失败，原关联保留" }
+        }
+        Text("所属的需要或驱力 · " + if (parent.isBlank()) "尚未选择" else chosenName ?: "已关联，名称待核对",
+            style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = { pick = true }) { Text("选择已采用的上层需要或驱力") }
         if (pick) Dialog(onDismissRequest = { pick = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.8f), shape = MaterialTheme.shapes.large) {
