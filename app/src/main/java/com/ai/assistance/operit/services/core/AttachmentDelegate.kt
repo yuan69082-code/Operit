@@ -11,6 +11,7 @@ import com.ai.assistance.operit.util.OperitPaths
 import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.DirectoryListingData
 import com.ai.assistance.operit.core.tools.FileContentData
+import com.ai.assistance.operit.core.tools.defaultTool.standard.DocumentFileReader
 import com.ai.assistance.operit.core.tools.FileExistsData
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.AttachmentInfo
@@ -439,7 +440,7 @@ class AttachmentDelegate(private val context: Context, private val toolHandler: 
                     fullPath = fullPath,
                     relativePath = normalizedRelativePath,
                     workspaceEnv = workspaceEnv,
-                )
+                ) ?: return@withContext
             }
 
         val attachmentInfo =
@@ -522,11 +523,12 @@ class AttachmentDelegate(private val context: Context, private val toolHandler: 
         fullPath: String,
         relativePath: String,
         workspaceEnv: String?,
-    ): String {
+    ): String? {
+        val document = fullPath.substringAfterLast('.', "").lowercase() in DocumentFileReader.formats
         val parameters =
             buildList {
                 add(ToolParameter("path", fullPath))
-                add(ToolParameter("text_only", "true"))
+                if (!document) add(ToolParameter("text_only", "true"))
                 if (!workspaceEnv.isNullOrBlank()) {
                     add(ToolParameter("environment", workspaceEnv))
                 }
@@ -534,14 +536,22 @@ class AttachmentDelegate(private val context: Context, private val toolHandler: 
         val result =
             toolHandler.executeTool(
                 AITool(
-                    name = "read_file_full",
+                    name = if (document) "read_file" else "read_file_full",
                     parameters = parameters,
                 ),
             )
-        val content = (result.result as? FileContentData)?.content.orEmpty()
+        val content = (result.result as? FileContentData)?.content
+        if (!result.success || content == null) {
+            _toastEvent.emit(result.error?.takeIf { it.isNotBlank() } ?: context.getString(R.string.file_read_error, relativePath))
+            return null
+        }
         return buildString {
             appendLine("Selected workspace file: $relativePath")
             appendLine("This file was referenced via @ mention.")
+            if (document) {
+                appendLine("Source: $fullPath")
+                appendLine("Environment: ${workspaceEnv?.takeIf { it.isNotBlank() } ?: "android"}")
+            }
             appendLine()
             appendLine("File content:")
             append(content)
