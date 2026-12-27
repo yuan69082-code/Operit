@@ -8,8 +8,9 @@ import java.math.RoundingMode
  * 例如 99.999% 显示为 99.99%，不会进位到 100.00%。
  * 输入为 0 时命中率无意义，返回 "-"。
  */
-internal fun formatCacheHitRate(cachedInput: Long, input: Long): String {
+internal fun formatCacheHitRate(cachedInput: Long, input: Long, upperBound: Boolean = false): String {
     if (input <= 0L || cachedInput !in 0L..input) return "-"
     return BigDecimal.valueOf(cachedInput).movePointRight(2)
-        .divide(BigDecimal.valueOf(input), 2, RoundingMode.DOWN).toPlainString() + "%"
+        .divide(BigDecimal.valueOf(input), 2, if (upperBound) RoundingMode.UP else RoundingMode.DOWN)
+        .toPlainString() + "%"
 }

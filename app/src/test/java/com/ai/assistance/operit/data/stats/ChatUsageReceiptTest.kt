@@ -39,8 +39,13 @@ class ChatUsageReceiptTest {
         for (raw in listOf("{", "[]", "[[1.1,2,0,0,true,true,false]]", "[[1,2,0,0,1,true,false]]",
             "[[1,2,-1,0,true,true,false]]", "[[1,2,0,-1,true,true,false]]", "[[1,2,9,0,true,true,false]]",
             "[[1,2,null,0,true,true,false]]", "[[1,2,0,0,true,true,0]]", "[[2,2,0,0,true,true,false]]")) {
-            assertNull(raw, ChatUsageReceipt.decode(raw, 1, 2, 0))
+            val expanded = raw.replace("]]", ",true,null,null]]")
+            assertNull(raw, ChatUsageReceipt.decode(expanded, 1, 2, 0))
         }
+        assertNotNull(ChatUsageReceipt.decode("[[1,2,0,0,true,true,false,true,1,0]]", 1, 2, 0))
+        assertNull(ChatUsageReceipt.decode("[[1,2,0,0,true,true,false,false,1,0]]", 1, 2, 0))
+        assertNull(ChatUsageReceipt.decode("[[1,2,0,0,true,true,false,true,2,0]]", 1, 2, 0))
+        assertNull(ChatUsageReceipt.decode("[[1,2,0,0,true,true,false,true,1,1]]", 1, 2, 0))
     }
 
     @Test fun completedCorrectionsAreVisibleButFailedAttemptsStaySeparate() {

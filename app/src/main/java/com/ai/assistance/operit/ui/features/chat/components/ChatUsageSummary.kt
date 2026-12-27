@@ -47,6 +47,35 @@ internal fun Context.turnSummary(message: ChatMessage, usage: ChatTurnUsage?): S
     return counts + " · " + getString(R.string.turn_usage_read, read) + share
 }
 
+internal fun Context.turnCoverage(usage: ChatTurnUsage): List<String> = buildList {
+    add(getString(R.string.turn_usage_coverage, usage.usageReports, usage.readReports, usage.steps.size))
+    val tools = usage.toolInput
+    if (tools != null && tools > 0L) {
+        add(getString(R.string.turn_usage_tools, tools))
+        val prompt = usage.input - tools
+        if (usage.messageCache in 0..prompt && prompt > 0L) {
+            add(getString(R.string.turn_usage_prompt, usage.reads, prompt, formatCacheHitRate(usage.reads, prompt)))
+        }
+    }
+    if (usage.readReports < usage.steps.size) {
+        usage.coveredInput?.let { covered ->
+            add(getString(R.string.turn_usage_sample, usage.reads, covered, formatCacheHitRate(usage.reads, covered)))
+        }
+    }
+    val upper = usage.maxReads
+    if (upper != null && usage.input > 0) {
+        add(getString(R.string.turn_usage_interval, formatCacheHitRate(usage.reads, usage.input),
+            formatCacheHitRate(upper, usage.input, upperBound = true)))
+    } else {
+        add(getString(if (usage.messageCache >= 0 && usage.input > 0)
+            R.string.turn_usage_scope else R.string.turn_usage_no_ratio))
+    }
+    if (usage.exactWrites && usage.writes > 0 && usage.steps.all { it.write == 0L || it.oneHourWrite != null }) {
+        val longer = usage.steps.sumOf { it.oneHourWrite ?: 0L }
+        add(getString(R.string.turn_usage_ttl, usage.writes - longer, longer))
+    }
+}
+
 private data class Summary(val text: String, val usage: ChatTurnUsage?, val loading: Boolean)
 
 @Composable
@@ -96,9 +125,7 @@ internal fun ChatUsageDetails(chatId: String?, message: ChatMessage) {
         val count = usage.steps.size
         val written = context.reported(usage.writes, usage.writeReports, count, usage.exactWrites)
         Text(stringResource(R.string.turn_usage_write, written), style = MaterialTheme.typography.bodyMedium)
-        val scope = if (usage.messageCache >= 0 && usage.input > 0)
-            R.string.turn_usage_scope else R.string.turn_usage_no_ratio
-        Text(stringResource(scope), style = label, color = muted)
+        context.turnCoverage(usage).forEach { Text(it, style = label, color = muted) }
         Text(stringResource(R.string.turn_usage_notes), style = label, color = muted)
         if (count > 1) {
             val open = remember(usage) { mutableStateOf(false) }
@@ -113,9 +140,18 @@ internal fun ChatUsageDetails(chatId: String?, message: ChatMessage) {
                     Text(stringResource(stepLabel, index + 1,
                         shown(step.input, step.reportedInput), shown(step.output, step.reportedOutput)),
                         style = MaterialTheme.typography.bodyMedium)
-                    Text(stringResource(R.string.turn_usage_read, step.read?.toString() ?: unknown) + " · " +
-                        stringResource(R.string.turn_usage_write, step.write?.toString() ?: unknown),
-                        style = label, color = muted)
+                    if (!step.usageReceived) {
+                        Text(stringResource(R.string.turn_usage_no_usage), style = label, color = muted)
+                    } else {
+                        Text(stringResource(R.string.turn_usage_read, step.read?.toString() ?: unknown) + " · " +
+                            stringResource(R.string.turn_usage_write, step.write?.toString() ?: unknown),
+                            style = label, color = muted)
+                        val longer = step.oneHourWrite
+                        if (longer != null && step.write != null && step.write > 0) {
+                            Text(stringResource(R.string.turn_usage_ttl, step.write - longer, longer),
+                                style = label, color = muted)
+                        }
+                    }
                 }
             }
         }

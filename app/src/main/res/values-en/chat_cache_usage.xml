@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="turn_usage_ledger_partial">At least %1$d tokens read from cache. %2$d of %3$d recorded requests reported reads.</string>
+    <string name="turn_usage_ledger_scope">Only recorded usage is included. See message info for missing steps. * indicates incomplete usage, prices or write durations.</string>
+    <string name="turn_usage_coverage">Usage reported for %1$d/%3$d steps · Reads reported for %2$d/%3$d</string>
+    <string name="turn_usage_sample">Reporting steps only · %1$d / %2$d of input (%3$s)</string>
+    <string name="turn_usage_interval">Whole-turn share ranges from %1$s to %2$s</string>
+    <string name="turn_usage_tools">Input includes %1$d tool result tokens</string>
+    <string name="turn_usage_prompt">Prompt only · %1$d / %2$d cached (%3$s)</string>
+    <string name="turn_usage_ttl">Writes  5 min %1$d · 1 hr %2$d</string>
+    <string name="turn_usage_no_usage">No usage returned for this step</string>
     <string name="turn_usage_repair">Step %1$d · Report correction  ↑ %2$s  ↓ %3$s</string>
     <string name="turn_usage_total">%1$s tokens  ↑ %2$s  ↓ %3$s</string>
     <string name="turn_usage_read">Cache read %1$s</string>

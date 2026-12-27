@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="turn_usage_ledger_partial">缓存读至少 %1$d，已记录的 %3$d 次中有 %2$d 次上报读数。</string>
+    <string name="turn_usage_ledger_scope">仅统计有用量记录的请求。缺报步骤见消息信息。* 表示用量、单价或写入时长不完整。</string>
+    <string name="turn_usage_coverage">用量已报 %1$d/%3$d 步 · 缓存读已报 %2$d/%3$d 步</string>
+    <string name="turn_usage_sample">仅已报步骤 %1$d / %2$d，读占输入 %3$s</string>
+    <string name="turn_usage_interval">整轮读占输入范围 %1$s–%2$s</string>
+    <string name="turn_usage_tools">输入含工具结果 %1$d</string>
+    <string name="turn_usage_prompt">仅提示词 %1$d / %2$d，缓存读占 %3$s</string>
+    <string name="turn_usage_ttl">写入时长  5 分钟 %1$d · 1 小时 %2$d</string>
+    <string name="turn_usage_no_usage">本步没有用量回报</string>
     <string name="turn_usage_repair">第 %1$d 步 · 报告补交  ↑ %2$s  ↓ %3$s</string>
     <string name="turn_usage_total">%1$s Token  ↑ %2$s  ↓ %3$s</string>
     <string name="turn_usage_read">缓存读 %1$s</string>

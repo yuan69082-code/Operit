@@ -35,6 +35,30 @@ class ChatUsageSummaryTest {
     private val message = ChatMessage(sender = "ai", inputTokens = 700, outputTokens = 70,
         cachedInputTokens = -1, sentAt = 100)
 
+    @Test fun missingStepCanMoveWithoutChangingTheReportedShareOrWholeTurnBounds() {
+        repeat(7) { missing ->
+            val steps = List(7) { if (it == missing) ChatUsageStep(400, 0, null, null, true, true)
+                else ChatUsageStep(100, 0, 60, null, true, true) }
+            val report = context.turnCoverage(ChatTurnUsage(steps)).joinToString()
+            for (expected in listOf("6/7", "360 / 600", "60.00%", "36.00%–76.00%")) {
+                assertTrue(report, report.contains(expected))
+            }
+            val absent = steps.mapIndexed { index, step -> if (index != missing) step else
+                step.copy(reportedInput = false, reportedOutput = false, usageReceived = false) }
+            val partial = context.turnCoverage(ChatTurnUsage(absent)).joinToString()
+            assertTrue(partial.contains("60.00%"))
+            assertFalse(partial.contains("36.00%"))
+            assertFalse(partial.contains("76.00%"))
+        }
+    }
+
+    @Test fun googleToolInputAndPromptHaveDifferentDenominators() {
+        val turn = ChatTurnUsage(listOf(ChatUsageStep(1040, 10, 600, null, true, true, toolInput = 40)))
+        assertTrue(context.turnSummary(message.copy(inputTokens = 1040, outputTokens = 10), turn).contains("57.69%"))
+        assertTrue(context.turnCoverage(turn).joinToString().contains("60.00%"))
+        assertEquals("66.67%", formatCacheHitRate(2, 3, upperBound = true))
+    }
+
     @Test fun sixToolResultsAndOneMissingCacheReadingSurviveToSummary(): Unit = runBlocking {
         for (streaming in listOf(true, false)) {
             val captured = mutableListOf<JSONObject>()

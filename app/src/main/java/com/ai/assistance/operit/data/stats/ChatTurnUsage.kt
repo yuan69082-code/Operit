@@ -10,6 +10,9 @@ internal data class ChatUsageStep(
     val reportedInput: Boolean,
     val reportedOutput: Boolean,
     val repair: Boolean = false,
+    val usageReceived: Boolean = true,
+    val toolInput: Long? = null,
+    val oneHourWrite: Long? = null,
 )
 
 internal class ChatTurnUsage(val steps: List<ChatUsageStep>) {
@@ -30,6 +33,14 @@ internal class ChatTurnUsage(val steps: List<ChatUsageStep>) {
     // Preserve the +442 message/variant, archive and cloud contract. Per-step
     // evidence is separate so an old client never shows a negative lower bound.
     val messageCache = if (exactReads && exactInput && reads <= input) reads else -1L
+    val usageReports = steps.count { it.usageReceived }
+    val toolInput = sum { it.toolInput ?: 0L }
+    // A fraction of the reporting subset is never a whole-turn hit rate.
+    val coveredInput = sum { if (it.read != null) it.input else 0L }
+        ?.takeIf { total -> total > 0 && steps.all { it.read == null || it.reportedInput } }
+    val maxReads: Long? = if (exactInput && readReports in 1 until steps.size) {
+        sum { it.read ?: (it.input - (it.toolInput ?: 0L)).coerceAtLeast(0) }
+    } else null
 
     private inline fun sum(value: (ChatUsageStep) -> Long): Long? {
         var total = 0L
@@ -104,6 +115,9 @@ internal class ChatTurnMeter {
                     (read != null && usage.cacheWriteTokens != null)),
                 reportedOutput = usage?.billableOutputTokens != null,
                 repair = repair,
+                usageReceived = usage?.hasKnownFields() == true,
+                toolInput = usage?.toolUsePromptTokens,
+                oneHourWrite = usage?.cacheWriteOneHourTokens,
             )
         }
 
