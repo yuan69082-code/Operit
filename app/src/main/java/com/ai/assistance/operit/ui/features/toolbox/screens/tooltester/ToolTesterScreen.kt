@@ -34,7 +34,13 @@ import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolParameter
 import com.ai.assistance.operit.data.model.ToolResult
-import com.ai.assistance.operit.util.OperitPaths
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,16 +53,17 @@ import kotlinx.coroutines.delay
 fun ToolTesterScreen(navController: NavController) {
     val context = LocalContext.current
     val aiToolHandler = remember { AIToolHandler.getInstance(context) }
-    val toolGroups = remember { getFinalToolTestGroups(context) }
-    ToolTesterContent(toolGroups, aiToolHandler::executeTool)
+    ToolTesterContent({ directory -> getFinalToolTestGroups(context, directory) }, aiToolHandler::executeTool)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ToolTesterContent(toolGroups: List<ToolGroup>, executeTool: (AITool) -> ToolResult) {
+internal fun ToolTesterContent(groupsFor: (File) -> List<ToolGroup>, executeTool: (AITool) -> ToolResult) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
+    var workspace by remember { mutableStateOf(ToolTestWorkspace(context.cacheDir)) }
+    val toolGroups = remember(workspace) { groupsFor(workspace.directory) }
 
     var testResults by remember { mutableStateOf<Map<String, ToolTestResult>>(emptyMap()) }
     var isTestingAll by remember { mutableStateOf(false) }
@@ -64,7 +71,7 @@ internal fun ToolTesterContent(toolGroups: List<ToolGroup>, executeTool: (AITool
     var showDialog by remember { mutableStateOf(false) }
     var testInputText by remember { mutableStateOf("") }
 
-    suspend fun runTest(toolTest: ToolTest) {
+    suspend fun runTest(run: ToolTestWorkspace, toolTest: ToolTest) {
         // UI preparation phase on Main thread
         if (toolTest.id == "set_input_text") {
             // If the dialog is showing for a single test run, dismiss it first.
@@ -76,6 +83,7 @@ internal fun ToolTesterContent(toolGroups: List<ToolGroup>, executeTool: (AITool
             delay(100) // Wait for focus to be processed by the system.
         }
 
+        if (run !== workspace) return
         // Mark test as running on Main thread
         testResults = testResults.toMutableMap().apply {
             put(toolTest.caseId, ToolTestResult(TestStatus.RUNNING, null))
@@ -84,12 +92,13 @@ internal fun ToolTesterContent(toolGroups: List<ToolGroup>, executeTool: (AITool
         // Execution phase on IO thread
         val result = withContext(Dispatchers.IO) {
             try {
-                executeTool(AITool(toolTest.id, toolTest.parameters))
+                run.execute(AITool(toolTest.id, toolTest.parameters), executeTool)
             } catch (e: Exception) {
                 ToolResult(toolName = toolTest.id, success = false, result = StringResultData(""), error = e.message ?: "Unknown error")
             }
         }
 
+        if (run !== workspace) return
         // Update UI with result on Main thread
         testResults = testResults.toMutableMap().apply {
             put(toolTest.caseId, ToolTestResult(if (result.success) TestStatus.SUCCESS else TestStatus.FAILED, result))
@@ -118,11 +127,13 @@ internal fun ToolTesterContent(toolGroups: List<ToolGroup>, executeTool: (AITool
                         scope.launch {
                             isTestingAll = true
                             testResults = emptyMap()
-                            for (group in toolGroups.filter { !it.isManual }) {
+                            val run = ToolTestWorkspace(context.cacheDir)
+                            workspace = run
+                            for (group in groupsFor(run.directory).filter { !it.isManual }) {
                                 if (group.sequential) {
-                                    for (test in group.tests) { runTest(test) }
+                                    for (test in group.tests) { runTest(run, test) }
                                 } else {
-                                    val jobs = group.tests.map { test -> launch { runTest(test) } }
+                                    val jobs = group.tests.map { test -> launch { runTest(run, test) } }
                                     jobs.forEach { it.join() }
                                 }
                             }
@@ -193,7 +204,19 @@ internal fun ToolTesterContent(toolGroups: List<ToolGroup>, executeTool: (AITool
                     testResult = testResults[selectedTestForDetails!!.caseId],
                     scope = scope,
                     context = context,
-                    onTest = { test -> scope.launch { runTest(test); } },
+                    onTest = { test ->
+                        scope.launch {
+                            if (workspace.finished && test.id != "delete_file") {
+                                workspace = ToolTestWorkspace(context.cacheDir)
+                                testResults = emptyMap()
+                                val fresh = groupsFor(workspace.directory).flatMap { it.tests }.single { it.caseId == test.caseId }
+                                selectedTestForDetails = fresh
+                                runTest(workspace, fresh)
+                            } else {
+                                runTest(workspace, test)
+                            }
+                        }
+                    },
                     onDismiss = { showDialog = false }
                 )
             }
@@ -297,13 +320,13 @@ fun ToolDetailsSheet(
 }
 
 
-internal fun getFinalToolTestGroups(context: android.content.Context): List<ToolGroup> {
-    val testBaseDir = OperitPaths.testPathSdcard()
+internal fun getFinalToolTestGroups(context: android.content.Context, directory: File): List<ToolGroup> {
+    val testBaseDir = File(directory, "files").path
     val testFile = "$testBaseDir/test_file.txt"
     val testLargeWriteFile = "$testBaseDir/write_large.txt"
     val testFileCopy = "$testBaseDir/test_file_copy.txt"
-    val testZip = "$testBaseDir/test.zip"
-    val testUnzipDir = "$testBaseDir/unzipped"
+    val testZip = File(directory, "test.zip").path
+    val testUnzipDir = File(directory, "unzipped").path
     val testImage = "$testBaseDir/test_image.png"
     val largeWriteContent = "Large write test content.".repeat(12000)
 
@@ -374,7 +397,7 @@ internal fun getFinalToolTestGroups(context: android.content.Context): List<Tool
             ToolTest("swipe", context.getString(R.string.simulate_swipe_test), context.getString(R.string.simulate_swipe_test_desc), listOf(ToolParameter("start_x", "500"), ToolParameter("start_y", "1000"), ToolParameter("end_x", "500"), ToolParameter("end_y", "1200")))
         )),
         ToolGroup(context.getString(R.string.cleanup_group), true, false, listOf(
-            ToolTest("delete_file", context.getString(R.string.cleanup_test_dir), context.getString(R.string.cleanup_test_dir_desc), listOf(ToolParameter("path", testBaseDir), ToolParameter("recursive", "true")))
+            ToolTest("delete_file", context.getString(R.string.cleanup_test_dir), context.getString(R.string.cleanup_test_dir_desc), listOf(ToolParameter("path", directory.path), ToolParameter("recursive", "false")))
         ))
     )
 }
@@ -390,3 +413,97 @@ data class ToolTest(
 data class ToolTestResult(val status: TestStatus, val result: ToolResult?)
 enum class TestStatus { SUCCESS, FAILED, RUNNING }
 data class ToolGroup(val name: String, val sequential: Boolean, val isManual: Boolean, val tests: List<ToolTest>)
+
+/** One private cache directory per run. Creating the screen does not create or adopt a directory. */
+internal class ToolTestWorkspace(cacheDir: File) {
+    val directory = File(cacheDir, "tool-test-${UUID.randomUUID()}")
+    private val root = directory.toPath()
+    private data class Entry(val directory: Boolean, val key: Any?, val created: FileTime?,
+                             val size: Long, val modified: FileTime?)
+    private val owned = mutableMapOf<Path, Entry>()
+    @Volatile var finished = false
+        private set
+
+    private fun entry(path: Path): Entry {
+        val a = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        require(a.isDirectory || a.isRegularFile) { "测试目录有非预期文件，已停止操作。" }
+        return Entry(a.isDirectory, a.fileKey(), if (a.isDirectory) null else a.creationTime(), if (a.isDirectory) 0L else a.size(),
+            if (a.isDirectory) null else a.lastModifiedTime())
+    }
+
+    private fun scan(): Map<Path, Entry> = Files.walk(root).use { entries ->
+        entries.iterator().asSequence().associateWith(::entry)
+    }
+
+    fun execute(tool: AITool, executeTool: (AITool) -> ToolResult): ToolResult {
+        val paths = tool.parameters.filter { it.name in setOf("path", "source", "destination") }
+            .associate { it.name to File(it.value).toPath() }
+        if (tool.name == "multipart_request") {
+            val files = org.json.JSONArray(tool.parameters.single { it.name == "files" }.value)
+            require(files.length() == 1 && files.getJSONObject(0).getString("file_path") ==
+                root.resolve("files/test_file.txt").toString()) { "上传文件不属于本轮测试。" }
+        } else if (paths.isEmpty() && tool.name != "delete_file") {
+            return executeTool(tool)
+        }
+        return synchronized(this) {
+            require(paths.values.all { it == it.normalize() && it.startsWith(root) }) { "测试路径不属于本轮目录。" }
+            if (tool.name == "delete_file") {
+                require(paths["path"] == root && owned.isNotEmpty() && !finished) { "本轮没有可清理的测试目录。" }
+            } else if (owned.isEmpty()) {
+                check(!finished) { "本轮测试目录已清理。" }
+                Files.createDirectory(root) // Atomic claim. An existing name is never adopted.
+                owned[root] = entry(root)
+            }
+            check(scan() == owned) { "测试目录内容已改变，已保留现场并停止操作。" }
+            if (tool.name == "delete_file") {
+                clean(executeTool)
+            } else {
+                val outputs = when (tool.name) {
+                    "make_directory", "write_file" -> listOf(paths.getValue("path"))
+                    "download_file", "copy_file", "move_file", "zip_files" -> listOf(paths.getValue("destination"))
+                    "unzip_files" -> {
+                        val source = root.resolve("files")
+                        val destination = paths.getValue("destination")
+                        listOf(destination) + owned.keys.filter { it.startsWith(source) }
+                            .map { destination.resolve("files").resolve(source.relativize(it)) }
+                    }
+                    else -> emptyList()
+                }
+                val result = executeTool(tool)
+                if (result.success) {
+                    // A failed call cannot establish ownership of newly discovered files.
+                    for (output in outputs) {
+                        var path = output
+                        while (path != root) {
+                            if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) owned[path] = entry(path)
+                            path = path.parent
+                        }
+                    }
+                    if (tool.name == "move_file") {
+                        val source = paths.getValue("source")
+                        if (Files.notExists(source, LinkOption.NOFOLLOW_LINKS)) owned.remove(source)
+                    }
+                }
+                result
+            }
+        }
+    }
+
+    private fun clean(executeTool: (AITool) -> ToolResult): ToolResult {
+        // Non-recursive removal leaves foreign children intact even if they appear after scan().
+        var receipt: ToolResult
+        for (path in owned.keys.sortedByDescending { it.nameCount }) {
+            check(entry(path) == owned[path]) { "测试文件已改变，已停止清理。" }
+            receipt = executeTool(AITool("delete_file", listOf(ToolParameter("path", path.toString()),
+                ToolParameter("recursive", "false"))))
+            if (!receipt.success) return receipt
+            check(Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) { "测试文件仍存在，清理未完成。" }
+            owned.remove(path)
+            if (path == root) {
+                finished = true
+                return receipt
+            }
+        }
+        error("本轮没有可清理的测试目录。")
+    }
+}

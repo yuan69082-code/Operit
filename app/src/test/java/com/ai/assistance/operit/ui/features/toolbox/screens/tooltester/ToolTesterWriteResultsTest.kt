@@ -16,7 +16,9 @@ import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
 import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolResult
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
@@ -34,14 +36,31 @@ import org.robolectric.annotation.LooperMode
 class ToolTesterWriteResultsTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun catalogUsesOnlyTheCurrentWorkspaceForLocalFilesAndUpload() {
+        val context = compose.activity
+        val run = ToolTestWorkspace(context.cacheDir)
+        val tests = getFinalToolTestGroups(context, run.directory).flatMap { it.tests }
+        val root = run.directory.toPath()
+        val paths = tests.flatMap { it.parameters }.filter { it.name in setOf("path", "source", "destination") }
+        org.junit.Assert.assertTrue(paths.all { File(it.value).toPath().startsWith(root) })
+        fun parameters(id: String) = tests.single { it.id == id }.parameters.associate { it.name to it.value }
+        val upload = org.json.JSONArray(parameters("multipart_request").getValue("files")).getJSONObject(0)
+        assertEquals(root.resolve("files/test_file.txt").toString(), upload.getString("file_path"))
+        val archive = parameters("zip_files")
+        org.junit.Assert.assertFalse(File(archive.getValue("destination")).toPath().startsWith(File(archive.getValue("source")).toPath()))
+        assertEquals(mapOf("path" to root.toString(), "recursive" to "false"), parameters("delete_file"))
+        org.junit.Assert.assertFalse(run.directory.exists())
+    }
+
     @Test(timeout = 120_000)
     fun writesKeepSeparateRunningAndFinalStatesAndExpandTheReceivedTextLocally() {
         val context = compose.activity
-        val groups = getFinalToolTestGroups(context).mapNotNull { group ->
+        fun writeGroups(directory: File) = getFinalToolTestGroups(context, directory).mapNotNull { group ->
             val writes = group.tests.filter { it.id == "write_file" }
             if (writes.isEmpty()) null else group.copy(tests = writes)
         }
-        val (small, large) = groups.flatMap { it.tests }
+        val (small, large) = writeGroups(context.cacheDir).flatMap { it.tests }
+        val activeWrites = AtomicReference<List<ToolTest>>()
         assertEquals(context.getString(R.string.create_text_file), small.name)
         assertEquals(context.getString(R.string.write_large_file_test), large.name)
         val calls = CopyOnWriteArrayList<AITool>()
@@ -51,9 +70,11 @@ class ToolTesterWriteResultsTest {
         val largeError = "说明\n".repeat(350) + "原样保留的最后一个诊断"
         compose.setContent {
             MaterialTheme {
-                ToolTesterContent(groups) { tool ->
+                ToolTesterContent({ directory ->
+                    writeGroups(directory).also { groups -> activeWrites.set(groups.flatMap { it.tests }) }
+                }) { tool ->
                     calls += tool
-                    if (tool.parameters == small.parameters) {
+                    if (tool.parameters == activeWrites.get().first().parameters) {
                         ToolResult(tool.name, true, StringResultData(smallText))
                     } else {
                         largeStarted.countDown()
@@ -90,6 +111,6 @@ class ToolTesterWriteResultsTest {
         compose.onNodeWithText(small.name).performClick()
         compose.onNodeWithText(smallText).assertExists()
         compose.onNodeWithContentDescription(expand).assertDoesNotExist()
-        assertEquals(listOf(AITool("write_file", small.parameters), AITool("write_file", large.parameters)), calls.toList())
+        assertEquals(activeWrites.get().map { AITool("write_file", it.parameters) }, calls.toList())
     }
 }
