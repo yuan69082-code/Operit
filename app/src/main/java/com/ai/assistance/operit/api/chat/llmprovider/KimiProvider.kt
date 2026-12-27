@@ -74,19 +74,14 @@ open class KimiProvider(
             val baseRequestBodyJson =
                 super.createRequestBodyInternal(context, chatHistory, modelParameters, stream, availableTools, preserveThinkInHistory)
             val jsonObject = JSONObject(baseRequestBodyJson)
-            if (stream) {
-                jsonObject.put("stream_options", JSONObject().put("include_usage", true))
-            }
             applyThinkingParams(jsonObject)
+            if (stream) ChatStreamUsage.request(jsonObject)
             return createJsonRequestBody(jsonObject.toString())
         }
 
         val jsonObject = JSONObject()
         jsonObject.put("model", modelName)
         jsonObject.put("stream", stream)
-        if (stream) {
-            jsonObject.put("stream_options", JSONObject().put("include_usage", true))
-        }
         applyThinkingParams(jsonObject)
 
         for (param in modelParameters) {
@@ -147,6 +142,7 @@ open class KimiProvider(
                 effectiveEnableToolCall
             )
         jsonObject.put("messages", messagesArray)
+        if (stream) ChatStreamUsage.request(jsonObject)
 
         val logJson = JSONObject(jsonObject.toString())
         if (logJson.has("tools")) {

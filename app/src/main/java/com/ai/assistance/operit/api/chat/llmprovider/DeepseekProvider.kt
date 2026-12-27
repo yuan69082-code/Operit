@@ -129,9 +129,6 @@ class DeepseekProvider(
         val jsonObject = JSONObject()
         jsonObject.put("model", modelName)
         jsonObject.put("stream", stream)
-        if (stream) {
-            jsonObject.put("stream_options", JSONObject().put("include_usage", true))
-        }
 
         // DeepSeek Thinking Mode 默认开启，关闭时也必须显式发送 thinking.type=disabled。
         applyThinkingParamsIfNeeded(jsonObject)
@@ -199,6 +196,7 @@ class DeepseekProvider(
                 effectiveEnableToolCall
             )
         jsonObject.put("messages", messagesArray)
+        if (stream) ChatStreamUsage.request(jsonObject)
 
         // Keep the diagnostic counts without cloning and printing the full history.
         AppLogger.d("DeepseekProvider", "Preparing reasoning request: messages=${messagesArray.length()}, tools=${jsonObject.optJSONArray("tools")?.length() ?: 0}")

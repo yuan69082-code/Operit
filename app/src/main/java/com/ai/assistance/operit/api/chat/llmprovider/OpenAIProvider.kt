@@ -616,9 +616,6 @@ open class OpenAIProvider(
         val jsonObject = JSONObject()
         jsonObject.put("model", modelName)
         jsonObject.put("stream", stream) // 根据stream参数设置
-        if (stream && includeUsageInStream) {
-            jsonObject.put("stream_options", JSONObject().put("include_usage", true))
-        }
 
         // 添加已启用的模型参数
         for (param in modelParameters) {
@@ -664,6 +661,11 @@ open class OpenAIProvider(
                 }
                 AppLogger.d("AIService", "添加参数 ${param.apiName} = ${param.currentValue}")
             }
+        }
+
+        if (!useResponsesApi && stream &&
+            (includeUsageInStream || ChatStreamUsage.supportedEndpoint(providerType, apiEndpoint))) {
+            ChatStreamUsage.request(jsonObject)
         }
 
         // 当工具为空时，将enableToolCall视为false
