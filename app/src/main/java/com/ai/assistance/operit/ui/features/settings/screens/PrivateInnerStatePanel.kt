@@ -200,7 +200,7 @@ private fun PrivateRecordCard(role: String, kind: String, row: JSONObject, histo
             Text(title, style = MaterialTheme.typography.titleMedium)
             if (change != null) {
                 Text(listOf(change.label, change.value).filter(String::isNotBlank).joinToString(" · "))
-                if (change.text.isNotBlank()) Text(change.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (change.text.isNotBlank()) Text(change.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (content.optString("family") == "relation") RelationTarget(content)
             if (kind in setOf("inner_pending", "inner", "inner_family")) {
@@ -220,7 +220,7 @@ private fun PrivateRecordCard(role: String, kind: String, row: JSONObject, histo
             val preview = listOf("description", "understanding", "meaning", "text", "reason").firstNotNullOfOrNull {
                 content.optString(it).takeIf(String::isNotBlank)
             }.orEmpty()
-            if (preview.isNotBlank()) Text(preview, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            if (preview.isNotBlank()) Text(preview, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (kind == "foundation") {
                 val meaning = when (row.optString("state")) {
                     "base_drive_running" -> "基础驱力正在按独立时间曲线运行；并不强迫行动"
@@ -234,7 +234,7 @@ private fun PrivateRecordCard(role: String, kind: String, row: JSONObject, histo
                 journalNumber(row.opt("current_value"), row.optString("family") == "drive")
                     .takeIf(String::isNotBlank)?.let { Text("当前强度 $it") }
                 if (!row.optBoolean("subject_private_material")) row.optString("latest_understanding").takeIf(String::isNotBlank)?.let {
-                    Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (kind == "legacy_handoff") Text(
@@ -426,13 +426,7 @@ private fun PrivateMember(role: String, member: JSONObject, number: Int) {
 
 @Composable
 internal fun PrivateFold(title: String, body: @Composable ColumnScope.() -> Unit) {
-    var open by remember(title) { mutableStateOf(false) }
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            TextButton(onClick = { open = !open }) { Text((if (open) "▾ " else "▸ ") + title) }
-            if (open) body()
-        }
-    }
+    JournalFold(title, body)
 }
 
 private val readableFields = linkedMapOf("kind" to "类别", "description" to "完整内容", "direction" to "方向", "level" to "需要层次",
@@ -474,9 +468,9 @@ internal fun PrivateContent(value: JSONObject) {
                     val entry = item.get(i)
                     if (entry is JSONObject) {
                         PrivateContent(entry)
-                    } else SelectionContainer { Text("${i + 1}. ${privateValue(entry.toString())}") }
+                    } else SelectionContainer { Text("${i + 1}. ${journalField(field, entry)}") }
                 }
-                else -> SelectionContainer { Text(privateValue(item.toString()).ifBlank { "未填写" }) }
+                else -> SelectionContainer { Text(journalField(field, item).ifEmpty { "未填写" }) }
             }
         }
     }
@@ -507,14 +501,3 @@ internal fun privateOrigin(row: JSONObject): String = when (row.optString("origi
     row.has("candidate_version") -> " · 候选"
     else -> ""
 }
-
-internal fun privateValue(raw: String): String = mapOf("user" to "用户", "like" to "喜欢", "dislike" to "不喜欢", "neutral" to "无感", "uncertain" to "尚不确定",
-    "not_formed" to "尚未形成", "catalogue_available" to "基础类别", "base_drive_running" to "按时间变化",
-    "inherited_rule_running" to "沿用原有规则", "inherited_rule_retired" to "原规则已停用",
-    "explicitly_formed" to "已形成", "has_real_appraisals" to "有具体经历",
-    "long_term" to "长期", "short_term" to "短期", "contextual" to "视情境而定", "self" to "自己的偏好", "accommodation" to "为了配合别人",
-    "foreground" to "当前关注", "background" to "留在背景", "aside" to "暂放", "unresolved" to "未解决", "processing" to "仍在处理", "resolved" to "已解决，经历仍保留",
-    "active" to "持续", "retired" to "已结束，历史保留", "resting" to "正在休息", "awake" to "醒着", "broad" to "广义需要", "specific" to "细分需要",
-    "recollection" to "重新想起旧事", "reinterpretation" to "形成了新的理解", "input" to "本次输入", "result" to "实际结果",
-    "considering" to "在考虑", "chosen" to "已决定", "deferred" to "暂缓", "ended" to "已结束", "sink" to "先沉着", "now" to "准备表达", "drop" to "主动放下",
-    "completed" to "实际完成", "failed" to "失败", "cancelled" to "取消", "unknown" to "结果未知", "started" to "已发起", "true" to "是", "false" to "否")[raw] ?: raw

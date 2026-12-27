@@ -256,3 +256,81 @@ internal fun journalSourceLabel(binding: JSONObject?) = when {
         else -> "当时的记录"
     }
 }
+
+/** Only schema fields get translated. In particular, text resembling a state
+ * name and quoted words in lists retain the author's exact spelling. */
+internal fun journalField(field: String, value: Any): String {
+    if (value is Boolean) return if (value) "是" else "否"
+    val raw = value.toString()
+    val choices = when (field) {
+        "orientation" -> setOf("like", "dislike", "neutral", "uncertain")
+        "horizon" -> setOf("long_term", "short_term", "contextual")
+        "ownership" -> setOf("self", "accommodation")
+        "level" -> setOf("broad", "specific")
+        "attention" -> setOf("foreground", "background", "aside")
+        "basis" -> setOf("recollection", "reinterpretation", "input", "result")
+        "state" -> setOf("sink", "now", "drop", "resting", "awake", "considering", "chosen", "deferred", "ended",
+            "not_formed", "catalogue_available", "base_drive_running", "inherited_rule_running",
+            "inherited_rule_retired", "explicitly_formed", "has_real_appraisals")
+        "status" -> setOf("active", "retired", "unresolved", "processing", "resolved", "catalogue_available", "ended")
+        "execution_status" -> setOf("completed", "failed", "cancelled", "unknown", "started")
+        "choice" -> setOf("sink", "now", "drop")
+        else -> return raw
+    }
+    return if (raw in choices) privateValue(raw) else raw
+}
+
+internal fun journalEvidenceDates(evidence: JSONObject, material: Boolean, recalledAt: Long?): List<Pair<String, Long>> {
+    val at = evidence.optLong("at")
+    if (!material || evidence.optString("type") != "memory_record") return listOf("记录" to at)
+    val tool = evidence.optJSONObject("locator")?.optString("tool")
+    val opened = tool == "companion_memory" && evidence.has("_opened_by")
+    val daily = !opened && (evidence.has("recorded_at") || evidence.has("memory_lane"))
+    return buildList {
+        add("发生" to if (daily) at else evidence.optLong("source_at"))
+        add("登记" to evidence.optLong("recorded_at"))
+        if (opened) add("查阅" to at)
+        if (tool == "get_memory_by_title" && !daily) add("整理更新" to at)
+        add("回想" to (recalledAt ?: 0L))
+    }
+}
+
+internal fun journalEvidenceText(evidence: JSONObject, material: Boolean): String? = when {
+    material -> evidence.opt("text") as? String
+    evidence.has("inner_source") -> evidence.opt("inner_source") as? String
+    else -> evidence.opt("detail") as? String
+}
+
+internal fun journalStructuredSource(evidence: JSONObject, text: String): Boolean {
+    if (!text.trimStart().startsWith("{") || !text.trimEnd().endsWith("}")) return false
+    if (evidence.optString("source") !in setOf("user_edit", "tool_success", "tool_failure") &&
+        evidence.optString("type") != "actual_operation") return false
+    val body = runCatching { JSONObject(text) }.getOrNull() ?: return false
+    if (evidence.optString("source") == "user_edit") return body.has("family") && body.has("kind") && body.has("description")
+    return body.has("tool") || body.has("receipt") || body.has("parameters")
+}
+
+internal fun journalIntensity(row: JSONObject): Double? {
+    val raw = if (row.has("current_value")) row.opt("current_value")
+        else row.optJSONObject("content")?.opt("intensity")
+    return (raw as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
+}
+
+internal fun privateValue(raw: String): String = mapOf("user" to "用户", "like" to "喜欢", "dislike" to "不喜欢", "neutral" to "无感", "uncertain" to "尚不确定",
+    "not_formed" to "尚未形成", "catalogue_available" to "基础类别", "base_drive_running" to "按时间变化",
+    "inherited_rule_running" to "沿用原有规则", "inherited_rule_retired" to "原规则已停用",
+    "explicitly_formed" to "已形成", "has_real_appraisals" to "有具体经历",
+    "long_term" to "长期", "short_term" to "短期", "contextual" to "视情境而定", "self" to "自己的偏好", "accommodation" to "为了配合别人",
+    "foreground" to "当前关注", "background" to "留在背景", "aside" to "暂放", "unresolved" to "未解决", "processing" to "仍在处理", "resolved" to "已解决，经历仍保留",
+    "active" to "持续", "retired" to "已结束，历史保留", "resting" to "正在休息", "awake" to "醒着", "broad" to "广义需要", "specific" to "细分需要",
+    "recollection" to "重新想起旧事", "reinterpretation" to "形成了新的理解", "input" to "本次输入", "result" to "实际结果",
+    "considering" to "在考虑", "chosen" to "已决定", "deferred" to "暂缓", "ended" to "已结束", "sink" to "先沉着", "now" to "准备表达", "drop" to "主动放下",
+    "completed" to "实际完成", "failed" to "失败", "cancelled" to "取消", "unknown" to "结果未知", "started" to "已发起", "true" to "是", "false" to "否")[raw] ?: raw
+
+internal fun journalImportSummary(total: Long, counts: Map<String, Long>): String {
+    val names = mapOf("new" to "新增", "pending" to "已有候选", "withdrawn" to "已撤下",
+        "adopted" to "曾采用", "replaced" to "已替换", "closed" to "已结束", "changed" to "待核对")
+    return (listOf("已处理 $total 项") + names.mapNotNull { (state, label) ->
+        counts[state]?.takeIf { it > 0 }?.let { "$label $it" }
+    }).joinToString(" · ")
+}

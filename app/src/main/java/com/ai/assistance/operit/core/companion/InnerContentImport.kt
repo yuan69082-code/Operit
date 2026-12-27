@@ -13,7 +13,12 @@ import java.io.Reader
 internal object InnerContentImport {
     suspend fun read(reader: Reader, store: InternalStateStore, role: String, chat: String,
                      original: String?, source: String?, currentSubmission: Boolean = false,
-                     progress: suspend (Long) -> Unit): Long = withContext(Dispatchers.IO) {
+                     progress: suspend (Long) -> Unit): Long =
+        readReceipts(reader, store, role, chat, original, source, currentSubmission) { count, _ -> progress(count) }
+
+    suspend fun readReceipts(reader: Reader, store: InternalStateStore, role: String, chat: String,
+                             original: String?, source: String?, currentSubmission: Boolean = false,
+                             progress: suspend (Long, JSONObject) -> Unit): Long = withContext(Dispatchers.IO) {
         var count = 0L
         JsonReader(reader).use { json ->
             json.isLenient = true
@@ -32,9 +37,9 @@ internal object InnerContentImport {
                 val formedAt = provenance?.optLong("formed_at")?.takeIf { it > 0 }
                 val digest = InnerStructure.hash(JSONObject().put("record", content).put("original", raw ?: JSONObject.NULL)
                     .put("source", label ?: JSONObject.NULL).put("formed_at", formedAt ?: JSONObject.NULL))
-                store.submitEstablishedContent(role, chat, "file:$digest", content, raw, label, formedAt)
+                val receipt = store.submitEstablishedContent(role, chat, "file:$digest", content, raw, label, formedAt)
                 count++
-                progress(count)
+                progress(count, receipt)
             }
             if (array) { json.endArray(); require(json.peek() == JsonToken.END_DOCUMENT) { "数组后还有未处理内容" } }
         }

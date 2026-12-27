@@ -180,4 +180,55 @@ class StateJournalTest {
         assertTrue(journalVisibleRow("A", "second", row))
         assertFalse(journalVisibleRow("B", "second", row))
     }
+
+    @Test fun enumNamesAndBooleanLiteralsCanBeExactProse() {
+        for (field in listOf("kind", "description", "direction", "text", "objects", "goals", "reason",
+            "meaning", "decision", "notice", "understanding", "context", "next", "account", "feeling")) {
+            for (literal in listOf("now", "drop", "false", "true", "active", "user", "2.0", "  now\n")) {
+                assertEquals(literal, journalField(field, literal))
+            }
+        }
+        assertEquals("否", journalField("unresolved", false))
+        assertEquals("主动放下", journalField("state", "drop"))
+        assertEquals("当时", journalField("description", "当时"))
+        assertEquals("准备表达", journalField("choice", "now"))
+        assertEquals("now", journalField("ownership", "now"))
+    }
+
+    @Test fun datesDistinguishExperienceEntryRecallAndToolOpen() {
+        val input = JSONObject().put("type", "memory_record").put("at", 21L).put("recorded_at", 23L)
+            .put("memory_lane", "natural").put("locator", JSONObject().put("tool", "companion_memory"))
+        assertEquals(listOf("发生" to 21L, "登记" to 23L, "回想" to 27L), journalEvidenceDates(input, true, 27L))
+        assertEquals(0L, journalEvidenceDates(input, true, null).last().second)
+        input.remove("recorded_at")
+        assertEquals("登记" to 0L, journalEvidenceDates(input, true, null)[1])
+        input.remove("memory_lane")
+        input.put("_opened_by", "opened")
+        assertEquals(listOf("发生" to 0L, "登记" to 0L, "查阅" to 21L, "回想" to 0L), journalEvidenceDates(input, true, null))
+        input.remove("_opened_by")
+        input.getJSONObject("locator").put("tool", "get_memory_by_title")
+        assertEquals(listOf("发生" to 0L, "登记" to 0L, "整理更新" to 21L, "回想" to 0L), journalEvidenceDates(input, true, null))
+        assertEquals(listOf("记录" to 21L), journalEvidenceDates(input, false, null))
+    }
+
+    @Test fun sourceRequiresKnownStructuredOriginAndValidShape() {
+        val source = JSONObject().put("type", "memory_record")
+        for (text in listOf("[周五] 先别安排", "[周五]", "{周五}", "{\"tool\":\"quoted\"}", "[]")) {
+            source.put("text", text)
+            assertEquals(text, journalEvidenceText(source, true))
+            assertFalse(journalStructuredSource(source, text))
+        }
+        val edited = JSONObject().put("source", "user_edit")
+        assertFalse(journalStructuredSource(edited, "[周五] 先别安排"))
+        assertFalse(journalStructuredSource(edited, "{不成对"))
+        assertTrue(journalStructuredSource(edited, """{"kind":"表达","family":"personality","description":"drop"}"""))
+    }
+
+    @Test fun thermometerUsesOnlyActualObservedAmounts() {
+        assertNull(journalIntensity(episode("blue", 1, JSONObject.NULL)))
+        assertEquals(0.0, journalIntensity(episode("blue", 1, 0)))
+        assertEquals(3.25, journalIntensity(episode("blue", 1, 3.25)))
+        assertEquals(.42, journalIntensity(JSONObject().put("current_value", .42)))
+        assertNull(journalIntensity(JSONObject().put("current_value", -1)))
+    }
 }

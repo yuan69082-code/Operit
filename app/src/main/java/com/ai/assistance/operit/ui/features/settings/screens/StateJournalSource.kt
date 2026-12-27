@@ -68,12 +68,19 @@ internal fun StateJournalSources(role: String, row: JSONObject) {
         }
         binding?.optString("source") in setOf("initial_configuration", "legacy_relation") ->
             Text("只保存了当时的设置校验信息，没有原文快照。")
-        else -> key(role, row, reference) { StateJournalEvidence(role, reference, binding) }
+        else -> key(role, row, reference) {
+            // An appraisal marked as recollection records that fact. A delivery,
+            // adoption or later edit alone does not establish a recollection.
+            val recalledAt = row.optLong("at").takeIf {
+                it > 0 && row.optJSONObject("content")?.optString("basis") == "recollection"
+            }
+            StateJournalEvidence(role, reference, binding, recalledAt)
+        }
     }
 }
 
 @Composable
-private fun StateJournalEvidence(role: String, id: String, binding: JSONObject?) {
+private fun StateJournalEvidence(role: String, id: String, binding: JSONObject?, recalledAt: Long?) {
     val context = LocalContext.current
     val selected = rememberJournalWindow(role)
     var retry by remember { mutableIntStateOf(0) }
@@ -117,29 +124,7 @@ private fun StateJournalEvidence(role: String, id: String, binding: JSONObject?)
         LinearProgressIndicator(Modifier.fillMaxWidth())
         return
     }
-    val memory = material && evidence.optString("type") == "memory_record"
-    val prefix = if (memory) "记忆整理于 " else "记录于 "
-    Text(prefix + journalTime(evidence.optLong("at")), style = MaterialTheme.typography.labelLarge)
-    val text = when {
-        material -> evidence.opt("text") as? String
-        evidence.has("inner_source") -> evidence.opt("inner_source") as? String
-        else -> evidence.opt("detail") as? String
-    }
-    (evidence.opt("provided_source") as? String)?.takeIf(String::isNotBlank)?.let { Text(it) }
-    when {
-        text.isNullOrBlank() -> Text("这里只保留了来源说明。")
-        text.trimStart().startsWith("{") || text.trimStart().startsWith("[") -> {
-            if (evidence.optString("source") == "user_edit") {
-                val description = runCatching { JSONObject(text).opt("description") as? String }.getOrNull()
-                if (!description.isNullOrBlank()) SelectionContainer { Text(description) }
-            }
-            PrivateFold("技术详情 · 结构化原文") { SelectionContainer { Text(text) } }
-        }
-        else -> {
-            if (!material && !evidence.has("inner_source")) Text("事件摘录", style = MaterialTheme.typography.labelSmall)
-            SelectionContainer { Text(text) }
-        }
-    }
+    StateJournalExcerptEvidence(evidence, material, recalledAt)
     if (material) {
         val origin = SubjectOrigins.origin(evidence, role, chat)
         val key = origin?.takeIf { evidence.optJSONObject("locator")?.optString("tool") == "companion_memory" }
