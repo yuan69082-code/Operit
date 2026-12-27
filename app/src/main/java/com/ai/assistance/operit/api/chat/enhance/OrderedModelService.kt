@@ -141,6 +141,7 @@ internal class OrderedModelService(
         onUsageFinalized: (suspend (Int?) -> Unit)?
     ): Stream<String> = com.ai.assistance.operit.util.stream.stream {
         var emitted = false
+        var nextUsageAttempt = 0
         fun checkActive() {
             if (cancelled.isCompleted) throw CancellationException("已取消当前模型请求")
         }
@@ -180,13 +181,21 @@ internal class OrderedModelService(
                     "梦境请求超出所选模型窗口，未发送；已有片段仍保留"
                 }
             }
+            // Each provider starts counting attempts at one. Keep failed A:1
+            // separate from B:1, including when B returns text without usage.
+            val attempts = mutableMapOf<Int, Int>()
+            fun usageId(local: Int) = attempts.getOrPut(local) { ++nextUsageAttempt }
+            var success: Int? = null
             lease.service.sendMessage(
                 context = context, chatHistory = history, modelParameters = lease.modelParameters,
                 enableThinking = enableThinking, stream = stream || config.apiProviderType == ApiProviderType.OPENAI_CODEX,
                 availableTools = availableTools, preserveThinkInHistory = preserveThinkInHistory,
-                onTokensUpdated = onTokensUpdated, onUsageReported = onUsageReported,
+                onTokensUpdated = onTokensUpdated,
+                onUsageReported = onUsageReported?.let { report ->
+                    { value, attempt -> report(value, usageId(attempt)) }
+                },
                 onNonFatalError = onNonFatalError, enableRetry = false, recordTokenUsage = recordTokenUsage,
-                onUsageFinalized = onUsageFinalized
+                onUsageFinalized = { attempt -> success = attempt?.let(::usageId) }
             ).collect { chunk ->
                 checkActive()
                 if (chunk.isNotEmpty()) {
@@ -199,6 +208,7 @@ internal class OrderedModelService(
             checkActive()
             if (!emitted) throw IOException("模型接口没有返回内容")
             receipt?.commit()
+            onUsageFinalized?.invoke(success)
         }
     }
 }

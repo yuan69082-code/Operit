@@ -43,3 +43,9 @@
 - 直接使用当前 CurrentRequestContext、MemoryRequestSelection、HistoricalPackageContext、SubjectMaterialBudget 和 MaterialEvidence。宿主指引、有限历史和候选条目是合成的，未执行整个 ConversationService、完整历史预算、发送租约或设备存储。权限差异比较提取自当前 CompanionContext。JVM 使用 org.json 20250517，键序规则可能与 Android 不同。
 - 序列化侧锁定 +442 的 OpenAIProvider 创建请求和工具桥接方法、完整 OpenAIResponsesProvider、MediaLinkParser、StructuredToolCallBridge。替身覆盖 Android 资源、日志、令牌估计、媒体池和密钥获取，图片载荷是合成标记。最终请求使用 OkHttp 发送到 127.0.0.1 的 MockWebServer，禁用代理、重定向和自动重试。原生调用检查两对 call/result 的名称、相邻性与关联 ID，XML 检查相邻角色及标签。回环没有对远端发送任何请求，没有执行工具、读取账单或检查平台命中。Claude、Gemini 等平台仅作规则背景，本组字节数据不外推。
 - ConversationService.kt:516 先 visibleHistory 后 clearPrevious 的顺序，对刻意传入带旧投影元数据的输入存在恢复旧原文的理论边界。生产上投影只在准备完成后于 EnhancedAIService 的估算或实发内部产生，续跑走 normalizeConversationHistoryForModel。未找到已投影历史再进入 prepareConversationHistory 的生产路径，保持原状。
+
+### 第三轮撤权复查
+
+进一步核对 ToolExecutionManager.kt:197–210 与 CharacterCardToolAccessResolver.kt:19–28、104–130。执行器会拒绝自定义角色无外部来源时的 package_proxy 调用。提示侧曾按 enableToolCall 无条件追加代理。现在 EnhancedAIService.getAvailableToolsForFunction 在同一位置调用已有 isBuiltinToolAllowed("package_proxy")。未改变执行规则，保留普通模式和已授权工具的原有能力。
+
+加强断言后第三次完整重跑 144 项与 17 条测试。撤回所有外源、保留 use_package 时，Chat 原生请求 31821→31390 B、Responses 32747→32329 B，两者保留 use_package，移除无效代理。自定义角色同时禁用 use_package 时分别为 31427→30965 B、32366→31917 B，两项均不再列入。重授来源的样本仍有两项，真实调用名称、回执 ID 和可见选择不变。对照日志见 prefix/visibility.log。未修改 CLI 和执行器。
