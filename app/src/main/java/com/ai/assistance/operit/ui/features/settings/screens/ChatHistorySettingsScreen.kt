@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +49,7 @@ import com.ai.assistance.operit.R
 import com.ai.assistance.operit.api.chat.library.ChatMemoryRebuildManager
 import com.ai.assistance.operit.api.chat.library.ChatMemoryRebuildTimeScope
 import com.ai.assistance.operit.api.chat.library.ChatMemoryWindowPlanner
+import com.ai.assistance.operit.data.db.AppDatabase
 import com.ai.assistance.operit.data.model.ChatHistory
 import com.ai.assistance.operit.data.model.CharacterCard
 import com.ai.assistance.operit.data.model.CharacterCardChatStats
@@ -68,6 +70,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
@@ -134,11 +137,26 @@ fun ChatHistorySettingsScreen() {
     }
 
     var chatHistories by remember { mutableStateOf<List<ChatHistory>>(emptyList()) }
-    var totalChatCount by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) {
+    var chatHistoriesLoaded by remember { mutableStateOf(false) }
+    var chatHistoryLoadFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(chatHistoryManager) {
         chatHistoryManager.chatHistoriesFlow.collect { histories ->
             chatHistories = histories
-            totalChatCount = histories.size
+            if (histories.isNotEmpty()) chatHistoriesLoaded = true
+        }
+    }
+    LaunchedEffect(chatHistoryManager, chatHistoriesLoaded) {
+        if (chatHistoriesLoaded) return@LaunchedEffect
+        // The shared StateFlow starts with an empty seed. Only a real catalog read can confirm an empty library.
+        try {
+            AppDatabase.getDatabase(context).invalidationTracker.createFlow("chats")
+                .first { chatHistoryManager.getTotalChatCount() == 0 }
+            chatHistoriesLoaded = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            AppLogger.e("ChatHistorySettings", "读取聊天记录列表失败", failure)
+            chatHistoryLoadFailed = true
         }
     }
     
@@ -285,7 +303,7 @@ fun ChatHistorySettingsScreen() {
         ) {
             item {
                 ChatManagementOverviewCard(
-                    totalChatCount = totalChatCount,
+                    totalChatCount = chatHistories.size,
                     activeProfileName = activeProfileName
                 )
             }
@@ -314,6 +332,8 @@ fun ChatHistorySettingsScreen() {
             item {
                 ChatHistoryBatchSelectorCard(
                     chatHistories = chatHistories,
+                    chatHistoriesLoaded = chatHistoriesLoaded,
+                    chatHistoryLoadFailed = chatHistoryLoadFailed,
                     characterCards = availableCharacterCards,
                     characterGroups = availableCharacterGroups,
                     memoryRebuildManager = memoryRebuildManager,
@@ -1193,6 +1213,8 @@ private fun CharacterCardStatRow(
 @Composable
 private fun ChatHistoryBatchSelectorCard(
     chatHistories: List<ChatHistory>,
+    chatHistoriesLoaded: Boolean,
+    chatHistoryLoadFailed: Boolean,
     characterCards: List<CharacterCard>,
     characterGroups: List<CharacterGroupCard>,
     memoryRebuildManager: ChatMemoryRebuildManager,
@@ -1210,6 +1232,8 @@ private fun ChatHistoryBatchSelectorCard(
     val scope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
     var selectedChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showSelectionPreview by remember { mutableStateOf(false) }
+    var removedSelectionCount by remember { mutableIntStateOf(0) }
     var dropdownExpanded by remember { mutableStateOf(false) }
     var selectedTargetName by remember { mutableStateOf<String?>(null) }
     var targetIsUnbind by remember { mutableStateOf(false) }
@@ -1276,9 +1300,18 @@ private fun ChatHistoryBatchSelectorCard(
         )
     }
 
-    LaunchedEffect(chatHistories) {
-        val availableIds = chatHistories.map { it.id }.toSet()
-        selectedChatIds = selectedChatIds.filter { it in availableIds }.toSet()
+    val availableIds = remember(chatHistories, chatHistoriesLoaded) {
+        if (chatHistoriesLoaded) chatHistories.map { it.id }.toSet() else null
+    }
+    val matchingIds = remember(filteredHistories) { filteredHistories.map { it.id }.toSet() }
+    val selection = remember(availableIds, matchingIds, selectedChatIds) {
+        projectChatHistorySelection(availableIds, matchingIds, selectedChatIds)
+    }
+    LaunchedEffect(selection.removedIds) {
+        if (selection.removedIds.isNotEmpty()) {
+            removedSelectionCount = selection.removedIds.size
+            selectedChatIds = selectedChatIds - selection.removedIds
+        }
     }
 
     LaunchedEffect(characterCards) {
@@ -1292,10 +1325,11 @@ private fun ChatHistoryBatchSelectorCard(
         }
     }
 
-    val hasSelection = selectedChatIds.isNotEmpty()
+    val hasSelection = selection.selectedIds.isNotEmpty()
     val isMemoryRebuildRunning =
         memoryRebuildProgress.status == ChatMemoryRebuildManager.Status.PREPARING ||
             memoryRebuildProgress.status == ChatMemoryRebuildManager.Status.RUNNING
+    val canChangeSelection = chatHistoriesLoaded && !submitting && !deleteInProgress && !isMemoryRebuildRunning
     val hasTargetSelection = targetIsUnbind || !selectedTargetName.isNullOrBlank()
     val hasTargetGroupSelection = targetGroupIsUnbind || !selectedTargetGroupId.isNullOrBlank()
     val hasTargetGroup = targetGroupName.isNotBlank()
@@ -1327,63 +1361,65 @@ private fun ChatHistoryBatchSelectorCard(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (chatHistories.isEmpty()) {
+            if (chatHistoriesLoaded) {
+                ChatHistorySelectionSummary(selection)
+                if (removedSelectionCount > 0) {
+                    Text(
+                        text = stringResource(R.string.chat_history_selection_removed, removedSelectionCount),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (matchingIds.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                selectedChatIds += matchingIds
+                                removedSelectionCount = 0
+                            },
+                            enabled = canChangeSelection && selection.matchingSelectedCount < matchingIds.size,
+                        ) { Text(stringResource(R.string.chat_history_select_all_matches)) }
+                    }
+                    if (hasSelection) {
+                        TextButton(onClick = { showSelectionPreview = true }) {
+                            Text(stringResource(R.string.chat_history_review_selection))
+                        }
+                        TextButton(
+                            onClick = {
+                                selectedChatIds = emptySet()
+                                removedSelectionCount = 0
+                            },
+                            enabled = canChangeSelection,
+                        ) { Text(stringResource(R.string.chat_history_clear_selected)) }
+                    }
+                }
+            }
+
+            if (!chatHistoriesLoaded) {
                 Text(
-                    text = context.getString(R.string.no_chat_records_for_batch),
+                    text = stringResource(
+                        if (chatHistoryLoadFailed) R.string.chat_history_selection_load_failed
+                        else R.string.loading_data_please_wait
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (chatHistoryLoadFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (chatHistories.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.no_chat_records_for_batch),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else if (filteredHistories.isEmpty()) {
                 Text(
-                    text = context.getString(R.string.no_matching_chats_adjust_filter),
+                    text = stringResource(R.string.no_matching_chats_adjust_filter),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = context.getString(R.string.selected_chats_count, selectedChatIds.size, filteredHistories.size),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f, fill = false),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.wrapContentWidth()
-                    ) {
-                        TextButton(
-                            onClick = {
-                                val ids = filteredHistories.map { it.id }
-                                selectedChatIds = selectedChatIds.toMutableSet().apply { addAll(ids) }
-                            },
-                            enabled =
-                                filteredHistories.isNotEmpty() &&
-                                    !submitting &&
-                                    !deleteInProgress &&
-                                    !isMemoryRebuildRunning
-                        ) {
-                            Text(context.getString(R.string.select_all_current_list))
-                        }
-                        TextButton(
-                            onClick = { selectedChatIds = emptySet() },
-                            enabled =
-                                selectedChatIds.isNotEmpty() &&
-                                    !submitting &&
-                                    !deleteInProgress &&
-                                    !isMemoryRebuildRunning
-                        ) {
-                            Text(context.getString(R.string.clear_selection))
-                        }
-                    }
-                }
-
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1396,10 +1432,10 @@ private fun ChatHistoryBatchSelectorCard(
                         ChatHistorySelectableRow(
                             history = history,
                             characterGroupName = groupName,
-                            selected = selectedChatIds.contains(history.id),
-                            enabled = !submitting && !deleteInProgress && !isMemoryRebuildRunning,
+                            selected = history.id in selection.selectedIds,
+                            enabled = canChangeSelection,
                             onSelectionChange = { selected ->
-                                if (submitting || deleteInProgress || isMemoryRebuildRunning) {
+                                if (!canChangeSelection) {
                                     return@ChatHistorySelectableRow
                                 }
                                 selectedChatIds = if (selected) {
@@ -1407,6 +1443,7 @@ private fun ChatHistoryBatchSelectorCard(
                                 } else {
                                     selectedChatIds - history.id
                                 }
+                                removedSelectionCount = 0
                             }
                         )
                         if (index < filteredHistories.lastIndex) {
@@ -1513,6 +1550,25 @@ private fun ChatHistoryBatchSelectorCard(
         }
     }
 
+    if (showSelectionPreview) {
+        val selectedHistories = remember(chatHistories, selection.selectedIds) {
+            chatHistories.filter { it.id in selection.selectedIds }
+        }
+        ChatHistorySelectionPreview(
+            histories = selectedHistories,
+            matchingIds = matchingIds,
+            selection = selection,
+            removedSelectionCount = removedSelectionCount,
+            characterGroupNameById = characterGroupNameById,
+            canChangeSelection = canChangeSelection,
+            onRemove = { id ->
+                selectedChatIds -= id
+                removedSelectionCount = 0
+            },
+            onClose = { showSelectionPreview = false },
+        )
+    }
+
     if (showBatchManagementSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -1557,15 +1613,7 @@ private fun ChatHistoryBatchSelectorCard(
                         )
                     }
                 }
-                Text(
-                    text = context.getString(
-                        R.string.selected_chats_count,
-                        selectedChatIds.size,
-                        filteredHistories.size
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
+                ChatHistorySelectionSummary(selection)
                 ExposedDropdownMenuBox(
                     expanded = dropdownExpanded,
                     onExpandedChange = { dropdownExpanded = it }
@@ -1779,15 +1827,7 @@ private fun ChatHistoryBatchSelectorCard(
                     text = stringResource(R.string.chat_history_selected_actions_title),
                     style = MaterialTheme.typography.titleLarge
                 )
-                Text(
-                    text = context.getString(
-                        R.string.selected_chats_count,
-                        selectedChatIds.size,
-                        filteredHistories.size
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                ChatHistorySelectionSummary(selection)
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.chat_history_batch_management)) },
                     supportingContent = { Text(stringResource(R.string.batch_assign_subtitle)) },
@@ -2096,6 +2136,85 @@ private fun ChatHistoryBatchSelectorCard(
             onDismiss = { showMemoryDateRangePicker = false }
         )
     }
+}
+
+@Composable
+private fun ChatHistorySelectionSummary(selection: ChatHistorySelectionProjection) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = stringResource(R.string.chat_history_selection_total, selection.selectedIds.size),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = stringResource(
+                R.string.chat_history_selection_matches,
+                selection.matchingCount,
+                selection.matchingSelectedCount,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (selection.outsideFilterCount > 0) {
+            Text(
+                text = stringResource(R.string.chat_history_selection_outside, selection.outsideFilterCount),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatHistorySelectionPreview(
+    histories: List<ChatHistory>,
+    matchingIds: Set<String>,
+    selection: ChatHistorySelectionProjection,
+    removedSelectionCount: Int,
+    characterGroupNameById: Map<String, String>,
+    canChangeSelection: Boolean,
+    onRemove: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(stringResource(R.string.chat_history_review_selection)) },
+        text = {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                item { ChatHistorySelectionSummary(selection) }
+                if (removedSelectionCount > 0) {
+                    item { Text(stringResource(R.string.chat_history_selection_removed, removedSelectionCount)) }
+                }
+                if (histories.isEmpty()) {
+                    item { Text(stringResource(R.string.chat_history_selection_empty)) }
+                }
+                items(histories, key = { it.id }) { history ->
+                    Column {
+                        HorizontalDivider()
+                        ChatHistorySelectableRow(
+                            history = history,
+                            characterGroupName = history.characterGroupId?.let { characterGroupNameById[it] },
+                            selected = true,
+                            enabled = canChangeSelection,
+                            onSelectionChange = { checked -> if (!checked) onRemove(history.id) },
+                        )
+                        if (history.id !in matchingIds) {
+                            Text(
+                                text = stringResource(R.string.chat_history_selection_outside_label),
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.done)) } },
+    )
 }
 
 private enum class MemoryRebuildTimeScopeMode {

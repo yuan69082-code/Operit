@@ -3675,6 +3675,16 @@
     <string name="chat_history_batch_management">Batch management</string>
     <string name="chat_history_selected_actions">Actions for selected chats (%1$d)</string>
     <string name="chat_history_selected_actions_title">Selected chat actions</string>
+    <string name="chat_history_selection_total">Total selected: %1$d</string>
+    <string name="chat_history_selection_matches">Current results: %1$d · Selected here: %2$d</string>
+    <string name="chat_history_selection_outside">Selected outside the current filter: %1$d</string>
+    <string name="chat_history_selection_outside_label">Outside the current filter</string>
+    <string name="chat_history_selection_removed">Selected chats removed from the list: %1$d</string>
+    <string name="chat_history_selection_empty">No chats selected.</string>
+    <string name="chat_history_selection_load_failed">Could not load the chat list right now.</string>
+    <string name="chat_history_select_all_matches">Select all results</string>
+    <string name="chat_history_review_selection">Review selected chats</string>
+    <string name="chat_history_clear_selected">Clear selection</string>
     <string name="chat_memory_rebuild_title">Build Memory Library in Windows</string>
     <string name="chat_memory_rebuild_subtitle">Choose a time range and extract memories from bounded windows of original user and assistant messages</string>
     <string name="chat_memory_rebuild_window_size">Messages per window</string>
