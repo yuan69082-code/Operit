@@ -1,0 +1,30 @@
+@page { size: 720px 960px; margin: 0 }
+* { box-sizing: border-box }
+body { margin:0; color:#163643; font: 20px/1.55 "Noto Sans CJK SC",sans-serif; print-color-adjust: exact }
+section { width:720px; height:960px; background:#fcfaf4; break-after: page; padding: 28px 40px 25px; display:flex; flex-direction:column }
+section:last-child {break-after:auto}
+header, footer {display:flex; justify-content:space-between; align-items:center; font-weight:600; color:#15655f; font-size:16px; line-height:29px }
+header { border-bottom:2px solid #19685f; padding-bottom:10px }
+footer {border-top:1px solid #aec3bf; padding-top:10px; color:#455d65; font-size:15px }
+main {flex:1; min-height:0; padding-top:20px; overflow-wrap:anywhere }
+h1,h2,h3,p,ul,ol,blockquote,figure {margin:0 0 14px}
+h1 {text-wrap:balance; font-size:36px; letter-spacing:-.8px; font-weight:700; line-height:1.3; color:#133642}
+h2 {font-size:24px; color:#10615d; line-height:1.4; margin:18px 0 6px}
+h3 {font-size:18px;color:#98522f; margin-bottom:7px}
+strong {color:#0c5956}
+a {text-decoration:underline; text-decoration-color:#93b7b0; text-underline-offset:4px; color:#075d60}
+ul,ol {padding-left:1.4em}
+li {margin-bottom:7px} li::marker {color:#ae512f;font-weight:700}
+blockquote {background:#e5f1ec; border-left:5px solid #177669; padding:13px 18px; color:#164c49}
+blockquote p:last-child {margin-bottom:0}
+figure {background:white; border:1px solid #cfdfd9; padding:12px; display:flex; justify-content:center; border-radius:12px}
+figure svg {max-width:100%; height:auto; display:block}
+table {border-collapse:collapse; width:100%; font-size:18px; margin:14px 0}
+th,td {padding:9px 11px; text-align:left; vertical-align:top; border-bottom:1px solid #ccdcd6}
+th {background:#e5f1ec; color:#105d56; white-space:nowrap}
+td:first-child {font-weight:700; color:#174844;white-space:nowrap}
+code {color:#984523;font-size:17px}
+.pair {display:flex; justify-content:space-around; gap:16px; margin-bottom:13px}
+.pair div {width:48%; text-align:center; font-size:16px; font-weight:bold}
+.pair img {display:block; width:100%; height:445px; object-fit:contain; margin:7px 0}
+.pair + p,.device {font-size:17px}
