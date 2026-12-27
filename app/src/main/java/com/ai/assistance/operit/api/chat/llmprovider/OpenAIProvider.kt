@@ -1749,7 +1749,7 @@ open class OpenAIProvider(
             ChatMarkupRegex.toolParamPattern.findAll(toolBody).forEach { paramMatch ->
                 val paramName = paramMatch.groupValues[1]
                 val paramValue = XmlEscaper.unescape(paramMatch.groupValues[2].trim())
-                params.put(paramName, paramValue)
+                params.put(paramName, StructuredToolCallBridge.replayParameter(toolName, paramName, paramValue))
             }
 
             // 构建tool_call对象

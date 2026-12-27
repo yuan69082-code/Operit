@@ -165,7 +165,7 @@ class ClaudeCacheBreakpointsTest {
         request.put(key, control())
         val before = request.toString()
         reconcile(request, "https://api.anthropic.com.relay.test/v1/messages")
-        reconcile(request, anthropic, ApiProviderType.ANTHROPIC_GENERIC)
+        reconcile(request, "https://api.anthropic.com.relay.test/v1/messages", ApiProviderType.ANTHROPIC_GENERIC)
         assertEquals(before, request.toString())
     }
 }

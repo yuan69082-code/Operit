@@ -3,6 +3,7 @@ package com.ai.assistance.operit.api.chat.llmprovider
 import com.ai.assistance.operit.core.chat.CurrentRequestContext
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.data.model.ApiProviderType
+import java.net.URI
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -77,14 +78,19 @@ internal object ClaudeCacheBreakpoints {
         generatedSystem: JSONArray?,
         generatedMessages: JSONArray
     ) {
-        if (provider != ApiProviderType.ANTHROPIC) return
+        if (provider != ApiProviderType.ANTHROPIC && provider != ApiProviderType.ANTHROPIC_GENERIC) return
         val tools = request.optJSONArray("tools")
         val system = request.optJSONArray("system")
         val messages = request.optJSONArray("messages")
         if (!request.has(CONTROL) && tools === generatedTools && system === generatedSystem &&
             messages === generatedMessages) return
-        if (EndpointCompleter.completeEndpoint(endpoint, provider).removeSuffix("/") !=
-            "https://api.anthropic.com/v1/messages") return
+        val target = runCatching { URI(EndpointCompleter.completeEndpoint(endpoint, provider).trim()) }
+            .getOrNull() ?: return
+        if (!target.scheme.equals("https", ignoreCase = true) ||
+            !target.host.equals("api.anthropic.com", ignoreCase = true) ||
+            (target.port != -1 && target.port != 443) || target.rawUserInfo != null ||
+            target.rawQuery != null || target.rawFragment != null ||
+            target.rawPath?.removeSuffix("/") != "/v1/messages") return
         val automatic = if (request.has(CONTROL)) request.cacheTtl() ?: return else null
 
         // Thinking rules can replace whole arrays. Only the original serializer's arrays are ours.

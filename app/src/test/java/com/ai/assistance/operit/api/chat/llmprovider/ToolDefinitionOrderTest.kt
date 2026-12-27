@@ -30,10 +30,20 @@ class ToolDefinitionOrderTest {
         }
     }
 
-    @Test fun aPreferenceOnlyRanksPresentToolsAndKeepsUnrankedOrder() {
+    @Test fun aPreferenceOnlyRanksPresentToolsAndSortsTheRestByName() {
         val request = ToolDefinitionOrder.preserve(source, listOf("absent", "read_file"))
         assertEquals(source, request)
-        assertEquals(listOf(read, use, proxy), ToolDefinitionOrder.declarations(request))
+        assertEquals(listOf(read, proxy, use), ToolDefinitionOrder.declarations(request))
+        val priority = listOf("use_package")
+        for (first in source) {
+            val rest = source - first
+            for (tail in listOf(rest, rest.reversed())) {
+                val ranked = ToolDefinitionOrder.preserve(listOf(first) + tail, priority)
+                assertEquals(listOf(use, proxy, read), ToolDefinitionOrder.declarations(ranked))
+            }
+        }
+        assertEquals(listOf(use, read, proxy), ToolDefinitionOrder.declarations(
+            ToolDefinitionOrder.preserve(source, listOf("use_package", "read_file", "package_proxy"))))
     }
 
     @Test fun aPreferenceForUnavailableToolsDoesNotAffectTheVisibleSet() {

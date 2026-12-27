@@ -14,6 +14,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -78,6 +79,51 @@ class ProviderUsageFrameTest {
         assertEquals(1000L, provider.inputTokenCount)
         assertEquals(600L, provider.cachedInputTokenCount)
         assertEquals(70L, provider.outputTokenCount)
+    }
+
+    @Test fun incompatibleSplitFragmentsCannotAppearInLiveOrSuccessfulUsage() = runTest {
+        val first = """{"choices":[{"delta":{"content":"ok"}}],"usage":{"prompt_tokens":100,"cached_tokens":60}}"""
+        val end = """{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":70}}"""
+        val frames = listOf(
+            """{"choices":[],"usage":{"prompt_cache_miss_tokens":70}}""",
+            """{"choices":[],"usage":{"prompt_tokens_details":{"cache_write_tokens":120}}}""",
+        )
+        for ((index, conflict) in frames.withIndex()) for (reverse in listOf(true, false)) {
+            val reports = if (reverse) listOf(conflict, first, first) else listOf(first, conflict, conflict)
+            val wire = (reports + listOf(end, "[DONE]")).joinToString("") { "data: $it\n\n" }
+            val provider = if (index == 0) DeepseekProvider(endpoint, keys, "test", client(wire))
+                else OpenRouterProvider(endpoint, keys, "test", client(wire))
+            var snapshot: ProviderUsageSnapshot? = null
+            val final = mutableListOf<Int?>()
+            provider.sendMessage(context, history, stream = true, enableRetry = false, recordTokenUsage = false,
+                onUsageReported = { value, _ -> snapshot = ProviderUsageNormalizer.merge(snapshot, value) },
+                onUsageFinalized = { final += it }).collect {}
+            assertEquals(listOf(1), final)
+            assertEquals(100L, provider.inputTokenCount)
+            assertEquals(-1L, provider.cachedInputTokenCount)
+            assertEquals(100L, snapshot?.totalInputTokens)
+            assertEquals(70L, snapshot?.billableOutputTokens)
+            assertNull(snapshot?.cachedInputTokens)
+            assertNull(snapshot?.uncachedInputTokens)
+            assertNull(snapshot?.cacheWriteTokens)
+        }
+    }
+
+    @Test fun googleAndVertexDeriveOnlyTheUnambiguousToolRemainder() = runTest {
+        val response = """{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],
+            "usageMetadata":{"promptTokenCount":1000,"cachedContentTokenCount":600,"candidatesTokenCount":70,
+            "thoughtsTokenCount":30,"totalTokenCount":1140}}""".replace("\n", "")
+        for (stream in listOf(true, false)) for (type in listOf(ApiProviderType.GOOGLE, ApiProviderType.VERTEX_AI)) {
+            val wire = if (stream) "data:$response\n\ndata:[DONE]\n\n" else response
+            val provider = GeminiProvider(endpoint, keys, "test", client(wire), providerType = type)
+            var reported: ProviderUsageSnapshot? = null
+            provider.sendMessage(context, history, stream = stream, enableRetry = false, recordTokenUsage = false,
+                onUsageReported = { usage, _ -> reported = ProviderUsageNormalizer.merge(reported, usage) }).collect {}
+            assertEquals(1040L, provider.inputTokenCount)
+            assertEquals(600L, provider.cachedInputTokenCount)
+            assertEquals(100L, provider.outputTokenCount)
+            assertEquals(40L, reported?.toolUsePromptTokens)
+        }
     }
 
     @Test fun failedChatAttemptCannotSeedTheReplacementOrNextRequest() = runTest {

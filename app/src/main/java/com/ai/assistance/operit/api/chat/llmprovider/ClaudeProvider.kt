@@ -37,6 +37,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /** Anthropic Claude API的实现，处理Claude特有的API格式 */
 internal fun shouldPropagateClaudeCancellation(isManuallyCancelled: Boolean): Boolean =
@@ -247,7 +248,7 @@ open class ClaudeProvider(
             ChatMarkupRegex.toolParamPattern.findAll(toolBody).forEach { paramMatch ->
                 val paramName = paramMatch.groupValues[1]
                 val paramValue = XmlEscaper.unescape(paramMatch.groupValues[2].trim())
-                input.put(paramName, paramValue)
+                input.put(paramName, StructuredToolCallBridge.replayParameter(toolName, paramName, paramValue))
             }
 
             // 构建tool_use对象（Claude格式）
@@ -1105,6 +1106,69 @@ open class ClaudeProvider(
         }
     }
 
+    private class InvalidCompatibleToolCall(context: Context) :
+        IOException(context.getString(R.string.provider_error_parsing_failed))
+
+    private fun JSONObject.compatibleContent(): String =
+        if (isNull("content")) "" else optString("content", "")
+
+    private fun JSONObject.isCompatibleDelta(): Boolean =
+        optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") != null
+
+    // OpenAI-compatible relays can interleave argument deltas by index. Never publish a
+    // partial executable tag. Build the same tool_use blocks as a native Claude response.
+    private class CompatibleToolCalls(private val context: Context, private val enabled: Boolean) {
+        private class Call(var name: String? = null, val arguments: StringBuilder = StringBuilder())
+        private val calls = sortedMapOf<Int, Call>()
+        private var blocked = false
+        private fun invalid(): Nothing = throw InvalidCompatibleToolCall(context)
+
+        fun append(parts: JSONArray?, finish: String?) {
+            if (enabled && (finish == "length" || finish == "content_filter")) blocked = true
+            if (parts == null || parts.length() == 0) return
+            if (!enabled) {
+                blocked = true
+                return
+            }
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: invalid()
+                if (!part.isNull("type") && part.opt("type") != "function") invalid()
+                val index = if (part.has("index")) part.opt("index") as? Int ?: invalid() else i
+                if (index < 0) invalid()
+                val call = calls.getOrPut(index) { Call() }
+                val function = part.optJSONObject("function") ?: invalid()
+                (function.opt("name") as? String)?.takeIf { it.isNotBlank() }?.let { name ->
+                    if (call.name != null && name != call.name) invalid()
+                    call.name = name
+                }
+                if (!function.isNull("arguments")) {
+                    val fragment = function.opt("arguments")
+                    if (fragment !is String && fragment !is JSONObject) invalid()
+                    call.arguments.append(fragment)
+                }
+            }
+        }
+
+        fun render(text: CharSequence, parse: (JSONObject) -> String): String {
+            if (blocked) {
+                if (text.isBlank() && (!enabled || calls.isNotEmpty())) invalid()
+                return ""
+            }
+            if (calls.isEmpty()) return ""
+            fun validAttribute(value: String) =
+                value.isNotBlank() && value.none { it == '"' || it == '<' || it == '>' || it.isISOControl() }
+            val blocks = JSONArray()
+            for (call in calls.values) {
+                val name = call.name?.takeIf(::validAttribute) ?: invalid()
+                val json = JSONTokener(call.arguments.toString())
+                val input = runCatching { json.nextValue() as? JSONObject }.getOrNull() ?: invalid()
+                if (json.nextClean() != '\u0000' || !input.keys().asSequence().all(::validAttribute)) invalid()
+                blocks.put(JSONObject().put("type", "tool_use").put("name", name).put("input", input))
+            }
+            return parse(JSONObject().put("content", blocks))
+        }
+    }
+
     private suspend fun handleRetryableError(
         context: Context,
         exception: Exception,
@@ -1116,7 +1180,8 @@ open class ClaudeProvider(
         onRetryAccepted: suspend () -> Unit,
         buildRetryMessage: (String, Int) -> String
     ): Int {
-        if (exception is UserCancellationException || exception is CancellationException) {
+        if (exception is UserCancellationException || exception is CancellationException ||
+            exception is InvalidCompatibleToolCall) {
             throw exception
         }
         if (isManuallyCancelled) {
@@ -1250,8 +1315,11 @@ open class ClaudeProvider(
             val choices = jsonResponse.optJSONArray("choices") ?: return ""
             if (choices.length() <= 0) return ""
             val first = choices.optJSONObject(0) ?: return ""
-            val messageObj = first.optJSONObject("message")
-            return messageObj?.optString("content", "") ?: ""
+            val message = first.optJSONObject("message") ?: return ""
+            val content = message.compatibleContent()
+            val tools = CompatibleToolCalls(context, enableToolCall)
+            tools.append(message.optJSONArray("tool_calls"), first.opt("finish_reason") as? String)
+            return content + tools.render(content, ::parseAnthropicNonStreaming)
         }
 
         emitSavepoint(requestSavepointId)
@@ -1267,6 +1335,7 @@ open class ClaudeProvider(
             // Rolled-back text must not count towards this attempt's estimate.
             tokenCacheManager.setOutputTokens(0)
             val counters = ProviderTokenCounters()
+            val compatibleTools = CompatibleToolCalls(context, enableToolCall)
             var streamCompletionConfirmed = !stream
             val call = try {
                 if (retryCount > 0) {
@@ -1337,51 +1406,48 @@ open class ClaudeProvider(
                             "Claude响应格式检测: looksLikeJson=$looksLikeJson, looksLikeSse=$looksLikeSse, isEventStream=$isEventStream"
                         )
 
+                        var emittedAny = false
+                        suspend fun processCompatibleChunk(chunk: JSONObject, source: String) {
+                            val first = chunk.optJSONArray("choices")?.optJSONObject(0)
+                            val delta = first?.optJSONObject("delta") ?: first?.optJSONObject("message")
+                            val content = delta?.compatibleContent()
+                            if (!content.isNullOrEmpty()) {
+                                emittedAny = true
+                                tokenCacheManager.addOutputTokens(ChatUtils.estimateTokenCount(content))
+                                onTokensUpdated(
+                                    tokenCacheManager.totalInputTokenCount,
+                                    tokenCacheManager.cachedInputTokenCount,
+                                    tokenCacheManager.outputTokenCount
+                                )
+                                emit(content)
+                                receivedContent.append(content)
+                            }
+                            val finish = (first?.opt("finish_reason") as? String)?.trim().orEmpty()
+                            compatibleTools.append(delta?.optJSONArray("tool_calls"), finish)
+                            if (finish.isNotEmpty() && !finish.equals("null", true) && !finish.equals("none", true)) {
+                                streamCompletionConfirmed = true
+                            }
+                            // A relay can send prompt/cache usage first and completion-only usage last.
+                            counters.applyAnthropicUsage(
+                                usage = chunk.optJSONObject("usage"),
+                                onTokensUpdated = onTokensUpdated,
+                                source = source,
+                                overwriteOutputTokens = true,
+                                onUsageReported = onUsageReported,
+                                attemptNumber = currentAttempt,
+                                completeSnapshot = false,
+                                openAiCompatible = true,
+                            )
+                        }
+
                         suspend fun processOpenAiCompatibleJsonLines(responseText: String) {
                             for (jsonLine in responseText.lineSequence()) {
                                 val line = jsonLine.trim()
                                 if (!line.startsWith("{")) continue
-                                val jsonResponse = runCatching { JSONObject(line) }.getOrNull() ?: continue
-                                val choices = jsonResponse.optJSONArray("choices")
-                                val first = choices?.optJSONObject(0)
-                                val delta = first?.optJSONObject("delta")
-                                val content = delta?.optString("content", "").orEmpty()
-                                if (content.isNotEmpty()) {
-                                    tokenCacheManager.addOutputTokens(ChatUtils.estimateTokenCount(content))
-                                    onTokensUpdated(
-                                        tokenCacheManager.totalInputTokenCount,
-                                        tokenCacheManager.cachedInputTokenCount,
-                                        tokenCacheManager.outputTokenCount,
-                                    )
-                                    emit(content)
-                                    receivedContent.append(content)
-                                }
-                                val finishReason =
-                                    if (first != null && first.has("finish_reason") && !first.isNull("finish_reason")) {
-                                        first.optString("finish_reason", "").trim()
-                                    } else {
-                                        ""
-                                    }
-                                if (
-                                    finishReason.isNotEmpty() &&
-                                        !finishReason.equals("null", ignoreCase = true) &&
-                                        !finishReason.equals("none", ignoreCase = true)
-                                ) {
-                                    streamCompletionConfirmed = true
-                                }
-                                counters.applyAnthropicUsage(
-                                    usage = jsonResponse.optJSONObject("usage"),
-                                    onTokensUpdated = onTokensUpdated,
-                                    source = "openai_compatible_jsonl",
-                                    overwriteOutputTokens = true,
-                                    onUsageReported = onUsageReported,
-                                    attemptNumber = currentAttempt,
-                                    completeSnapshot = true,
-                                    openAiCompatible = true,
-                                )
+                                val chunk = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                                processCompatibleChunk(chunk, "openai_compatible_jsonl")
                             }
                         }
-
                         if (stream && !looksLikeSse && looksLikeJson) {
                             val responseText = responseBody.string().trim()
                             val jsonLines =
@@ -1398,6 +1464,10 @@ open class ClaudeProvider(
                                 return@withCancellableIo
                             }
                             val json = JSONObject(responseText)
+                            if (json.isCompatibleDelta()) {
+                                processCompatibleChunk(json, "openai_compatible_jsonl")
+                                return@withCancellableIo
+                            }
                             val resultText = parseAnthropicNonStreaming(json).ifBlank { parseOpenAiNonStreaming(json) }
                             if (resultText.isNotBlank()) {
                                 emit(resultText)
@@ -1467,7 +1537,6 @@ open class ClaudeProvider(
                         var currentToolTagName: String? = null
                         var isInToolCall = false
                         var isInThinkingBlock = false
-                        var emittedAny = false
                         val nonSseJsonLinesBuffer = StringBuilder()
                         val frames = SseJsonFrames()
 
@@ -1499,47 +1568,9 @@ open class ClaudeProvider(
 
                             // OpenAI-style chunk (no `type`)
                             if (type.isBlank()) {
-                                val choices = jsonResponse.optJSONArray("choices")
-                                val first = choices?.optJSONObject(0)
-                                val delta = first?.optJSONObject("delta")
-                                val content = delta?.optString("content", "").orEmpty()
-                                if (content.isNotEmpty()) {
-                                    emittedAny = true
-                                    tokenCacheManager.addOutputTokens(ChatUtils.estimateTokenCount(content))
-                                    onTokensUpdated(
-                                        tokenCacheManager.totalInputTokenCount,
-                                        tokenCacheManager.cachedInputTokenCount,
-                                        tokenCacheManager.outputTokenCount
-                                    )
-                                    emit(content)
-                                    receivedContent.append(content)
-                                }
-                                val finishReason =
-                                    if (first != null && first.has("finish_reason") && !first.isNull("finish_reason")) {
-                                        first.optString("finish_reason", "").trim()
-                                    } else {
-                                        ""
-                                    }
-                                if (
-                                    finishReason.isNotEmpty() &&
-                                        !finishReason.equals("null", ignoreCase = true) &&
-                                        !finishReason.equals("none", ignoreCase = true)
-                                ) {
-                                    streamCompletionConfirmed = true
-                                }
-                                counters.applyAnthropicUsage(
-                                    usage = jsonResponse.optJSONObject("usage"),
-                                    onTokensUpdated = onTokensUpdated,
-                                    source = "openai_compatible_streaming",
-                                    overwriteOutputTokens = true,
-                                    onUsageReported = onUsageReported,
-                                    attemptNumber = currentAttempt,
-                                    completeSnapshot = true,
-                                    openAiCompatible = true,
-                                )
+                                processCompatibleChunk(jsonResponse, "openai_compatible_streaming")
                                 continue
                             }
-
                             when (type) {
                                 "ping" -> {
                                 }
@@ -1757,8 +1788,14 @@ open class ClaudeProvider(
                             )
 
                             // 先尝试整体当成一个JSON对象解析
-                            val wholeJson = runCatching { JSONObject(buffered) }.getOrNull()
-                            if (wholeJson != null) {
+                            // JSONObject(String) can accept only the first record and ignore later usage.
+                            val wholeJson = runCatching {
+                                val reader = JSONTokener(buffered)
+                                (reader.nextValue() as? JSONObject)?.takeIf { reader.nextClean() == '\u0000' }
+                            }.getOrNull()
+                            if (wholeJson != null && wholeJson.isCompatibleDelta()) {
+                                processCompatibleChunk(wholeJson, "openai_compatible_jsonl")
+                            } else if (wholeJson != null) {
                                 val resultText = parseAnthropicNonStreaming(wholeJson)
                                     .ifBlank { parseOpenAiNonStreaming(wholeJson) }
                                 if (resultText.isNotBlank()) {
@@ -1789,53 +1826,9 @@ open class ClaudeProvider(
                                 }
                                 streamCompletionConfirmed = true
                             } else {
-                                // 再尝试逐行解析（JSONL），优先支持 OpenAI-style delta
-                                for (jsonLine in buffered.lineSequence()) {
-                                    val t = jsonLine.trim()
-                                    if (!t.startsWith("{")) continue
-                                    val obj = runCatching { JSONObject(t) }.getOrNull() ?: continue
-                                    val choices = obj.optJSONArray("choices")
-                                    val first = choices?.optJSONObject(0)
-                                    val delta = first?.optJSONObject("delta")
-                                    val content = delta?.optString("content", "").orEmpty()
-                                    if (content.isNotBlank()) {
-                                        emittedAny = true
-                                        tokenCacheManager.addOutputTokens(ChatUtils.estimateTokenCount(content))
-                                        onTokensUpdated(
-                                            tokenCacheManager.totalInputTokenCount,
-                                            tokenCacheManager.cachedInputTokenCount,
-                                            tokenCacheManager.outputTokenCount
-                                        )
-                                        emit(content)
-                                        receivedContent.append(content)
-                                    }
-                                    val finishReason =
-                                        if (first != null && first.has("finish_reason") && !first.isNull("finish_reason")) {
-                                            first.optString("finish_reason", "").trim()
-                                        } else {
-                                            ""
-                                        }
-                                    if (
-                                        finishReason.isNotEmpty() &&
-                                            !finishReason.equals("null", ignoreCase = true) &&
-                                            !finishReason.equals("none", ignoreCase = true)
-                                    ) {
-                                        streamCompletionConfirmed = true
-                                    }
-                                    counters.applyAnthropicUsage(
-                                        usage = obj.optJSONObject("usage"),
-                                        onTokensUpdated = onTokensUpdated,
-                                        source = "openai_compatible_jsonl",
-                                        overwriteOutputTokens = true,
-                                        onUsageReported = onUsageReported,
-                                        attemptNumber = currentAttempt,
-                                        completeSnapshot = true,
-                                        openAiCompatible = true,
-                                    )
-                                }
+                                processOpenAiCompatibleJsonLines(buffered)
                             }
                         }
-
                         if (!emittedAny && previewTrim.isNotEmpty() && looksLikeJson) {
                             AppLogger.w("AIService", "Claude流式响应未解析到任何内容，可能不是SSE，preview=${previewTrim.take(200)}")
                         }
@@ -1854,6 +1847,14 @@ open class ClaudeProvider(
                 }
                 if (stream && !streamCompletionConfirmed) {
                     throw IOException(context.getString(R.string.provider_error_network_interrupted))
+                }
+                val toolText = compatibleTools.render(receivedContent, ::parseAnthropicNonStreaming)
+                if (toolText.isNotEmpty()) {
+                    emit(toolText)
+                    receivedContent.append(toolText)
+                    if (shouldPropagateClaudeCancellation(isManuallyCancelled)) {
+                        throw UserCancellationException(context.getString(R.string.openai_error_request_cancelled))
+                    }
                 }
                 onUsageFinalized?.invoke(currentAttempt)
                 AppLogger.d("AIService", "【Claude】请求成功完成")

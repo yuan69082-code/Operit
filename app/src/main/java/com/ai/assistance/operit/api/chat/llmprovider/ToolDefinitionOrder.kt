@@ -23,7 +23,7 @@ internal object ToolDefinitionOrder {
         if (tools.any { !names.add(it.name) }) return tools
         if (tools is Explicit && tools.preference.any { it in names }) {
             val ranks = tools.preference.withIndex().associate { (index, name) -> name to index }
-            return tools.sortedBy { ranks[it.name] ?: Int.MAX_VALUE }
+            return tools.sortedWith(compareBy<ToolPrompt> { ranks[it.name] ?: Int.MAX_VALUE }.thenBy { it.name })
         }
         return tools.sortedBy { it.name }
     }

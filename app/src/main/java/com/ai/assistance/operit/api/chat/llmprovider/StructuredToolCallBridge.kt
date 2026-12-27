@@ -9,12 +9,29 @@ import com.ai.assistance.operit.util.ChatMarkupRegex
 import com.ai.assistance.operit.util.ChatUtils
 import kotlin.math.abs
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 
 internal object StructuredToolCallBridge {
     private const val PACKAGE_PROXY_TOOL_NAME = "package_proxy"
     private const val CLI_PROXY_TOOL_NAME = "proxy"
     private const val PROXY_TARGET_TOOL_NAME_PARAM = "tool_name"
+
+    // XML carries text. Only these two envelopes declare an object-valued params
+    // field. Other tools can legitimately take JSON-looking strings as input.
+    fun replayParameter(toolName: String, parameter: String, value: String): Any {
+        if (parameter != "params" || (toolName != PACKAGE_PROXY_TOOL_NAME && toolName != CLI_PROXY_TOOL_NAME) ||
+            !value.startsWith('{') || !value.endsWith('}')) return value
+        return try {
+            val input = JSONTokener(value)
+            val params = JSONObject(input)
+            if (input.nextClean() == '\u0000') params else value
+        } catch (_: JSONException) {
+            // Keep malformed history verbatim. Do not invent an empty or partial invocation.
+            value
+        }
+    }
 
     private enum class ProviderHistoryBlockType {
         ASSISTANT,
@@ -721,7 +738,7 @@ internal object StructuredToolCallBridge {
             ChatMarkupRegex.toolParamPattern.findAll(toolBody).forEach { paramMatch ->
                 val paramName = paramMatch.groupValues[1]
                 val paramValue = XmlEscaper.unescape(paramMatch.groupValues[2].trim())
-                params.put(paramName, paramValue)
+                params.put(paramName, replayParameter(toolName, paramName, paramValue))
             }
 
             val toolNamePart = sanitizeToolCallId(toolName)
