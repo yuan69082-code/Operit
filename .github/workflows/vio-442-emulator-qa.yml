@@ -3,29 +3,14 @@ on:
   push:
     branches: [test/vio-442-device-qa]
     paths: [.github/workflows/vio-442-emulator-qa.yml]
-permissions:
-  actions: read
+permissions: {}
 jobs:
   isolated-avd:
     if: github.repository == 'yuan69082-code/Operit' && github.ref == 'refs/heads/test/vio-442-device-qa'
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
-      - name: Read one pinned Android Build artifact from this repository
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          repo=yuan69082-code/Operit
-          gh api repos/$repo/actions/artifacts/18059925719 > artifact.json
-          jq -e '.digest=="sha256:44c6edf7508bafe1c1077a387908edbf6946324f6b01916eb75fa1970654e329" and .expired==false and .workflow_run.head_sha=="07eb2b9bb695cee4f4d62edbd37702df7e9f8f0a" and .workflow_run.id==52311143034 and .workflow_run.head_branch=="test/vio-442-integration-qa" and .name=="operit-android-176"' artifact.json
-          gh api repos/$repo/actions/artifacts/18059925719/zip > run.zip
-          echo '44c6edf7508bafe1c1077a387908edbf6946324f6b01916eb75fa1970654e329  run.zip' | sha256sum -c
-          unzip -Z1 run.zip |grep -E '^([A-Za-z0-9_-]+/)*app-debug[.]apk$' > apk.path
-          test "$(wc -l < apk.path)" = 1
-          unzip -p run.zip "$(cat apk.path)" > isolated.apk
-      - name: Verify isolated candidate and prepare disposable AVD
+      - name: Verify public +442 APK and prepare disposable AVD
         shell: bash
         run: |
           set -euo pipefail
@@ -34,11 +19,11 @@ jobs:
           if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
           test -w /dev/kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          sha256sum isolated.apk | tee evidence/digest.txt
-          jq '{digest, name, id, workflow_run}' artifact.json > evidence/build.json
+          curl -fsSL --retry 2 --max-time 120 https://github.com/yuan69082-code/Operit/releases/download/shared-v1.12.2-pc.1+442/app-debug.apk -o baseline.apk
+          echo "7578cea21c18d5038b5d03b3ad976eecf9d0daaec46efeadfc7c8d7f69fee813  baseline.apk" | tee evidence/digest.txt | sha256sum --check
           image='system-images;android-35;google_apis;x86_64'
           sdkmanager "$image" 'emulator' 'platform-tools' 'build-tools;35.0.0' > /tmp/vio-sdk.log
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs isolated.apk > evidence/cert.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs baseline.apk > evidence/cert.txt
           grep -F '11aab8ecd6c292e507fe4d75c9f6ae7bb6da535262b91d8c9618af815c4992dc' evidence/cert.txt
           export ANDROID_AVD_HOME="$RUNNER_TEMP/vio-test-avd"
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
@@ -94,9 +79,9 @@ jobs:
           grep -qx enabled evidence/imaging.txt
           grep -q arm64-v8a evidence/imaging.txt
           pkg=com.ai.assistance.operit.debug
-          timeout 180 adb install isolated.apk | tee evidence/install.txt
+          timeout 180 adb install baseline.apk | tee evidence/install.txt
           adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee evidence/identity.txt
-          grep -F 'versionCode=5300176' evidence/identity.txt
+          grep -F 'versionCode=5300442' evidence/identity.txt
           collect_qa_screen() {
             name="$1"
             adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' |tee "evidence/$name.focus"
@@ -122,44 +107,64 @@ jobs:
               sleep 2
             fi
           }
-          # Create only in the never-launched app directory of this single-use air-gapped AVD.
           test "$(adb shell cmd connectivity airplane-mode)" = enabled
-          python3 -m venv --without-pip "$RUNNER_TEMP/route-qa"
-          "$RUNNER_TEMP/route-qa/bin/python" -I -B - <<'SEED' | tee evidence/fixture.txt
-          """Private offline test-only fixture for a fresh disposable AVD. No app or real records are read."""
+          adb shell 'getprop persist.sys.locale; getprop ro.product.locale; settings get system font_scale; getprop persist.sys.timezone' >evidence/locale.txt
+          python3 -m venv --without-pip "$RUNNER_TEMP/shelf-test"
+          "$RUNNER_TEMP/shelf-test/bin/python" -I -B - <<'SEED' | tee evidence/fixture.txt
+          """A small, fixed, offline test profile for a never-launched disposable QA install."""
           from pathlib import Path
-          import sqlite3, json, time, hashlib
-          def seed(db):
-           assert not db.exists()
-           role='default_character'
-           scope='internal-state:'+role
-           now=int(time.time())//86400*86400000+43200000
+          from hashlib import sha256
+          import json, sqlite3
+          folder=Path('qa_shelf')
+          folder.mkdir()
+          A='default_character'
+          B='synthetic_second_owner'
+          t=1798286400000
+          def dump(x):return json.dumps(x,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+          def write(scope,data):
+           name=sha256(scope.encode()).hexdigest()+'.json'
+           with (folder/name).open('xb') as f:f.write(dump(data).encode())
+          def diaries(role,names):
            rows=[]
-           for index in range(8,0,-1):
-            activity_id=f'qa-activity-0{index}'
-            title=f'合成活动第{index}张'
-            stamp=now-index*60000
-            common=dict(owner=role,source_chat='qa-offline',activity_id=activity_id,version=1,at=stamp,visibility='user_visible_private_domain')
-            head=dict(common,id=activity_id,parent='private',storage_kind='activity',trigger='offline',source='contact',status='quiet',message_count=0,finished_at=stamp+1000,has_note=True,note_preview=title+' · 纸船')
-            body=title+' · 纸船'
-            if index==4:
-             body+='\n'+'\n'.join(f'第{i}行 纸船经过石桥，朝芦苇荡漂去。' for i in range(1,31))+'\n第4张最后一行'
-            part=dict(common,id=activity_id+':note',parent=activity_id,storage_kind='activity_part',kind='note',content=dict(text=body,origin='explicit_model_display_note',reality='SUBJECT_EXPRESSION_NOT_EXECUTION_PROOF'))
-            for item in [head,part]:
-             rows.append((scope,item['storage_kind'],item['id'],item['parent'],json.dumps(item,ensure_ascii=False)))
-           con=sqlite3.connect(db)
-           with con:
-            con.execute('CREATE TABLE category_current (scope TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, parent TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,kind,id))')
-            con.executemany('INSERT INTO category_current VALUES (?,?,?,?,?)',rows)
-            assert con.execute('PRAGMA integrity_check').fetchone()==('ok',)
-            assert [r[0] for r in con.execute("SELECT id FROM category_current WHERE scope=? AND kind='activity' ORDER BY rowid DESC",(scope,))]==['qa-activity-0'+str(n) for n in range(1,9)]
-           con.close()
-           print('8 synthetic activities + 8 parts, target 4 UTC stamp',now-240000,'database SHA256',hashlib.sha256(db.read_bytes()).hexdigest())
-          if __name__=='__main__': seed(Path('synthetic.sqlite'))
+           for i,suffix in enumerate(names):
+            row=dict(id='qa-note-'+str(i),title='KITE 河岸的散步 · '+suffix,date='2026-12-'+str(26-i),author='user',preview='我在木桥上放了一只风筝。'+suffix)
+            rows.append(row)
+            write('diary:'+role+':'+row['id'],dict(row,owner=role,text=row['preview'],version=1,created=t-i*86400000,updated=t-i*86400000,edited_by='user',source_chat='qa-offline'))
+           write('diary-index:'+role,dict(items=rows))
+          diaries(A,['白桦','灯塔'])
+          diaries(B,['乙的蓝伞不应出现'])
+          book='qa-winter'
+          chapter=dict(id='qa-c1',title='第一章 纸船',version='qa-v1',author=A,published=True,history=[])
+          write('study-chapter:'+A+':'+book+':qa-v1',dict(chapter,text='小船靠在石桥旁，船里有一封还没寄出的信。',at=t,photos=[]))
+          write('study-book:'+A+':'+book,dict(id=book,title='冬天的港口',author=A,updated=t,section='writing',category='daily',source='',notes=[],events=[],unread=1,chapters=[chapter]))
+          write('study-index:'+A,dict(books=[dict(id=book)]))
+          con=sqlite3.connect(folder/'internal-state-history.sqlite')
+          with con:
+           con.execute('CREATE TABLE category_current (scope TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, parent TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,kind,id))')
+           def keep(owner,kind,key,parent,**attrs):
+            data=dict(owner=owner,source_chat='qa-offline',storage_kind=kind,id=key,parent=parent,version=1,**attrs)
+            con.execute('INSERT INTO category_current VALUES(?,?,?,?,?)',('internal-state:'+owner,kind,key,parent,dump(data)))
+           keep(B,'dream','qa-foreign','private',at=t,content=dict(title='乙的蓝伞不应出现',content='另一个角色的合成梦。'))
+           for i in range(9,1,-1):
+            keep(A,'dream',f'qa-{i}','private',at=t-i*86400000,content=dict(title=f'纸船的第{i}场梦',content=f'窗前第{i}盏灯亮起。'))
+           for i in range(20):
+            keep(A,'dream_step','qa-tide:'+str(i),'qa-tide',at=t+i,status='completed',actor='environment' if i%2==0 else 'subject',text='晨雾里出现一只白鹭。' if i==0 else f'第{i+1}段，小船慢慢靠岸。')
+           keep(A,'dream_process','qa-tide','private',at=t,status='completed',rest_session='qa-nap',end_reason='woke_up',next_step=19,design=dict(rhythm='custom',intensity='normal',interactions=10))
+           assert con.execute('PRAGMA integrity_check').fetchone()==('ok',)
+           assert con.execute("SELECT count(*) FROM category_current WHERE scope=? AND kind IN ('dream','dream_process')",('internal-state:'+A,)).fetchone()==(9,)
+          con.close()
+          rows=[sha256(f.read_bytes()).hexdigest()+'  '+f.name for f in sorted(folder.iterdir())]
+          assert len(rows)==9 and len(set(rows))==9
+          print('\n'.join(rows))
           SEED
-          adb shell -T run-as "$pkg" sh -c "'mkdir -p files/companion && set -C && cat >files/companion/internal-state-history.sqlite'" < synthetic.sqlite
-          adb exec-out run-as "$pkg" cat files/companion/internal-state-history.sqlite > checked.sqlite
-          cmp synthetic.sqlite checked.sqlite
+          adb shell run-as "$pkg" mkdir -p files/companion
+          for path in qa_shelf/*; do
+            name="${path##*/}"
+            [[ "$name" == internal-state-history.sqlite || "$name" =~ ^[0-9a-f]{64}[.]json$ ]]
+            adb shell -T run-as "$pkg" sh -c "'set -C && cat >files/companion/$name'" < "$path"
+            adb exec-out run-as "$pkg" cat "files/companion/$name" > check.bin
+            cmp "$path" check.bin
+          done
           adb logcat -c
           adb shell wm dismiss-keyguard
           start_qa_app launch
@@ -196,7 +201,7 @@ jobs:
           start_qa_app second
           clear_notice
           collect_qa_screen second
-          "$RUNNER_TEMP/route-qa/bin/python" -I -B - <<'PYROUTE'
+          "$RUNNER_TEMP/shelf-test/bin/python" -I -B - <<'PYROUTE'
           """Disposable, offline Android UI route recorder. Never edits records, sends messages or approves a permission."""
           import subprocess as sp, pathlib, re, json, xml.etree.ElementTree as et, time, sys
           pkg='com.ai.assistance.operit.debug'
@@ -240,65 +245,115 @@ jobs:
            note(name,[n.get('text','')[:25] for n in et.fromstring(xml).iter('node') if n.get('text')][:12])
            return xml
           xml=(out/'second.xml').read_bytes()
-          def entries():
-           for node in et.fromstring(xml).iter('node'):
-            if node.get('package')!=pkg or node.get('enabled')!='true':continue
-            name=node.get('text') or node.get('content-desc') or ''
-            if not name:continue
-            x,t,r,b=map(int,re.findall(r'-?\d+',node.get('bounds')))
-            if x<r and t<b and 35<=t and b<1262:yield name,x,t,r,b
-          def center(item):return ((item[1]+item[3])//2,(item[2]+item[4])//2)
-          def find(label):
-           return [a for a in entries() if a[0].startswith(label)]
-          def tap(name,item):
+          def open_page(name,*labels,tab=False,scroll=0):
            global xml
-           note('tap',name,item[0][:25],center(item))
-           adb('shell','input','tap',*center(item));xml=shot(name)
-          def slide(name,dy):
+           for i in range(scroll+1):
+            where=locate(xml,labels,tab)
+            if where:
+             note('tap',name,*where)
+             adb('shell','input','tap',where[1],where[2])
+             xml=shot(name)
+             return True
+            if i<scroll:
+             note('swipe-up',name,i)
+             adb('shell','input','swipe',420,951,420,330,364)
+             xml=shot(name+'-scroll-'+str(i))
+           note('unconfirmed',name,labels)
+           return False
+          def root(name,label):
            global xml
-           note('slide',name,dy)
-           adb('shell','input','swipe',410,890,410,890-dy,585)
+           if not locate(xml,(label,),True):
+            note('back',name)
+            adb('shell','input','keyevent','KEYCODE_BACK')
+            xml=shot(name+'-back')
+           return open_page(name,label,tab=True)
+          def matching(fn):
+           for n in et.fromstring(xml).iter('node'):
+            if n.get('package')!=pkg or n.get('enabled')!='true':continue
+            x,y,u,v=map(int,re.findall(r'-?\d+',n.get('bounds')))
+            if not (0<=x<u<=720 and 42<y<v<1150 and v-y>17):continue
+            for t in (n.get('text'),n.get('content-desc')):
+             if t and fn(t):yield (t,(x+u)//2,(y+v)//2)
+          def findTap(name,fn,scroll=0,dy=346,justLook=False):
+           global xml
+           for step in range(scroll+1):
+            hits=list(matching(fn))
+            if len(hits)==1:
+             txt,x,y=hits[0];note('visible',name,txt[:64],x,y)
+             if justLook:
+              xml=shot(name);return True
+             note('tap',name,x,y);adb('shell','input','tap',x,y);xml=shot(name);return True
+            if step<scroll:
+             note('scroll',name,dy)
+             adb('shell','input','swipe',392,942,392,942-dy,501)
+             xml=shot(name+'-find-'+str(step))
+           note('unconfirmed',name);return False
+          def back(name):
+           global xml
+           adb('shell','input','keyevent','KEYCODE_BACK')
            xml=shot(name)
-          for index in range(5):
-           if find('日程与活动'):break
-           slide('find-clock-'+str(index),353)
-          tap('clock',find('日程与活动')[0])
-          if not find('当天活动与随记'):xml=shot('clock-wait')
-          tap('today',find('当天活动与随记')[0])
-          label='合成活动第4张'
-          for index in range(10):
-           previews=find(label)
-           if previews:
-            preview=previews[0]
-            buttons=[button for button in find('展开当时的记录') if 0<=button[2]-preview[4]<120 and button[4]<1100]
-            if buttons and 215<preview[2]<894:break
-            if preview[2]<=215:
-             adb('shell','input','swipe',410,350,410,545,500);xml=shot('prepare-target-'+str(index));continue
-           slide('before-'+str(index),295)
-          else:raise ValueError('no middle activity')
-          note('target-preview',preview)
-          tap('expanded',buttons[0])
-          for index in range(16):
-           buttons=find('收起活动记录')
-           if buttons and buttons[0][2]>154 and buttons[0][4]<1110:break
-           slide('long-'+str(index),430 if not buttons else 180)
-          else:raise ValueError('missing end')
-          assert any('第4张最后一行' in v[0] for v in entries())
-          (out/'end.png').write_bytes(adb('exec-out','screencap','-p'))
-          note('last-line-present')
-          note('tap-collapse',center(buttons[0]))
-          adb('shell','input','tap',*center(buttons[0]))
-          time.sleep(0.55)
-          (out/'immediate.png').write_bytes(adb('exec-out','screencap','-p'))
-          xml=shot('collapsed')
-          note('after-no-reverse-scroll',find(label),find('合成活动第1张'),[(n[:7],t,b) for n,x,t,r,b in find('合成活动第')])
-          note('result','target visible' if find(label) else 'target NOT visible')
+          def homeTab(name,label):
+           global xml
+           for i in range(4):
+            if locate(xml,(label,),True):return open_page(name,label,tab=True)
+            if i<3:back(name+'-back-'+str(i))
+           note('unconfirmed',name)
+           return False
+          def rests():
+           global xml
+           if not homeTab('private','私域'):return
+           for i in range(5):
+            if locate(xml,('休息',)):break
+            anchor=next((v for name in ('当前','挂心的事','人格与自我','偏好','关系','牵挂与事件','相互影响','打算与行动','心绪','联系','念头','记忆','内在状态','时间','生活') if (v:=locate(xml,(name,))) and v[2]<1060),None)
+            if not anchor:break
+            note('swipe-left',anchor)
+            adb('shell','input','swipe',612,anchor[2],68,anchor[2],390)
+            xml=shot('rest-tabs-'+str(i))
+           if not open_page('rest','休息'):return
+           if not findTap('archive',lambda s:s.strip('▸▾▶▼ ').startswith('完整梦境'),scroll=7,dy=545):return
+           if not findTap('dream-front',lambda s:'参与式梦' in s,scroll=4,dy=330,justLook=True):return
+           if findTap('dream-detail',lambda s:'参与式梦' in s):
+            note('dream-count-read',[(s,x,y) for s,x,y in matching(lambda s:'10' in s or '次' in s)])
+            back('dream-return')
+          def writing():
+           global xml
+           if not homeTab('space','空间') or not open_page('study','书房',scroll=2):return
+           if not open_page('writing','写作'):return
+           if not findTap('book-open',lambda s:s.startswith('冬天的港口 · ') and ('章未看' in s or '条未读' in s),scroll=5,dy=402):
+            if not findTap('book-open',lambda s:'冬天的港口，打开书页' in s):return
+           if findTap('open-update',lambda s:s.startswith('阅读未看章节') or ('条更新与留言' in s and s.startswith('查看'))):
+            note('actual-page',[(s[:48],x,y) for s,x,y in matching(lambda s:'石桥旁' in s or '没有' in s or '第一章' in s)])
+          def search():
+           global xml
+           if not homeTab('space-again','空间') or not open_page('study-again','书房',scroll=2):return
+           if not open_page('study-search','搜索整个书房','搜索书架、日记、资料与来源'):return
+           fields=[n for n in et.fromstring(xml).iter('node') if n.get('package')==pkg and n.get('class')=='android.widget.EditText']
+           if len(fields)!=1:note('unconfirmed','search-field');return
+           x,y,u,v=map(int,re.findall(r'-?\d+',fields[0].get('bounds')))
+           assert 0<x<u<=720 and 150<y<v<1000
+           note('type','KITE')
+           adb('shell','input','tap',(x+u)//2,(y+v)//2);time.sleep(.6)
+           adb('shell','input','text','KITE');time.sleep(.6)
+           if b'mInputShown=true' in adb('shell','dumpsys','input_method'):adb('shell','input','keyevent','KEYCODE_BACK')
+           xml=shot('kite')
+           if not list(matching(lambda s:s=='KITE')):note('unconfirmed','search-input');return
+           note('check-visible-by-title',[(s,x,y) for s,x,y in matching(lambda s:'KITE 河岸' in s or '本' in s)])
+           if list(matching(lambda s:'乙的蓝伞' in s)):raise RuntimeError('other profile appeared')
+           if findTap('kite-open',lambda s:'灯塔，打开书页' in s,scroll=2,dy=224):
+            back('kite-back')
+           if len(list(matching(lambda s:s=='查看标题')))==1:
+            if findTap('kite-titles',lambda s:s=='查看标题'):
+             if findTap('kite-chosen',lambda s:s.endswith('· 灯塔')):back('kite-title-return')
+          for route in (rests,writing,search):
+           note('begin',route.__name__)
+           route()
+          note('route-collection-ended')
           PYROUTE
           test "$cold" = OK
       - name: Store synthetic QA evidence only
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-activity-176
+          name: android15-shelf-442
           path: evidence/
           retention-days: 7
