@@ -46,6 +46,21 @@ class SafFileSystemTools(
         return if (env.isBlank()) "repo" else env
     }
 
+    // Include both the tree grant and the document ID. A bookmark name and a
+    // relative path may resolve to a different file by the time Save is pressed.
+    // The marker may only reject a mismatch, never select an URI or grant access.
+    private fun workspaceSafSource(uri: Uri): String =
+        java.util.UUID.nameUUIDFromBytes(uri.toString().toByteArray(Charsets.UTF_8)).toString()
+
+    private class WorkspaceSourceChanged : IllegalStateException(
+        "书签或文件已更换，操作未执行。请刷新目录，保留草稿并重新打开目标文件核对。"
+    )
+
+    private fun requireWorkspaceSource(tool: AITool, uri: Uri?) {
+        val expected = tool.parameters.firstOrNull { it.name == ToolInputs.WORKSPACE_SAF_SOURCE }?.value ?: return
+        if (uri == null || expected != workspaceSafSource(uri)) throw WorkspaceSourceChanged()
+    }
+
     private fun extractSafBookmarkNameOrNull(environment: String?): String? {
         val env = environment ?: return null
         val trimmed = env.trim()
@@ -465,13 +480,7 @@ class SafFileSystemTools(
         val operation = if (move) "move" else "copy"
         val source = param("source").orEmpty()
         val dest = param("destination").orEmpty()
-        val defaultEnv = param("environment")
-        val explicitSource = param("source_environment")?.takeUnless { it.isBlank() }
-        val explicitDestination = param("dest_environment")?.takeUnless { it.isBlank() }
-        // The original mixed content-URI/local-path form has no per-endpoint environments.
-        val legacyMixed = explicitSource == null && explicitDestination == null && isContentUri(source) != isContentUri(dest)
-        val sourceEnv = explicitSource ?: if (legacyMixed && !isContentUri(source)) "android" else defaultEnv
-        val destEnv = explicitDestination ?: if (legacyMixed && !isContentUri(dest)) "android" else defaultEnv
+        val (sourceEnv, destEnv) = ToolInputs.copyEnvironments(tool)
         val env = resolveEnvLabel(sourceEnv)
         var changed = false
         var writing = false
@@ -703,6 +712,7 @@ class SafFileSystemTools(
                             error = "Invalid repository path: $parentStr"
                         )
 
+                    requireWorkspaceSource(tool, parentUri)
                     val created = createChildDocumentOrNull(parentUri, name, DocumentsContract.Document.MIME_TYPE_DIR)
                     return@withContext if (created != null) {
                         ToolResult(
@@ -733,6 +743,7 @@ class SafFileSystemTools(
                                     result = FileOperationData(operation = "mkdir", env = envLabel, path = path, successful = false, details = "Invalid repository path"),
                                     error = "Invalid repository path: $parentPath"
                                 )
+                            requireWorkspaceSource(tool, parentUri)
                             val created = createChildDocumentOrNull(parentUri, name, DocumentsContract.Document.MIME_TYPE_DIR)
                                 ?: return@withContext ToolResult(
                                     toolName = tool.name,
@@ -845,7 +856,14 @@ class SafFileSystemTools(
                     val (parent, name) = synthetic ?: if (!isContentUri(path)) splitParentAndNameForAbsolutePath(path)
                         ?: error("An existing root is not a new file") else error("An existing document URI cannot be created")
                     val parentUri = requireNotNull(resolveMutationPath(parent, environment)) { "Unknown parent: $parent" }
+                    requireWorkspaceSource(tool, parentUri)
                     createNewNamedFile(toTreeDocumentUri(parentUri) ?: parentUri, name).also { newFile = it }
+                } else if (tool.parameters.any { it.name == ToolInputs.WORKSPACE_SAF_SOURCE }) {
+                    // Editor saves must use the resolved, checked document itself. A missing
+                    // document must not turn this write into a create in a new directory.
+                    val existing = resolveMutationPath(path, environment)
+                    requireWorkspaceSource(tool, existing)
+                    requireNotNull(existing)
                 } else if (synthetic != null) {
                     val (parentStr, name) = synthetic
                     val parentUri = resolveMutationPath(parentStr, environment)
@@ -993,7 +1011,7 @@ class SafFileSystemTools(
                         successful = false,
                         details = "Error writing file: ${e.message}",
                         destination = retained?.toString(),
-                        changed = retained?.let { true }
+                        changed = if (e is WorkspaceSourceChanged) false else retained?.let { true }
                     ),
                     error = "Error writing file: ${e.message}",
                     executionStatus = retained?.let { "partial" }
@@ -1139,10 +1157,12 @@ class SafFileSystemTools(
 
         return withContext(Dispatchers.IO) {
             try {
+                requireWorkspaceSource(tool, docUri)
                 val childrenUri = childrenQuery.first
                 val cursor = contentResolver.query(
                     childrenUri,
                     arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                         android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                         android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
                         android.provider.DocumentsContract.Document.COLUMN_SIZE,
@@ -1161,6 +1181,7 @@ class SafFileSystemTools(
 
                 val entries = mutableListOf<DirectoryListingData.FileEntry>()
                 cursor.use {
+                    val idIdx = it.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                     val nameIdx = it.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                     val mimeIdx = it.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
                     val sizeIdx = it.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_SIZE)
@@ -1179,7 +1200,10 @@ class SafFileSystemTools(
                                 isDirectory = isDir,
                                 size = size,
                                 permissions = guessPermissions(),
-                                lastModified = formatLastModified(lastModified)
+                                lastModified = formatLastModified(lastModified),
+                                safSource = if (idIdx < 0 || it.isNull(idIdx)) null else workspaceSafSource(
+                                    DocumentsContract.buildDocumentUriUsingTree(docUri, it.getString(idIdx))
+                                )
                             )
                         )
                     }
@@ -1188,7 +1212,7 @@ class SafFileSystemTools(
                 ToolResult(
                     toolName = tool.name,
                     success = true,
-                    result = DirectoryListingData(path = path, entries = entries, env = envLabel),
+                    result = DirectoryListingData(path = path, entries = entries, env = envLabel, safSource = workspaceSafSource(docUri)),
                     error = ""
                 )
             } catch (e: Exception) {
@@ -1317,6 +1341,7 @@ class SafFileSystemTools(
         try {
             require(path.isNotBlank()) { "Path parameter is required" }
             val uri = requireNotNull(endpoint(path, env, destination = false).document) { "Invalid repository path: $path" }
+            requireWorkspaceSource(tool, uri)
             val entry = documentEntry(uri)
             val tree = when {
                 !entry.directory -> emptyMap()
@@ -1552,6 +1577,7 @@ class SafFileSystemTools(
 
         return withContext(Dispatchers.IO) {
             try {
+                requireWorkspaceSource(tool, uri)
                 readDocument(tool, uri, path, envLabel)?.let { return@withContext it }
                 if (textOnly) {
                     val sample = readUpToBytes(uri, 512).first
@@ -1641,6 +1667,7 @@ class SafFileSystemTools(
 
         return withContext(Dispatchers.IO) {
             try {
+                requireWorkspaceSource(tool, uri)
                 val input = contentResolver.openInputStream(uri)
                     ?: return@withContext ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "Failed to open uri: $path")
                 val bytes = input.use { it.readBytes() }

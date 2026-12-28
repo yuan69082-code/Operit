@@ -430,7 +430,9 @@ data class DirectoryListingData(
         val path: String,
         val entries: List<FileEntry>,
         @EncodeDefault
-        val env: String = "android"
+        val env: String = "android",
+        // Local editor consistency metadata. Keep the serialized tool result unchanged.
+        @kotlinx.serialization.Transient @kotlin.jvm.Transient val safSource: String? = null
 ) : ToolResultData() {
     @Serializable
     data class FileEntry(
@@ -438,7 +440,8 @@ data class DirectoryListingData(
             val isDirectory: Boolean,
             val size: Long,
             val permissions: String,
-            val lastModified: String
+            val lastModified: String,
+            @kotlinx.serialization.Transient @kotlin.jvm.Transient val safSource: String? = null
     )
 
     override fun toString(): String {

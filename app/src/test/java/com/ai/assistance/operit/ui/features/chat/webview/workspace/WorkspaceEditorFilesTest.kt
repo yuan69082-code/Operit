@@ -142,4 +142,19 @@ class WorkspaceEditorFilesTest {
         }
         assertFalse(a.readText().parameters.any { it.name == ToolInputs.WORKSPACE_LINUX_SOURCE })
     }
+
+    @Test fun reboundBookmarkWithSameNameCannotReplaceAnOpenDraftOrItsSaveTarget() {
+        val old = OpenFileInfo("/same.txt", "B", 0, environment = "repo:B", safSource = "original")
+        val replacement = old.copy(content = "D", safSource = "replacement")
+        val tabs = WorkspaceEditorTabs().open(old).edit(old.location, "B draft").open(replacement)
+        val draft = tabs.files.first()
+        assertEquals(listOf("B draft", "D"), tabs.files.map { it.content })
+        assertEquals(setOf(old.location), tabs.dirty)
+        assertNotEquals(draft.location.cacheId(), replacement.location.cacheId())
+        for (request in listOf(draft.location.readText(), draft.location.tool("read_file_binary"), draft.writeEditedText())) {
+            assertEquals("original", request.parameters.single { it.name == ToolInputs.WORKSPACE_SAF_SOURCE }.value)
+        }
+        val rejected = ToolResult("write_file", false, StringResultData(""), "changed")
+        assertSame(tabs, tabs.afterSave(draft, rejected, true))
+    }
 }

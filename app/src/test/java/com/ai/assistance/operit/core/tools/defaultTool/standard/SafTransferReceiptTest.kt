@@ -12,6 +12,8 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
+import com.ai.assistance.operit.core.tools.DirectoryListingData
+import com.ai.assistance.operit.core.tools.ToolInputs
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolParameter
 import com.ai.assistance.operit.data.preferences.ApiPreferences
@@ -306,5 +308,32 @@ class SafTransferReceiptTest {
         assertTrue(provider.deletes.isEmpty())
         assertEquals(listOf("B"), provider.outputs)
         assertArrayEquals(original, provider.bytes.getValue("F").readBytes())
+    }
+
+    @Test fun aReplacedOrRemovedDocumentIsNeverOpenedOrRecreatedByAnOldEditor() = runBlocking {
+        val (provider, fs) = setup()
+        val keep = "KEEP-0123456789".toByteArray()
+        val env = "environment" to "repo:sample"
+        val path = "path" to "/same.txt"
+        provider.file("F", "T", "same.txt", keep)
+        suspend fun marker(): String {
+            val listing = fs.listFiles(action("list_files", env, "path" to "/")).result as DirectoryListingData
+            return requireNotNull(listing.entries.single { it.name == "same.txt" }.safSource)
+        }
+        val original = marker()
+        val save = action("write_file", env, path, "content" to "draft", ToolInputs.WORKSPACE_SAF_SOURCE to original)
+        provider.names["F"] = "renamed.txt"
+        assertFalse(fs.writeFile(save).success)
+        assertTrue(provider.created.isEmpty())
+        provider.file("G", "T", "same.txt", keep)
+        assertFalse(fs.writeFile(save).success)
+        assertTrue(provider.outputs.isEmpty())
+        assertArrayEquals(keep, provider.bytes.getValue("F").readBytes())
+        assertArrayEquals(keep, provider.bytes.getValue("G").readBytes())
+        val current = marker()
+        assertNotEquals(original, current)
+        assertTrue(fs.writeFile(action("write_file", env, path, "content" to "", ToolInputs.WORKSPACE_SAF_SOURCE to current)).success)
+        assertEquals(listOf("G"), provider.outputs)
+        assertEquals(0L, provider.bytes.getValue("G").length())
     }
 }
