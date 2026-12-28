@@ -6,6 +6,10 @@ import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.core.tools.ToolExecutionLimits
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolResult
+import com.tom_roush.pdfbox.contentstream.operator.Operator
+import com.tom_roush.pdfbox.contentstream.operator.OperatorName
+import com.tom_roush.pdfbox.cos.COSBase
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
@@ -138,8 +142,22 @@ internal object DocumentFileReader {
 
             // One PDFBox pass keeps physical page numbers even when a page has no content stream.
             val text = mutableMapOf<Int, String>()
+            val imagePages = mutableSetOf<Int>()
             val writer = StringWriter()
             val stripper = object : PDFTextStripper() {
+                // A selectable footer can coexist with a scanned body. Observe actual image draws
+                // (including forms) instead of a shared resource list, without decoding bitmaps.
+                override fun processOperator(operator: Operator, operands: MutableList<COSBase>) {
+                    when (operator.name) {
+                        OperatorName.BEGIN_INLINE_IMAGE -> imagePages.add(currentPageNo)
+                        OperatorName.DRAW_OBJECT -> {
+                            val name = operands.firstOrNull() as? COSName
+                            if (name != null && resources.isImageXObject(name)) imagePages.add(currentPageNo)
+                        }
+                    }
+                    super.processOperator(operator, operands)
+                }
+
                 override fun endPage(page: PDPage) {
                     super.endPage(page)
                     text[currentPageNo] = writer.toString().trimEnd('\r', '\n')
@@ -154,25 +172,43 @@ internal object DocumentFileReader {
             var ocrUnavailable = false
             for (number in first..last) {
                 val native = text[number].orEmpty()
-                var skipped = false
-                val value = if (native.isNotBlank()) native else try {
+                val mixed = native.isNotBlank() && number in imagePages
+                // Preserve the scan-only behavior. For mixed pages, render just a single selected
+                // page, never every page with an illustration in a multipage preview.
+                val recognize = native.isBlank() || (mixed && first == last)
+                var failed = false
+                val recognized = if (!recognize) "" else try {
                     ocr(file, number)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    // Rendering or recognition failed for this page. Preserve other native text.
                     ocrUnavailable = true
-                    skipped = true
+                    failed = true
                     ""
                 }
-                if (value.isNotBlank()) found = true
+                if (native.isNotBlank() || recognized.isNotBlank()) found = true
                 if (output.isNotEmpty()) output.append('\n')
-                if (tool.name != "read_file_full") {
+                if (tool.name != "read_file_full" || mixed) {
                     output.append("[PDF $number/$pages")
-                    if (native.isBlank() && value.isNotBlank()) output.append(" · OCR")
+                    if (native.isBlank() && recognized.isNotBlank()) output.append(" · OCR")
                     output.append("]\n")
                 }
-                output.append(value.ifBlank { if (skipped) "[此页无法打开识别]" else "[此页未识别到文字]" })
+                if (mixed) {
+                    val inspect = "请查看原件第 ${number} 页，或将该页导出为图片再上传。"
+                    val hasAdditionalText = recognized.isNotBlank() && recognized.trim() != native.trim()
+                    val note = when {
+                        !recognize -> "仅文本层，页内图片可能含正文。用 read_file 沿用原路径和环境，start_page=$number end_page=$number 识别此页。"
+                        failed -> "仅文本层，页面渲染或图片识别未完成。$inspect"
+                        !hasAdditionalText -> "仅文本层，OCR 未检出额外文字。$inspect"
+                        else -> "文本层与整页 OCR 分列，识别文字可能重复或有误。"
+                    }
+                    output.append('[').append(note).append("]\n").append(native)
+                    if (hasAdditionalText) output.append("\n[整页 OCR]\n").append(recognized)
+                } else {
+                    output.append(native.ifBlank { recognized }.ifBlank {
+                        if (failed) "[此页无法打开识别]" else "[此页未识别到文字]"
+                    })
+                }
             }
             if (!found && ocrUnavailable) throw NoText("PDF 第 $first–$last 页（共 $pages 页）无可提取文本，图片识别未完成。")
             if (!found) throw NoText("PDF 第 $first–$last 页（共 $pages 页）没有可提取或识别的文字。请核对扫描质量或查看原件。")

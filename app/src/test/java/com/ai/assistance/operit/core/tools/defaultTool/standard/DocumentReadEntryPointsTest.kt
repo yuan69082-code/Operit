@@ -16,6 +16,9 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.PDResources
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB
+import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import java.io.File
 import kotlinx.coroutines.flow.single
@@ -126,6 +129,61 @@ class DocumentReadEntryPointsTest {
         }
         val throughEnd = read(file, "read_file_part", "start_line" to "2", "end_line" to "10")
         assertEquals("2| b\n3| c", (throughEnd.result as FilePartContentData).content)
+    }
+
+    @Test fun imageAndFooterOfferTargetedOcrWithoutTreatingTheFooterAsTheWholePage() = runBlocking {
+        val file = temp.newFile("mixed.pdf")
+        PDDocument().use { doc ->
+            // Both pages can reference the bitmap, but only the second page actually draws it.
+            val shared = PDResources()
+            val bitmap = PDImageXObject(doc).apply {
+                width = 1
+                height = 1
+                bitsPerComponent = 8
+                colorSpace = PDDeviceRGB.INSTANCE
+                cosObject.createOutputStream().use { it.write(byteArrayOf(0, 0, 0)) }
+            }
+            for (n in 1..2) {
+                val page = PDPage().apply { resources = shared }
+                doc.addPage(page)
+                PDPageContentStream(doc, page).use { canvas ->
+                    if (n == 2) canvas.drawImage(bitmap, 20f, 400f, 100f, 100f)
+                    canvas.beginText()
+                    canvas.setFont(PDType1Font.HELVETICA, 11f)
+                    canvas.newLineAtOffset(20f, 20f)
+                    canvas.showText("Footer $n")
+                    canvas.endText()
+                }
+            }
+            doc.save(file)
+        }
+        val preview = (read(file).result as FileContentData).content
+        assertTrue("Footer 1" in preview && "Footer 2" in preview)
+        assertTrue("仅文本层" in preview && "start_page=2 end_page=2" in preview)
+        assertFalse("start_page=1" in preview)
+
+        val page = AITool("read_file", listOf(ToolParameter("start_page", "2"), ToolParameter("end_page", "2")))
+        val calls = mutableListOf<Int>()
+        suspend fun readSecond(ocr: () -> String): String {
+            val result = DocumentFileReader.read(page, file, file.path, "android", "pdf") { _, number ->
+                calls += number
+                ocr()
+            }
+            assertTrue(result.error, result.success)
+            return (result.result as FileContentData).content
+        }
+        val unavailable = readSecond { error("offline") }
+        assertTrue("Footer 2" in unavailable && "识别未完成" in unavailable && "图片" in unavailable)
+        for (text in listOf("", "Footer 2")) {
+            val result = readSecond { text }
+            assertTrue("仅文本层" in result && "Footer 2" in result && "未检出额外文字" in result)
+        }
+        val recognized = readSecond { "Body from image" }
+        assertTrue("Footer 2" in recognized && "[整页 OCR]" in recognized && "Body from image" in recognized)
+        assertFalse("Footer 1" in recognized)
+        val cancelled = runCatching { readSecond { throw kotlinx.coroutines.CancellationException() } }
+        assertTrue(cancelled.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(List(5) { 2 }, calls)
     }
 
     @Test fun recognizerFailureAndBlankPageHaveDifferentReceipts() = runBlocking {
