@@ -105,6 +105,7 @@ internal object EpisodeResidue {
         // Copy only the inputs required by timeView; source snapshots can be much larger.
         val stub = JSONObject().put("id", row.getString("id")).put("version", row.getInt("version"))
             .put("at", row.getLong("at")).put("category_family", family)
+            .put("paused_elapsed", row.opt("paused_elapsed"))
             .put("category_time_rule", row.optJSONObject("category_time_rule"))
             .put("content", JSONObject().put("category_ref", category).put("intensity", body.opt("intensity")))
         val view = CategoryEvents.timeView(data, stub, now, profile)

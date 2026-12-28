@@ -15,7 +15,10 @@ internal object SubjectOrigins {
     }
 
     fun record(row: JSONObject): JSONObject? = pointer(row.optString("owner"), row.optString("storage_kind"),
-        row.optString("id"), row.opt("version"))
+        row.optString("id"), row.opt("version"))?.also { pointer ->
+            if (row.optString("storage_kind") == "activity_part")
+                LifeOrigin.attach(pointer, row, row, row.optString("source_chat"))
+        }
 
     fun origin(source: JSONObject, owner: String, chat: String): JSONObject? {
         if (source.optString("owner") != owner || source.optString("status") != "retrieved" ||
@@ -31,10 +34,11 @@ internal object SubjectOrigins {
         return when (source.getString("type")) {
             "memory_record" -> pointer(owner, "memory", loc.optString("uuid"), loc.opt("revision"))
             "saved_chat_excerpt" -> pointer(owner, "message", loc.optString("message_id"), source.opt("at"))
+            "saved_study_note" -> pointer(owner, "study_note", loc.optString("note_id"), source.opt("at"))
             "saved_study_reply" -> pointer(owner, "study_reply", loc.optString("reply_id"), source.opt("at"))
             "actual_operation" -> pointer(owner, "action", loc.optString("action_id"), loc.opt("version"))
             else -> pointer(owner, loc.optString("kind"), loc.optString("id"), loc.opt("version"))
-        }
+        }?.also { pointer -> LifeOrigin.attach(pointer, source, loc, chat) }
     }
 
     /** Immutable input events have one version. A reference never grants the right
@@ -58,7 +62,7 @@ internal object SubjectOrigins {
 
     /** Run only on already validated report rows. Preserve normal evidence snapshots
      * and read rights; only the links below are shared across kinds. */
-    fun bind(row: JSONObject, frame: InternalStateFrame) {
+    fun bind(row: JSONObject, frame: InternalStateFrame, events: JSONArray? = null) {
         val kind = row.optString("storage_kind")
         if (kind !in adopted || row.optString("owner") != frame.roleId) return
         val content = row.getJSONObject("content")
@@ -71,7 +75,11 @@ internal object SubjectOrigins {
             if (source != null && source.optString("id") == ref) {
                 origin(source, frame.roleId, frame.chatId)?.let(links::add)
             } else if (ref in frame.eventIds) {
-                pointer(frame.roleId, "event", ref, 1)?.let(links::add)
+                pointer(frame.roleId, "event", ref, 1)?.let { pointer ->
+                    if (events != null && binding.optString("source") == "user_message")
+                        LifeOrigin.attachInput(pointer, binding, events, frame.chatId)
+                    links.add(pointer)
+                }
                 if (binding.optString("source") == "user_message" &&
                     ref == "input:" + frame.id.removePrefix("state-frame:")) row.put("user_input_evidence", ref)
             }

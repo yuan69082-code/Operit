@@ -791,6 +791,21 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         }
     }
 
+    /** User journal only. Freeze membership and order without retaining bodies or an open database.
+     * Row replacement is intentional elsewhere, including selection of newly resumed activities. */
+    internal fun visibleRecordKeys(kind: String, parent: String): List<Pair<String, String>> {
+        require(kind in setOf("activity", "activity_part", "waking_note", "visible_runs"))
+        require(if (kind == "activity_part") parent.isNotBlank() else parent == "private")
+        if (!file.exists()) return emptyList()
+        val query = if (kind == "visible_runs")
+            "SELECT kind,id FROM category_current WHERE scope=? AND kind IN ('runtime_run','peer_run') AND parent=? ORDER BY rowid DESC"
+        else "SELECT kind,id FROM category_current INDEXED BY category_recent WHERE scope=? AND kind=? AND parent=? ORDER BY rowid DESC"
+        val args = if (kind == "visible_runs") arrayOf(scope, parent) else arrayOf(scope, kind, parent)
+        return db().rawQuery(query, args).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) }
+        }
+    }
+
     fun categoryPage(kind: String, offset: Int, limit: Int, parent: String?): List<JSONObject> {
         require(offset >= 0 && limit in 1..21)
         if (!file.exists()) return emptyList()
@@ -810,6 +825,19 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         val index = if (privateRecent || (orderedQueue && actualParent != null)) " INDEXED BY category_recent" else ""
         return payloadPage("category_current", "$index WHERE scope=? AND kind=?$filter ORDER BY $order LIMIT ? OFFSET ?",
             args.toTypedArray())
+    }
+
+    /** The room holds the role lock. Keep only keys in the cursor and stop decoding on demand. */
+    internal fun roomHeads(kind: String, visit: (JSONObject) -> Boolean) {
+        require(kind == "episode" || kind == SubjectConcerns.INDEX)
+        if (!file.exists()) return
+        val sql = "SELECT id FROM category_current WHERE scope=? AND kind=? AND parent!='inactive' ORDER BY rowid DESC"
+        db().rawQuery(sql, arrayOf(scope, kind)).use { keys ->
+            while (keys.moveToNext()) {
+                val row = categoryRow(kind, keys.getString(0)) ?: continue
+                if (!visit(row)) break
+            }
+        }
     }
 
     internal fun episodeResidue(data: JSONObject, now: Long, chat: String): JSONArray {
@@ -1067,11 +1095,14 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             db.setTransactionSuccessful()
             db.endTransaction()
             writing = false
-            if (pendingRevisions.isNotEmpty()) synchronized(changeLog) {
-                for (key in pendingRevisions) {
-                    changeLog.addLast(Triple(++epoch, scope, key))
-                    if (changeLog.size > MAX_CHANGES) changeLog.removeFirst()
+            if (pendingRevisions.isNotEmpty()) {
+                synchronized(changeLog) {
+                    for (key in pendingRevisions) {
+                        changeLog.addLast(Triple(++epoch, scope, key))
+                        if (changeLog.size > MAX_CHANGES) changeLog.removeFirst()
+                    }
                 }
+                RoomLifeChanges.committed(scope, pendingRevisions)
                 pendingRevisions.clear()
             }
         }

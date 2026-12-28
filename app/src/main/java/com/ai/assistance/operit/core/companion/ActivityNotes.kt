@@ -1,6 +1,8 @@
 package com.ai.assistance.operit.core.companion
 
 import android.content.Context
+import com.ai.assistance.operit.data.model.ChatMessage
+import com.ai.assistance.operit.data.model.ChatMessageDisplayMode
 import com.ai.assistance.operit.data.model.ToolResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -17,6 +19,23 @@ internal object ActivityNotes {
         internal val released = kotlinx.coroutines.CompletableDeferred<Unit>()
         internal var ownerCompletion: kotlinx.coroutines.DisposableHandle? = null
         @Volatile internal var opportunity: AutonomousChoiceMaterials.Opportunity? = null
+
+        // Stream snapshots may precede a final update. Remember only rows inserted by
+        // this lease, including background upserts. A historical edit has no such claim.
+        private val inserted = ConcurrentHashMap<Long, Long>()
+        fun insertedMessage(rowId: Long, message: ChatMessage) {
+            if (message.isPublicAssistant()) inserted[rowId] = message.timestamp
+        }
+
+        fun ownsMessage(rowId: Long, timestamp: Long, contact: () -> JSONObject?): Boolean {
+            if (inserted[rowId] == timestamp) return true
+            // A resumed activity or explicit wake can already have a durable contact.
+            val saved = contact() ?: return false
+            return saved.optString("owner") == role && saved.optString("activity_id") == id &&
+                saved.optString("parent") == id && saved.optString("source_chat") == chat &&
+                saved.optString("chat") == chat && saved.optLong("timestamp") == timestamp &&
+                if (saved.has("message_id")) saved.optLong("message_id") == rowId else rowId < 0
+        }
     }
     private val active = ConcurrentHashMap<String, Ref>()
     fun current(chat: String?): Ref? = chat?.let { active[it] }
@@ -144,11 +163,11 @@ internal object ActivityNotes {
             .put("actual_tool", request?.name ?: tool)
             .put("private_section", request?.parameters?.firstOrNull { it.name == "section" }?.value ?: JSONObject.NULL)
             .put("status", status).put("action_id", result?.subjectActionId ?: JSONObject.NULL)
-            .put("receipt", result?.result?.toString() ?: JSONObject.NULL)
+            .put("receipt", result?.let { CalendarActivityReceipt.operation(ref.role, it.toolName, it.result.toString()) } ?: JSONObject.NULL)
             .put("error", result?.error ?: JSONObject.NULL))
     }
 
-    suspend fun message(context: Context, ref: Ref, timestamp: Long, text: String) {
+    suspend fun message(context: Context, ref: Ref, timestamp: Long, text: String, rowId: Long? = null) {
         // A persisted edit is a new version of the same expression, not a replayed tool
         // or an extra contact. The archive retains the previous complete message.
         withContext(Dispatchers.IO) {
@@ -164,6 +183,7 @@ internal object ActivityNotes {
             val id = ref.id + ":message:" + timestamp
             store.activityWrite(ref.role, "activity_contact", id, ref.id) { old ->
                 old ?: base(ref, "activity_contact", id, ref.id).put("timestamp", timestamp).put("chat", ref.chat)
+                    .put("message_id", rowId)
             }
             // Do not open a second SQLite connection inside the head's write transaction.
             val count = store.activityCount(ref.role, "activity_contact", ref.id)
@@ -173,14 +193,23 @@ internal object ActivityNotes {
         }
     }
 
-    /** Called only after a real chat-store write, never from provisional rendering. */
-    suspend fun savedMessage(context: Context, chat: String, message: com.ai.assistance.operit.data.model.ChatMessage) {
-        if (message.sender != "ai" || message.contentStream != null || message.content.isBlank()) return
-        val ref = current(chat) ?: return
+    private fun ChatMessage.isPublicAssistant() =
+        sender == "ai" && !isVariantPreview && displayMode == ChatMessageDisplayMode.NORMAL
+
+    /** The lease is captured before the chat write, never looked up on behalf of a later turn. */
+    suspend fun savedMessage(context: Context, ref: Ref, message: ChatMessage, rowId: Long) {
+        if (!message.isPublicAssistant() || message.contentStream != null || message.content.isBlank()) return
+        val chat = ref.chat
+        if (current(chat) !== ref) return
         try {
             val metadata = com.ai.assistance.operit.data.repository.ChatHistoryManager.getInstance(context).getChatMetadata(chat)
             if (metadata?.characterCardId != ref.role || !metadata.characterGroupId.isNullOrBlank()) return
-            ActivityNotes.message(context, ref, message.timestamp, message.content)
+            val owned = withContext(Dispatchers.IO) {
+                ref.ownsMessage(rowId, message.timestamp) {
+                    CompanionStore(context).activityRead(ref.role, "activity_contact", "${ref.id}:message:${message.timestamp}")
+                }
+            }
+            if (owned) ActivityNotes.message(context, ref, message.timestamp, message.content, rowId)
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
         catch (failure: Exception) {
             com.ai.assistance.operit.util.AppLogger.e("ActivityNotes", "消息已保存，活动索引未写入；不能重发消息", failure)
@@ -188,8 +217,11 @@ internal object ActivityNotes {
     }
 
     suspend fun schedule(context: Context, ref: Ref, saved: JSONObject) {
-        val version = saved.optString("generation").ifBlank { InnerStructure.hash(saved) }
-        part(context, ref, "schedule:$version", "schedule", JSONObject(saved.toString()).put("saved", true))
+        val receipt = CalendarActivityReceipt.content(ref.role, saved)
+        val version = saved.optString("generation").ifBlank {
+            InnerStructure.hash(if (receipt.has("reservation")) receipt else saved)
+        }
+        part(context, ref, "schedule:$version", "schedule", receipt)
     }
 
     suspend fun finish(context: Context, ref: Ref, status: String) = withContext(Dispatchers.IO) {
@@ -211,7 +243,9 @@ internal object ActivityNotes {
         if (kind != "activity_part" && id != null) return JSONObject().put("item",
             CompanionStore(context).activityRead(role, kind, id) ?: JSONObject.NULL)
         val rows = CompanionStore(context).activityPage(role, kind, if (kind == "activity_part") requireNotNull(id) else "private", offset)
-        return JSONObject().put("items", JSONArray(rows.take(8))).put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
+        val page = if (kind == "activity_part" && com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null)
+            rows.take(8).map { CalendarActivityReceipt.present(role, it) } else rows.take(8)
+        return JSONObject().put("items", JSONArray(page)).put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
     }
 
     fun materials(context: Context, role: String): List<JSONObject> =

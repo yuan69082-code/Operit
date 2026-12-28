@@ -62,7 +62,6 @@ internal object CategoryEvents {
             "surprise" -> 30.0
             else -> 7200.0
         }
-        val elapsed = ((now - source.optLong("at")).coerceAtLeast(0)).toDouble() / 1000.0
         val original = content.optDouble("intensity")
         if (!original.isFinite()) return source
         val rule = source.optJSONObject("category_time_rule")
@@ -82,7 +81,7 @@ internal object CategoryEvents {
             source.getInt("version"), now, ::natural)
         if (adopted != null) return JSONObject(source.toString()).put("time_projection", adopted)
         if (!inheritsEmotion && rule == null) return source
-        val value = natural(original, elapsed)
+        val value = natural(original, InnerTemporalEffects.episodeSeconds(data, source, now))
         return JSONObject(source.toString()).put("time_projection", JSONObject()
             .put("intensity", value).put("at", now)
             .put("basis", if (inheritsEmotion) "engine_emotion_natural_v1:baseline_without_relationship_closeness" else "subject_category_time_rule")
@@ -112,7 +111,7 @@ internal object CategoryEvents {
             data.put("category_commit", journal)
         }
         val rows = journal.getJSONArray("rows")
-        SubjectOrigins.bind(row, frame)
+        SubjectOrigins.bind(row, frame, data.optJSONArray("events"))
         rows.put(row)
     }
     fun apply(data: JSONObject, frame: InternalStateFrame, actions: JSONArray, now: Long,
@@ -233,6 +232,7 @@ internal object CategoryEvents {
                 .put("owner", frame.roleId).put("frame_id", frame.id).put("at", now).put("source_chat", frame.chatId)
                 .put("previous_version", old?.getInt("version") ?: 0).put("source", "subject_report_adoption")
                 .apply {
+                    if (kind == "episode") put("paused_elapsed", InnerTemporalEffects.pausedElapsed(data, now))
                     appliedFamily?.let { put("category_family", it) }
                     appliedRule?.let { put("category_time_rule", it) }
                 })
@@ -291,6 +291,7 @@ internal object CategoryEvents {
         // can evict the actual episode from a normal 2048-token request.
         view.remove("origins")
         view.remove("user_input_evidence")
+        view.remove("paused_elapsed")
         if (view.optString("storage_kind") == "episode")
             view.put("material_id", "material:episode:${view.getString("id")}:${view.getInt("version")}")
         if (SubjectRestDreams.privateProvenance(source)) view.put("subject_private_material", true)

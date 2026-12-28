@@ -257,22 +257,32 @@ class CompanionPlayStore(context: Context) {
     }
 
     /** Idle polling uses reads only; writes a lease only if a wake is really needed. */
-    fun claimWake(): Wake? = synchronized(lock) {
+    suspend fun claimWake(): Wake? {
         val options = CompanionStore(app)
         val roles = options.preferences.getStringSet("calendar_roles", emptySet()).orEmpty()
             .filter { PrivateTime(app).unified(it) }.toMutableSet()
         if (options.proactiveEnabled) options.proactiveRole?.let(roles::add)
-        for (role in roles.sortedBy { meta(helper.readableDatabase, it, "wake_last")?.toLongOrNull() ?: 0L }) {
-            claimWake(role)?.let { return@synchronized it }
+        val ordered = synchronized(lock) {
+            roles.sortedBy { meta(helper.readableDatabase, it, "wake_last")?.toLongOrNull() ?: 0L }
         }
-        null
+        for (role in ordered) {
+            if (!synchronized(lock) { pendingWake(role).isNotEmpty() }) continue
+            // Do not hold the play database lock while awaiting the chat database.
+            val chat = AssistantWindowRouter.wakeChat(app, role) ?: continue
+            synchronized(lock) {
+                if (AssistantWindowRouter.chat(app, role) == chat &&
+                    (PrivateTime(app).unified(role) || options.proactiveEnabled && options.proactiveRole == role)) {
+                    claimWake(role, chat)?.let { return it }
+                }
+            }
+        }
+        return null
     }
 
-    private fun claimWake(role: String): Wake? {
-        val chat = AssistantWindowRouter.chat(app, role) ?: return null
-        val db = helper.writableDatabase
+    private fun pendingWake(role: String): List<Long> {
+        val db = helper.readableDatabase
         if (now() - (meta(db, role, "wake_last")?.toLongOrNull() ?: 0L) < 30_000)
-            return null
+            return emptyList()
         val ids = mutableListOf<Long>()
         db.rawQuery(
             "SELECT n.id FROM notices n LEFT JOIN preferences p ON p.role=n.role AND p.category=n.category " +
@@ -281,7 +291,13 @@ class CompanionPlayStore(context: Context) {
                 "ORDER BY n.id LIMIT 3",
             arrayOf(role)
         ).use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
+        return ids
+    }
+
+    private fun claimWake(role: String, chat: String): Wake? {
+        val ids = pendingWake(role)
         if (ids.isEmpty()) return null
+        val db = helper.writableDatabase
         db.beginTransaction()
         try {
             ids.forEach { key -> db.execSQL("UPDATE notices SET wake_state='running' WHERE id=? AND wake_state='pending'",

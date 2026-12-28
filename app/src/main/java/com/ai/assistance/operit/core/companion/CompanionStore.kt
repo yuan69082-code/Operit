@@ -97,7 +97,7 @@ class CompanionStore(context: Context) {
     /** Rest/dream reads need the committed category journal, not thousands of unrelated
      * events, reports and state time curves. Replay the same commit before exposing SQL
      * rows so a restart between AtomicFile replacement and index update is still safe. */
-    internal fun readPrivateCategories(role: String): JSONObject {
+    internal fun readPrivateCategories(role: String, includeEpisodeClock: Boolean = false): JSONObject {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val scope = SubjectStateBoundary.scope(role, "internal-state")
         return synchronized(lock(scope)) {
@@ -112,7 +112,8 @@ class CompanionStore(context: Context) {
                         // missing/null legacy markers; streaming must not tighten their type.
                         if (field == "material_query_cursor") data.put(field,
                             org.json.JSONTokener(com.google.gson.JsonParser.parseReader(reader).toString()).nextValue())
-                        else if (field == SubjectStateBoundary.FIELD || field == "category_commit")
+                        else if (field == SubjectStateBoundary.FIELD || field == "category_commit" ||
+                            includeEpisodeClock && field == "foundation_state")
                             data.put(field, JSONObject(com.google.gson.JsonParser.parseReader(reader).toString()))
                         else reader.skipValue()
                     }
@@ -206,6 +207,7 @@ class CompanionStore(context: Context) {
             archive.commit()
         }
         write(scope, data)
+        RoomLifeChanges.document(scope, before, data)
         if (scope.startsWith("surprises:")) SurpriseNotices.mailboxChanged(context, scope.substringAfter(':'), data)
         data
     }
@@ -383,6 +385,18 @@ class CompanionStore(context: Context) {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val scope = SubjectStateBoundary.scope(role, "internal-state")
         return synchronized(lock(scope)) { history(scope).use { it.categoryPage(kind, offset, 9, parent) } }
+    }
+
+    internal fun roomMoment(role: String, chat: String, now: Long, zone: java.time.ZoneId,
+                            clock: JSONObject?, calendar: Boolean, wander: Boolean): RoomMoment {
+        check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null)
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) { history(scope).use { archive ->
+            RoomMoment.read(role, chat, now, zone, clock != null, calendar, wander,
+                archive::categoryRow, archive::roomHeads) { row ->
+                CategoryEvents.timeView(requireNotNull(clock), row, now) { id -> archive.categoryRow("inner_time", id) }
+            }
+        } }
     }
 
     internal fun recentRecall(role: String, chat: String, offset: Int): List<JSONObject> {

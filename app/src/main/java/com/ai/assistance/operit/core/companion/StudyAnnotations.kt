@@ -5,6 +5,25 @@ import org.json.JSONObject
 
 /** Saved annotation identity is shared by delivery, replies and per-note reading markers. */
 internal object StudyAnnotations {
+    fun excerpt(text: String): String = if (text.length <= 800) text else
+        text.substring(0, text.offsetByCodePoints(0, minOf(800, text.codePointCount(0, text.length))))
+
+    /** reply_id is the historical field name for any saved note. Only reply_to
+     * identifies an actual response, and neither implies a read receipt. */
+    fun material(role: String, row: JSONObject): JSONObject {
+        val id = row.getString("reply_id")
+        val parent = (row.opt("reply_to") as? String)?.takeIf { it.isNotBlank() }
+        val locator = JSONObject().put("tool", "companion_study note").put("book", row.getString("book"))
+            .put("note_id", id)
+        if (parent != null) locator.put("reply_id", id).put("reply_to", parent)
+        return JSONObject().put("id", "material:study:$id")
+            .put("type", if (parent == null) "saved_study_note" else "saved_study_reply")
+            .put("owner", role).put("author", row.getString("author"))
+            .put("at", row.getLong("at")).put("text", row.getString("text_excerpt"))
+            .put("status", "retrieved").put("save_state", if (parent == null) "note_saved" else "reply_saved")
+            .put("locator", locator)
+    }
+
     fun rows(array: JSONArray?): List<JSONObject> = if (array == null) emptyList() else
         (0 until array.length()).map { array.getJSONObject(it) }
 

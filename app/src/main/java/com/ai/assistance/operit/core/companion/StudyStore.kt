@@ -305,7 +305,7 @@ class StudyStore(private val context: Context, val role: String) {
             store.readArrayTail(bookKey(id), "notes", 3).objects().forEach { n ->
                 notes.put(JSONObject().put("book", id).put("reply_id", n.getString("id")).put("version", n.opt("version"))
                     .put("reply_to", n.opt("reply_to")).put("author", n.getString("author")).put("at", n.getLong("at"))
-                    .put("text_excerpt", n.getString("text").take(800)).put("saved", true))
+                    .put("text_excerpt", StudyAnnotations.excerpt(n.getString("text"))).put("saved", true))
             }
             store.readArrayTail(bookKey(id), "events", 3).objects().forEach { e ->
                 events.put(JSONObject().put("book", id).put("event_id", e.getString("id")).put("state", e.getString("state"))
@@ -430,7 +430,9 @@ class StudyStore(private val context: Context, val role: String) {
             val recovering = selected.any { it.has("recovery_of") }
             val intro = if (recovering)
                 "重新提醒的 original_event 是原事件，action 保留原动作或预约目的。chapter 是当时的版本号，读取时填 details.version。先核对已保存的结果，可以不继续，不重放操作。"
-            else "用户在共读/写作里有新的内容。"
+            else if (selected.isNotEmpty() && selected.all { it.optString("action").startsWith("助手安排继续阅读或写作：") })
+                "这是你先前预约的续读或写作。可以继续、改期或到此结束。"
+            else "请按各条事件的 action 和署名区分预约、阅读进度与新增作品。"
             val payload = if (!recovering) selected else {
                 val byId = book.getJSONArray("events").objects().associateBy { it.getString("id") }
                 selected.map { event ->
@@ -474,7 +476,7 @@ class StudyStore(private val context: Context, val role: String) {
                     if (interrupted.isNotEmpty()) store.finish(book.getString("id"), interrupted, "unknown", "上次进程中断，操作结果须按实际书房/聊天记录核对；不自动重做")
                     val pending = StudyAnnotations.next(book.getJSONArray("events").objects(), store.autoAnnotationReplies(), System.currentTimeMillis())
                     if (pending.isEmpty()) continue
-                    val chat = AssistantWindowRouter.chat(context, card.id) ?: continue
+                    val chat = AssistantWindowRouter.wakeChat(context, card.id) ?: break
                     return Work(store, book, chat, pending.map { it.getString("id") }.toSet())
                 }
             }

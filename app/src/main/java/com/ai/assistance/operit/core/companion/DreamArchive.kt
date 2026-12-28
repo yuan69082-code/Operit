@@ -13,6 +13,7 @@ internal class DreamArchive(private val context: Context) {
     }
 
     fun completedEnd(role: String, dream: JSONObject): Int {
+        if (dream.optString("storage_kind") == "dream") return 1
         val id = dream.getString("id")
         // Include a committed tail even if a crash preceded the process cursor update.
         var completedEnd = dream.optInt("next_step")
@@ -20,12 +21,14 @@ internal class DreamArchive(private val context: Context) {
         return completedEnd
     }
 
-    fun segments(role: String, dream: JSONObject, offset: Int = 0, limit: Int = Int.MAX_VALUE): List<Segment> {
+    fun segments(role: String, dream: JSONObject, offset: Int = 0, limit: Int = Int.MAX_VALUE): List<Segment> =
+        readSegments(role, dream, offset, limit, completedEnd(role, dream))
+
+    private fun readSegments(role: String, dream: JSONObject, offset: Int, limit: Int, completedEnd: Int): List<Segment> {
         if (dream.getString("storage_kind") == "dream") {
             return listOf(Segment("dream", dream.getJSONObject("content").getString("content")))
         }
         val id = dream.getString("id")
-        val completedEnd = completedEnd(role, dream)
         val end = minOf(completedEnd.toLong(), offset.toLong() + limit).toInt()
         val rows = (offset until end).mapNotNull { store.activityRead(role, "dream_step", "$id:$it") }
         return rows.filter { it.optString("status") == "completed" }
@@ -49,8 +52,11 @@ internal class DreamArchive(private val context: Context) {
         val dream = store.activityRead(role, kind, id) ?: return null
         val rest = SubjectLife(context).rest(role)?.getJSONObject("content")
         val now = System.currentTimeMillis()
-        return card(dream).put("segments", JSONArray(segments(role, dream, offset, 20).map { it.json() }))
-            .put("next_segment_offset", if (dream.optInt("next_step").toLong() > offset.toLong() + 20) offset + 20 else JSONObject.NULL)
+        // A saved step can precede its cursor update. Use one boundary for the text and navigation.
+        val end = completedEnd(role, dream)
+        val page = readSegments(role, dream, offset, 20, end)
+        return card(dream).put("subject_turns", end / 2).put("segments", JSONArray(page.map { it.json() }))
+            .put("next_segment_offset", if (end > offset.toLong() + 20) offset + 20 else JSONObject.NULL)
             .put("can_resume", kind == "dream_process" && DreamContinuation.canResume(dream, rest, now) &&
                 DreamSeries(context).latest(role, dream.getString("rest_session")) == id)
             .put("same_sleep", kind == "dream_process" && DreamContinuation.sameSleep(dream, rest) && !SubjectRestPolicy.due(rest, now))

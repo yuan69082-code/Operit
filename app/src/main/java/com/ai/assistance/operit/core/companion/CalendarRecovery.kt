@@ -232,6 +232,7 @@ internal class CalendarRecovery(private val context: Context) {
         val config = time.config(role) ?: return false
         val zone = ZoneId.of(config.getString("zone"))
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val rules by lazy { store.activityRead(role, "calendar_repeats", "current")?.getJSONArray("rules")?.objects().orEmpty() }
         val reservations = listOf(today.minusDays(1), today, today.plusDays(1)).flatMap {
             time.status(role, it.toString(), false).optJSONObject("plan")?.getJSONArray("items")?.objects().orEmpty()
         }.filter { it.optString("status") !in setOf("cancelled", "declined") }
@@ -249,6 +250,15 @@ internal class CalendarRecovery(private val context: Context) {
             val manual = original != null && manualResumeAllowed(row, original)
             if (original != null && (original.optString("status") in PrivateTimePolicy.terminal || deliberatePause(original) && !manual)) {
                 write(role, row.put("reason", "原活动已结束或明确暂停"), "done"); continue
+            }
+            val missed = row.getJSONObject("item")
+            if (missed.getLong("end") <= missed.getLong("start")) {
+                // The actual reservation owns its dispatch. Never race it with a legacy
+                // catch-up or infer work before the corrected local interval expired.
+                val corrected = CalendarRepeatPolicy.correctedMissedEnd(row, rules, original) ?: continue
+                if (now < corrected) continue
+                missed.put("end", corrected)
+                row.put("ready_at", corrected)
             }
             val activeDate = row.optString("active_date", date)
             val active = time.planItem(role, activeDate, row.optString("active_id", row.getString("slot_id")))

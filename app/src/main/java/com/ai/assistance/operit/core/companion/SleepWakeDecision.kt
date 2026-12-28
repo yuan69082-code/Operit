@@ -3,6 +3,8 @@ package com.ai.assistance.operit.core.companion
 import android.content.Context
 import org.json.JSONObject
 
+private const val SLEEP_QUESTION_TIMEOUT = "到点询问两分钟未得到有效选择，按用户设置醒来"
+
 /** Applies only the due sleep arrangement, never inferred emotions or a new dream. */
 internal class SleepWakeDecision(private val context: Context) {
     private val store = CompanionStore(context)
@@ -21,7 +23,7 @@ internal class SleepWakeDecision(private val context: Context) {
             else result = it.optString("phase", "wake")
         }
         if (result == "expired") {
-            apply(role, chat, version, null, "到点询问两分钟未得到有效选择，按用户设置醒来")
+            apply(role, chat, version, null, SLEEP_QUESTION_TIMEOUT)
             return null
         }
         return result
@@ -71,10 +73,20 @@ internal class SleepWakeDecision(private val context: Context) {
         return saved
     }
     fun finish(work: SubjectLife.Work, outcome: String) {
-        if (!work.id.startsWith("wake:") || outcome == "interrupted") return
+        // A failed attempt keeps its original question deadline. The existing life_run
+        // receipt prevents resubmission while question() handles expiry on the next check.
+        if (!work.id.startsWith("wake:") || outcome != "completed") return
         val pending = store.read(key(work.role))
-        if (pending.optString("phase") != "duration") apply(work.role, work.chat, pending.optInt("rest_version"), null,
-            "到点询问未选择延长，按用户设置醒来")
+        val version = pending.optInt("rest_version")
+        val phase = pending.optString("phase")
+        if (pending.optString("chat") != work.chat || !work.id.endsWith(":$version:$phase")) return
+        // The runtime also returns normally when the original two-minute window runs out.
+        val reason = when {
+            SleepWakeDecisionPolicy.remaining(pending.getLong("asked_at"), System.currentTimeMillis()) == 0L -> SLEEP_QUESTION_TIMEOUT
+            phase == "wake" -> "到点询问未选择延长，按用户设置醒来"
+            else -> return
+        }
+        apply(work.role, work.chat, version, null, reason)
     }
 }
 
