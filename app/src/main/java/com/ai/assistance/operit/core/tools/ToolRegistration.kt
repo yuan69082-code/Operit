@@ -2130,14 +2130,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
             descriptionGenerator = { tool ->
                 val source = tool.parameters.find { it.name == "source" }?.value ?: ""
                 val destination = tool.parameters.find { it.name == "destination" }?.value ?: ""
-                val sourceEnv = tool.parameters.find { it.name == "source_environment" }?.value
-                val destEnv = tool.parameters.find { it.name == "dest_environment" }?.value
-                val environment = tool.parameters.find { it.name == "environment" }?.value
-
-                // 确定源和目标环境
-                val srcEnv = sourceEnv ?: environment ?: "android"
-                val dstEnv = destEnv ?: environment ?: "android"
-
+                val (srcEnv, dstEnv) = ToolInputs.copyEnvironments(tool)
                 val envInfo = formatEnvArrowInfo(srcEnv, dstEnv)
                 s(R.string.toolreg_copy_file_desc, source, destination, envInfo)
             },

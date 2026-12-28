@@ -30,6 +30,21 @@ internal object ToolInputs {
         "copy_file" to setOf("source", "destination", "environment", "source_environment", "dest_environment", "recursive")
     )
 
+    /** An empty per-end argument means the shared environment. The cloud URI plus
+     * local absolute path form predates per-end fields and keeps its local endpoint. */
+    fun copyEnvironments(tool: AITool): Pair<String, String> {
+        fun field(name: String) = tool.parameters.firstOrNull { it.name == name }?.value?.takeUnless { it.isBlank() }
+        val common = field("environment") ?: "android"
+        val from = field("source_environment")
+        val to = field("dest_environment")
+        if (from == null && to == null && common.startsWith("repo:", true)) {
+            val sourceUri = field("source")?.startsWith("content://", true) == true
+            val destinationUri = field("destination")?.startsWith("content://", true) == true
+            if (sourceUri != destinationUri) return if (sourceUri) common to "android" else "android" to common
+        }
+        return (from ?: common) to (to ?: common)
+    }
+
     // String.toBoolean() maps every typo to false, which means overwrite here.
     private fun flag(tool: AITool, key: String): Boolean? {
         val values = tool.parameters.filter { it.name == key }

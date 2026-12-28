@@ -37,6 +37,21 @@ class ToolInputsTest {
         assertNull(ToolInputs.rejection(AITool("package:append", repeated), executor))
     }
 
+    @Test fun emptyCopyEndpointsInheritTheSharedEnvironment() {
+        fun route(vararg fields: Pair<String, String>) = ToolInputs.copyEnvironments(
+            AITool("copy_file", fields.map { ToolParameter(it.first, it.second) })
+        )
+        for (empty in listOf("", " ", "\t")) {
+            assertEquals("linux" to "linux", route("environment" to "linux", "dest_environment" to empty))
+            assertEquals("linux" to "linux", route("environment" to "linux", "source_environment" to empty))
+            assertEquals("repo:A" to "repo:A", route("environment" to "repo:A", "dest_environment" to empty))
+        }
+        assertEquals("android" to "android", route())
+        assertEquals("linux" to "android", route("environment" to "linux", "dest_environment" to "android"))
+        assertEquals("repo:A" to "android", route("environment" to "repo:A", "source" to "content://a/document/1",
+            "destination" to "/sdcard/new.txt"))
+    }
+
     @Test fun onlyDeclaredReadFiltersCanBeOmitted() {
         val read = AITool("group_chat", listOf(ToolParameter("action", "events"),
             ToolParameter("status", "  "), ToolParameter("from", "0"),

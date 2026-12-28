@@ -2312,6 +2312,7 @@ open class StandardFileSystemTools(protected val context: Context) {
     ): ToolResult {
         val fromLinux = isLinuxEnvironment(sourceEnvironment)
         var started = false
+        var madeDirectory = false
         var files = 0L
         var bytes = 0L
         return try {
@@ -2331,7 +2332,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     started = true
                     if (fromLinux) {
-                        if (!local.mkdirs() && !local.isDirectory) throw IOException("Cannot create $dst")
+                        if (local.mkdirs()) madeDirectory = true
+                        else if (!local.isDirectory) throw IOException("Cannot create $dst")
                     } else {
                         val result = provider.createDirectory(dst, createParents = true)
                         if (!result.success) throw IOException(result.message)
@@ -2351,7 +2353,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 started = true
                 if (fromLinux) {
-                    local.parentFile?.mkdirs()
+                    if (local.parentFile?.mkdirs() == true) madeDirectory = true
                     local.writeBytes(data)
                 } else {
                     val result = provider.writeFileBytes(dst, data)
@@ -2362,15 +2364,18 @@ open class StandardFileSystemTools(protected val context: Context) {
             }
             copyEntry(sourcePath, destPath)
             val details = "Copied $sourceEnvironment:$sourcePath to $destEnvironment:$destPath ($files files, $bytes bytes)"
-            ToolResult(toolName, true, FileOperationData(operation = "copy", path = sourcePath,
+            ToolResult(toolName, true, FileOperationData(operation = "copy", env = sourceEnvironment, path = sourcePath,
                 successful = true, details = details, destination = destPath), error = "")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             val status = if (started) "Destination may be incomplete. Check it before retrying." else "Destination untouched."
-            val error = "Cross-environment copy failed: ${e.message}. $status"
-            ToolResult(toolName, false, FileOperationData(operation = "copy", path = sourcePath,
-                successful = false, details = error, destination = destPath), error = error)
+            val error = "Copy $sourceEnvironment:$sourcePath to $destEnvironment:$destPath failed after $files files. ${e.message}. $status"
+            val confirmedChange = files > 0 || madeDirectory
+            ToolResult(toolName, false, FileOperationData(operation = "copy", env = sourceEnvironment, path = sourcePath,
+                successful = false, details = error, destination = destPath,
+                changed = if (confirmedChange) true else if (started) null else false), error = error,
+                executionStatus = if (confirmedChange) "partial" else if (started) "unknown" else null)
         }
     }
 
@@ -2378,9 +2383,6 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun copyFile(tool: AITool): ToolResult {
         val sourcePath = tool.parameters.find { it.name == "source" }?.value ?: ""
         val destPath = tool.parameters.find { it.name == "destination" }?.value ?: ""
-        val sourceEnvironment = tool.parameters.find { it.name == "source_environment" }?.value
-        val destEnvironment = tool.parameters.find { it.name == "dest_environment" }?.value
-        val environment = tool.parameters.find { it.name == "environment" }?.value
         val recursive =
             tool.parameters.find { it.name == "recursive" }?.value?.toBoolean() ?: true
 
@@ -2401,9 +2403,7 @@ open class StandardFileSystemTools(protected val context: Context) {
             )
         }
 
-        // 确定源和目标环境
-        val srcEnv = (sourceEnvironment ?: environment).orEmpty().ifBlank { "android" }
-        val dstEnv = (destEnvironment ?: environment).orEmpty().ifBlank { "android" }
+        val (srcEnv, dstEnv) = ToolInputs.copyEnvironments(tool)
         if (listOf(srcEnv, dstEnv).any { !it.equals("android", true) && !isLinuxEnvironment(it) && !isSafEnvironment(it) }) {
             return ToolInputs.rejected(tool, "Unknown copy environment. Use android, linux or repo:<id>.")
         }

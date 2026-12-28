@@ -1150,16 +1150,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** Copy a file or directory */
     override suspend fun copyFile(tool: AITool): ToolResult {
-        // 检查是否是 Linux 环境或跨环境操作
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        val sourceEnvironment = tool.parameters.find { it.name == "source_environment" }?.value
-        val destEnvironment = tool.parameters.find { it.name == "dest_environment" }?.value
-        
-        // 确定源和目标环境
-        val srcEnv = sourceEnvironment ?: environment ?: "android"
-        val dstEnv = destEnvironment ?: environment ?: "android"
-        
-        // 如果是 Linux 环境或跨环境操作，委托给父类处理
+        val (srcEnv, dstEnv) = ToolInputs.copyEnvironments(tool)
         if (!srcEnv.equals("android", true) || !dstEnv.equals("android", true)) {
             return super.copyFile(tool)
         }
