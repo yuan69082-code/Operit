@@ -90,13 +90,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** List files in a directory */
     override suspend fun listFiles(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.listFiles(tool)
-        }
-        if (isSafEnvironment(environment)) {
-            return super.listFiles(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.listFiles(tool)
 
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
@@ -428,13 +422,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
     }
 
     override suspend fun readFileFull(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.readFileFull(tool)
-        }
-        if (isSafEnvironment(environment)) {
-            return super.readFileFull(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.readFileFull(tool)
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val textOnly = tool.parameters.find { it.name == "text_only" }?.value?.toBoolean() ?: false
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
@@ -534,13 +522,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** Read file content */
     override suspend fun readFile(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.readFile(tool)
-        }
-        if (isSafEnvironment(environment)) {
-            return super.readFile(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.readFile(tool)
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
         
@@ -653,13 +635,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** 按行号范围读取文件内容（行号从1开始，包括开始行和结束行） */
     override suspend fun readFilePart(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.readFilePart(tool)
-        }
-        if (isSafEnvironment(environment)) {
-            return super.readFilePart(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.readFilePart(tool)
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
         
@@ -807,14 +783,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** Write content to a file */
     override suspend fun writeFile(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.writeFile(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.writeFile(tool)
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        if (isSafEnvironment(environment)) {
-            return super.writeFile(tool)
-        }
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
         val content = tool.parameters.singleOrNull { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
@@ -833,14 +803,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** Delete a file or directory */
     override suspend fun deleteFile(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.deleteFile(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.deleteFile(tool)
 
-        if (isSafEnvironment(environment)) {
-            return super.deleteFile(tool)
-        }
 
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
 
@@ -974,14 +938,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** Check if a file or directory exists */
     override suspend fun fileExists(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.fileExists(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.fileExists(tool)
 
-        if (isSafEnvironment(environment)) {
-            return super.fileExists(tool)
-        }
 
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
 
@@ -1066,15 +1024,9 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** Move or rename a file or directory */
     override suspend fun moveFile(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.moveFile(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.moveFile(tool)
         val sourcePath = tool.parameters.find { it.name == "source" }?.value ?: ""
         val destPath = tool.parameters.find { it.name == "destination" }?.value ?: ""
-        if (isSafEnvironment(environment)) {
-            return super.moveFile(tool)
-        }
         PathValidator.validateAndroidPath(sourcePath, tool.name)?.let { return it }
         PathValidator.validateAndroidPath(destPath, tool.name)?.let { return it }
         
@@ -1311,14 +1263,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** Create a directory */
     override suspend fun makeDirectory(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.makeDirectory(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.makeDirectory(tool)
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        if (isSafEnvironment(environment)) {
-            return super.makeDirectory(tool)
-        }
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
         
         // 如果是Operit内部存储路径，使用super的高权限方法
@@ -1438,14 +1384,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** Search for files matching a pattern */
     override suspend fun findFiles(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.findFiles(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.findFiles(tool)
 
-        if (isSafEnvironment(environment)) {
-            return super.findFiles(tool)
-        }
 
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
 
@@ -1620,14 +1560,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** Get file information */
     override suspend fun fileInfo(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.fileInfo(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.fileInfo(tool)
 
-        if (isSafEnvironment(environment)) {
-            return super.fileInfo(tool)
-        }
 
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
 
@@ -1797,10 +1731,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** Zip files or directories */
     override suspend fun zipFiles(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (!environment.isNullOrBlank() && !environment.equals("android", true)) {
-            return super.zipFiles(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.zipFiles(tool)
         val sourcePath = tool.parameters.find { it.name == "source" }?.value ?: ""
         val zipPath = tool.parameters.find { it.name == "destination" }?.value ?: ""
         val includeRootDirectoryParameter = tool.parameters.find { it.name == "include_root_directory" }
@@ -2062,10 +1993,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** Unzip a zip file */
     override suspend fun unzipFiles(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.unzipFiles(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.unzipFiles(tool)
         val zipPath = tool.parameters.find { it.name == "source" }?.value ?: ""
         val destPath = tool.parameters.find { it.name == "destination" }?.value ?: ""
         PathValidator.validateAndroidPath(zipPath, tool.name, "source")?.let { return it }
@@ -2381,10 +2309,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** 打开文件 使用系统默认应用打开文件 */
     override suspend fun openFile(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.openFile(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.openFile(tool)
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
 
@@ -2486,10 +2411,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** 分享文件 调用系统分享功能 */
     override suspend fun shareFile(tool: AITool): ToolResult {
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
-            return super.shareFile(tool)
-        }
+        if (ToolInputs.fileEnvironment(tool) != "android") return super.shareFile(tool)
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
         val title = tool.parameters.find { it.name == "title" }?.value ?: "Share File"

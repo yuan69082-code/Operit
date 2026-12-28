@@ -15,24 +15,33 @@ data class OpenFileInfo(
     val name: String = File(path).name,
     val mimeType: String = "",
     val environment: String? = null,
-    @kotlinx.serialization.Transient val linuxSource: String? = null
+    @kotlinx.serialization.Transient val linuxSource: String? = null,
+    @kotlinx.serialization.Transient val safSource: String? = null
 ) {
     internal val location: WorkspaceFileLocation
-        get() = WorkspaceFileLocation(path, environment?.takeUnless { it.isBlank() || it == "android" }, linuxSource)
+        get() = WorkspaceFileLocation(path, environment?.takeUnless { it.isBlank() || it == "android" }, linuxSource, safSource)
 }
 
-internal data class WorkspaceFileLocation(val path: String, val environment: String?, val linuxSource: String? = null) {
+internal data class WorkspaceFileLocation(
+    val path: String,
+    val environment: String?,
+    val linuxSource: String? = null,
+    val safSource: String? = null
+) {
     fun tool(name: String, vararg options: ToolParameter): AITool {
         val parameters = buildList {
             add(ToolParameter("path", path))
             addAll(options)
             if (!environment.isNullOrBlank()) add(ToolParameter("environment", environment))
+            safSource?.let { add(ToolParameter(ToolInputs.WORKSPACE_SAF_SOURCE, it)) }
             linuxSource?.let { add(ToolParameter(ToolInputs.WORKSPACE_LINUX_SOURCE, it)) }
         }
         return AITool(name, parameters)
     }
 
-    fun cacheId(): String = java.util.UUID.nameUUIDFromBytes("${environment.orEmpty()}\u0000${linuxSource.orEmpty()}\u0000$path".toByteArray()).toString()
+    fun cacheId(): String = java.util.UUID.nameUUIDFromBytes(
+        "${environment.orEmpty()}\u0000${linuxSource.orEmpty()}\u0000${safSource.orEmpty()}\u0000$path".toByteArray()
+    ).toString()
 
     fun readText() = tool("read_file_full", ToolParameter("text_only", "true"))
     fun createFile() = tool("write_file", ToolParameter("content", ""), ToolParameter("create_only", "true"))
@@ -76,4 +85,4 @@ internal data class WorkspaceEditorTabs(
 }
 
 internal fun OpenFileInfo.writeEditedText() =
-    WorkspaceFileLocation(path, environment, linuxSource).tool("write_file", ToolParameter("content", content))
+    WorkspaceFileLocation(path, environment, linuxSource, safSource).tool("write_file", ToolParameter("content", content))

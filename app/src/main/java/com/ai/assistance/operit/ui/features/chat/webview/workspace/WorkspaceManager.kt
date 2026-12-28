@@ -524,9 +524,15 @@ fun WorkspaceManager(
 
                         // 打开的文件标签
                         openFiles.forEachIndexed { index, fileInfo ->
+                            val source = fileInfo.linuxSource ?: fileInfo.location.environment ?: "Android"
+                            val samePath = openFiles.filter { it.path == fileInfo.path }
+                            val repeatedBookmark = fileInfo.safSource != null && samePath.count { it.environment == fileInfo.environment } > 1
                             VSCodeTab(
-                                    title = if (openFiles.any { it.path == fileInfo.path && it.location != fileInfo.location })
-                                        "${fileInfo.name} (${fileInfo.linuxSource ?: fileInfo.location.environment ?: "Android"})" else fileInfo.name,
+                                    title = when {
+                                        repeatedBookmark -> "${fileInfo.name} ($source · ${index + 1})"
+                                        samePath.size > 1 -> "${fileInfo.name} ($source)"
+                                        else -> fileInfo.name
+                                    },
                                     icon = getFileIcon(fileInfo.name), // 使用统一的 getFileIcon
                                     isActive = currentFileIndex == index,
                                     isUnsaved = fileInfo.location in tabs.dirty,
