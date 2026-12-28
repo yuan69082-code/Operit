@@ -18,6 +18,67 @@ import org.robolectric.annotation.Config
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class ContactPersistenceTest {
+    @Test fun editingAConfirmedStreamAfterTransferDoesNotStartAnExchange(): Unit = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {
+            manager.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
+        }
+        val cards = CharacterCardManager.getInstance(context)
+        val a = cards.createCharacterCard(CharacterCard("", "甲"))
+        val b = cards.createCharacterCard(CharacterCard("", "乙"))
+        val history = ChatHistoryManager.getInstance(context)
+        val chat = ChatHistory(title = "X", messages = emptyList(), characterCardId = a)
+            .also { history.saveChatHistory(it) }.id
+        val clock = SubjectInteractionClock(context)
+        history.addMessage(chat, ChatMessage("user", "问", 1200L))
+        val stream = ChatMessage("ai", "答", 3200L, contentStream = com.ai.assistance.operit.util.stream.emptyStream())
+        val final = stream.copy(content = "回答", contentStream = null, completedAt = 4000L)
+        kotlinx.coroutines.withContext(com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(a)) {
+            history.updateMessage(chat, stream)
+            assertTrue(clock.snapshot(a).isNull("last_exchange"))
+            history.updateMessage(chat, final)
+        }
+        val reply = history.loadChatMessages(chat).single { it.sender == "ai" }
+        val id = requireNotNull(reply.persistedMessageId)
+        history.updateChatCharacterBinding(chat, "乙", null, b)
+        suspend fun author() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            ContactLedger.savedAuthor(context, b, chat, id, reply.timestamp, reply.sender)
+        }
+        assertEquals(a, author())
+        assertEquals(3200L, clock.snapshot(a).getLong("last_exchange"))
+        assertTrue(clock.snapshot(b).isNull("last_assistant"))
+        val edited = history.editMessage(chat, reply, reply.copy(content = "手动编辑"))
+        assertEquals("unknown", author())
+        assertTrue(clock.snapshot(b).isNull("last_assistant"))
+        assertTrue(clock.snapshot(b).isNull("last_exchange"))
+        assertTrue(history.deleteMessage(chat, reply.timestamp, id))
+        assertTrue(runCatching { history.editMessage(chat, edited, reply) }.isFailure)
+        assertEquals("问", history.loadChatMessages(chat).single().content)
+    }
+
+    @Test fun importedTwinsRetainIndependentLocalTargets(): Unit = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {
+            manager.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
+        }
+        val role = CharacterCardManager.getInstance(context).createCharacterCard(CharacterCard("", "同刻"))
+        val history = ChatHistoryManager.getInstance(context)
+        val chat = ChatHistory(title = "同刻", messages = List(2) { ChatMessage("ai", "同文", 7000L) },
+            characterCardId = role).also { history.saveChatHistory(it) }.id
+        val (one, two) = history.loadChatMessages(chat)
+        assertNotEquals(requireNotNull(one.persistedMessageId), requireNotNull(two.persistedMessageId))
+        val json = kotlinx.serialization.json.Json
+        val serialized = json.encodeToString(ChatMessage.serializer(), two)
+        assertFalse(serialized.contains("persistedMessageId"))
+        assertNull(json.decodeFromString(ChatMessage.serializer(), serialized).persistedMessageId)
+        assertFalse(history.deleteMessage(chat, one.timestamp))
+        history.editMessage(chat, two, two.copy(content = "第二条"))
+        assertEquals(listOf("同文", "第二条"), history.loadChatMessages(chat).map { it.content })
+        assertTrue(history.deleteMessage(chat, two.timestamp, two.persistedMessageId))
+        assertFalse(history.deleteMessage(chat, two.timestamp, two.persistedMessageId))
+        assertEquals(one, history.loadChatMessages(chat).single())
+    }
+
     @Test fun changingAWindowDoesNotTransferThePersonalClock(): Unit = runBlocking {
         val context: Context = RuntimeEnvironment.getApplication()
         for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {
