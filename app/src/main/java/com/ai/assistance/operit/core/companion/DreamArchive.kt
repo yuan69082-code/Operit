@@ -63,7 +63,7 @@ internal class DreamArchive(private val context: Context) {
         require(AssistantScope.callerId() == null) { "完整梦境仅在用户私域页面显示" }
         store.readPrivateCategories(role)
         val rows = store.dreamArchivePage(role, offset)
-        return JSONObject().put("items", JSONArray(rows.take(DREAM_ARCHIVE_PAGE_SIZE).map(::card)))
+        return JSONObject().put("items", JSONArray(rows.take(DREAM_ARCHIVE_PAGE_SIZE).map { card(role, it) }))
             .put("next_offset", if (rows.size > DREAM_ARCHIVE_PAGE_SIZE) offset + DREAM_ARCHIVE_PAGE_SIZE else JSONObject.NULL)
     }
 
@@ -86,7 +86,7 @@ internal class DreamArchive(private val context: Context) {
         require(AssistantScope.callerId() == null) { "完整梦境仅在用户私域页面显示" }
         val rows = store.dreamArchiveRows(browse.role, browse.keysAt(offset))
         val cards = rows.map { item ->
-            val card = card(item)
+            val card = card(browse.role, item)
             val firstScene = when (item.getString("storage_kind")) {
                 "dream" -> item.optJSONObject("content")?.opt("content") as? String
                 "dream_process" -> store.activityRead(browse.role, "dream_step", item.getString("id") + ":0")
@@ -117,14 +117,14 @@ internal class DreamArchive(private val context: Context) {
         val records = if (process) processSegments(role, id, offset, 20, completed)
             else segments(role, dream, offset, 20)
         val next = (offset.toLong() + 20).takeIf { process && it < completed }?.toInt()
-        return card(dream).put("segments", JSONArray(records.map { it.json() }))
+        return card(role, dream, completed).put("segments", JSONArray(records.map { it.json() }))
             .put("next_segment_offset", next ?: JSONObject.NULL)
             .put("can_resume", kind == "dream_process" && DreamContinuation.canResume(dream, rest, now) &&
                 DreamSeries(context).latest(role, dream.getString("rest_session")) == id)
             .put("same_sleep", kind == "dream_process" && DreamContinuation.sameSleep(dream, rest) && !SubjectRestPolicy.due(rest, now))
     }
 
-    private fun card(row: JSONObject): JSONObject {
+    private fun card(role: String, row: JSONObject, completed: Int? = null): JSONObject {
         val kind = row.getString("storage_kind")
         val original = row.optJSONObject("content")
         val plan = row.optJSONObject("plan")
@@ -134,10 +134,11 @@ internal class DreamArchive(private val context: Context) {
                 (if (plan.has("continue_from")) "接着上场梦" else "重新抽签")
             else -> "参与式梦"
         }
+        val subjectTurns = if (kind == "dream_process") (completed ?: completedEnd(role, row)) / 2 else 0
         return JSONObject().put("id", row.getString("id")).put("kind", kind)
             .put("at", row.optLong("at")).put("status", row.optString("status", "saved"))
             .put("design", row.optJSONObject("design")).put("cross_night", row.opt("cross_night"))
-            .put("subject_turns", row.optInt("next_step") / 2)
+            .put("subject_turns", subjectTurns)
             .put("planned_turns", row.optJSONObject("design")?.optInt("interactions") ?: row.optJSONObject("plan")?.optInt("steps") ?: 0)
             .put("end_reason", row.optString("end_reason")).put("last_error", row.optString("last_error"))
             .put("manual_resume_count", row.optInt("manual_resume_count"))
