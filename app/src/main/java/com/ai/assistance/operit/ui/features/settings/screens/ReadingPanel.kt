@@ -278,7 +278,7 @@ private fun ReadingSources(reading: ReadingRoom, chat: String, sources: List<JSO
             ReadingVersions(reading, item.getString("id"), "source")
             val following = item.optBoolean("enabled")
             RoomSwitch(if (following) "正在关注" else "已暂停关注", following) { enabled ->
-                work { reading.saveSource(item.getString("id"), item.getString("title"), item.getString("kind"), item.getString("address"), item.getInt("hours"), enabled) }
+                work { reading.setSourceEnabled(item.getString("id"), enabled) }
             }
             Row {
                 if (item.getString("kind") == "rss") TextButton(enabled = item.optBoolean("enabled"), onClick = { work { reading.refresh(item.getString("id"), false, chat) } }) { Text("现在刷新") }
