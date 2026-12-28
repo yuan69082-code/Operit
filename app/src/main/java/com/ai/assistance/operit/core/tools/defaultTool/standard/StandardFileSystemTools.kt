@@ -145,7 +145,7 @@ open class StandardFileSystemTools(protected val context: Context) {
     }
 
     protected fun isSafEnvironment(environment: String?): Boolean {
-        return environment?.startsWith("repo:", ignoreCase = true) == true
+        return environment == "repo" || environment?.startsWith("repo:", ignoreCase = true) == true
     }
 
     /** 检查是否是Linux环境 */
@@ -862,7 +862,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** List files in a directory */
     open suspend fun listFiles(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -1306,7 +1307,8 @@ open class StandardFileSystemTools(protected val context: Context) {
      */
     open suspend fun readFileFull(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
         val textOnly = tool.parameters.find { it.name == "text_only" }?.value?.toBoolean() ?: false
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
@@ -1416,7 +1418,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Read binary file content and return base64-encoded data */
     open suspend fun readFileBinary(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -1478,7 +1481,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Read file content, truncated to configured max size */
     open suspend fun readFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -1591,7 +1595,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** 按行号范围读取文件内容（行号从1开始，包括开始行和结束行） */
     open suspend fun readFilePart(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -1674,7 +1679,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Write content to a file */
     open suspend fun writeFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
         val content = tool.parameters.singleOrNull { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
         val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
@@ -1820,7 +1826,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Write base64 encoded content to a binary file */
     open suspend fun writeFileBinary(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
         val base64Content = tool.parameters.singleOrNull { it.name == "base64Content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "base64Content")
 
@@ -1935,7 +1942,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Delete a file or directory */
     open suspend fun deleteFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
         val recursive =
             tool.parameters.find { it.name == "recursive" }?.value?.toBoolean() ?: false
 
@@ -2063,7 +2071,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Check if a file or directory exists */
     open suspend fun fileExists(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -2133,7 +2142,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun moveFile(tool: AITool): ToolResult {
         val sourcePath = tool.parameters.find { it.name == "source" }?.value ?: ""
         val destPath = tool.parameters.find { it.name == "destination" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -2597,7 +2607,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Create a directory */
     open suspend fun makeDirectory(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
         val createParents =
             tool.parameters.find { it.name == "create_parents" }?.value?.toBoolean()
                 ?: false
@@ -2721,7 +2732,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Search for files matching a pattern */
     open suspend fun findFiles(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
         val pattern = tool.parameters.find { it.name == "pattern" }?.value ?: ""
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
@@ -3010,7 +3022,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Get file information */
     open suspend fun fileInfo(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -3149,10 +3162,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun zipFiles(tool: AITool): ToolResult {
         val sourcePath = tool.parameters.find { it.name == "source" }?.value ?: ""
         val zipPath = tool.parameters.find { it.name == "destination" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (!environment.isNullOrBlank() && !environment.equals("android", true) && !isLinuxEnvironment(environment)) {
-            return ToolInputs.rejected(tool, "zip_files supports android or linux. No archive was written.")
-        }
+        val environment = ToolInputs.fileEnvironment(tool, allowRepository = false)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
         val includeRootDirectoryParameter = tool.parameters.find { it.name == "include_root_directory" }
         val includeRootDirectory =
             if (includeRootDirectoryParameter == null) {
@@ -3317,7 +3328,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun unzipFiles(tool: AITool): ToolResult {
         val zipPath = tool.parameters.find { it.name == "source" }?.value ?: ""
         val destPath = tool.parameters.find { it.name == "destination" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool, allowRepository = false)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
         PathValidator.validateAndroidPath(zipPath, tool.name, "source")?.let { return it }
         PathValidator.validateAndroidPath(destPath, tool.name, "destination")?.let { return it }
 
@@ -3509,7 +3521,8 @@ open class StandardFileSystemTools(protected val context: Context) {
      */
     open fun applyFile(tool: AITool): Flow<ToolResult> = flow {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return@flow emit(ToolInputs.invalidFileEnvironment(tool))
         val typeParam = tool.parameters.find { it.name == "type" }?.value
         val oldParam = tool.parameters.find { it.name == "old" }?.value
         val newParam = tool.parameters.singleOrNull { it.name == "new" }?.value
@@ -3945,7 +3958,8 @@ open class StandardFileSystemTools(protected val context: Context) {
 
         val destPath = tool.parameters.find { it.name == "destination" }?.value ?: ""
         val headersParam = tool.parameters.find { it.name == "headers" }?.value
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool, allowRepository = false)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
         PathValidator.validateAndroidPath(destPath, tool.name, "destination")?.let { return it }
 
         val actualDestPath = PathMapper.resolvePath(context, destPath, environment)
@@ -4156,7 +4170,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Open file with system default app */
     open suspend fun openFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool, allowRepository = false)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -4265,7 +4280,8 @@ open class StandardFileSystemTools(protected val context: Context) {
      */
     open suspend fun grepCode(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
         val pattern = tool.parameters.find { it.name == "pattern" }?.value ?: ""
         val filePattern = tool.parameters.find { it.name == "file_pattern" }?.value ?: "*"
         val caseInsensitive =
@@ -4329,7 +4345,8 @@ open class StandardFileSystemTools(protected val context: Context) {
 
     open suspend fun grepContext(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
         val intent = tool.parameters.find { it.name == "intent" }?.value ?: ""
         val filePattern = tool.parameters.find { it.name == "file_pattern" }?.value ?: "*"
         val maxResults = tool.parameters.find { it.name == "max_results" }?.value?.toIntOrNull() ?: 10
@@ -4424,7 +4441,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Share file via system share dialog */
     open suspend fun shareFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val environment = tool.parameters.find { it.name == "environment" }?.value
+        val environment = ToolInputs.fileEnvironment(tool, allowRepository = false)
+            ?: return ToolInputs.invalidFileEnvironment(tool)
         val title = tool.parameters.find { it.name == "title" }?.value ?: "Share File"
 
         // 如果是Linux环境，委托给LinuxFileSystemTools

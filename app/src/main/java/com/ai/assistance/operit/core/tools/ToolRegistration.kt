@@ -83,8 +83,9 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
     fun s(resId: Int, vararg args: Any): String = context.getString(resId, *args)
 
     fun formatEnvInfo(environment: String?): String {
-        return if (!environment.isNullOrBlank() && environment != "android") {
-            s(R.string.toolreg_env_info, environment)
+        val target = ToolInputs.fileEnvironmentName(environment)
+        return if (target != "android") {
+            s(R.string.toolreg_env_info, target)
         } else {
             ""
         }
@@ -1950,7 +1951,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
             descriptionGenerator = { tool ->
                 val path = tool.parameters.find { it.name == "path" }?.value ?: ""
                 val environment = tool.parameters.find { it.name == "environment" }?.value
-                val recursive = tool.parameters.find { it.name == "recursive" }?.value == "true"
+                val recursive = tool.parameters.find { it.name == "recursive" }?.value.toBoolean()
                 val envInfo = formatEnvInfo(environment)
                 val operation =
                         if (recursive) {

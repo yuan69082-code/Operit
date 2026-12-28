@@ -8,6 +8,7 @@ import com.ai.assistance.operit.data.model.ToolResult
 internal object ToolInputs {
     // An in-process consistency check from the editor. Never a routing key or an authorization.
     const val WORKSPACE_LINUX_SOURCE = "__operit_workspace_linux_source"
+    const val WORKSPACE_SAF_SOURCE = "__operit_workspace_saf_source"
 
     class Invalid(message: String) : IllegalArgumentException(message)
 
@@ -33,14 +34,49 @@ internal object ToolInputs {
         "copy_file" to setOf("source", "destination", "environment", "source_environment", "dest_environment", "recursive")
     )
 
+    // A misspelled backend must never mean permission to operate on the Android
+    // file with the same path. Only missing and blank values default to Android.
+    fun fileEnvironmentName(raw: String?): String {
+        val value = raw.orEmpty().trim()
+        return when {
+            value.isEmpty() || value.equals("android", true) -> "android"
+            value.equals("linux", true) -> "linux"
+            value.equals("repo", true) -> "repo"
+            value.startsWith("repo:", true) -> "repo:" + value.substringAfter(':').trim()
+            else -> value
+        }
+    }
+
+    fun fileEnvironment(tool: AITool, allowRepository: Boolean = true): String? {
+        var raw: String? = null
+        for (param in tool.parameters) {
+            if (param.name != "environment") continue
+            if (raw != null) return null
+            raw = param.value
+        }
+        val env = fileEnvironmentName(raw)
+        if (env == "android" || env == "linux") return env
+        if (!allowRepository) return null
+        if (env.startsWith("repo:") && env.length > 5) return env
+        // A direct document URI already specifies its repository.
+        if ((env == "repo" || env == "repo:") && tool.parameters.any {
+            (it.name == "path" || it.name == "source" || it.name == "destination") &&
+                it.value.startsWith("content://", true)
+        }) return env
+        return null
+    }
+
+    fun invalidFileEnvironment(tool: AITool) = rejected(tool,
+        "无法确定 ${tool.name} 的文件环境，未执行操作。environment 只传一次，请用 android、linux，支持仓库的操作也可用 repo:<仓库名>。")
+
     /** An empty per-end argument means the shared environment. The cloud URI plus
      * local absolute path form predates per-end fields and keeps its local endpoint. */
     fun copyEnvironments(tool: AITool): Pair<String, String> {
         fun field(name: String) = tool.parameters.firstOrNull { it.name == name }?.value?.takeUnless { it.isBlank() }
-        val common = field("environment") ?: "android"
-        val from = field("source_environment")
-        val to = field("dest_environment")
-        if (from == null && to == null && common.startsWith("repo:", true)) {
+        val common = fileEnvironmentName(field("environment"))
+        val from = field("source_environment")?.let(::fileEnvironmentName)
+        val to = field("dest_environment")?.let(::fileEnvironmentName)
+        if (from == null && to == null && (common == "repo" || common.startsWith("repo:"))) {
             val sourceUri = field("source")?.startsWith("content://", true) == true
             val destinationUri = field("destination")?.startsWith("content://", true) == true
             if (sourceUri != destinationUri) return if (sourceUri) common to "android" else "android" to common
