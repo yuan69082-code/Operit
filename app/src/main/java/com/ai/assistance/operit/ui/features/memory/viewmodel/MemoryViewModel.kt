@@ -13,6 +13,7 @@ import com.ai.assistance.operit.data.model.EmbeddingRebuildProgress
 import com.ai.assistance.operit.data.model.MemorySearchConfig
 import com.ai.assistance.operit.data.model.MemorySearchDebugInfo
 import com.ai.assistance.operit.data.preferences.MemorySearchSettingsPreferences
+import com.ai.assistance.operit.core.memory.MemoryPageBinding
 import com.ai.assistance.operit.data.repository.MemoryRepository
 import com.ai.assistance.operit.ui.features.memory.screens.graph.model.Edge
 import com.ai.assistance.operit.ui.features.memory.screens.graph.model.Graph
@@ -111,12 +112,15 @@ class MemoryViewModel(
     }
 
     private suspend fun refreshGraph(): Graph {
+        repository.requirePage()
         val selectedFolder = _uiState.value.selectedFolderPath
-        return if (selectedFolder.isEmpty()) {
+        val graph = if (selectedFolder.isEmpty()) {
             repository.getMemoryGraph()
         } else {
             repository.getGraphForFolder(selectedFolder)
         }
+        repository.requirePage()
+        return graph
     }
 
     /** Loads the entire memory graph from the repository. */
@@ -672,7 +676,7 @@ class MemoryViewModel(
                 // 文档节点的内容不允许自由编辑，保持固定格式
                 val contentToUpdate = if (memory.isDocumentNode) memory.content else newContent
                 repository.updateMemory(
-                    memory = memory,
+                    memory = repository.pageEditTarget(memory),
                     newTitle = newTitle,
                     newContent = contentToUpdate,
                     newContentType = newContentType,
@@ -969,12 +973,13 @@ class MemoryViewModel(
 }
 
 /** Factory for creating MemoryViewModel instances with dependencies. */
-class MemoryViewModelFactory(private val context: Context, private val profileId: String) :
+internal class MemoryViewModelFactory(private val context: Context, private val page: MemoryPageBinding) :
         ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(MemoryViewModel::class.java)) {
-            @Suppress("UNCHECKED_CAST") val repository = MemoryRepository(context, profileId)
-            return MemoryViewModel(repository, context.applicationContext, profileId) as T
+            val repository = MemoryRepository(context, page)
+            @Suppress("UNCHECKED_CAST")
+            return MemoryViewModel(repository, context.applicationContext, page.profile) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

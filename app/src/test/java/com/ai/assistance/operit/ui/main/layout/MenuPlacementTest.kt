@@ -79,6 +79,7 @@ class MenuPlacementTest {
     @Test fun groupAndOtherAssistantLibrariesCannotEnterPersonalSetup() {
         for (setup in listOf(false, true)) {
             assertEquals(MemoryPage.LEGACY, memoryPage("group:g", true, null, setup))
+            assertEquals(MemoryPage.WRONG_OWNER, memoryPage("b", true, "", setup))
             assertEquals(MemoryPage.WRONG_OWNER, memoryPage("a", true, "b", setup))
             assertEquals(MemoryPage.WRONG_OWNER, memoryPage("group:g", true, "a", setup))
         }

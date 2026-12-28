@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ai.assistance.operit.core.tools.AIToolHandler
+import com.ai.assistance.operit.core.memory.MemoryPageBinding
 import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolParameter
@@ -179,19 +180,31 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
     var showFolderNavigator by remember { mutableStateOf(false) }
     var dailySetup by remember(owner) { mutableStateOf(false) }
     val isCurrentScreen = LocalIsCurrentScreen.current
+    val generation by key(owner, selectedProfileId) {
+        remember { cards.pageGeneration(owner, selectedProfileId) }.collectAsState(initial = null)
+    }
+    val binding = MemoryPageBinding(owner, selectedProfileId, generation ?: -1L)
 
     // Resolve the managed route before creating the legacy graph ViewModel. A
     // new library must not load its whole graph or expose manual edit controls.
-    val dailyRoute by key(selectedProfileId) {
+    val dailyRoute by key(binding, isCurrentScreen) {
         androidx.compose.runtime.produceState<Pair<Boolean, String?>>(false to null) {
-            value = withContext(Dispatchers.IO) { true to com.ai.assistance.operit.core.memory.DailyMemoryStore(context).actorForProfile(selectedProfileId) }
+            if (binding.generation < 0) return@produceState
+            value = try {
+                true to binding.managedBy(context)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // A failed ownership lookup must not fall through to a manual library.
+                true to ""
+            }
         }
     }
     // Activating the library changes the profile mid-operation. Keep the same
     // owner-scoped panel mounted until enable() and the subsequent refresh finish.
     when (val page = memoryPage(owner, dailyRoute.first, dailyRoute.second, dailySetup)) {
         MemoryPage.LOADING -> { CircularProgressIndicator(); return }
-        MemoryPage.WRONG_OWNER -> { Text("记忆库归属与所选助手不同，已停止读取。"); return }
+        MemoryPage.WRONG_OWNER -> { Text("无法确认这座记忆库属于所选助手，已停止读取并保留原资料。请在角色卡选择独立记忆库。"); return }
         MemoryPage.DAILY_SETUP, MemoryPage.DAILY -> {
             val canReturn = dailyRoute.first && page == MemoryPage.DAILY_SETUP
             LaunchedEffect(page) { if (page == MemoryPage.DAILY) dailySetup = false }
@@ -207,8 +220,8 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
 
     val viewModel: MemoryViewModel =
         viewModel(
-            key = selectedProfileId, // Recreate ViewModel when profile changes
-            factory = MemoryViewModelFactory(context, selectedProfileId)
+            key = "memory:${owner.length}:$owner:${binding.generation}:$selectedProfileId",
+            factory = MemoryViewModelFactory(context, binding)
         )
     val uiState by viewModel.uiState.collectAsState()
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -451,8 +464,8 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
                         scope.launch {
                             if (AssistantScope.isGroup(owner)) return@launch
                             try {
-                                cards.selectMemorySpace(owner, id)
-                                cards.selectMemoryBrowserOwner(owner)
+                                binding.requireLegacy(context)
+                                cards.selectMemorySpace(owner, id, pageGeneration = binding.generation)
                             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                             catch (failure: Exception) {
                                 Toast.makeText(context, failure.message ?: "记忆库选择未保存", Toast.LENGTH_LONG).show()

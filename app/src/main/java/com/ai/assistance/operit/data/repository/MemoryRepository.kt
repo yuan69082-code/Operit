@@ -21,6 +21,7 @@ import com.ai.assistance.operit.data.model.EmbeddingDimensionUsage
 import com.ai.assistance.operit.data.model.EmbeddingRebuildProgress
 import com.ai.assistance.operit.data.preferences.MemorySearchSettingsPreferences
 import com.ai.assistance.operit.services.CloudEmbeddingService
+import com.ai.assistance.operit.core.memory.MemoryPageBinding
 import com.ai.assistance.operit.ui.features.memory.screens.graph.model.Edge
 import com.ai.assistance.operit.ui.features.memory.screens.graph.model.Graph
 import com.ai.assistance.operit.ui.features.memory.screens.graph.model.Node
@@ -59,7 +60,33 @@ import kotlin.math.sqrt
  * Repository for handling Memory data operations. It abstracts the data source (ObjectBox) from the
  * rest of the application.
  */
-class MemoryRepository(private val context: Context, private val profileId: String) {
+class MemoryRepository private constructor(
+    private val context: Context,
+    private val profileId: String,
+    private val page: MemoryPageBinding?
+) {
+    constructor(context: Context, profileId: String) : this(context, profileId, null)
+    internal constructor(context: Context, page: MemoryPageBinding) : this(context, page.profile, page)
+
+    internal suspend fun requirePage() {
+        page?.requireLegacy(context)
+    }
+
+    // updateMemory mutates its input before embedding. Keep the object shown in
+    // the browser intact if the edit is later rejected or the owner changes.
+    internal suspend fun pageEditTarget(shown: Memory): Memory = withContext(Dispatchers.IO) {
+        requirePage()
+        val target = memoryBox.get(shown.id)
+        // Lazy properties may first resolve after another writer has edited the row.
+        require(target != null && target.uuid == shown.uuid && target.updatedAt == shown.updatedAt &&
+            !MemoryHistory.changed(shown, target) && MemoryHistory.version(target) == MemoryHistory.version(shown)) {
+            "记忆在读取后已更新或删除，请重新读取再修改"
+        }
+        target
+    }
+
+    private suspend fun <T> commitPageWrite(write: () -> T): T =
+        if (page == null) write() else page.commit(context, write)
 
     companion object {
         /** Represents a strong link, e.g., "A is a B". */
@@ -1061,6 +1088,7 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
     suspend fun saveMemory(memory: Memory, sourceWindow: MemoryHistory.SourceWindow? = null): Long = withContext(Dispatchers.IO){
         val expectedVersion = if (memory.id > 0) MemoryHistory.version(memory) else null
         val cloudConfig = searchSettingsPreferences.loadCloudEmbedding()
+        requirePage()
         val previousDimension = memory.id.takeIf { it > 0L }
             ?.let { existingId -> memoryBox.get(existingId)?.embedding?.vector?.size }
         memory.folderPath = normalizeFolderPath(memory.folderPath)
@@ -1070,7 +1098,7 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
         if (textForEmbedding.isNotBlank()) {
             memory.embedding = generateEmbedding(textForEmbedding, cloudConfig)
         }
-        val id = putWithHistory(memory, "save", sourceWindow, expectedVersion)
+        val id = commitPageWrite { putWithHistory(memory, "save", sourceWindow, expectedVersion) }
         addMemoryToIndexInternal(memory, previousDimension = previousDimension)
         id
     }
@@ -2702,15 +2730,17 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
         saveMemory(memory)
 
         if (!normalizedTags.isNullOrEmpty()) {
-            normalizedTags.forEach { tagName ->
-                val tag =
-                    tagBox.query(MemoryTag_.name.equal(tagName, QueryBuilder.StringOrder.CASE_SENSITIVE))
-                        .build()
-                        .findFirst()
-                        ?: MemoryTag(name = tagName).also { tagBox.put(it) }
-                memory.tags.add(tag)
+            commitPageWrite {
+                normalizedTags.forEach { tagName ->
+                    val tag =
+                        tagBox.query(MemoryTag_.name.equal(tagName, QueryBuilder.StringOrder.CASE_SENSITIVE))
+                            .build()
+                            .findFirst()
+                            ?: MemoryTag(name = tagName).also { tagBox.put(it) }
+                    memory.tags.add(tag)
+                }
+                memoryBox.put(memory)
             }
-            memoryBox.put(memory)
         }
 
         memory
@@ -2752,6 +2782,7 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
                 importanceChanged ||
                 (memory.isDocumentNode && titleChanged)
 
+        requirePage()
         // 更新记忆属性
         memory.apply {
             title = newTitle
@@ -2771,25 +2802,18 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
         }
         memory.embedding = newEmbedding
 
-        // 更新标签
-        if (newTags != null) {
-            memory.tags.clear() // 清除旧标签
-            newTags.forEach { tagName ->
-                // Find existing tag or create a new one
-                val tag = tagBox.query(MemoryTag_.name.equal(tagName, QueryBuilder.StringOrder.CASE_SENSITIVE))
-                    .build().findFirst() ?: MemoryTag(name = tagName).also { tagBox.put(it) }
-                memory.tags.add(tag)
+        commitPageWrite {
+            if (newTags != null) {
+                memory.tags.clear()
+                newTags.forEach { tagName ->
+                    val tag = tagBox.query(MemoryTag_.name.equal(tagName, QueryBuilder.StringOrder.CASE_SENSITIVE))
+                        .build().findFirst() ?: MemoryTag(name = tagName).also { tagBox.put(it) }
+                    memory.tags.add(tag)
+                }
             }
+            memory.updatedAt = java.util.Date()
+            putWithHistory(memory, changeReason, sourceWindow, expectedVersion, changeKind)
         }
-
-        // 更新记忆属性
-        memory.apply {
-            this.updatedAt = java.util.Date()
-        }
-
-        // 这里不再需要调用 saveMemory，因为 memory 对象已经被修改，
-        // 最后的 memoryBox.put(memory) 会保存所有更改。
-        putWithHistory(memory, changeReason, sourceWindow, expectedVersion, changeKind)
 
         if (needsReEmbedding) {
             addMemoryToIndexInternal(memory, previousDimension = previousDimension)

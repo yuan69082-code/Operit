@@ -296,10 +296,12 @@ class CharacterCardManager private constructor(private val context: Context) {
     }
     internal suspend fun selectMemoryBrowserOwner(id: String?) {
         check(AssistantScope.callerId() == null) { "只允许用户指定查看的助手" }
-        dataStore.edit { preferences ->
-            if (id == null) preferences.remove(memoryBrowserKey) else {
-                require(id in preferences[CHARACTER_CARD_LIST].orEmpty()) { "助手不存在" }
-                preferences[memoryBrowserKey] = id
+        withStableMemoryBinding {
+            dataStore.edit { preferences ->
+                if (id == null) preferences.remove(memoryBrowserKey) else {
+                    require(id in preferences[CHARACTER_CARD_LIST].orEmpty()) { "助手不存在" }
+                    preferences[memoryBrowserKey] = id
+                }
             }
         }
     }
@@ -341,6 +343,12 @@ class CharacterCardManager private constructor(private val context: Context) {
     private fun generationKey(id: String) = longPreferencesKey("character_card_${id}_memory_generation")
     internal suspend fun memoryGeneration(id: String): Long = dataStore.data.first()[generationKey(id)] ?: 0L
 
+    // Do not pair the previous profile with a new generation during a switch.
+    internal fun pageGeneration(id: String, profile: String): Flow<Long?> = dataStore.data.map { prefs ->
+        if (AssistantScope.isGroup(id) || memoryBindings(prefs)[id] == profile) prefs[generationKey(id)] ?: 0L
+        else null
+    }.distinctUntilChanged()
+
     internal suspend fun <T> withStableMemoryBinding(block: suspend () -> T): T = bindingMutex.withLock { block() }
 
     private suspend fun editMemoryBinding(id: String, edit: suspend (MutablePreferences) -> Unit) {
@@ -375,10 +383,18 @@ class CharacterCardManager private constructor(private val context: Context) {
         }
     }
 
-    suspend fun selectMemorySpace(id: String, profileId: String) {
+    suspend fun selectMemorySpace(id: String, profileId: String, pageGeneration: Long? = null) {
         require(profileId in userPreferencesManager.memorySpaceListFlow.first()) { "记忆库不存在" }
         editMemoryBinding(id) { preferences ->
             require(id in (preferences[CHARACTER_CARD_LIST] ?: setOf(DEFAULT_CHARACTER_CARD_ID))) { "助手不存在" }
+            if (pageGeneration != null) {
+                check(AssistantScope.callerId() == null) { "只允许用户指定查看的助手" }
+                val pinned = preferences[memoryBrowserKey]?.takeIf { it in preferences[CHARACTER_CARD_LIST].orEmpty() }
+                require((preferences[generationKey(id)] ?: 0L) == pageGeneration && (pinned ?: AssistantScope.currentId(context)) == id) {
+                    "助手或记忆库已切换，请重新打开。"
+                }
+                preferences[memoryBrowserKey] = id
+            }
             checkProfile(preferences, id, profileId)
             preferences[stringPreferencesKey("character_card_${id}_memory_profile_binding_mode")] = CharacterCardMemoryProfileBindingMode.FIXED_PROFILE
             preferences[stringPreferencesKey("character_card_${id}_memory_profile_id")] = profileId
