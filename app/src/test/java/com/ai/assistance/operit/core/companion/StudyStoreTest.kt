@@ -15,6 +15,8 @@ class StudyStoreTest {
     private fun context(): Context {
         val context = mock<Context>(); val prefs = mock<SharedPreferences>(); val editor = mock<SharedPreferences.Editor>()
         whenever(context.applicationContext).thenReturn(context); whenever(context.filesDir).thenReturn(folder.root)
+        // A chapter read checks the mailbox. Keep its local receipts separate from book files.
+        whenever(context.noBackupFilesDir).thenReturn(folder.newFolder())
         whenever(context.getSharedPreferences("companion_options", Context.MODE_PRIVATE)).thenReturn(prefs)
         whenever(context.getSharedPreferences("study_runtime", Context.MODE_PRIVATE)).thenReturn(prefs)
         whenever(prefs.all).thenReturn(emptyMap<String, Any>()); whenever(prefs.edit()).thenReturn(editor); whenever(editor.putBoolean(any(), any())).thenReturn(editor)
