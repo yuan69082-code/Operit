@@ -16,6 +16,7 @@ internal fun JournalSource(archive: JournalArchive, proof: JournalProof, zone: j
     val quote = point.optString("quote")
     val author = source?.optString("author")
     val label = when (author) {
+        "group_user" -> "群聊中选取的用户发言"
         "assistant", "ai" -> "当时的回复"
         "legacy_record" -> "历史迁入的陈述"
         "tool", "tool_result" -> "操作回执"

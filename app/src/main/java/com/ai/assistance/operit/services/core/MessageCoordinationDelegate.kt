@@ -1688,17 +1688,19 @@ class MessageCoordinationDelegate(
             }
 
             try {
+                require(requested?.characterGroupId.isNullOrBlank()) { "请在群聊里选择接收发言的助手。" }
                 val binding = requestedMemoryBinding(currentChatId, requested)
-                MemoryAutoSaveCandidateRepository(context, binding.profile)
+                require(binding.group == null) { "请在群聊里选择接收发言的助手。" }
+                val daily = MemoryAutoSaveCandidateRepository(context, binding.profile)
                     .enqueueSelectedUserMessages(
                         binding = binding,
                         chatId = currentChatId,
                         triggerMessageTimestamps = userMessages.map { it.timestamp }
                     )
                 uiStateDelegate.showToast(
-                    context.getString(
+                    if (daily) "已交给当前助手的当日记忆收集器，尚未确认入库。" else context.getString(
                         R.string.chat_selected_messages_added_to_memory_queue,
-                        userMessages.size
+                        userMessages.distinctBy { it.timestamp }.size
                     )
                 )
             } catch (e: CancellationException) {

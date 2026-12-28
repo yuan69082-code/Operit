@@ -267,11 +267,18 @@ class MemoryAutoSaveScheduler(
                     val selectedMessages =
                         withContext(Dispatchers.IO) {
                             candidates.map { candidate ->
-                                    candidate.id to chatContentDao.getMessageByTimestamp(
-                                        chatId = chatId,
-                                        timestamp = candidate.triggerMessageTimestamp
-                                    )?.toChatMessage()?.takeIf { it.sender == "user" && it.content.isNotBlank() }
+                                val row = chatContentDao.getMessageByTimestamp(
+                                    chatId = chatId,
+                                    timestamp = candidate.triggerMessageTimestamp
+                                )?.toChatMessage()
+                                val original = when {
+                                    row == null || row.sender != "user" -> null
+                                    row.selectedVariantIndex == 0 -> row
+                                    else -> chatContentDao.getVariantForMessage(chatId, row.timestamp, row.selectedVariantIndex)
+                                        ?.let { row.copy(content = it.content) }
                                 }
+                                candidate.id to original?.takeIf { it.content.isNotBlank() }
+                            }
                         }
                     binding.requireCurrent(context, profileId, chatId)
                     val missing = selectedMessages.filter { it.second == null }.map { it.first }
