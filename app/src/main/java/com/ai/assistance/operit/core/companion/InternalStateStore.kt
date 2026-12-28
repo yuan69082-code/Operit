@@ -363,7 +363,10 @@ class InternalStateStore(private val context: Context) {
         if (message.sender != "user" && message.contentStream != null) return
         val metadata = ChatHistoryManager.getInstance(context).getChatMetadata(chat) ?: return
         val group = !metadata.characterGroupId.isNullOrBlank()
-        if (expectedRole != null && (group || metadata.characterCardId != expectedRole)) return
+        if (expectedRole != null) {
+            val recipient = if (group) "group:${metadata.characterGroupId}" else metadata.characterCardId
+            if (recipient != expectedRole) return
+        }
         val members = if (group && message.sender == "user") {
             com.ai.assistance.operit.data.preferences.CharacterGroupCardManager.getInstance(context)
                 .getCharacterGroupCard(metadata.characterGroupId!!)?.members.orEmpty().map { it.characterCardId }

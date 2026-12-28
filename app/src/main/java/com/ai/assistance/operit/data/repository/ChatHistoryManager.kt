@@ -764,6 +764,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
         messageToPersist: ChatMessage,
         liveInput: Boolean = false,
         recordClock: Boolean = true,
+        onUserRecipient: ((String) -> Unit)? = null,
         onInserted: ((Long) -> Unit)? = null,
     ): ChatMessage {
         val nextOrderIndex = (messageDao.getMaxOrderIndex(chatId) ?: -1) + 1
@@ -778,37 +779,47 @@ class ChatHistoryManager private constructor(private val context: Context) {
         val caller = com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
         val user = messageToPersist.sender == "user"
         val assistant = messageToPersist.sender == "ai" || messageToPersist.sender == "assistant"
-        val role = if (liveInput && (user || (assistant && caller != null)) && !messageToPersist.isVariantPreview &&
-            messageToPersist.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL) {
-            chatDao.getChatById(chatId)?.takeIf {
-                it.characterGroupId.isNullOrBlank() && (caller == null || caller == it.characterCardId)
-            }?.characterCardId?.takeUnless { it.isBlank() || it.startsWith("group:") || it.startsWith("unassigned:") }
-        } else null
-        var recorded = false
-        val rowId = if (role == null) messageDao.insertMessage(messageEntity) else database.withTransaction {
+        val live = liveInput && (user || (assistant && caller != null)) && !messageToPersist.isVariantPreview &&
+            messageToPersist.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL
+        var recipient: String? = null
+        val rowId = if (!live) messageDao.insertMessage(messageEntity) else database.withTransaction {
+            // Bulk reassignment takes the database write lock, not this chat's
+            // mutex. Resolve the recipient only after taking the same lock.
+            val owner = chatDao.getChatById(chatId)
             val inserted = messageDao.insertMessage(messageEntity)
             val current = chatDao.getChatById(chatId)
-            if (current?.characterCardId == role && current.characterGroupId.isNullOrBlank()) {
+            val role = owner?.characterCardId
+            val group = owner?.characterGroupId
+            if (user && !group.isNullOrBlank() && current?.characterGroupId == group) {
+                recipient = "group:$group"
+            } else if (group.isNullOrBlank() && !role.isNullOrBlank() && !role.startsWith("group:") &&
+                !role.startsWith("unassigned:") && (caller == null || caller == role) &&
+                current?.characterCardId == role && current.characterGroupId.isNullOrBlank()) {
                 val db = database.openHelper.writableDatabase
                 if (user) {
                     ContactLedger.recordInsert(db, role, chatId, messageToPersist.timestamp, null)
-                    recorded = true
+                    recipient = role
                 } else {
                     ContactLedger.recordAuthor(db, role, chatId, inserted, messageToPersist.timestamp)
                 }
             }
             inserted
         }
-        if (recorded) ContactLedger.committed(context, requireNotNull(role), chatId)
+        recipient?.let { target ->
+            if (!target.startsWith("group:")) {
+                ContactLedger.committed(context, target, chatId)
+                if (recordClock) com.ai.assistance.operit.core.companion.SubjectInteractionClock(context)
+                    .record(target, "user", messageToPersist.timestamp)
+            }
+            onUserRecipient?.invoke(target)
+        }
         onInserted?.invoke(rowId)
 
         chatDao.getChatById(chatId)?.let { chat ->
             if (recordClock && chat.characterCardId != null && chat.characterGroupId.isNullOrBlank() &&
                 messageToPersist.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL) {
                 val clock = com.ai.assistance.operit.core.companion.SubjectInteractionClock(context)
-                if (messageToPersist.sender == "user") {
-                    clock.record(chat.characterCardId, "user", messageToPersist.timestamp)
-                } else if (messageToPersist.sender in setOf("ai", "assistant") && messageToPersist.content.isNotBlank()) {
+                if (assistant && messageToPersist.content.isNotBlank()) {
                     clock.record(chat.characterCardId, "assistant", messageToPersist.timestamp)
                     if (chatContentDao.latestVisibleMessageAt(chat.characterCardId, true) != null)
                         clock.record(chat.characterCardId, "exchange", messageToPersist.timestamp)
@@ -1018,12 +1029,12 @@ class ChatHistoryManager private constructor(private val context: Context) {
     }
 
     // 添加单条消息，并返回最终持久化的消息
-    suspend fun addMessage(chatId: String, message: ChatMessage): ChatMessage {
+    suspend fun addMessage(chatId: String, message: ChatMessage, onUserRecipient: ((String) -> Unit)? = null): ChatMessage {
         val activity = ActivityNotes.current(chatId)
         var rowId: Long? = null
         val saved = chatMutex(chatId).withLock {
             try {
-                persistMessageLocked(chatId, message, liveInput = true) { id ->
+                persistMessageLocked(chatId, message, liveInput = true, onUserRecipient = onUserRecipient) { id ->
                     rowId = id
                     activity?.insertedMessage(id, message)
                 }
@@ -1369,7 +1380,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
     }
 
     // 更新现有消息
-    suspend fun updateMessage(chatId: String, message: ChatMessage) {
+    suspend fun updateMessage(chatId: String, message: ChatMessage, onUserRecipient: ((String) -> Unit)? = null) {
         val activity = ActivityNotes.current(chatId)
         var rowId: Long? = null
         chatMutex(chatId).withLock {
@@ -1444,7 +1455,8 @@ class ChatHistoryManager private constructor(private val context: Context) {
                 } else {
                     // Match addMessage for new user input, without counting streaming
                     // assistant upserts as completed exchanges.
-                    persistMessageLocked(chatId, message, liveInput = true, recordClock = message.sender == "user") { id ->
+                    persistMessageLocked(chatId, message, liveInput = true, recordClock = message.sender == "user",
+                        onUserRecipient = onUserRecipient) { id ->
                         rowId = id
                         activity?.insertedMessage(id, message)
                     }

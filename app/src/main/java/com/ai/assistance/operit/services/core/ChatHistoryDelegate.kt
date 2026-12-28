@@ -1367,51 +1367,26 @@ class ChatHistoryDelegate(
                 return@withLock
             }
 
-            // 仅在切换当前会话时阻止写入，后台会话仍允许写入
-            if (isCurrentChat && !allowAddMessage.get()) {
-                AppLogger.d(
-                    TAG,
-                    "当前会话正在切换，跳过内存刷新但继续持久化消息: timestamp=${message.timestamp}"
-                )
-                chatHistoryManager.updateMessage(targetChatId, message)
-                ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
-                com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, targetChatId, message)
-                onMessagePersisted?.invoke(targetChatId, message)
-                return@withLock
-            }
-
-            if (!isCurrentChat) {
-                    // 非当前会话：使用“更新或插入”语义，避免每个chunk都插入新消息
-                chatHistoryManager.updateMessage(targetChatId, message)
-                ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
-                com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, targetChatId, message)
-                onMessagePersisted?.invoke(targetChatId, message)
-                return@withLock
-            }
-
-            val didUpdateVisibleMessage = upsertCurrentChatMessageInMemory(message)
-            val isVisibleNewMessage =
+            // Delivery belongs to the row inserted in the write transaction.
+            // Switching windows only changes whether we should refresh this display.
+            val updateDisplay = isCurrentChat && allowAddMessage.get()
+            val updated = updateDisplay && upsertCurrentChatMessageInMemory(message)
+            val visibleNew = updateDisplay && !updated &&
                 !currentChatWindow.hasPersistedNewerHistoryNow() &&
-                    _chatHistory.value.any { it.timestamp == message.timestamp }
-
-            if (didUpdateVisibleMessage) {
-                chatHistoryManager.updateMessage(targetChatId, message)
-                ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
+                _chatHistory.value.any { it.timestamp == message.timestamp }
+            var userRecipient: String? = null
+            if (visibleNew) {
+                chatHistoryManager.addMessage(targetChatId, message) { userRecipient = it }
             } else {
-                AppLogger.d(
-                    TAG,
-                    "添加新消息到聊天 $targetChatId, isCurrent=$isCurrentChat, stream is null: ${message.contentStream == null}, ts: ${message.timestamp}"
-                )
-                if (isVisibleNewMessage) {
-                    chatHistoryManager.addMessage(targetChatId, message)
-                    ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
-                    refreshCurrentChatDisplayFlags(targetChatId)
-                } else {
-                    chatHistoryManager.updateMessage(targetChatId, message)
-                    ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
-                }
+                chatHistoryManager.updateMessage(targetChatId, message) { userRecipient = it }
             }
-            com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, targetChatId, message)
+            ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
+            if (visibleNew) refreshCurrentChatDisplayFlags(targetChatId)
+            // Editing an old input is not a new event for the current assignee.
+            if (message.sender != "user" || userRecipient != null) {
+                com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(
+                    context, targetChatId, message, expectedRole = userRecipient)
+            }
             onMessagePersisted?.invoke(targetChatId, message)
         }
     }
