@@ -35,7 +35,7 @@ internal class LifeRecordReader(private val context: Context) {
                 "message" -> {
                     val history = ChatHistoryManager.getInstance(context)
                     val m = history.assistantActivityDetail(role, ref.id.toLong(), ref.start).message
-                    val sender = ContactLedger.savedAuthor(context, role, m.chatId, m.messageId, m.timestamp, m.sender)
+                    val sender = ContactLedger.savedAuthor(context, role, m.chatId, m.messageId, m.timestamp, m.sender, m.variantIndex)
                     ref.message(m.chatId, m.messageId, m.timestamp, m.variantIndex, m.sourceStart, sender, m.content)
                         ?.also { row ->
                             val content = row.getJSONObject("content")

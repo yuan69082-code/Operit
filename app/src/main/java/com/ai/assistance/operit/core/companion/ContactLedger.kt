@@ -27,8 +27,22 @@ internal object ContactLedger {
         db.execSQL("CREATE TABLE IF NOT EXISTS local_message_authors (" +
             "message INTEGER PRIMARY KEY REFERENCES messages(messageId) ON DELETE CASCADE, " +
             "chat TEXT NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL)")
+        // Editing a body can retain both its primary key and timestamp. Keep a
+        // negative entry so an edited wake cannot re-use legacy trigger evidence.
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS detach_edited_author AFTER UPDATE OF content,sender,displayMode ON messages " +
+            "WHEN NEW.content IS NOT OLD.content OR NEW.sender IS NOT OLD.sender OR NEW.displayMode IS NOT OLD.displayMode " +
+            "BEGIN UPDATE local_message_authors SET author='' WHERE message=OLD.messageId; END")
         db.execSQL("INSERT INTO local_message_authors(message,chat,at,author) VALUES(?,?,?,?)",
             arrayOf<Any>(id, chat, at, author))
+    }
+
+    /** Promoting a candidate replaces the version even when the text is identical. */
+    fun replacedOriginal(db: SupportSQLiteDatabase, id: Long) {
+        check(db.inTransaction())
+        if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_message_authors'").use { it.moveToFirst() })
+            db.execSQL("UPDATE local_message_authors SET author='' WHERE message=?", arrayOf<Any>(id))
+        if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_chat_openings'").use { it.moveToFirst() })
+            db.execSQL("DELETE FROM local_chat_openings WHERE message=?", arrayOf<Any>(id))
     }
 
     fun wakeMessageId(role: String, trigger: String): Long {
@@ -56,17 +70,17 @@ internal object ContactLedger {
     }
 
     /** Use only on rows returned by the caller's existing private history query. */
-    fun savedAuthor(context: Context, role: String, chat: String, id: Long, at: Long, sender: String): String {
+    fun savedAuthor(context: Context, role: String, chat: String, id: Long, at: Long, sender: String, variantIndex: Int = 0): String {
         SubjectStateBoundary.authorize(role, AssistantScope.callerId())
         if (sender == "user") return "user"
-        if (sender != "ai" && sender != "assistant") return "unknown"
+        if (variantIndex != 0 || (sender != "ai" && sender != "assistant")) return "unknown"
         val db = AppDatabase.getDatabase(context).openHelper.writableDatabase
         if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_message_authors'").use { it.moveToFirst() })
             return "unknown"
         return db.query("SELECT a.author FROM local_message_authors a JOIN chats c ON c.id=a.chat " +
             "JOIN messages m ON m.messageId=a.message AND m.chatId=a.chat AND m.timestamp=a.at " +
             "WHERE a.message=? AND a.chat=? AND a.at=? AND c.characterCardId=? AND COALESCE(c.characterGroupId,'')='' " +
-            "AND m.sender=? AND m.displayMode='NORMAL' AND m.selectedVariantIndex=0",
+            "AND a.author<>'' AND m.sender=? AND m.displayMode='NORMAL' AND m.selectedVariantIndex=0",
             arrayOf<Any>(id, chat, at, role, sender)).use { if (it.moveToFirst()) it.getString(0) else "unknown" }
     }
 

@@ -18,6 +18,40 @@ import org.robolectric.annotation.Config
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class ContactPersistenceTest {
+    @Test fun anEditOrPromotionDoesNotInheritAuthorshipFromTheOriginalId(): Unit = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {
+            manager.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
+        }
+        val cards = CharacterCardManager.getInstance(context)
+        val a = cards.createCharacterCard(CharacterCard("", "甲"))
+        val b = cards.createCharacterCard(CharacterCard("", "乙"))
+        val history = ChatHistoryManager.getInstance(context)
+        for (next in listOf("甲原文", "乙重生", "手动编辑")) {
+            val x = ChatHistory(title = "版本", messages = emptyList(), characterCardId = a)
+                .also { history.saveChatHistory(it) }.id
+            val trigger = "wake:$x:public"
+            val first = history.persistWakeMessage(x, a, trigger, ChatMessage("ai", "甲原文")).message
+            val id = ContactLedger.wakeMessageId(a, trigger)
+            history.updateChatCharacterBinding(x, "乙", null, b)
+            suspend fun author(version: Int = 0) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ContactLedger.savedAuthor(context, b, x, id, first.timestamp, "ai", version)
+            }
+            assertEquals(a, author())
+            if (next == "手动编辑") {
+                history.updateMessage(x, first.copy(content = next))
+            } else {
+                history.addMessageVariant(x, first.timestamp, first.copy(content = next))
+                history.selectMessageVariant(x, first.timestamp, 0)
+                assertEquals("unknown", author(1))
+                assertEquals(a, author())
+                history.deleteMessageVariant(x, first.timestamp, 0)
+            }
+            assertEquals(next, history.loadChatMessages(x).single().content)
+            assertEquals("unknown", author())
+        }
+    }
+
     @Test fun reopenOnlyTouchesTheGreetingCreatedByTheHost(): Unit = runBlocking {
         val context: Context = RuntimeEnvironment.getApplication()
         for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {
