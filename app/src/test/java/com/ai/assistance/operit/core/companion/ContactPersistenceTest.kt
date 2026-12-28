@@ -18,6 +18,65 @@ import org.robolectric.annotation.Config
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class ContactPersistenceTest {
+    @Test fun usageBelongsOnlyToTheSavedUserRowEvenAfterEditingOrRemoval(): Unit = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {
+            manager.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
+        }
+        val role = CharacterCardManager.getInstance(context).createCharacterCard(CharacterCard("", "甲"))
+        val history = ChatHistoryManager.getInstance(context)
+        val chat = ChatHistory(title = "统计", messages = emptyList(), characterCardId = role)
+            .also { history.saveChatHistory(it) }.id
+        val user = history.addMessage(chat, ChatMessage("user", "hello", 3000L))
+        val id = requireNotNull(user.persistedMessageId)
+        val usage = user.copy(sentAt = 3100L, inputTokens = 23L, outputTokens = 13L, cachedInputTokens = 3L)
+        val other = history.addMessage(chat, ChatMessage("user", "邻行", 3000L, sentAt = 3100L, inputTokens = 77L))
+        history.editMessage(chat, user, user.copy(content = "已编辑"))
+        suspend fun submit(message: ChatMessage) =
+            history.updateMessage(chat, message, ChatHistoryManager.TurnWrite.METRICS) { fail("不能重发用户事件") }
+        assertNull(submit(usage.copy(persistedMessageId = null)))
+        assertNull(submit(usage.copy(timestamp = 3001L)))
+        val saved = requireNotNull(submit(usage))
+        assertEquals("已编辑", saved.content)
+        assertEquals(listOf(23L, 13L, 3L), listOf(saved.inputTokens, saved.outputTokens, saved.cachedInputTokens))
+        assertNull(submit(usage))
+        assertNull(submit(usage.copy(sentAt = 3101L)))
+        assertTrue(history.deleteMessage(chat, user.timestamp, id))
+        assertNull(submit(usage))
+        assertEquals(other, history.loadChatMessages(chat).single())
+    }
+
+    @Test fun interruptedStreamClosesItsOriginalRowWithoutReportingSuccess(): Unit = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {
+            manager.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
+        }
+        val role = CharacterCardManager.getInstance(context).createCharacterCard(CharacterCard("", "甲"))
+        val history = ChatHistoryManager.getInstance(context)
+        val chat = ChatHistory(title = "中断", messages = emptyList(), characterCardId = role)
+            .also { history.saveChatHistory(it) }.id
+        history.addMessage(chat, ChatMessage("user", "hello", 3000L))
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO +
+            com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(role)) {
+            val first = requireNotNull(history.updateMessage(chat, ChatMessage("ai", "first", 3200L,
+                sentAt = 3100L, contentStream = com.ai.assistance.operit.util.stream.emptyStream())))
+            val id = requireNotNull(first.persistedMessageId)
+            val tail = first.copy(content = "first and last", contentStream = null)
+            history.updateMessage(chat, tail, ChatHistoryManager.TurnWrite.INTERRUPTED) { fail("中断不是回复成功") }
+            val last = history.loadChatMessages(chat).single { it.sender == "ai" }
+            assertEquals(id, requireNotNull(last.persistedMessageId))
+            assertEquals(tail.content, last.content)
+            assertEquals(0L, last.completedAt)
+            assertEquals(role, ContactLedger.savedAuthor(context, role, chat, id, last.timestamp, last.sender))
+            val db = com.ai.assistance.operit.data.db.AppDatabase.getDatabase(context).openHelper.writableDatabase
+            db.query("SELECT streaming FROM local_message_authors WHERE message=?", arrayOf<Any>(id)).use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+            assertTrue(SubjectInteractionClock(context).snapshot(role).isNull("last_exchange"))
+        }
+    }
+
     @Test fun editingAConfirmedStreamAfterTransferDoesNotStartAnExchange(): Unit = runBlocking {
         val context: Context = RuntimeEnvironment.getApplication()
         for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {
