@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.data.repository
 
 import android.content.Context
+import androidx.room.withTransaction
 import android.net.Uri
 import com.ai.assistance.operit.util.AppLogger
 import androidx.datastore.preferences.core.edit
@@ -1168,6 +1169,16 @@ class ChatHistoryManager private constructor(private val context: Context) {
         }
     }
 
+    // +442 actions identify a row by conversation and time. A newer build can
+    // distinguish two rows at the same millisecond. Never edit one by guess.
+    private fun requireUniqueMessageTime(chatId: String, timestamp: Long) {
+        val ambiguous = database.openHelper.writableDatabase.query(
+            "SELECT 1 FROM messages WHERE chatId=? AND timestamp=? LIMIT 1 OFFSET 1",
+            arrayOf<Any>(chatId, timestamp)
+        ).use { it.moveToFirst() }
+        require(!ambiguous) { "同一时间有多条消息，未修改原话。请用支持逐条定位的版本操作。" }
+    }
+
     /**
      * 删除单条消息.
      * @param chatId 聊天ID
@@ -1177,8 +1188,11 @@ class ChatHistoryManager private constructor(private val context: Context) {
         chatMutex(chatId).withLock {
             try {
                 AppLogger.d(TAG, "正在从数据库删除消息. ChatId: $chatId, Timestamp: $timestamp")
-                messageVariantDao.deleteVariantsForMessage(chatId, timestamp)
-                messageDao.deleteMessageByTimestamp(chatId, timestamp)
+                database.withTransaction {
+                    requireUniqueMessageTime(chatId, timestamp)
+                    messageVariantDao.deleteVariantsForMessage(chatId, timestamp)
+                    messageDao.deleteMessageByTimestamp(chatId, timestamp)
+                }
                 AppLogger.d(TAG, "消息从数据库删除成功.")
 
                 // Update chat metadata
@@ -1313,8 +1327,10 @@ class ChatHistoryManager private constructor(private val context: Context) {
     suspend fun updateMessage(chatId: String, message: ChatMessage) {
         chatMutex(chatId).withLock {
             try {
-                // 找到相应的消息实体
-                val existingMessage = chatContentDao.getMessageByTimestamp(chatId, message.timestamp)
+                val existingMessage = database.withTransaction {
+                    requireUniqueMessageTime(chatId, message.timestamp)
+                    chatContentDao.getMessageByTimestamp(chatId, message.timestamp)
+                }
 
                 if (existingMessage != null) {
                     if (message.selectedVariantIndex > 0) {
@@ -2588,6 +2604,61 @@ class ChatHistoryManager private constructor(private val context: Context) {
             } catch (e: Exception) {
                 AppLogger.e(TAG, "按总结窗口加载聊天消息失败", e)
                 emptyList()
+            }
+        }
+    }
+
+    /** Only an opening created by this path is replaceable. Unmarked assistant
+     * messages include quiet wakes and imported history, even with no model name. */
+    suspend fun syncOpeningStatement(chatId: String, role: String, roleName: String, opening: String): Boolean {
+        return chatMutex(chatId).withLock {
+            database.withTransaction {
+                val owner = chatDao.getChatById(chatId)
+                if (owner?.characterCardId != role || !owner.characterGroupId.isNullOrBlank()) return@withTransaction false
+                val db = database.openHelper.writableDatabase
+                val chat = arrayOf<Any>(chatId)
+                if (db.query("SELECT 1 FROM messages WHERE chatId=? AND sender='user' LIMIT 1", chat)
+                        .use { it.moveToFirst() }) return@withTransaction false
+                val marked = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_chat_openings'")
+                    .use { it.moveToFirst() }
+                val id = if (!marked) null else db.query(
+                    "SELECT m.messageId, (m.content=? AND m.roleName=?) FROM local_chat_openings o " +
+                        "JOIN messages m ON m.messageId=o.message AND m.chatId=o.chat AND m.timestamp=o.at " +
+                        "WHERE o.chat=? AND m.sender='ai' AND m.displayMode='NORMAL' AND m.selectedVariantIndex=0 " +
+                        "AND NOT EXISTS(SELECT 1 FROM message_variants v WHERE v.chatId=m.chatId AND v.messageTimestamp=m.timestamp)",
+                    arrayOf<Any>(opening, roleName, chatId)
+                ).use { rows ->
+                    if (!rows.moveToFirst()) null else {
+                        if (rows.getLong(1) == 1L && opening.isNotBlank()) return@withTransaction false
+                        rows.getLong(0)
+                    }
+                }
+                if (id == null) {
+                    if (opening.isBlank() || db.query(
+                            "SELECT 1 FROM messages WHERE chatId=? AND sender IN ('ai','assistant') LIMIT 1", chat
+                        ).use { it.moveToFirst() }) return@withTransaction false
+                    db.execSQL("CREATE TABLE IF NOT EXISTS local_chat_openings (" +
+                        "message INTEGER PRIMARY KEY REFERENCES messages(messageId) ON DELETE CASCADE, " +
+                        "chat TEXT NOT NULL UNIQUE, at INTEGER NOT NULL)")
+                    // A manual edit turns the opening into user-maintained history.
+                    db.execSQL("CREATE TRIGGER IF NOT EXISTS detach_edited_opening AFTER UPDATE OF content,roleName,sender,displayMode ON messages " +
+                        "WHEN NEW.content IS NOT OLD.content OR NEW.roleName IS NOT OLD.roleName OR NEW.sender IS NOT OLD.sender " +
+                        "OR NEW.displayMode IS NOT OLD.displayMode BEGIN DELETE FROM local_chat_openings WHERE message=OLD.messageId; END")
+                    val message = ChatMessage(sender = "ai", content = opening, roleName = roleName,
+                        timestamp = com.ai.assistance.operit.data.model.ChatMessageTimestampAllocator.next())
+                    val inserted = messageDao.insertMessage(MessageEntity.fromChatMessage(
+                        chatId, message, (messageDao.getMaxOrderIndex(chatId) ?: -1) + 1))
+                    db.execSQL("INSERT INTO local_chat_openings(message,chat,at) VALUES(?,?,?)",
+                        arrayOf<Any>(inserted, chatId, message.timestamp))
+                } else if (opening.isBlank()) {
+                    db.execSQL("DELETE FROM messages WHERE messageId=? AND chatId=?", arrayOf<Any>(id, chatId))
+                } else {
+                    db.execSQL("UPDATE messages SET content=?, roleName=? WHERE messageId=? AND chatId=?",
+                        arrayOf<Any>(opening, roleName, id, chatId))
+                    db.execSQL("INSERT OR REPLACE INTO local_chat_openings(message,chat,at) " +
+                        "SELECT messageId,chatId,timestamp FROM messages WHERE messageId=? AND chatId=?", arrayOf<Any>(id, chatId))
+                }
+                true
             }
         }
     }

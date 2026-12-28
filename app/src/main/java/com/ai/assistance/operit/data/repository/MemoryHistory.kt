@@ -30,7 +30,8 @@ object MemoryHistory {
         .digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     data class SourceWindow(val chatId: String, val from: Long, val to: Long,
-                           val messages: List<SourceMessage> = emptyList()) {
+                           val messages: List<SourceMessage> = emptyList(),
+                           val binding: MemoryTaskBinding? = null) {
         companion object {
             fun capture(chatId: String, messages: List<com.ai.assistance.operit.data.model.ChatMessage>) = SourceWindow(
                 chatId, messages.minOf { it.timestamp }, messages.maxOf { it.timestamp },
@@ -38,6 +39,16 @@ object MemoryHistory {
                     .map { SourceMessage(it.timestamp, it.sender, it.selectedVariantIndex, it.content) })
         }
         init { require(chatId.isNotBlank() && from > 0 && to >= from) }
+        internal suspend fun checkBinding(context: android.content.Context, target: String) {
+            requireNotNull(binding) { MemoryTaskBinding.UNKNOWN }.requireCurrent(context, target, chatId)
+        }
+
+        internal suspend fun <T> commitBound(context: android.content.Context, target: String, write: suspend () -> T): T =
+            com.ai.assistance.operit.data.preferences.CharacterCardManager.getInstance(context).withStableMemoryBinding {
+                checkBinding(context, target)
+                write()
+            }
+
         fun select(keys: List<String>): SourceWindow {
             require(keys.distinct().size == keys.size && keys.all { key -> messages.any { it.key(chatId) == key } }) {
                 "记忆依据必须来自本次实际提供的消息版本"

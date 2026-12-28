@@ -744,98 +744,15 @@ class ChatHistoryDelegate(
     }
 
     private suspend fun syncOpeningStatementIfNoUserMessage(chatId: String) {
-        AppLogger.d(TAG, "开始同步开场白，聊天ID: $chatId")
-
         historyUpdateMutex.withLock {
-            val chatMeta = chatHistoryManager.getChatMetadata(chatId)
-            if (!chatMeta?.characterGroupId.isNullOrBlank()) {
-                AppLogger.d(TAG, "聊天 $chatId 绑定群组角色卡，跳过开场白同步")
-                return@withLock
-            }
-
-            val hasUserMessage = chatHistoryManager.hasUserMessage(chatId)
-            
-            AppLogger.d(
-                TAG,
-                "从数据库检查消息 - 内存消息数: ${_chatHistory.value.size}, 是否有用户消息: $hasUserMessage",
-            )
-            
-            if (hasUserMessage) {
-                AppLogger.d(TAG, "聊天 $chatId 已存在用户消息，跳过开场白同步")
-                return@withLock
-            }
-
-            val boundCardName = chatMeta?.characterCardName
-            val boundCard = characterCardManager.getAllCharacterCards().firstOrNull { it.id == chatMeta?.characterCardId }
-            val effectiveCard = boundCard
-
-            // 如果没有有效的角色卡，使用默认角色卡
-            if (effectiveCard == null) {
-                AppLogger.d(TAG, "没有有效的角色卡，跳过开场白处理")
-                return@withLock
-            }
-
-            val opening = effectiveCard.openingStatement
-            val roleName = effectiveCard.name
-            if (boundCard == null && boundCardName != null) {
-                AppLogger.w(TAG, "绑定角色卡未找到，回退使用当前活跃角色卡: $boundCardName")
-            }
-            AppLogger.d(TAG, "获取角色卡信息 - 名称: $roleName, 开场白长度: ${opening.length}, 是否为空: ${opening.isBlank()}, 绑定角色卡: $boundCardName")
-
-            // 使用数据库中的消息作为基准，但优先使用内存中的消息（如果已加载）
-            val currentMessages = _chatHistory.value.toMutableList()
-            val existingIndex = currentMessages.indexOfFirst { it.sender == "ai" }
-            AppLogger.d(TAG, "当前消息数量: ${currentMessages.size}, 现有AI消息索引: $existingIndex")
-
-            if (existingIndex >= 0) {
-                val existing = currentMessages[existingIndex]
-                val isOpeningMessage = existing.provider.isBlank() && existing.modelName.isBlank()
-                if (opening.isNotBlank()) {
-                    if (isOpeningMessage) {
-                        if (existing.content != opening || existing.roleName != roleName) {
-                            AppLogger.d(TAG, "更新现有开场白消息 - 原内容长度: ${existing.content.length}, 新内容长度: ${opening.length}, 原角色名: ${existing.roleName}, 新角色名: $roleName")
-                            val updated = existing.copy(content = opening, roleName = roleName)
-                            currentMessages[existingIndex] = updated
-                            setCurrentChatMessagesInMemory(currentMessages)
-                            chatHistoryManager.updateMessage(chatId, updated)
-                            AppLogger.d(TAG, "开场白消息更新完成")
-                        } else {
-                            AppLogger.d(TAG, "开场白内容未变化，无需更新")
-                        }
-                    } else {
-                        AppLogger.d(TAG, "已有AI消息非开场白，跳过同步")
-                    }
-                } else {
-                    if (isOpeningMessage) {
-                        AppLogger.d(TAG, "开场白为空，删除现有AI开场白消息，时间戳: ${existing.timestamp}")
-                        currentMessages.removeAt(existingIndex)
-                        setCurrentChatMessagesInMemory(currentMessages)
-                        chatHistoryManager.deleteMessage(chatId, existing.timestamp)
-                        AppLogger.d(TAG, "AI消息删除完成")
-                    } else {
-                        AppLogger.d(TAG, "开场白为空但现有AI消息非开场白，跳过删除")
-                    }
-                }
-            } else if (opening.isNotBlank()) {
-                val openingMessage = ChatMessage(
-                    sender = "ai",
-                    content = opening,
-                    timestamp = ChatMessageTimestampAllocator.next(),
-                    roleName = roleName,
-                    provider = "", // 开场白不是AI生成，使用空值
-                    modelName = "" // 开场白不是AI生成，使用空值
-                )
-                AppLogger.d(TAG, "添加新开场白消息 - 时间戳: ${openingMessage.timestamp}, 角色名: $roleName, 内容长度: ${opening.length}")
-                currentMessages.add(openingMessage)
-                setCurrentChatMessagesInMemory(currentMessages)
-                chatHistoryManager.addMessage(chatId, openingMessage)
-                AppLogger.d(TAG, "开场白消息添加完成，当前消息总数: ${currentMessages.size}")
-            } else {
-                AppLogger.d(TAG, "无现有AI消息且开场白为空，无需操作")
-            }
+            if (_currentChatId.value != chatId) return@withLock
+            val chat = chatHistoryManager.getChatMetadata(chatId) ?: return@withLock
+            if (!chat.characterGroupId.isNullOrBlank() || chatHistoryManager.hasUserMessage(chatId)) return@withLock
+            val card = characterCardManager.getAllCharacterCards().firstOrNull { it.id == chat.characterCardId }
+                ?: return@withLock
+            if (chatHistoryManager.syncOpeningStatement(chatId, card.id, card.name, card.openingStatement) &&
+                _currentChatId.value == chatId) reloadCurrentChatDisplayHistory(chatId)
         }
-        
-        AppLogger.d(TAG, "开场白同步完成，聊天ID: $chatId")
     }
 
     /** 检查是否应该创建新聊天，确保同步 */

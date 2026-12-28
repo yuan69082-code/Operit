@@ -179,6 +179,13 @@ fun ChatScreenContent(
 
     // Export state
     val context = LocalContext.current
+    val memoryGroup = chatHistories.firstOrNull { it.id == currentChatId }?.characterGroupId?.takeIf { it.isNotBlank() }
+    var groupSelection by remember(currentChatId, memoryGroup) { mutableStateOf<List<ChatMessage>?>(null) }
+    if (memoryGroup != null) {
+        groupSelection?.let { selected ->
+            GroupMemoryDialog(currentChatId, memoryGroup, selected) { groupSelection = null }
+        }
+    }
     val clipboardManager = LocalClipboardManager.current
     val selectedMessagesCopyScope = rememberCoroutineScope()
     var showExportPlatformDialog by remember { mutableStateOf(false) }
@@ -680,7 +687,13 @@ fun ChatScreenContent(
                                         val selectedMessages = selectedMessageIndices
                                             .mapNotNull { index -> chatHistory.getOrNull(index) }
                                             .sortedBy { it.timestamp }
-                                        actualViewModel.enqueueSelectedMessagesForMemoryAutoSave(selectedMessages)
+                                        val users = selectedMessages.filter { it.sender == "user" && it.content.isNotBlank() }
+                                        when {
+                                            users.isEmpty() -> Toast.makeText(context,
+                                                R.string.chat_selected_messages_no_user_for_memory, Toast.LENGTH_SHORT).show()
+                                            memoryGroup != null -> groupSelection = users.map { it.copy(contentStream = null) }
+                                            else -> actualViewModel.enqueueSelectedMessagesForMemoryAutoSave(users)
+                                        }
                                     }
                                 )
                                 DropdownMenuItem(

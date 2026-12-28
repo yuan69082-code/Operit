@@ -60,6 +60,7 @@ internal class DailyMemorySettings(private val context: Context) {
             val profile = DailyMemoryContract.profile(actor)
             UserPreferencesManager.getInstance(context).ensureDailyMemorySpace(profile, "${card.name} · 当日记忆")
             if (previous == null) {
+                MemorySpaceClaims.refresh(context).requireOwner(actor, oldProfile)
                 val old = MemorySearchSettingsPreferences(context, oldProfile)
                 val current = MemorySearchSettingsPreferences(context, profile)
                 current.saveCloudEmbedding(old.loadCloudEmbedding())
@@ -68,7 +69,9 @@ internal class DailyMemorySettings(private val context: Context) {
                 documents.save(profile, documents.load(oldProfile))
             }
             DailyMemoryCollector.withPoolLock(actor) {
-                store.activate(actor, ZoneId.systemDefault().id, System.currentTimeMillis(), oldProfile, enabled = false, pool = pool)
+                manager.activateProfile(actor, requireNotNull(card.memoryProfileId)) {
+                    store.activate(actor, ZoneId.systemDefault().id, System.currentTimeMillis(), oldProfile, enabled = false, pool = pool)
+                }
                 CompanionStore(context).memoryFeedEnabled(actor, enabled && store.poolEnabled(actor))
                 manager.updateCharacterCard(card.copy(memoryProfileBindingMode = CharacterCardMemoryProfileBindingMode.FIXED_PROFILE,
                     memoryProfileId = profile, toolAccessConfig = if (!grantTool) card.toolAccessConfig else card.toolAccessConfig.copy(enabled = true,

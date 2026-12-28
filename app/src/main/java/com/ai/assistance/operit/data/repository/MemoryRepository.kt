@@ -1,6 +1,7 @@
 package com.ai.assistance.operit.data.repository
 
 import android.content.Context
+import com.ai.assistance.operit.core.chronology.MemoryYearText
 import androidx.compose.ui.graphics.Color
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.data.db.ObjectBoxManager
@@ -932,7 +933,7 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         val changed = mutableListOf<Memory>()
         val removed = mutableListOf<Memory>()
-        store.runInTx {
+        val commit = Runnable {
             if (!extractionApplied(plan.receipt)) {
                 // A concurrent tool edit, delete or same-name insert invalidates the whole plan.
                 for ((title, old) in targets) {
@@ -1044,6 +1045,10 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
                         .mapNotNull { it.embedding?.vector?.size }.distinct())).toString()))
             }
         }
+        // Embedding preparation may suspend. Revalidate immediately at commit,
+        // excluding a concurrent grant change only during the local transaction.
+        if (source?.binding == null) store.runInTx(commit)
+        else source.commitBound(context, profileId) { store.runInTx(commit) }
         finishExtractionIndexes(plan.receipt)
         changed
     }
@@ -1391,6 +1396,7 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
     internal suspend fun repairDailyEmbedding(actor: String, uuid: String) {
         val old=requireNotNull(findMemoryByUuid(uuid))
         require(old.properties.any { it.key=="daily:actor" && it.value==actor })
+        if (old.properties.any { it.key == "daily:embedding_model" && it.value == MemoryYearText.LOCAL_INDEX }) return
         val version=MemoryHistory.version(old)
         val config=searchSettingsPreferences.loadCloudEmbedding(); require(config.isReady())
         val embedding=cloudEmbeddingService.generateEmbeddingOrThrow(config,generateTextForEmbedding(old))
@@ -1524,7 +1530,7 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
             "layer" to meta.getInt("layer").toString(), "protected" to (meta.getInt("protected") == 1).toString(), "state" to meta.getString("state"),
             "source_at" to meta.getLong("source_at").toString(), "retention" to meta.optString("retention", "active"),
             "links" to (request.optJSONArray("links") ?: JSONArray()).toString(), "state_refs" to (request.optJSONArray("state_refs") ?: JSONArray()).toString(),
-            "embedding_model" to "restore:needs_rebuild")
+            "embedding_model" to if (MemoryYearText.yearPublication(request)) MemoryYearText.LOCAL_INDEX else "restore:needs_rebuild")
         properties.forEach { (key, value) -> row.properties.add(MemoryProperty(key = "daily:" + key, value = value)) }
         val evidence = request.getJSONArray("evidence")
         for(i in 0 until minOf(12,evidence.length())) {
