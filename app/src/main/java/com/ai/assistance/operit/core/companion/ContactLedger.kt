@@ -19,21 +19,25 @@ internal object ContactLedger {
     private fun owns(data: JSONObject, role: String, chat: String) =
         data.opt("owner") == role && data.opt("source_chat") == chat
 
+    private fun prepareSources(db: SupportSQLiteDatabase) {
+        check(db.inTransaction())
+        db.execSQL("CREATE TABLE IF NOT EXISTS local_message_authors (" +
+            "message INTEGER PRIMARY KEY REFERENCES messages(messageId) ON DELETE CASCADE, " +
+            "chat TEXT NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, streaming INTEGER NOT NULL DEFAULT 0, recipient TEXT)")
+        installEditTrigger(db)
+    }
+
     // The current assignee can read visible history, but is not necessarily
     // its author. Only a host-confirmed sender at insertion supplies that fact.
     fun recordAuthor(db: SupportSQLiteDatabase, author: String, chat: String, id: Long, at: Long, streaming: Boolean = false) {
-        check(db.inTransaction())
         SubjectStateBoundary.authorize(author, AssistantScope.callerId())
-        db.execSQL("CREATE TABLE IF NOT EXISTS local_message_authors (" +
-            "message INTEGER PRIMARY KEY REFERENCES messages(messageId) ON DELETE CASCADE, " +
-            "chat TEXT NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, streaming INTEGER NOT NULL DEFAULT 0)")
-        installEditTrigger(db)
+        prepareSources(db)
         db.execSQL("INSERT INTO local_message_authors(message,chat,at,author) VALUES(?,?,?,?)",
             arrayOf<Any>(id, chat, at, author))
         if (streaming) {
             // Earlier candidates have no stream evidence. Do not infer it from
             // old timestamps, an empty provider name, or an unfinished import.
-            if (!hasStreamField(db))
+            if (!hasField(db, "streaming"))
                 db.execSQL("ALTER TABLE local_message_authors ADD COLUMN streaming INTEGER NOT NULL DEFAULT 0")
             db.execSQL("UPDATE local_message_authors SET streaming=1 WHERE message=?", arrayOf<Any>(id))
         }
@@ -55,16 +59,36 @@ internal object ContactLedger {
                 .use { it.moveToFirst() }) installEditTrigger(db)
     }
 
-    private fun hasStreamField(db: SupportSQLiteDatabase): Boolean =
+    private fun hasField(db: SupportSQLiteDatabase, name: String): Boolean =
         db.query("PRAGMA table_info(local_message_authors)").use { rows ->
-            while (rows.moveToNext()) if (rows.getString(1) == "streaming") return@use true
+            while (rows.moveToNext()) if (rows.getString(1) == name) return@use true
             false
         }
+
+    fun recordRecipient(db: SupportSQLiteDatabase, chat: String, id: Long, at: Long, recipient: String?) {
+        prepareSources(db)
+        if (!hasField(db, "recipient")) db.execSQL("ALTER TABLE local_message_authors ADD COLUMN recipient TEXT")
+        db.execSQL("INSERT INTO local_message_authors(message,chat,at,author,recipient) VALUES(?,?,?,'user',?)",
+            arrayOf<Any>(id, chat, at, recipient.orEmpty()))
+    }
+
+    /** A transferred chat remains readable. Its earlier turns do not reset the
+     * new assistant's personal clock. Preserve the original query for unindexed history. */
+    fun latestInteraction(db: SupportSQLiteDatabase, role: String, user: Boolean): Long? {
+        val indexed = hasField(db, if (user) "recipient" else "author")
+        val join = if (indexed) " LEFT JOIN local_message_authors a ON a.message=m.messageId AND a.chat=m.chatId AND a.at=m.timestamp" else ""
+        val known = if (!indexed) "" else if (user) " AND (a.message IS NULL OR a.recipient=c.characterCardId)"
+            else " AND (a.message IS NULL OR a.author=c.characterCardId)"
+        val sender = if (user) "m.sender='user'" else "m.sender IN ('ai','assistant') AND m.content<>''"
+        return db.query("SELECT MAX(m.timestamp) FROM messages m JOIN chats c ON c.id=m.chatId" + join +
+            " WHERE c.characterCardId=? AND COALESCE(c.characterGroupId,'')='' AND m.displayMode='NORMAL' AND " + sender + known,
+            arrayOf<Any>(role)).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
+    }
 
     /** Only a verified live writer can carry attribution across a streaming body change. */
     fun ownsStream(db: SupportSQLiteDatabase, role: String, chat: String, id: Long, at: Long): Boolean {
         check(db.inTransaction())
-        if (!hasStreamField(db)) return false
+        if (!hasField(db, "streaming")) return false
         return db.query("SELECT 1 FROM local_message_authors a JOIN chats c ON c.id=a.chat " +
             "JOIN messages m ON m.messageId=a.message AND m.chatId=a.chat AND m.timestamp=a.at " +
             "WHERE a.message=? AND a.chat=? AND a.at=? AND a.author=? AND a.streaming=1 AND c.characterCardId=a.author " +

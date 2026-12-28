@@ -18,6 +18,35 @@ import org.robolectric.annotation.Config
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class ContactPersistenceTest {
+    @Test fun changingAWindowDoesNotTransferThePersonalClock(): Unit = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {
+            manager.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
+        }
+        val cards = CharacterCardManager.getInstance(context)
+        val a = cards.createCharacterCard(CharacterCard("", "甲"))
+        val b = cards.createCharacterCard(CharacterCard("", "乙"))
+        val history = ChatHistoryManager.getInstance(context)
+        val x = ChatHistory(title = "X", messages = emptyList(), characterCardId = a)
+            .also { history.saveChatHistory(it) }.id
+        val y = ChatHistory(title = "Y", messages = emptyList(), characterCardId = b)
+            .also { history.saveChatHistory(it) }.id
+        val clock = SubjectInteractionClock(context)
+        suspend fun last(role: String) = clock.snapshot(role, 200000L).getLong("last_user")
+        history.addMessage(y, ChatMessage("user", "给乙", 10000L))
+        val recipients = mutableListOf<String>()
+        history.updateMessage(x, ChatMessage("user", "给甲", 90000L)) { recipients.add(it) }
+        history.updateChatCharacterBinding(x, "乙", null, b)
+        assertEquals(90000L, last(a))
+        assertEquals(10000L, last(b))
+        history.updateMessage(x, ChatMessage("user", "编辑旧话", 90000L)) { recipients.add(it) }
+        history.addMessage(x, ChatMessage("user", "新话给乙", 150000L)) { recipients.add(it) }
+        history.updateChatCharacterBinding(x, "甲", null, a)
+        assertEquals(listOf(a, b), recipients)
+        assertEquals(90000L, last(a))
+        assertEquals(150000L, last(b))
+    }
+
     @Test fun anEditOrPromotionDoesNotInheritAuthorshipFromTheOriginalId(): Unit = runBlocking {
         val context: Context = RuntimeEnvironment.getApplication()
         for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {

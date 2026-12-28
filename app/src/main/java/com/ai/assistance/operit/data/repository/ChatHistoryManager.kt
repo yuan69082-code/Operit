@@ -804,6 +804,8 @@ class ChatHistoryManager private constructor(private val context: Context) {
                         streaming = messageToPersist.contentStream != null)
                 }
             }
+            if (user) ContactLedger.recordRecipient(database.openHelper.writableDatabase, chatId, inserted,
+                messageToPersist.timestamp, recipient)
             inserted
         }
         recipient?.let { target ->
@@ -817,14 +819,14 @@ class ChatHistoryManager private constructor(private val context: Context) {
         onInserted?.invoke(rowId)
 
         chatDao.getChatById(chatId)?.let { chat ->
-            if (recordClock && chat.characterCardId != null && chat.characterGroupId.isNullOrBlank() &&
+            if (recordClock && assistant && messageToPersist.content.isNotBlank() &&
+                chat.characterCardId != null && chat.characterGroupId.isNullOrBlank() &&
+                (caller == null || caller == chat.characterCardId) &&
                 messageToPersist.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL) {
                 val clock = com.ai.assistance.operit.core.companion.SubjectInteractionClock(context)
-                if (assistant && messageToPersist.content.isNotBlank()) {
-                    clock.record(chat.characterCardId, "assistant", messageToPersist.timestamp)
-                    if (chatContentDao.latestVisibleMessageAt(chat.characterCardId, true) != null)
-                        clock.record(chat.characterCardId, "exchange", messageToPersist.timestamp)
-                }
+                clock.record(chat.characterCardId, "assistant", messageToPersist.timestamp)
+                if (latestVisibleMessageAt(chat.characterCardId, true) != null)
+                    clock.record(chat.characterCardId, "exchange", messageToPersist.timestamp)
             }
             chatDao.updateChatMetadata(
                 chatId = chatId,
@@ -1104,7 +1106,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
     suspend fun latestVisibleMessageAt(role: String, user: Boolean) = withContext(Dispatchers.IO) {
         com.ai.assistance.operit.core.companion.SubjectStateBoundary.authorize(role,
             com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
-        chatContentDao.latestVisibleMessageAt(role, user)
+        ContactLedger.latestInteraction(database.openHelper.writableDatabase, role, user)
     }
 
     suspend fun recentAssistantActivity(role: String) = withContext(Dispatchers.IO) {
