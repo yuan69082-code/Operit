@@ -3,6 +3,7 @@ import type { DeepSearchI18n } from "./types";
 export const DEEPSEARCH_EN_US: DeepSearchI18n = {
   menuTitle: "Deep Search",
   menuDescription: "Enable planning mode for deeper analysis and decomposition",
+  menuUpdateRequired: "Update the app to use Deep Search. This switch has no effect in the current version.",
 
   executionPlanTitle: "Deep Search",
   executionPlanPreparing: "Preparing execution plan...",
@@ -12,6 +13,7 @@ export const DEEPSEARCH_EN_US: DeepSearchI18n = {
   executionPlanTools: count => `tools: ${count}`,
 
   planModeExecutingDeepSearch: "Executing deep search",
+  planModeStartFailed: "Deep Search could not start. Update the app or turn off Deep Search and resend your message.",
   planModeStarting: "Starting deep search",
   planModeAnalyzingRequest: "Analyzing request",
   planModeTaskCancelled: "Task cancelled",

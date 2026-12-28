@@ -4,6 +4,7 @@ exports.DEEPSEARCH_EN_US = void 0;
 exports.DEEPSEARCH_EN_US = {
     menuTitle: "Deep Search",
     menuDescription: "Enable planning mode for deeper analysis and decomposition",
+    menuUpdateRequired: "Update the app to use Deep Search. This switch has no effect in the current version.",
     executionPlanTitle: "Deep Search",
     executionPlanPreparing: "Preparing execution plan...",
     executionPlanParseFailed: "Execution plan parsing failed. Please check the plan data format.",
@@ -11,6 +12,7 @@ exports.DEEPSEARCH_EN_US = {
     executionPlanTarget: instruction => `Target: ${instruction}`,
     executionPlanTools: count => `tools: ${count}`,
     planModeExecutingDeepSearch: "Executing deep search",
+    planModeStartFailed: "Deep Search could not start. Update the app or turn off Deep Search and resend your message.",
     planModeStarting: "Starting deep search",
     planModeAnalyzingRequest: "Analyzing request",
     planModeTaskCancelled: "Task cancelled",

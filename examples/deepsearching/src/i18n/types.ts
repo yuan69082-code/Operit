@@ -1,6 +1,7 @@
 export interface DeepSearchI18n {
   menuTitle: string;
   menuDescription: string;
+  menuUpdateRequired: string;
 
   executionPlanTitle: string;
   executionPlanPreparing: string;
@@ -10,6 +11,7 @@ export interface DeepSearchI18n {
   executionPlanTools: (count: number) => string;
 
   planModeExecutingDeepSearch: string;
+  planModeStartFailed: string;
   planModeStarting: string;
   planModeAnalyzingRequest: string;
   planModeTaskCancelled: string;

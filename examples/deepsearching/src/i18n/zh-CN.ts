@@ -3,6 +3,7 @@ import type { DeepSearchI18n } from "./types";
 export const DEEPSEARCH_ZH_CN: DeepSearchI18n = {
   menuTitle: "深度搜索",
   menuDescription: "启用计划模式进行更深入的分析与分解",
+  menuUpdateRequired: "请更新应用以使用深度搜索。当前版本中此开关暂不生效。",
 
   executionPlanTitle: "深度搜索",
   executionPlanPreparing: "正在准备执行计划...",
@@ -12,6 +13,7 @@ export const DEEPSEARCH_ZH_CN: DeepSearchI18n = {
   executionPlanTools: count => `工具: ${count}`,
 
   planModeExecutingDeepSearch: "正在执行深度搜索",
+  planModeStartFailed: "深度搜索未能启动。请更新应用，或关闭深度搜索后重新发送。",
   planModeStarting: "开始深度搜索",
   planModeAnalyzingRequest: "分析用户请求",
   planModeTaskCancelled: "任务已取消",

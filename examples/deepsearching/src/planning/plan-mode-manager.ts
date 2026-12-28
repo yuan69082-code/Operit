@@ -196,10 +196,18 @@ export class PlanModeManager {
     workspacePath: string | null | undefined,
     maxTokens: number,
     tokenUsageThreshold: number,
-    onChunk?: (chunk: string) => void
+    onChunk?: (chunk: string) => void,
+    onStarted?: () => void
   ): Promise<string> {
     this.isCancelled = false;
-    this.usage = (this.enhancedAIService as { beginDeepSearchUsage(): DeepSearchUsage }).beginDeepSearchUsage();
+    try {
+      this.usage = (this.enhancedAIService as { beginDeepSearchUsage(): DeepSearchUsage }).beginDeepSearchUsage();
+      if (!this.usage) throw new Error("Missing deep search collector");
+    } catch (error) {
+      // The host already selected this stream at probe time and cannot re-route it.
+      console.log(`${TAG} failed to start deep search`, String(error));
+      return `<error>${getI18n().planModeStartFailed}</error>\n`;
+    }
     let output = "";
     const append = (chunk: string) => {
       output += chunk;
@@ -211,6 +219,7 @@ export class PlanModeManager {
     };
     this.taskExecutor.setChunkEmitter(append);
     try {
+      onStarted?.();
       const i18n = getI18n();
       const processingState = newInputProcessingState(
         "Processing",
