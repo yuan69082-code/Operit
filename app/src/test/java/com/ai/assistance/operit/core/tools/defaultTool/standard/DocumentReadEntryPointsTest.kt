@@ -246,6 +246,20 @@ class DocumentReadEntryPointsTest {
         }
     }
 
+    @Test fun exclusiveCreateKeepsExistingBytesAndAllowsANewEmptyFile() {
+        val target = File(temp.root, "new.txt")
+        fun create() = read(target, "write_file", "content" to "", "create_only" to "true")
+        assertTrue(create().success)
+        assertEquals(0L, target.length())
+        target.writeText("KEEP-0123456789")
+        assertFalse(create().success)
+        assertEquals("KEEP-0123456789", target.readText())
+        assertFalse(read(target, "write_file", "content" to "", "create_only" to "invalid").success)
+        assertEquals("KEEP-0123456789", target.readText())
+        assertTrue(read(target, "write_file", "content" to "").success)
+        assertEquals(0L, target.length())
+    }
+
     @Test fun malformedWriteInputsCannotBecomeTruncation() {
         val target = temp.newFile("existing.txt").apply { writeText("KEEP-0123456789") }
         for (bad in listOf("!", "!!!!", " ", "A", "Y?WJj", "YWJj==")) {

@@ -1673,6 +1673,7 @@ open class StandardFileSystemTools(protected val context: Context) {
         val content = tool.parameters.find { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
         val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
+        val createOnly = ToolInputs.createOnly(tool) ?: return ToolInputs.invalidCreateOnly(tool)
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -1715,7 +1716,10 @@ open class StandardFileSystemTools(protected val context: Context) {
                 }
 
                 // Write content to file
-                if (append && file.exists()) {
+                if (createOnly) {
+                    java.nio.file.Files.newOutputStream(file.toPath(), java.nio.file.StandardOpenOption.CREATE_NEW,
+                        java.nio.file.StandardOpenOption.WRITE).use { it.write(content.toByteArray()) }
+                } else if (append) {
                     file.appendText(content)
                 } else {
                     file.writeText(content)
@@ -1775,6 +1779,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                     ),
                     error = ""
                 )
+            } catch (e: java.nio.file.FileAlreadyExistsException) {
+                ToolInputs.rejected(tool, "文件已存在，未覆盖。请选择其他名称或打开原文件编辑。")
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Error writing to file", e)
 
