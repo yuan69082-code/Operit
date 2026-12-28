@@ -37,6 +37,48 @@ class CalendarActivityReceiptTest {
 
     private fun resolve() = CalendarActivityReceipt.resolve(role, partId) { kind, id -> rows[kind to id] }
 
+    @Test fun historicalAndCurrentStatusSurviveProjectionWithoutConfusingPlanChanges() {
+        for (source in listOf("contact", "exploration")) {
+            for (status in listOf("planned", "working", "paused", "completed", "declined", "cancelled", "failed", "future-state")) {
+                val plan = day(source)
+                save(plan, source)
+                plan.put("version", 10).getJSONArray("items").getJSONObject(1).put("status", status)
+                val result = PrivateStateView.project(requireNotNull(resolve()))
+                assertEquals("planned", result.getJSONObject("original").getString("status"))
+                assertEquals(status, result.getJSONObject("current").getString("status"))
+                assertEquals(if (status == "planned") "plan_changed" else "slot_changed", result.getString("state"))
+                assertFalse(result.toString().contains("不应显示的惊喜"))
+                if (status != "planned") {
+                    plan.put("version", 9)
+                    val conflict = requireNotNull(resolve())
+                    assertEquals("unavailable", conflict.getString("state"))
+                    assertFalse(conflict.has("current"))
+                }
+            }
+        }
+    }
+
+    @Test fun withdrawnParentsAndUnverifiableCurrentSlotsDoNotRevealTargets() {
+        val plan = day()
+        save(plan)
+        val head = rows.getValue("activity" to "activity")
+        head.put("withdrawn", true)
+        assertNull(resolve())
+        head.put("withdrawn", false).put("owner", "other")
+        assertNull(resolve())
+        head.put("owner", role)
+        val item = plan.put("version", 10).getJSONArray("items").getJSONObject(1)
+        for (flag in listOf("withdrawn", "locked", "surprise", "_calendar_remote")) {
+            item.put(flag, true).put("goal", "隐藏预约")
+            val result = requireNotNull(resolve())
+            assertEquals("unavailable", result.getString("state"))
+            assertFalse(result.toString().contains("隐藏预约"))
+            item.remove(flag)
+        }
+        item.remove("status")
+        assertFalse(requireNotNull(resolve()).has("current"))
+    }
+
     @Test fun onlyTheActualSlotIsShownAndTheDayIsNotChanged() {
         for (source in listOf("contact", "exploration")) {
             val plan = day(source)

@@ -294,6 +294,7 @@ internal object ActivityNotes {
         return JSONObject().put("id", "material:activity:" + InnerStructure.hash(row.getString("id")) + ":" + row.getInt("version"))
                         .put("type", if (row.getString("kind") == "waking") "waking_note_not_reality" else "activity_expression")
                         .put("owner", row.getString("owner")).put("author", row.getString("owner")).put("at", row.getLong("at"))
+                        .put("source_chat", row.opt("source_chat"))
                         .put("text", text.take(600)).put("excerpt", text.length > 600)
                         .put("status", "retrieved").put("not_new_occurrence", true).put("subject_private_material", true)
                         .put("retrieval", "companion_internal_state get section=activity_part id=${row.getString("activity_id")} offset=0")

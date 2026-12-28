@@ -9,7 +9,7 @@ internal data class LifeOrigin private constructor(
     val owner: String, val kind: String, val id: String, val version: Long,
     val chat: String, val container: String, val variant: Int, val start: Int,
     private val count: Int, private val digest: String, private val author: String,
-    val sourceAt: Long
+    val sourceAt: Long, val sourceChat: String
 ) {
     companion object {
         private fun JSONObject.text(key: String) = (opt(key) as? String)?.takeIf { it.isNotBlank() }
@@ -28,6 +28,7 @@ internal data class LifeOrigin private constructor(
                     val author = source.text("author") ?: return
                     if (pointer.getString("kind") == "message") {
                         if (source.text("type") != "saved_chat_excerpt" || loc.text("chat_id") != chat) return
+                        if (loc.opt("assistant_message") == true && author != "user") route.put("assistant_message", true)
                         route.put("variant", loc.index("variant") ?: return).put("start", loc.index("start") ?: return)
                     } else {
                         if (source.text("type") != "saved_" + pointer.getString("kind")) return
@@ -42,7 +43,12 @@ internal data class LifeOrigin private constructor(
                     "get_memory_by_title" -> route.put("store", InnerStructure.hash(loc.text("profile") ?: return))
                     else -> return
                 }
-                "activity_part" -> route.put("activity_id", loc.text("activity_id") ?: return)
+                "activity_part" -> {
+                    // The citation can be made in another private window of the same assistant.
+                    // Keep the viewer and the actual activity's source as separate coordinates.
+                    route.put("activity_id", loc.text("activity_id") ?: return)
+                    if (source.has("source_chat")) route.put("source_chat", source.text("source_chat") ?: return)
+                }
                 else -> return
             }
             pointer.put("route", route)
@@ -78,6 +84,10 @@ internal data class LifeOrigin private constructor(
             val version = pointer.number("version")?.takeIf { it > 0 } ?: return null
             val route = pointer.optJSONObject("route") ?: return null
             val chat = route.text("chat") ?: return null
+            // Legacy links without a source can only match their own window. Do not
+            // search other windows or infer a source from the selected assistant.
+            val sourceChat = if (kind == "activity_part" && route.has("source_chat"))
+                route.text("source_chat") ?: return null else chat
             val sourceAt = pointer.number("source_at") ?: 0
             val container = when (kind) {
                 "event" -> chat.takeIf { version == 1L && sourceAt > 0 && route.text("digest")?.length == 64 &&
@@ -85,7 +95,8 @@ internal data class LifeOrigin private constructor(
                 // persistWakeMessage reserves a negative primary key for an explicit contact.
                 "message" -> chat.takeIf {
                     id.toLongOrNull()?.takeIf { key -> key > 0L ||
-                        (key < 0L && key != Long.MIN_VALUE && route.text("author") == role) }?.toString() == id
+                        (key < 0L && key != Long.MIN_VALUE && route.text("author") != "user" &&
+                            (route.text("author") == role || route.opt("assistant_message") == true)) }?.toString() == id
                 } ?: return null
                 "study_note", "study_reply" -> route.text("book") ?: return null
                 "activity_part" -> route.text("activity_id")?.takeIf { id.startsWith("$it:") } ?: return null
@@ -97,23 +108,32 @@ internal data class LifeOrigin private constructor(
                     route.text("author") == null || (route.index("count") ?: 0) !in 1..1200)) return null
             if (kind == "message" && (route.index("start") == null || route.index("variant") == null)) return null
             return LifeOrigin(role, kind, id, version, chat, container, route.optInt("variant"), route.optInt("start"),
-                route.optInt("count"), route.optString("digest"), route.optString("author"), sourceAt)
+                route.optInt("count"), route.optString("digest"), route.optString("author"), sourceAt, sourceChat)
         }
     }
 
     private fun row(at: Long, text: String, label: String): JSONObject = PrivateStateView.project(JSONObject()
-        .put("id", id).put("version", version).put("owner", owner).put("source_chat", chat).put("parent", "private")
+        .put("id", id).put("version", version).put("owner", owner).put("source_chat", sourceChat).put("parent", "private")
         .put("storage_kind", kind).put("at", at)
         .put("content", JSONObject().put("text", text).put("notice", label)))
 
     fun message(actualChat: String, actualId: Long, at: Long, selected: Int, offset: Int,
                 sender: String, fragment: String): JSONObject? {
         if (kind != "message" || actualChat != chat || actualId.toString() != id || selected != variant ||
-            offset != start || at != version || sender != author || fragment.codePointCount(0, fragment.length) < count) return null
+            offset != start || at != version || fragment.codePointCount(0, fragment.length) < count) return null
+        // Legacy excerpts copied the current owner into the author field. The
+        // quoted span can still be checked, but that field cannot prove authorship.
+        if (sender != author && !(sender == "unknown" && author == owner && author != "user")) return null
         val quoted = fragment.substring(0, fragment.offsetByCodePoints(0, count))
         if (InnerStructure.hash(quoted) != digest) return null
         // A variant can share the same prefix or have been edited after it. Only the cited span is verified.
-        return row(at, quoted, "来自原对话中核对过的片段，未引用的部分不在这里显示。")
+        val source = when (sender) {
+            "unknown" -> "原作者未核实。"
+            "user", owner -> ""
+            else -> "这段话由原会话中的另一位助手发出。"
+        }
+        return row(at, quoted, source + "来自原对话中核对过的片段，未引用的部分不在这里显示。")
+            .also { it.getJSONObject("content").put("author", sender) }
     }
 
     fun input(spokenAtTime: Sequence<String>): JSONObject? {
@@ -143,7 +163,7 @@ internal data class LifeOrigin private constructor(
         if (kind != "activity_part" || parent.text("id") != container || parent.text("parent") != "private" ||
             part.text("id") != id || part.text("parent") != container || part.text("activity_id") != container ||
             part.number("version") != version || part.text("storage_kind") != "activity_part" ||
-            listOf(part, parent).any { it.text("owner") != owner || it.text("source_chat") != chat || it.optBoolean("withdrawn") }) return null
+            listOf(part, parent).any { it.text("owner") != owner || it.text("source_chat") != sourceChat || it.optBoolean("withdrawn") }) return null
         val content = part.optJSONObject("content") ?: return null
         val label = when (part.text("kind")) {
             "waking" -> "醒后随记。关联的是醒来时收到的梦境材料，不表示现实中发生过。"

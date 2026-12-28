@@ -1,7 +1,10 @@
 package com.ai.assistance.operit.core.companion
 
 import android.content.Context
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.ai.assistance.operit.data.db.AppDatabase
 import com.ai.assistance.operit.data.preferences.AssistantScope
+import com.ai.assistance.operit.util.AppLogger
 import org.json.JSONObject
 
 /** Contact context belongs to one assistant in one chat. Reassigning the same chat
@@ -16,29 +19,157 @@ internal object ContactLedger {
     private fun owns(data: JSONObject, role: String, chat: String) =
         data.opt("owner") == role && data.opt("source_chat") == chat
 
+    // The current assignee can read visible history, but is not necessarily
+    // its author. Only a host-confirmed sender at insertion supplies that fact.
+    fun recordAuthor(db: SupportSQLiteDatabase, author: String, chat: String, id: Long, at: Long) {
+        check(db.inTransaction())
+        SubjectStateBoundary.authorize(author, AssistantScope.callerId())
+        db.execSQL("CREATE TABLE IF NOT EXISTS local_message_authors (" +
+            "message INTEGER PRIMARY KEY REFERENCES messages(messageId) ON DELETE CASCADE, " +
+            "chat TEXT NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL)")
+        db.execSQL("INSERT INTO local_message_authors(message,chat,at,author) VALUES(?,?,?,?)",
+            arrayOf<Any>(id, chat, at, author))
+    }
+
+    fun wakeMessageId(role: String, trigger: String): Long {
+        val bytes = java.security.MessageDigest.getInstance("SHA-256").digest("$role:$trigger".toByteArray(Charsets.UTF_8))
+        return -(java.nio.ByteBuffer.wrap(bytes).long.and(Long.MAX_VALUE).coerceAtLeast(1L))
+    }
+
+    /** Return authors for the exact hidden originals in an already loaded window.
+     * Retain negative answers too, so a different known author never falls back to legacy evidence. */
+    fun noteAuthors(db: SupportSQLiteDatabase, chat: String, timestamps: Map<Long, Long>): Map<Long, String> {
+        if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_message_authors'").use { it.moveToFirst() })
+            return emptyMap()
+        return buildMap {
+            // Leave a bind slot for chat on SQLite builds with the 999 parameter limit.
+            for (ids in timestamps.keys.chunked(998)) {
+                db.query("SELECT message,at,author FROM local_message_authors WHERE chat=? AND message IN (" +
+                    ids.joinToString(",") { "?" } + ")", arrayOf<Any>(chat, *ids.toTypedArray())).use { rows ->
+                    while (rows.moveToNext()) {
+                        val id = rows.getLong(0)
+                        if (timestamps[id] == rows.getLong(1)) put(id, rows.getString(2))
+                    }
+                }
+            }
+        }
+    }
+
+    /** Use only on rows returned by the caller's existing private history query. */
+    fun savedAuthor(context: Context, role: String, chat: String, id: Long, at: Long, sender: String): String {
+        SubjectStateBoundary.authorize(role, AssistantScope.callerId())
+        if (sender == "user") return "user"
+        if (sender != "ai" && sender != "assistant") return "unknown"
+        val db = AppDatabase.getDatabase(context).openHelper.writableDatabase
+        if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_message_authors'").use { it.moveToFirst() })
+            return "unknown"
+        return db.query("SELECT a.author FROM local_message_authors a JOIN chats c ON c.id=a.chat " +
+            "JOIN messages m ON m.messageId=a.message AND m.chatId=a.chat AND m.timestamp=a.at " +
+            "WHERE a.message=? AND a.chat=? AND a.at=? AND c.characterCardId=? AND COALESCE(c.characterGroupId,'')='' " +
+            "AND m.sender=? AND m.displayMode='NORMAL' AND m.selectedVariantIndex=0",
+            arrayOf<Any>(id, chat, at, role, sender)).use { if (it.moveToFirst()) it.getString(0) else "unknown" }
+    }
+
+    /**
+     * The message and its count change commit together. A user input carries no
+     * text. Only the public preview already used in the ledger is retained while
+     * the file is pending. No private notes or open concerns enter the chat DB.
+     */
+    fun recordInsert(db: SupportSQLiteDatabase, role: String, chat: String, at: Long, publicText: String?) {
+        check(db.inTransaction())
+        val scope = key(role, chat)
+        db.execSQL("CREATE TABLE IF NOT EXISTS contact_receipts (" +
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, token TEXT NOT NULL, at INTEGER NOT NULL, preview TEXT)")
+        val token = java.util.UUID.randomUUID().toString()
+        if (publicText == null) {
+            db.execSQL("INSERT INTO contact_receipts(scope,token,at) VALUES(?,?,?)", arrayOf<Any>(scope, token, at))
+        } else {
+            db.execSQL("INSERT INTO contact_receipts(scope,token,at,preview) VALUES(?,?,?,?)",
+                arrayOf<Any>(scope, token, at, publicText.take(200)))
+        }
+    }
+
+    private data class Receipt(val seq: Long, val token: String, val at: Long, val preview: String?)
+
+    private fun pending(db: SupportSQLiteDatabase, scope: String): List<Receipt> {
+        if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='contact_receipts'").use { it.moveToFirst() })
+            return emptyList()
+        return db.query("SELECT seq,token,at,preview FROM contact_receipts WHERE scope=? ORDER BY seq", arrayOf<Any>(scope)).use { rows ->
+            buildList {
+                while (rows.moveToNext()) add(Receipt(rows.getLong(0), rows.getString(1), rows.getLong(2),
+                    if (rows.isNull(3)) null else rows.getString(3)))
+            }
+        }
+    }
+
+    private fun project(data: JSONObject, role: String, chat: String, receipts: List<Receipt>) {
+        check(data.length() == 0 || owns(data, role, chat)) { "联系记录与助手或会话不符" }
+        // A process may stop after the atomic file replacement but before deleting
+        // the acknowledged prefix. A token names that exact prefix across restarts.
+        val ack = data.optString("applied_receipt")
+        val first = receipts.indexOfLast { it.token == ack } + 1
+        for (index in first until receipts.size) {
+            val receipt = receipts[index]
+            if (receipt.preview == null) {
+                if (data.length() == 0) continue
+                applyUser(data, receipt.at)
+            } else {
+                data.put("owner", role).put("source_chat", chat)
+                    .put("last_contact_at", receipt.at).put("last_contact_text", receipt.preview)
+                    .put("unanswered", data.optInt("unanswered") + 1).put("quiet_streak", 0)
+            }
+            data.put("applied_receipt", receipt.token)
+        }
+    }
+
     fun read(context: Context, role: String?, chat: String): JSONObject {
         if (role.isNullOrBlank() || chat.isBlank() || role.startsWith("group:") || role.startsWith("unassigned:")) return JSONObject()
-        val data = CompanionStore(context).read(key(role, chat))
-        check(data.length() == 0 || owns(data, role, chat)) { "联系记录与助手或会话不符" }
-        return data
+        val scope = key(role, chat)
+        val store = CompanionStore(context)
+        val db = AppDatabase.getDatabase(context).openHelper.writableDatabase
+        return store.syncLocked(scope) {
+            store.read(scope).also { project(it, role, chat, pending(db, scope)) }
+        }
     }
 
     fun update(context: Context, role: String, chat: String, change: (JSONObject) -> Unit): JSONObject =
-        CompanionStore(context).update(key(role, chat)) { data ->
-            if (data.length() == 0) data.put("owner", role).put("source_chat", chat)
-            check(owns(data, role, chat)) { "联系记录与助手或会话不符" }
-            change(data)
-            check(owns(data, role, chat)) { "联系记录的归属不能改变" }
-        }
+        persist(context, role, chat, change)
 
-    // Only a saved input to this recipient answers their previous contacts.
-    // A later reader of reassigned chat history cannot infer the addressee.
-    fun userMessageSaved(context: Context, role: String, chat: String, at: Long) {
-        if (read(context, role, chat).length() == 0) return
-        update(context, role, chat) { data ->
-            if (at > data.optLong("last_user_at") && at >= data.optLong("last_contact_at")) {
-                data.put("last_user_at", at).put("unanswered", 0).put("quiet_streak", 0)
+    // Never take a companion file lock inside the Room transaction. A failed
+    // auxiliary write must neither resend the message nor hide its receipt.
+    fun committed(context: Context, role: String, chat: String) {
+        try {
+            persist(context, role, chat, null)
+        } catch (failure: Exception) {
+            AppLogger.e("ContactLedger", "消息和联系回执已保存，联系账尚未写入", failure)
+        }
+    }
+
+    private fun persist(context: Context, role: String, chat: String, change: ((JSONObject) -> Unit)?): JSONObject {
+        val scope = key(role, chat)
+        val store = CompanionStore(context)
+        val db = AppDatabase.getDatabase(context).openHelper.writableDatabase
+        return store.syncLocked(scope) {
+            val receipts = pending(db, scope)
+            if (change == null && receipts.isEmpty()) return@syncLocked JSONObject()
+            val result = if (change == null && receipts.none { it.preview != null } && store.read(scope).length() == 0) {
+                JSONObject() // An ordinary conversation need not create a contact file.
+            } else store.update(scope) { data ->
+                project(data, role, chat, receipts)
+                if (data.length() == 0) data.put("owner", role).put("source_chat", chat)
+                change?.invoke(data)
+                check(owns(data, role, chat)) { "联系记录的归属不能改变" }
             }
+            receipts.lastOrNull()?.let {
+                db.execSQL("DELETE FROM contact_receipts WHERE scope=? AND seq<=?", arrayOf<Any>(scope, it.seq))
+            }
+            result
+        }
+    }
+
+    private fun applyUser(data: JSONObject, at: Long) {
+        if (at > data.optLong("last_user_at") && at >= data.optLong("last_contact_at")) {
+            data.put("last_user_at", at).put("unanswered", 0).put("quiet_streak", 0)
         }
     }
 

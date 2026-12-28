@@ -19,6 +19,30 @@ class LifeOriginTest {
     private fun message() = source("saved_chat_excerpt", JSONObject().put("chat_id", chat).put("message_id", 77L)
         .put("variant", 1).put("start", 150))
 
+    @Test fun transferredQuotesKeepOriginalTextWithoutClaimingTheNewAuthor() {
+        val item = message()
+        val loc = item.getJSONObject("locator").put("assistant_message", true).put("start", 0)
+        val text = item.getString("text")
+        for (id in listOf(-17L, 71L)) {
+            loc.put("message_id", id)
+            for (author in listOf("unknown", "prior-owner")) {
+                val ref = route(origin(item.put("author", author)))
+                val content = requireNotNull(ref.message(chat, id, at, 1, 0, author, text)).getJSONObject("content")
+                assertEquals(author, content.getString("author"))
+                assertEquals(text, content.getString("text"))
+                assertNull(ref.message(chat, id, at, 1, 0, role, text))
+                assertNull(ref.message(chat, id, at, 1, 0, "user", text))
+                assertNull(ref.message("Y", id, at, 1, 0, author, text))
+                assertNull(ref.message(chat, id, at, 0, 0, author, text))
+                assertNull(ref.message(chat, id, at, 1, 0, author, "改变了文本"))
+            }
+            val legacy = route(origin(item.put("author", role)))
+            val result = requireNotNull(legacy.message(chat, id, at, 1, 0, "unknown", text)).getJSONObject("content")
+            assertTrue(result.getString("notice").contains("未核实"))
+            assertEquals("unknown", result.getString("author"))
+        }
+    }
+
     private fun input(text: String, direct: Boolean = false, alter: (JSONObject, JSONObject) -> Unit = { _, _ -> }): JSONObject {
         val window = "id:with:colons"
         val saved = JSONObject().put("id", "message:$window:user:$at").put("contact_at", at).put("author", "user")

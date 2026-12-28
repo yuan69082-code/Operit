@@ -109,8 +109,9 @@ class WakeDecisionBoundaryTest {
 
     private fun assertOnlyExample(example: String) {
         assertTrue(example, WakeReply.parse(example) is WakeReply.Invalid)
-        // A Markdown fence needs a line ending. Other material may touch a real decision.
-        val prefix = if (example.startsWith("```") || example.startsWith("~~~")) "$example\n" else example
+        // A Markdown block needs a line ending. Other material may touch a real decision.
+        val block = example.startsWith("```") || example.startsWith("~~~") || example.contains("\n\n    ")
+        val prefix = if (block) "$example\n" else example
         assertSame(example, WakeReply.Quiet, WakeReply.parse(prefix + quiet))
         assertEquals(example, WakeReply.Message("真正决定"), WakeReply.parse(prefix + message("真正决定")))
     }
@@ -118,6 +119,73 @@ class WakeDecisionBoundaryTest {
     @Test fun exactReportedSamplesNeverReplaceTheActualDecision() {
         assertOnlyExample("<companion_note><companion_note>注</companion_note><companion_message>合成示例</companion_message></companion_note>")
         assertOnlyExample("“她说“示例”<companion_message>合成示例</companion_message>”")
+        assertOnlyExample("<!-- <companion_message>合成示例</companion_message> -->")
+        assertOnlyExample("示例\n\n    <companion_message>合成示例</companion_message>")
+        assertOnlyExample("例2\"<companion_message>合成示例</companion_message>\"")
+    }
+
+    @Test fun commentsAndIndentedExamplesCannotDecideOrChangePrivateFields() {
+        val fake = open("无") + note("假的") + message("示例") + quiet
+        for (example in listOf("<!-- $fake -->", "说明<!--\n示例 $fake\n-->结束", "<!-- <!-- 注 --> $fake -->",
+            "示例\n\n    $fake\n", "例子\r\n  \r\n\t$fake\r\n", "例子\r\r \t$fake\r",
+            "示例\n\n    下面的代码\n    $fake\n", "示例\n\n    A\n\n    $fake\n",
+            "例2\"$fake\"", "例2'$fake'", "例32\"演示 $fake\"", "eg'$fake'")) {
+            val turn = WakeReply.parseTurn(example)
+            assertTrue(example, turn.decision is WakeReply.Invalid)
+            assertNull(example, turn.open)
+            assertNull(example, turn.note)
+            for (decision in listOf(quiet, message("我要说的"))) {
+                val real = note("随记") + open("明天") + decision
+                for (raw in listOf("$example\n$real", "$real\n$example")) {
+                    val result = WakeReply.parseTurn(raw)
+                    assertEquals(raw, WakeReply.parse(decision), result.decision)
+                    assertEquals(raw, "明天", result.open)
+                    assertEquals(raw, "随记", result.note)
+                }
+            }
+        }
+    }
+
+    @Test fun independentDecisionsSurviveIndentationAndMeasurements() {
+        val decision = message("这次是真的")
+        for (prefix in listOf("    ", "\n\n    ", "\t", "排版\n    ", "示例\n\n   ",
+            "尺寸 7\" ", "今天的 6' 和 7\" ", "James' example ", "I don't know. ",
+            "“她说 7\" 很合适”", "“今天 6' 2\"”", "“James' room”",
+            note("想念") + "\n\n    ", open("明天") + note("清醒") + "\n\n\t")) {
+            assertEquals(prefix, WakeReply.Message("这次是真的"), WakeReply.parse(prefix + decision))
+            assertSame(prefix, WakeReply.Quiet, WakeReply.parse(prefix + quiet))
+            assertEquals(prefix, WakeReply.Message("改用 8\""), WakeReply.parse(prefix + message("改用 8\"")))
+        }
+        val fake = message("举例")
+        for (text in listOf("6' 2\"，现在是 10:00。", "注释 <!-- $fake -->", "例2\"$fake\"",
+            "示例\n\n    $fake\n正文", "示例\n\n    $fake")) {
+            assertEquals(text, WakeReply.Message(text), WakeReply.parse(message(text)))
+            val turn = WakeReply.parseTurn(message(text) + note("不公开"))
+            assertEquals(text, WakeReply.Message(text), turn.decision)
+            assertEquals("不公开", turn.note)
+        }
+    }
+
+    @Test fun exampleBoundariesCannotCloseAnotherField() {
+        val fake = message("不应发送")
+        val code = "示例\n\n    $fake"
+        for (name in listOf("companion_note", "tool", "tool_result", "think")) {
+            assertOnlyExample("<$name><!-- </$name>$fake --></$name>")
+            assertOnlyExample("<$name>示例\n\n    </$name>\n    $fake\n</$name>")
+            assertOnlyExample("<$name>例2\"</$name>$fake\"</$name>")
+            assertOnlyExample("<$name>$code</$name>")
+        }
+        val hidden = note("不应公开")
+        assertOnlyExample("例2\"尺寸 6\" $fake\"")
+        assertOnlyExample("“$code”")
+        assertOnlyExample("<quote>$code</quote>")
+        assertOnlyExample("“先\n\n    ”$fake\n完”")
+        assertOnlyExample("“引号内<!-- ” -->$fake”")
+        assertOnlyExample("“例2\"”$fake\"”")
+        for (text in listOf("注释 <!-- $hidden -->", "例2\"$hidden\"", "示例\n\n    $hidden\n正文")) {
+            assertEquals(text, WakeReply.Message(text.replace(hidden, " ")), WakeReply.parse(message(text)))
+        }
+        assertTrue(WakeReply.parse("<!-- $fake") is WakeReply.Invalid)
     }
 
     @Test fun aBareNoteMarkerInInlineCodeIsNotTheStartOfAPrivateBlock() {
