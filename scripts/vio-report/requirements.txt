@@ -1,0 +1,4 @@
+markdown-it-py==4.0.0
+playwright==1.62.0
+PyMuPDF==1.26.6
+Pillow==13.0.0
