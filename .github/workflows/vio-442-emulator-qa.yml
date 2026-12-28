@@ -143,6 +143,95 @@ jobs:
           start_qa_app second
           clear_notice
           collect_qa_screen second
+          python3 -m venv --without-pip "$RUNNER_TEMP/route-qa"
+          "$RUNNER_TEMP/route-qa/bin/python" -I -B - <<'PYROUTE'
+          """Disposable, offline Android UI route recorder. Never edits records, sends messages or approves a permission."""
+          import subprocess as sp, pathlib, re, json, xml.etree.ElementTree as et, time, sys
+          pkg='com.ai.assistance.operit.debug'
+          out=pathlib.Path('evidence')
+          def adb(*args):
+           return sp.check_output(['adb','-s','emulator-5586',*map(str,args)],timeout=24)
+          def locate(xml,labels,tab=False):
+           hits=[]
+           for n in et.fromstring(xml).iter('node'):
+            a=n.attrib
+            if a.get('package')!=pkg or a.get('enabled')!='true':continue
+            name=a.get('text') or a.get('content-desc')
+            if name not in labels:continue
+            x,y,r,b=map(int,re.findall(r'-?\d+',a['bounds']))
+            if not (0<=x<r<=720 and 20<y<b<=1270):continue
+            if tab and y<1000:continue
+            hits.append((name,(x+r)//2,(y+b)//2))
+           return hits[0] if len(hits)==1 else None
+          if len(sys.argv)>1:
+           x=pathlib.Path(sys.argv[1]).read_bytes()
+           for label in ('工具','私域','空间','生活','我的'):
+            assert locate(x,(label,),True),label
+           print('baseline labels verified')
+           raise SystemExit(0)
+          assert adb('emu','avd','name').decode().strip().splitlines()[0]=='isolated442'
+          assert adb('shell','getprop','ro.kernel.qemu').strip()==b'1'
+          assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
+          def note(*args):
+           line=json.dumps(args,ensure_ascii=False)
+           print(line,flush=True)
+           with (out/'navigation.jsonl').open('a') as f:f.write(line+'\n')
+          def shot(name):
+           time.sleep(1.6)
+           remote='/data/local/tmp/qa-'+name+'.xml'
+           adb('shell','uiautomator','dump',remote)
+           xml=adb('exec-out','cat',remote)
+           if not any(node.get('package')==pkg for node in et.fromstring(xml).iter('node')):
+            raise RuntimeError('foreground no longer belongs to test package: '+name)
+           (out/(name+'.xml')).write_bytes(xml)
+           (out/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
+           note(name,[n.get('text','')[:25] for n in et.fromstring(xml).iter('node') if n.get('text')][:12])
+           return xml
+          xml=(out/'second.xml').read_bytes()
+          def open_page(name,*labels,tab=False,scroll=0):
+           global xml
+           for i in range(scroll+1):
+            where=locate(xml,labels,tab)
+            if where:
+             note('tap',name,*where)
+             adb('shell','input','tap',where[1],where[2])
+             xml=shot(name)
+             return True
+            if i<scroll:
+             note('swipe-up',name,i)
+             adb('shell','input','swipe',420,951,420,330,364)
+             xml=shot(name+'-scroll-'+str(i))
+           note('unconfirmed',name,labels)
+           return False
+          def root(name,label):
+           global xml
+           if not locate(xml,(label,),True):
+            note('back',name)
+            adb('shell','input','keyevent','KEYCODE_BACK')
+            xml=shot(name+'-back')
+           return open_page(name,label,tab=True)
+          assert root('tools','工具')
+          if open_page('box','Toolbox','工具箱'):
+           open_page('manager','File Manager','文件管理器')
+          if root('life','生活'):
+           open_page('wallet','Wallet','钱包',scroll=2)
+          if root('my','我的'):
+           open_page('history','Chat History','Chat History Management','聊天记录管理','Chat History Settings',scroll=2)
+          if root('private','私域'):
+           for i in range(3):
+            if locate(xml,('休息',)):break
+            anchor=next((v for name in ('当前','挂心的事','人格与自我','偏好','关系','牵挂与事件','相互影响','打算与行动') if (v:=locate(xml,(name,)))),None)
+            if anchor is None:break
+            note('swipe-left',anchor)
+            adb('shell','input','swipe',612,anchor[2],68,anchor[2],390)
+            xml=shot('rest-tabs-'+str(i))
+           if open_page('rest','休息'):
+            open_page('dream','完整梦境','完整梦境 · 档案',scroll=4)
+          if root('space','空间'):
+           if open_page('study','书房',scroll=2):
+            open_page('study-search','搜索整个书房','搜索书房')
+          note('route-collection-ended')
+          PYROUTE
           test "$cold" = OK
       - name: Store synthetic QA evidence only
         if: always()
