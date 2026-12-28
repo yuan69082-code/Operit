@@ -945,7 +945,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
                     // different "latest summary" window selected by a second query.
                     val first = expectedSource.minOfOrNull { it.timestamp }
                         ?: error(context.getString(R.string.conversation_summary_source_changed))
-                    val rowsInWindow = hydrateMessages(
+                    val rowsInWindow = hydrateRuntimeMessages(
                         chatId, chatContentDao.getMessagesForChatWindowAsc(chatId, first, boundary)
                     )
                     // The last summary marker starts the active window. Rows with the
@@ -1050,8 +1050,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
                     require(metadata.characterCardId == role && metadata.characterGroupId.isNullOrBlank())
                     com.ai.assistance.operit.core.companion.SubjectStateBoundary.authorize(role,
                         com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
-                    val bytes = java.security.MessageDigest.getInstance("SHA-256").digest("$role:$trigger".toByteArray(Charsets.UTF_8))
-                    val id = -(java.nio.ByteBuffer.wrap(bytes).long.and(Long.MAX_VALUE).coerceAtLeast(1L))
+                    val id = ContactLedger.wakeMessageId(role, trigger)
                     val prior = chatContentDao.activityMessage(id)
                     if (prior != null) {
                         check(prior.chatId == chatId && prior.sender == "ai" && prior.content == message.content && prior.displayMode == message.displayMode.name) {
@@ -1068,9 +1067,9 @@ class ChatHistoryManager private constructor(private val context: Context) {
                     check(confirmed?.characterCardId == role && confirmed.characterGroupId.isNullOrBlank()) {
                         "主动消息保存期间私聊归属已改变"
                     }
+                    val db = database.openHelper.writableDatabase
+                    ContactLedger.recordAuthor(db, role, chatId, id, saved.timestamp)
                     if (saved.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL) {
-                        val db = database.openHelper.writableDatabase
-                        ContactLedger.recordAuthor(db, role, chatId, id, saved.timestamp)
                         ContactLedger.recordInsert(db, role, chatId, saved.timestamp, saved.content)
                     }
                     chatDao.updateChatMetadata(chatId, metadata.title, System.currentTimeMillis(), metadata.inputTokens, metadata.outputTokens, metadata.currentWindowSize)
@@ -2629,7 +2628,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
                         beforeTimestampExclusive = beforeTimestampExclusive,
                         upToTimestampInclusive = upToTimestampInclusive,
                     )
-                hydrateMessages(chatId, messageEntities)
+                hydrateRuntimeMessages(chatId, messageEntities)
             } catch (e: Exception) {
                 AppLogger.e(TAG, "按总结窗口加载聊天消息失败", e)
                 emptyList()
@@ -2648,6 +2647,57 @@ class ChatHistoryManager private constructor(private val context: Context) {
         }
     }
 
+    // An old wake did not store its author with the chat row. Only its original
+    // private activity in the same window can establish the deterministic note ID.
+    private fun legacyNoteIds(role: String, chat: String, missing: Set<Long>): Set<Long> {
+        if (missing.isEmpty()) return emptySet()
+        val store = com.ai.assistance.operit.core.companion.CompanionStore(context)
+        val scope = com.ai.assistance.operit.core.companion.SubjectStateBoundary.scope(role, "internal-state")
+        return store.syncLocked(scope) {
+            store.syncArchive(role).use { archive ->
+                val verified = mutableSetOf<Long>()
+                var offset = 0
+                while (verified.size < missing.size) {
+                    val page = archive.categoryPage("activity", offset, 21, "private")
+                    for (row in page) {
+                        if (row.opt("owner") != role || row.opt("source_chat") != chat ||
+                            row.opt("parent") != "private" || row.opt("storage_kind") != "activity") continue
+                        val trigger = row.opt("trigger") as? String ?: continue
+                        if (!trigger.startsWith("wake:")) continue
+                        val id = ContactLedger.wakeMessageId(role, "$trigger:note")
+                        if (id in missing && row.opt("id") == ActivityNotes.scheduledId(role, trigger)) verified.add(id)
+                    }
+                    if (page.size < 21) break
+                    offset += page.size
+                }
+                verified
+            }
+        }
+    }
+
+    private suspend fun hydrateRuntimeMessages(chatId: String, rows: List<MessageEntity>): List<ChatMessage> {
+        fun isNote(row: MessageEntity) = row.sender == "ai" && row.displayMode == "HIDDEN_PLACEHOLDER"
+        val notes = rows.filter(::isNote)
+        if (notes.isEmpty()) return hydrateMessages(chatId, rows)
+        val owner = chatDao.getChatById(chatId)
+        val role = owner?.characterCardId
+        val caller = com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
+        if (role.isNullOrBlank() || !owner.characterGroupId.isNullOrBlank() ||
+            role.startsWith("group:") || role.startsWith("unassigned:") || (caller != null && caller != role)) {
+            return hydrateMessages(chatId, rows.filterNot(::isNote))
+        }
+        val originals = notes.filter { it.chatId == chatId && it.selectedVariantIndex == 0 }
+            .associate { it.messageId to it.timestamp }
+        val authors = ContactLedger.noteAuthors(database.openHelper.writableDatabase, chatId, originals)
+        val legacy = legacyNoteIds(role, chatId, originals.keys.filterTo(mutableSetOf()) { it < 0 && it !in authors })
+        val selected = rows.filter { !isNote(it) ||
+            (it.messageId in originals && (authors[it.messageId] == role || it.messageId in legacy)) }
+        val result = hydrateMessages(chatId, selected)
+        val confirmed = chatDao.getChatById(chatId)
+        if (confirmed?.characterCardId == role && confirmed.characterGroupId.isNullOrBlank()) return result
+        return result.filterIndexed { index, _ -> !isNote(selected[index]) }
+    }
+
     suspend fun loadRuntimeChatMessages(chatId: String): List<ChatMessage> {
         return withContext(Dispatchers.IO) {
             try {
@@ -2663,7 +2713,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
                     } else {
                         chatContentDao.getMessagesForChat(chatId)
                     }
-                daily.filter(chatId, hydrateMessages(chatId, messageEntities), cut)
+                daily.filter(chatId, hydrateRuntimeMessages(chatId, messageEntities), cut)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 // A newer chat refresh supersedes this read. Keep cancellation distinct from I/O failure.
                 throw cancelled
@@ -2703,7 +2753,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
                         upToTimestampInclusive = upToTimestampInclusive
                     )
                 }
-            daily.filter(chatId, hydrateMessages(chatId, messageEntities), cut)
+            daily.filter(chatId, hydrateRuntimeMessages(chatId, messageEntities), cut)
         }
     }
 

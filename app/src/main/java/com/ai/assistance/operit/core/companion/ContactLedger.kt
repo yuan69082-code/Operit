@@ -31,6 +31,30 @@ internal object ContactLedger {
             arrayOf<Any>(id, chat, at, author))
     }
 
+    fun wakeMessageId(role: String, trigger: String): Long {
+        val bytes = java.security.MessageDigest.getInstance("SHA-256").digest("$role:$trigger".toByteArray(Charsets.UTF_8))
+        return -(java.nio.ByteBuffer.wrap(bytes).long.and(Long.MAX_VALUE).coerceAtLeast(1L))
+    }
+
+    /** Return authors for the exact hidden originals in an already loaded window.
+     * Retain negative answers too, so a different known author never falls back to legacy evidence. */
+    fun noteAuthors(db: SupportSQLiteDatabase, chat: String, timestamps: Map<Long, Long>): Map<Long, String> {
+        if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_message_authors'").use { it.moveToFirst() })
+            return emptyMap()
+        return buildMap {
+            // Leave a bind slot for chat on SQLite builds with the 999 parameter limit.
+            for (ids in timestamps.keys.chunked(998)) {
+                db.query("SELECT message,at,author FROM local_message_authors WHERE chat=? AND message IN (" +
+                    ids.joinToString(",") { "?" } + ")", arrayOf<Any>(chat, *ids.toTypedArray())).use { rows ->
+                    while (rows.moveToNext()) {
+                        val id = rows.getLong(0)
+                        if (timestamps[id] == rows.getLong(1)) put(id, rows.getString(2))
+                    }
+                }
+            }
+        }
+    }
+
     /** Use only on rows returned by the caller's existing private history query. */
     fun savedAuthor(context: Context, role: String, chat: String, id: Long, at: Long, sender: String): String {
         SubjectStateBoundary.authorize(role, AssistantScope.callerId())
