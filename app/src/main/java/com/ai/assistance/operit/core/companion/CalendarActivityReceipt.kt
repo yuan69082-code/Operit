@@ -20,11 +20,11 @@ internal object CalendarActivityReceipt {
     private fun snapshot(role: String, plan: JSONObject, date: String, id: String, source: String): JSONObject? {
         if (date.isBlank() || id.isBlank() || source.isBlank() || plan.optString("owner") != role ||
             plan.optString("parent") != "calendar" || plan.optString("id") != date || plan.optString("date") != date ||
-            plan.optInt("version") <= 0) return null
+            plan.optInt("version") <= 0 || plan.optBoolean("withdrawn")) return null
         val items = plan.optJSONArray("items") ?: return null
         val item = (0 until items.length()).asSequence().mapNotNull { items.optJSONObject(it) }
             .singleOrNull { it.optString("id") == id } ?: return null
-        if (item.optString("reservation_source") != source || item.optBoolean("surprise") ||
+        if (item.optString("reservation_source") != source || item.optBoolean("withdrawn") || item.optBoolean("surprise") ||
             item.optBoolean("locked") || item.optBoolean("_calendar_remote")) return null
         if (plan.opt("zone") !is String || item.opt("activity") !is String || item.opt("start") !is Number ||
             item.opt("end") !is Number || item.opt("goal") !is String || item.opt("status") !is String) return null
@@ -162,7 +162,7 @@ internal object CalendarActivityReceipt {
             part.optString("id") != partId || part.optString("parent") != activity || part.optBoolean("withdrawn")) return null
         val head = read("activity", activity) ?: return null
         if (head.optString("id") != activity || head.optString("owner") != role || head.optString("parent") != "private" ||
-            head.optString("source_chat") != chat) return null
+            head.optString("source_chat") != chat || head.optBoolean("withdrawn")) return null
         val content = part.optJSONObject("content") ?: return null
         if (!content.optBoolean("saved") || !content.optBoolean("calendar") || content.optBoolean("paused")) return null
         val ref = content.optJSONObject("reservation") ?: return null
