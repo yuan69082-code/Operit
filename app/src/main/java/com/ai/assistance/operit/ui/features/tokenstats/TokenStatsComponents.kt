@@ -67,9 +67,7 @@ import androidx.compose.ui.unit.sp
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.data.collects.PricingCurrency
 import com.ai.assistance.operit.data.model.normalizeProviderModel
-import com.ai.assistance.operit.data.model.normalizeProviderTypeId
 import com.ai.assistance.operit.data.stats.TokenActivityViewMode
-import com.ai.assistance.operit.data.stats.TokenPriceResolver
 import com.ai.assistance.operit.data.stats.TokenCostCalculator
 import com.ai.assistance.operit.data.stats.TokenStatsDisplayModelBreakdown
 import com.ai.assistance.operit.data.stats.TokenStatsDisplayUnit
@@ -1346,80 +1344,9 @@ internal fun TokenStatsSettingsCard(
     }
 }
 
-// ==== 定价草稿推导（沿用） ====
-
 private fun tokenStatsIdentityKey(
     identity: com.ai.assistance.operit.data.stats.TokenStatsIdentityBreakdown,
 ): String = "${identity.configId}\u001f${identity.provider}\u001f${identity.model}"
-
-private fun priceDraftForIdentity(
-    identity: com.ai.assistance.operit.data.stats.TokenStatsIdentityBreakdown,
-    priceSettings: List<TokenStatsPriceSetting>,
-): TokenStatsPriceDraft {
-    val providerModel = normalizeProviderModel("${identity.provider}:${identity.model}")
-    val priceScope = tokenStatsPriceScopeForConfigId(identity.configId)
-    val providerSettings =
-        priceSettings.firstOrNull {
-            it.scope == TokenStatsPriceScope.PROVIDER_MODEL &&
-                normalizeProviderModel(it.providerModel).equals(providerModel, ignoreCase = true)
-        }?.toModelPriceSettings()
-    val configurationSettings =
-        if (priceScope == TokenStatsPriceScope.CONFIG) {
-            priceSettings.firstOrNull {
-                it.scope == TokenStatsPriceScope.CONFIG &&
-                    normalizeProviderModel(it.providerModel)
-                        .equals(providerModel, ignoreCase = true) &&
-                    it.configId == identity.configId
-            }?.toModelPriceSettings()
-        } else {
-            null
-        }
-    val resolved =
-        TokenPriceResolver.resolve(
-            providerModel,
-            mergePriceSettings(providerSettings, configurationSettings),
-        )
-    return TokenStatsPriceDraft(
-        scope = priceScope,
-        provider = normalizeProviderTypeId(identity.provider),
-        model = identity.model,
-        configId = identity.configId.takeIf { priceScope == TokenStatsPriceScope.CONFIG },
-        billingMode = resolved.billingMode,
-        currency = resolved.currency,
-        inputPricePerMillion = resolved.inputPricePerMillion,
-        cachedInputPricePerMillion = resolved.cachedInputPricePerMillion,
-        cacheWritePricePerMillion = resolved.cacheWritePricePerMillion,
-        outputPricePerMillion = resolved.outputPricePerMillion,
-        pricePerRequest = resolved.pricePerRequest,
-    )
-}
-
-private fun mergePriceSettings(
-    provider: com.ai.assistance.operit.data.stats.ModelPriceSettings?,
-    configuration: com.ai.assistance.operit.data.stats.ModelPriceSettings?,
-) =
-    com.ai.assistance.operit.data.stats.ModelPriceSettings(
-        billingMode = configuration?.billingMode ?: provider?.billingMode,
-        currency = configuration?.currency ?: provider?.currency,
-        inputPricePerMillion = configuration?.inputPricePerMillion ?: provider?.inputPricePerMillion,
-        cachedInputPricePerMillion =
-            configuration?.cachedInputPricePerMillion ?: provider?.cachedInputPricePerMillion,
-        cacheWritePricePerMillion =
-            configuration?.cacheWritePricePerMillion ?: provider?.cacheWritePricePerMillion,
-        outputPricePerMillion = configuration?.outputPricePerMillion ?: provider?.outputPricePerMillion,
-        pricePerRequest = configuration?.pricePerRequest ?: provider?.pricePerRequest,
-    )
-
-private fun TokenStatsPriceSetting.toModelPriceSettings() =
-    com.ai.assistance.operit.data.stats.ModelPriceSettings(
-        billingMode = billingMode,
-        currency = currency,
-        inputPricePerMillion = inputPricePerMillion,
-        cachedInputPricePerMillion = cachedInputPricePerMillion,
-        cacheWritePricePerMillion = cacheWritePricePerMillion,
-        outputPricePerMillion = outputPricePerMillion,
-        pricePerRequest = pricePerRequest,
-    )
 
 private fun formatRateInput(rate: Double): String =
     String.format(Locale.US, "%.4f", rate).trimEnd('0').trimEnd('.')
