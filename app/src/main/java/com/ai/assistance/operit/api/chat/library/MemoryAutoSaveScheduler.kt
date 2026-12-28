@@ -9,6 +9,7 @@ import com.ai.assistance.operit.data.model.MemoryAutoSaveCandidate
 import com.ai.assistance.operit.data.preferences.MemorySearchSettingsPreferences
 import com.ai.assistance.operit.data.preferences.preferencesManager
 import com.ai.assistance.operit.data.repository.MemoryAutoSaveCandidateRepository
+import com.ai.assistance.operit.data.repository.MemoryTaskBinding
 import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -138,8 +139,8 @@ class MemoryAutoSaveScheduler(
             // Retain old candidates for the explicit migration audit, but never
             // let the retired automatic writer race the daily pool for this chat.
             // Filter per chat: an old shared profile can contain other assistants.
-            val allCandidates = repository.getPendingAndFailedCandidates()
-                .filter { dailyStore.routesChat(it.chatId) == null }
+            val allCandidates = repository.eligible(repository.getPendingAndFailedCandidates()
+                .filter { dailyStore.routesChat(it.chatId) == null })
             if (allCandidates.size < MIN_TOTAL_CANDIDATES_TO_EXTRACT) {
                 val nextRunAt = System.currentTimeMillis() + intervalMs
                 AppLogger.d(
@@ -249,6 +250,8 @@ class MemoryAutoSaveScheduler(
         repository.markProcessing(candidateIds)
 
         try {
+            val binding = requireNotNull(MemoryTaskBinding.decode(candidates.map { it.taskBinding }.distinct().singleOrNull())) { MemoryTaskBinding.UNKNOWN }
+            binding.requireCurrent(context, profileId, chatId)
             val messages =
                 if (isSelectedUserBatch) {
                     val selectedMessages =
@@ -275,6 +278,7 @@ class MemoryAutoSaveScheduler(
                     }.asReversed().map { it.toChatMessage() }
                 }
 
+            binding.requireCurrent(context, profileId, chatId)
             if (messages.isEmpty()) {
                 AppLogger.w(TAG, "未找到候选对应消息，直接清理候选: profileId=$profileId, chatId=$chatId")
                 repository.deleteCandidates(candidateIds)
@@ -325,7 +329,7 @@ class MemoryAutoSaveScheduler(
                 content = memoryContent,
                 aiService = memoryService,
                 profileIdOverride = profileId,
-                sourceWindow = com.ai.assistance.operit.data.repository.MemoryHistory.SourceWindow.capture(chatId, messages)
+                sourceWindow = com.ai.assistance.operit.data.repository.MemoryHistory.SourceWindow.capture(chatId, messages).copy(binding = binding)
             )
             repository.deleteCandidates(candidateIds)
             AppLogger.d(
@@ -333,6 +337,10 @@ class MemoryAutoSaveScheduler(
                 "长期记忆候选处理成功: profileId=$profileId, chatId=$chatId, candidates=${candidateIds.size}"
             )
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                repository.markPending(candidateIds)
+                throw e
+            }
             AppLogger.e(TAG, "长期记忆候选处理失败: profileId=$profileId, chatId=$chatId", e)
             repository.markFailed(candidateIds, e.message ?: e.javaClass.simpleName)
         }

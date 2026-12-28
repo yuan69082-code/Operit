@@ -245,7 +245,7 @@
     },
     {
       "id": "11:3712699051976894545",
-      "lastPropertyId": "9:6465928775145661644",
+      "lastPropertyId": "10:7281530018221548672",
       "name": "MemoryAutoSaveCandidate",
       "properties": [
         {
@@ -294,6 +294,11 @@
         {
           "id": "9:6465928775145661644",
           "name": "sourceType",
+          "type": 9
+        },
+        {
+          "id": "10:7281530018221548672",
+          "name": "taskBinding",
           "type": 9
         }
       ],

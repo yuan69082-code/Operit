@@ -335,6 +335,28 @@ class CharacterCardManager private constructor(private val context: Context) {
             preferences[stringPreferencesKey("character_card_${id}_memory_profile_id")]?.let { id to it }
         }.toMap()
 
+    // A -> B -> A is still a different grant. Advance only on actual changes,
+    // in the same persisted edit, and keep the counter when a card is removed.
+    private val bindingMutex = Mutex()
+    private fun generationKey(id: String) = longPreferencesKey("character_card_${id}_memory_generation")
+    internal suspend fun memoryGeneration(id: String): Long = dataStore.data.first()[generationKey(id)] ?: 0L
+
+    internal suspend fun <T> withStableMemoryBinding(block: suspend () -> T): T = bindingMutex.withLock { block() }
+
+    private suspend fun editMemoryBinding(id: String, edit: suspend (MutablePreferences) -> Unit) {
+        withStableMemoryBinding {
+            dataStore.edit { preferences ->
+                val key = stringPreferencesKey("character_card_${id}_memory_profile_id")
+                val before = preferences[key]
+                edit(preferences)
+                if (preferences[key] != before) {
+                    val generation = generationKey(id)
+                    preferences[generation] = Math.addExact(preferences[generation] ?: 0L, 1L)
+                }
+            }
+        }
+    }
+
     internal val memoryBindingsFlow = dataStore.data.map { memoryBindings(it) }.distinctUntilChanged()
     internal suspend fun memoryBindings() = memoryBindingsFlow.first()
 
@@ -346,7 +368,7 @@ class CharacterCardManager private constructor(private val context: Context) {
     }
 
     internal suspend fun activateProfile(id: String, previous: String, activate: () -> Unit) {
-        dataStore.edit { preferences ->
+        editMemoryBinding(id) { preferences ->
             require(memoryBindings(preferences)[id] == previous) { "记忆库已切换，请重新打开设置。" }
             checkProfile(preferences, id, previous)
             activate()
@@ -355,7 +377,7 @@ class CharacterCardManager private constructor(private val context: Context) {
 
     suspend fun selectMemorySpace(id: String, profileId: String, pinBrowser: Boolean = false) {
         require(profileId in userPreferencesManager.memorySpaceListFlow.first()) { "记忆库不存在" }
-        dataStore.edit { preferences ->
+        editMemoryBinding(id) { preferences ->
             require(id in (preferences[CHARACTER_CARD_LIST] ?: setOf(DEFAULT_CHARACTER_CARD_ID))) { "助手不存在" }
             checkProfile(preferences, id, profileId)
             if (pinBrowser) {
@@ -550,7 +572,8 @@ class CharacterCardManager private constructor(private val context: Context) {
         val newCard = independentCard(card.copy(id = id), isNew = !card.isDefault)
         var activatedCard = false
 
-        dataStore.edit { preferences ->
+        editMemoryBinding(id) { preferences ->
+            checkProfile(preferences, id, newCard.memoryProfileId)
             // 添加到角色卡列表
             val currentList = preferences[CHARACTER_CARD_LIST]?.toMutableSet() ?: mutableSetOf(DEFAULT_CHARACTER_CARD_ID)
             if (!currentList.contains(id)) {
@@ -697,8 +720,11 @@ class CharacterCardManager private constructor(private val context: Context) {
         }) { "记忆库已被另一位助手使用，请选择独立记忆库" }
         ChatHistoryManager.getInstance(context).pinLegacyChatOwners()
         val previousName = getCharacterCard(card.id).name
-        dataStore.edit { preferences ->
-            checkProfile(preferences, card.id, card.memoryProfileId)
+        editMemoryBinding(card.id) { preferences ->
+            // Editing a name is not a new grant for a quarantined library.
+            if (memoryBindings(preferences)[card.id] != card.memoryProfileId) {
+                checkProfile(preferences, card.id, card.memoryProfileId)
+            }
             preferences[stringPreferencesKey("character_card_${card.id}_name")] = card.name
             preferences[stringPreferencesKey("character_card_${card.id}_description")] = card.description
             preferences[stringPreferencesKey("character_card_${card.id}_character_setting")] = card.characterSetting
@@ -749,7 +775,7 @@ class CharacterCardManager private constructor(private val context: Context) {
         val deletedCardName = getCharacterCard(id).name
         com.ai.assistance.operit.core.companion.ExplorationStore(context).disableRemovedRole(id)
         var deletedActiveCard = false
-        dataStore.edit { preferences ->
+        editMemoryBinding(id) { preferences ->
             checkProfile(preferences, id, null)
             // 从列表中移除
             val currentList = preferences[CHARACTER_CARD_LIST]?.toMutableSet() ?: mutableSetOf(DEFAULT_CHARACTER_CARD_ID)
@@ -1105,7 +1131,7 @@ class CharacterCardManager private constructor(private val context: Context) {
 
     private suspend fun upsertCharacterCardWithIdLocked(card: CharacterCard) {
         var activatedCardId: String? = null
-        dataStore.edit { preferences ->
+        editMemoryBinding(card.id) { preferences ->
             val id = card.id
             checkProfile(preferences, id, card.memoryProfileId)
             val currentList = preferences[CHARACTER_CARD_LIST]?.toMutableSet() ?: mutableSetOf(DEFAULT_CHARACTER_CARD_ID)

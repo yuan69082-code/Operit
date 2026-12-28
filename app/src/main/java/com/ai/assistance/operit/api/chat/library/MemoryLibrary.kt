@@ -343,7 +343,8 @@ object MemoryLibrary {
     ) {
         mutex.withLock {
             val profileId = profileIdOverride ?: preferencesManager.activeMemorySpaceIdFlow.first()
-            fun requireLegacyRoute() {
+            suspend fun requireLegacyRoute() {
+                sourceWindow?.checkBinding(context, profileId)
                 val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(context)
                 // A rebound chat can still target another assistant's retired library.
                 // Check both ends before analysis and again before writing its result.
@@ -401,6 +402,7 @@ object MemoryLibrary {
             }
 
             // Generate the graph analysis from the conversation
+            requireLegacyRoute()
             val analysis = generateAnalysis(
                 context = context,
                 aiService = aiService,
@@ -414,6 +416,7 @@ object MemoryLibrary {
                 sourceWindow = presentedSource
             )
 
+            requireLegacyRoute()
             val nodes = mutableListOf<MemoryChangePlan.Node>()
             analysis.mergedEntities.forEach { merge -> nodes.add(MemoryChangePlan.Node(
                 merge.newTitle, merge.newContent, merge.newTags, merge.folderPath, merge.sourceTitles,
@@ -444,7 +447,10 @@ object MemoryLibrary {
                 // The profile document has its own atomic writer, outside the graph transaction.
                 analysis.profileMarkdown?.let { markdown ->
                     try {
-                        val savedProfile = MemorySpaceProfileDocumentRepository.getInstance(context).saveAutomatic(profileId, markdown)
+                        val documents = MemorySpaceProfileDocumentRepository.getInstance(context)
+                        val savedProfile = if (sourceWindow != null) sourceWindow.commitBound(context, profileId) {
+                            documents.saveAutomatic(profileId, markdown)
+                        } else documents.saveAutomatic(profileId, markdown)
                         sourceWindow?.let { source -> com.ai.assistance.operit.core.experience.RequestDiagnostics.append(
                             context, source.chatId, "memory_profile_writeback", "saved=$savedProfile") }
                     } catch (error: CancellationException) { throw error
@@ -488,6 +494,7 @@ object MemoryLibrary {
             val memorySpace = preferencesManager.getMemorySpaceFlow(profileId).first()
             val profileUpdateEnabled =
                 memorySpace.profileAutoUpdateEnabled && !memorySpace.profileAutoUpdateLocked
+            sourceWindow?.checkBinding(context, profileId)
             val profileDocument =
                 if (profileUpdateEnabled) profileDocumentRepository.load(profileId) else ""
             // --- Hybrid Strategy: Local rough search + LLM final decision ---
@@ -506,7 +513,9 @@ object MemoryLibrary {
                 edgeWeight = searchConfig.edgeWeight
             ).take(15)
 
-            sourceWindow?.let { memoryRepository.backfillVerifiedSources(candidateMemories, it) }
+            sourceWindow?.commitBound(context, profileId) {
+                memoryRepository.backfillVerifiedSources(candidateMemories, sourceWindow)
+            }
 
             AppLogger.d(
                 TAG,
@@ -578,6 +587,7 @@ object MemoryLibrary {
             val result = StringBuilder()
 
             withContext(Dispatchers.IO) {
+                sourceWindow?.checkBinding(context, profileId)
                 val stream =
                     aiService.sendMessage(
                         context = context,

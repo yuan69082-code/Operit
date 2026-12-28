@@ -4,6 +4,7 @@ import android.content.Context
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.api.chat.EnhancedAIService
 import com.ai.assistance.operit.core.tools.AIToolHandler
+import com.ai.assistance.operit.data.repository.MemoryTaskBinding
 import com.ai.assistance.operit.data.model.ChatHistory
 import com.ai.assistance.operit.data.model.CharacterCardMemoryProfileBindingMode
 import com.ai.assistance.operit.data.model.FunctionType
@@ -109,18 +110,23 @@ class ChatMemoryRebuildManager private constructor(private val context: Context)
             val activeProfileId = preferencesManager.activeMemorySpaceIdFlow.first()
 
             val plannedChats = selectedHistories.flatMap { history ->
-                val messages = chatHistoryManager.loadChatMessages(history.id)
-                val profileIds = if (!history.characterGroupId.isNullOrBlank()) {
+                val bindings = if (!history.characterGroupId.isNullOrBlank()) {
                     val members = com.ai.assistance.operit.data.preferences.CharacterGroupCardManager.getInstance(context)
                         .getCharacterGroupCard(history.characterGroupId)?.members.orEmpty()
                     require(members.isNotEmpty()) { "群聊没有可用成员，不能重建记忆" }
-                    members.map { member -> resolveMemoryProfileId(history.copy(characterGroupId = null, characterCardId = member.characterCardId), activeProfileId) }.distinct()
-                } else listOf(resolveMemoryProfileId(history, activeProfileId))
-                profileIds.map { profileId -> PlannedChat(
-                    history = history,
-                    windows = ChatMemoryWindowPlanner.plan(messages, windowMessageCount, timeScope),
-                    memoryProfileId = profileId
-                ) }
+                    members.map { member ->
+                        resolveMemoryBinding(history.copy(characterCardId = member.characterCardId), activeProfileId)
+                    }.distinct()
+                } else listOf(resolveMemoryBinding(history, activeProfileId))
+                val messages = chatHistoryManager.loadChatMessages(history.id)
+                bindings.map { binding ->
+                    binding.requireCurrent(context, binding.profile, history.id)
+                    PlannedChat(
+                        history = history,
+                        windows = ChatMemoryWindowPlanner.plan(messages, windowMessageCount, timeScope),
+                        binding = binding
+                    )
+                }
             }
             val totalWindows = plannedChats.sumOf { it.windows.size }
             val totalSourceMessages = plannedChats.sumOf { plannedChat ->
@@ -164,6 +170,7 @@ class ChatMemoryRebuildManager private constructor(private val context: Context)
                         failedWindows = failedWindows
                     )
                     try {
+                        plannedChat.binding.requireCurrent(context, plannedChat.binding.profile, plannedChat.history.id)
                         val history = window.messages.map { message ->
                             when (message.sender) {
                                 "user" -> "user" to message.content
@@ -182,10 +189,10 @@ class ChatMemoryRebuildManager private constructor(private val context: Context)
                             conversationHistory = history,
                             content = content,
                             aiService = memoryService,
-                            profileIdOverride = plannedChat.memoryProfileId,
+                            profileIdOverride = plannedChat.binding.profile,
                             analysisHistoryLimit = window.messages.size,
                             sourceWindow = com.ai.assistance.operit.data.repository.MemoryHistory.SourceWindow.capture(
-                                plannedChat.history.id, window.messages)
+                                plannedChat.history.id, window.messages).copy(binding = plannedChat.binding)
                         )
                     } catch (error: Exception) {
                         if (error is CancellationException) throw error
@@ -223,29 +230,31 @@ class ChatMemoryRebuildManager private constructor(private val context: Context)
         }
     }
 
-    private suspend fun resolveMemoryProfileId(
+    private suspend fun resolveMemoryBinding(
         history: ChatHistory,
         activeProfileId: String
-    ): String {
+    ): MemoryTaskBinding {
         val manager = CharacterCardManager.getInstance(context)
         val cardId = requireNotNull(history.characterCardId) { "请先指定聊天所属助手" }
         manager.ensureIndependentSettings(cardId)
         val card = requireNotNull(manager.getAllCharacterCards().firstOrNull { it.id == cardId }) { "聊天所属助手已删除" }
-        return if (
-            card != null &&
+        val profile = if (
                 CharacterCardMemoryProfileBindingMode.normalize(card.memoryProfileBindingMode) ==
                     CharacterCardMemoryProfileBindingMode.FIXED_PROFILE &&
                 !card.memoryProfileId.isNullOrBlank()
         ) {
-            com.ai.assistance.operit.core.memory.MemorySpaceClaims.requireBinding(context, cardId, requireNotNull(card.memoryProfileId))
+            requireNotNull(card.memoryProfileId)
         } else {
-            com.ai.assistance.operit.core.memory.MemorySpaceClaims.requireBinding(context, cardId, activeProfileId)
+            activeProfileId
         }
+        val binding = requireNotNull(MemoryTaskBinding.capture(context, cardId, history.id, profile)) { MemoryTaskBinding.CHANGED }
+        require(binding.group == history.characterGroupId?.takeIf { it.isNotBlank() }) { MemoryTaskBinding.CHANGED }
+        return binding
     }
 
     private data class PlannedChat(
         val history: ChatHistory,
         val windows: List<ChatMemoryWindowPlanner.Window>,
-        val memoryProfileId: String
+        val binding: MemoryTaskBinding
     )
 }
