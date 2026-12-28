@@ -137,9 +137,10 @@ fun CharacterCardDialog(
 
     LaunchedEffect(Unit) {
         configSummaries = modelConfigManager.getAllConfigSummaries()
-        val ownedByOthers = CharacterCardManager.getInstance(context).getAllCharacterCards()
-            .filter { it.id != characterCard.id }.mapNotNull { it.memoryProfileId }.toSet()
-        val profileIds = userPreferencesManager.memorySpaceListFlow.first().filter { it !in ownedByOthers }
+        val claims = com.ai.assistance.operit.core.memory.MemorySpaceClaims.refresh(context)
+        val profileIds = userPreferencesManager.memorySpaceListFlow.first().filter {
+            claims.allows(characterCard.id, it)
+        }
         preferenceProfiles =
             profileIds.map { profileId -> userPreferencesManager.getMemorySpaceFlow(profileId).first() }
     }

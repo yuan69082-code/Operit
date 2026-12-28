@@ -345,8 +345,10 @@ object MemoryLibrary {
             val profileId = profileIdOverride ?: preferencesManager.activeMemorySpaceIdFlow.first()
             fun requireLegacyRoute() {
                 val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(context)
-                val switched = if (sourceWindow != null) daily.routesChat(sourceWindow.chatId) != null
-                    else daily.legacyRetired(profileId)
+                // A rebound chat can still target another assistant's retired library.
+                // Check both ends before analysis and again before writing its result.
+                val switched = daily.legacyRetired(profileId) ||
+                    (sourceWindow != null && daily.routesChat(sourceWindow.chatId) != null)
                 require(!switched) { "此助手已改用当日记忆池。原话由系统收集；请用记忆设置查看进度或让助手用 companion_memory 整理，旧自动入库已停用。" }
             }
             requireLegacyRoute()

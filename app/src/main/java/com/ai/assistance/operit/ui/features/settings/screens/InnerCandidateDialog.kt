@@ -28,9 +28,12 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
     val context = LocalContext.current
     val store = remember { InternalStateStore(context) }
     val scope = rememberCoroutineScope()
+    // Drafts belong to the assistant, not to a transient read of its current window.
+    // Pin only the destination of a submission, without cancelling an ongoing import.
+    val selected = rememberJournalWindow(role)
     var window by remember(role) { mutableStateOf(JSONObject()) }
     var refresh by remember { mutableIntStateOf(0) }
-    var page by remember { mutableStateOf("待处理候选") }
+    var page by remember(role) { mutableStateOf("待处理候选") }
     var error by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -42,23 +45,27 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
     var sourceLabel by remember { mutableStateOf("") }
     var paste by remember { mutableStateOf("") }
     suspend fun chat() = withContext(Dispatchers.IO) {
-        requireNotNull(AssistantWindowRouter.chat(context, role)) { "请先建立该助手的私聊窗口" }
+        journalWindowForRead(selected, AssistantWindowRouter.chat(context, role))
     }
     suspend fun importText(reader: java.io.Reader) {
         val target = chat()
         val raw = if (sourceMode in setOf("已有确定内容", "提出新的变化")) null else original.also { require(it.isNotBlank()) { "请填写实际原文" } }
         val label = if (raw == null) null else sourceLabel.also { require(it.isNotBlank()) { "请填写实际来源" } }
-        val count = InnerContentImport.read(reader, store, role, target, raw, label, currentSubmission = sourceMode == "提出新的变化") { done ->
-            withContext(Dispatchers.Main) { message = "已保存 $done 项候选；中断后可重新导入同一内容续接。" }
+        val counts = mutableMapOf<String, Long>()
+        val count = InnerContentImport.readReceipts(reader, store, role, target, raw, label,
+            currentSubmission = sourceMode == "提出新的变化") { done, receipt ->
+            val state = receipt.getString("candidate_state")
+            counts[state] = (counts[state] ?: 0) + 1
+            withContext(Dispatchers.Main) { message = journalImportSummary(done, counts) }
         }
         withContext(Dispatchers.Main) {
-            message = "已处理 $count 项。重复导入复用原提交，等待后续正常轮次读取与采用。"
+            message = journalImportSummary(count, counts)
             refresh++
         }
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
-            busy = true; error = ""
+            busy = true; error = ""; message = ""
             try {
                 withContext(Dispatchers.IO) {
                     requireNotNull(context.contentResolver.openInputStream(uri)) { "文件无法打开" }.bufferedReader().use { importText(it) }
@@ -78,18 +85,27 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
         Surface(Modifier.fillMaxWidth(0.97f).fillMaxHeight(0.95f), shape = MaterialTheme.shapes.extraLarge) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("已有内容与候选", style = MaterialTheme.typography.titleLarge)
+                    Text("候选与已认下的内容", style = MaterialTheme.typography.titleMedium)
                     TextButton(enabled = !busy, onClick = close) { Text("关闭") }
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("完整内容保存；预览与模型摘要不覆盖原文。提交不是采用，修改版需在后续正常轮次重新读到。")
-                    OutlinedCard(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("待处理候选", "已采用内容", "导入与填写").forEach { label ->
+                            FilterChip(page == label, { page = label }, label = { Text(label) })
+                        }
+                    }
+                    Text(when (page) {
+                        "待处理候选" -> "这里的心里话还在考虑中。打开或修改只影响候选，助手之后读到时可以认下、放下或继续考虑。"
+                        "已采用内容" -> "这里保留已认下的原话，也标明了后来停用的内容。提出修改会另存为候选。"
+                        else -> "可以写下新的想法，也可以在承接窗口内补录已有内容。新内容先作为候选，重复提交会显示原有状态。"
+                    }, style = MaterialTheme.typography.bodyMedium)
+                    if (page == "导入与填写") OutlinedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             when (window.optString("status")) {
                                 "not_opened" -> {
                                     Text("48小时承接窗口尚未开启。由你首次开启时计时，之后不会因换窗、重启或更新重置。")
                                     FilledTonalButton(enabled = !busy, onClick = { scope.launch {
-                                        busy = true; error = ""
+                                        busy = true; error = ""; message = ""
                                         try { store.openEstablishedWindow(role); refresh++ }
                                         catch (cancel: CancellationException) { throw cancel }
                                         catch (failure: Exception) { error = failure.message ?: "开启失败" }
@@ -107,9 +123,6 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
                             }
                         }
                     }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("待处理候选", "已采用内容", "导入与填写").forEach { label -> FilterChip(page == label, { page = label }, label = { Text(label) }) }
-                    }
                     if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                     if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall)
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -118,16 +131,15 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
                             Row {
                                 TextButton(enabled = !busy, onClick = { editing = row; editingAdopted = false; form = true }) { Text("修改全文") }
                                 TextButton(enabled = !busy, onClick = { scope.launch {
-                                    busy = true; error = ""
-                                    try { store.withdrawCandidate(role, chat(), row.getString("id"), row.getString("candidate_hash")); refresh++ }
+                                    busy = true; error = ""; message = ""
+                                    try { store.withdrawCandidate(role, chat(), row.getString("id"), row.getString("candidate_hash")); message = "候选已撤回，原提交保留。" }
                                     catch (cancel: CancellationException) { throw cancel }
                                     catch (failure: Exception) { error = failure.message ?: "撤回失败" }
-                                    finally { busy = false }
+                                    finally { busy = false; refresh++ }
                                 } }) { Text("撤回") }
                             }
                         })
                         "已采用内容" -> {
-                            Text("采用版本保留原文。调整时创建新候选，旧版本和变化依据保留。")
                             PrivateRows(role, "inner", revision = refresh, actions = { row ->
                                 TextButton(enabled = !busy, onClick = { editing = row; editingAdopted = true; form = true }) { Text("提出修改候选") }
                             })
@@ -139,7 +151,7 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
                             OutlinedButton(enabled = !busy, onClick = { filePicker.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }) { Text("导入文件") }
                             OutlinedTextField(paste, { paste = it }, Modifier.fillMaxWidth(), label = { Text("粘贴完整内容对象") }, minLines = 5)
                             FilledTonalButton(enabled = !busy && paste.isNotBlank(), onClick = { scope.launch {
-                                busy = true; error = ""
+                                busy = true; error = ""; message = ""
                                 try { importText(StringReader(paste)) }
                                 catch (cancel: CancellationException) { throw cancel }
                                 catch (failure: Exception) { error = "提交停在未完成项：${failure.message}。此前成功项保留。" }
@@ -154,7 +166,13 @@ internal fun InnerCandidateDialog(role: String, close: () -> Unit) {
             }
         }
     }
-    if (form) InnerCandidateForm(role, editing, editingAdopted, close = { form = false }, saved = { message = "完整候选已保存，等待后续正常读取与采用。"; refresh++; form = false })
+    if (form) InnerCandidateForm(role, editing, editingAdopted, close = { form = false }, saved = { receipt ->
+        message = receipt.getString("notice")
+        error = ""
+        if (receipt.getBoolean("saved")) page = "待处理候选"
+        refresh++
+        form = false
+    })
 }
 
 @Composable
@@ -176,8 +194,9 @@ private fun SourceChoice(mode: String, change: (String) -> Unit, original: Strin
 }
 
 @Composable
-private fun InnerCandidateForm(role: String, previous: JSONObject?, adopted: Boolean, close: () -> Unit, saved: () -> Unit) {
+private fun InnerCandidateForm(role: String, previous: JSONObject?, adopted: Boolean, close: () -> Unit, saved: (JSONObject) -> Unit) {
     val context = LocalContext.current
+    val selected = rememberJournalWindow(role)
     val scope = rememberCoroutineScope()
     val old = previous?.optJSONObject("content") ?: previous?.optJSONObject("record")
     var family by remember { mutableStateOf(old?.optString("family") ?: "personality") }
@@ -194,6 +213,39 @@ private fun InnerCandidateForm(role: String, previous: JSONObject?, adopted: Boo
     }.toString(2)) }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var renewed by remember { mutableStateOf<Pair<String, JSONObject>?>(null) }
+    fun submit(retry: Pair<String, JSONObject>?) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            error = ""
+            renewed = null
+            try {
+                val row = InnerContentImport.record(family, kind, description, objectRef, situation, exceptions,
+                    JSONObject(specific), old?.getString("id"))
+                // Editing text must not silently reactivate an explicitly retired
+                // understanding. Its status is part of the full candidate version.
+                if (old != null) row.put("status", old.getString("status"))
+                val raw = when (sourceMode) { "已有确定内容" -> null; "提出新的变化" -> row.toString(); else -> original }
+                val label = if (sourceMode == "提出新的变化") "用户在私域提出的完整内容或修订" else source
+                val previousHash = if (adopted) null else previous?.getString("candidate_hash")
+                val digest = InnerStructure.hash(JSONObject().put("record", row).put("raw", raw ?: JSONObject.NULL)
+                    .put("label", label).put("previous", if (adopted) InnerStructure.hash(previous) else previousHash.orEmpty()))
+                val chat = withContext(Dispatchers.IO) {
+                    journalWindowForRead(selected, AssistantWindowRouter.chat(context, role))
+                }
+                if (retry != null) check(retry.first == digest) { "内容已改变，请按新内容提交。" }
+                val receipt = InternalStateStore(context).submitEstablishedContent(role, chat, "form:$digest", row, raw, label.takeIf { raw != null },
+                    replaces = if (adopted) null else previous?.getString("id"), previousHash = previousHash,
+                    expectedTargetVersion = if (adopted) previous?.getInt("version") else previous?.optInt("expected_version"),
+                    proposeAgainAfter = retry?.second?.getString("candidate_id"))
+                if (receipt.optBoolean("can_propose_again")) renewed = digest to receipt
+                else saved(receipt)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (failure: Exception) { error = failure.message ?: "候选未保存，请检查内容" }
+            finally { busy = false }
+        }
+    }
     val names by CharacterCardManager.getInstance(context).characterNamesFlow.collectAsState(initial = emptyMap())
     Dialog(onDismissRequest = { if (!busy) close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth(0.97f).fillMaxHeight(0.94f), shape = MaterialTheme.shapes.extraLarge) {
@@ -214,7 +266,7 @@ private fun InnerCandidateForm(role: String, previous: JSONObject?, adopted: Boo
                         }
                     } else OutlinedTextField(objectRef, { objectRef = it }, Modifier.fillMaxWidth(), label = { Text("对象（可留空）") })
                     InnerSpecificFields(role, family, specific) { specific = it }
-                    PrivateFold("保留的关联与完整类别字段") {
+                    PrivateFold("技术详情 · 关联与完整类别字段") {
                         Text("此处保留原有经历关联和特殊规则；修改会与其他字段一同校验，不会自动删掉未展示的内容。", style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(specific, { specific = it }, Modifier.fillMaxWidth(), label = { Text("完整字段") }, minLines = 3)
                     }
@@ -224,29 +276,18 @@ private fun InnerCandidateForm(role: String, previous: JSONObject?, adopted: Boo
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(enabled = !busy, onClick = close) { Text("取消") }
-                    FilledTonalButton(enabled = !busy, onClick = { scope.launch {
-                        busy = true; error = ""
-                        try {
-                            val row = InnerContentImport.record(family, kind, description, objectRef, situation, exceptions,
-                                JSONObject(specific), old?.getString("id"))
-                            // Editing text must not silently reactivate an explicitly retired
-                            // understanding. Its status is part of the full candidate version.
-                            if (old != null) row.put("status", old.getString("status"))
-                            val raw = when (sourceMode) { "已有确定内容" -> null; "提出新的变化" -> row.toString(); else -> original }
-                            val label = if (sourceMode == "提出新的变化") "用户在私域提出的完整内容或修订" else source
-                            val previousHash = if (adopted) null else previous?.getString("candidate_hash")
-                            val digest = InnerStructure.hash(JSONObject().put("record", row).put("raw", raw ?: JSONObject.NULL)
-                                .put("label", label).put("previous", if (adopted) InnerStructure.hash(previous) else previousHash.orEmpty()))
-                            val chat = withContext(Dispatchers.IO) { requireNotNull(AssistantWindowRouter.chat(context, role)) { "请先建立这位助手的私聊窗口" } }
-                            InternalStateStore(context).submitEstablishedContent(role, chat, "form:$digest", row, raw, label.takeIf { raw != null },
-                                replaces = if (adopted) null else previous?.getString("id"), previousHash = previousHash,
-                                expectedTargetVersion = if (adopted) previous?.getInt("version") else previous?.optInt("expected_version"))
-                            saved()
-                        } catch (cancel: CancellationException) { throw cancel }
-                        catch (failure: Exception) { error = failure.message ?: "候选未保存，请检查内容" }
-                        finally { busy = false }
-                    } }) { Text(if (busy) "正在保存…" else "保存完整候选") }
+                    FilledTonalButton(enabled = !busy && renewed == null, onClick = { submit(null) }) {
+                        Text(if (busy) "正在保存…" else "保存完整候选")
+                    }
                 }
+            }
+        }
+    }
+    renewed?.let { previousReceipt ->
+        Dialog(onDismissRequest = { if (!busy) renewed = null }) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                StateCandidateReceipt(previousReceipt.second, !busy, onProposeAgain = { submit(previousReceipt) },
+                    onDismiss = { renewed = null })
             }
         }
     }
@@ -283,7 +324,28 @@ private fun InnerSpecificFields(role: String, family: String, raw: String, updat
     }
     if (family == "desire" || family == "need" && value.optString("level") == "specific") {
         var pick by remember { mutableStateOf(false) }
-        Text("所属的需要或驱力：${value.optString("parent_ref").ifBlank { "尚未选择" }}", style = MaterialTheme.typography.bodySmall)
+        val parent = value.optString("parent_ref")
+        val selected = rememberJournalWindow(role)
+        var chosenName by remember(role, selected, parent) { mutableStateOf(InnerFoundations.find(parent)?.name) }
+        val context = LocalContext.current
+        LaunchedEffect(role, selected, parent) {
+            if (parent.isBlank() || chosenName != null) return@LaunchedEffect
+            try {
+                chosenName = withContext(Dispatchers.IO) {
+                    val chat = journalWindowForRead(selected, AssistantWindowRouter.chat(context, role))
+                    val store = InternalStateStore(context)
+                    require(!store.requireRecipient(role, chat))
+                    val item = PrivateStateView.project(store.inspectCategory(role, chat, "inner", parent, 0))
+                        .optJSONObject("item")
+                    journalWindowForRead(chat, AssistantWindowRouter.chat(context, role))
+                    item?.takeIf { it.optString("id") == parent && journalVisibleRow(role, chat, it) }
+                        ?.optJSONObject("content")?.optString("kind")
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { chosenName = "名称读取失败，原关联保留" }
+        }
+        Text("所属的需要或驱力 · " + if (parent.isBlank()) "尚未选择" else chosenName ?: "已关联，名称待核对",
+            style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = { pick = true }) { Text("选择已采用的上层需要或驱力") }
         if (pick) Dialog(onDismissRequest = { pick = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.8f), shape = MaterialTheme.shapes.large) {

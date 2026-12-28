@@ -41,6 +41,7 @@ internal object SubjectMaterials {
             com.ai.assistance.operit.util.TextSegmenter.segment(text)).take(3)
         val terms = (terms(input) + terms(attention)).distinct()
         return try {
+            com.ai.assistance.operit.core.memory.MemorySpaceClaims.requireBinding(context, role, profile)
             val candidates = org.json.JSONArray()
             val memories = MemoryRepository(context, profile).subjectMaterials(terms, data.optLong("material_query_cursor"),
                 includeIndependent = false, input = input, diagnostics = { found, selected ->
@@ -50,6 +51,7 @@ internal object SubjectMaterials {
                         .put("recall_need", com.ai.assistance.operit.data.repository.RecallPlan.need(input).name)
                         .put("candidate_count", found.size).put("diagnostic_sample_limit", 50)) }
                 })
+            com.ai.assistance.operit.core.memory.MemorySpaceClaims.requireBinding(context, role, profile)
             memories.mapIndexed { index, row ->
                 val text = com.ai.assistance.operit.data.repository.MemoryHistory.recall(row, terms, 1000)
                 JSONObject().put("id", "material:memory:$profile:${row.uuid}:${row.updatedAt.time}")

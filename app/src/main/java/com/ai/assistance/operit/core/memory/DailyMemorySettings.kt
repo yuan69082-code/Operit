@@ -60,6 +60,7 @@ internal class DailyMemorySettings(private val context: Context) {
             val profile = DailyMemoryContract.profile(actor)
             UserPreferencesManager.getInstance(context).ensureDailyMemorySpace(profile, "${card.name} · 当日记忆")
             if (previous == null) {
+                MemorySpaceClaims.refresh(context).requireOwner(actor, oldProfile)
                 val old = MemorySearchSettingsPreferences(context, oldProfile)
                 val current = MemorySearchSettingsPreferences(context, profile)
                 current.saveCloudEmbedding(old.loadCloudEmbedding())
@@ -68,7 +69,9 @@ internal class DailyMemorySettings(private val context: Context) {
                 documents.save(profile, documents.load(oldProfile))
             }
             DailyMemoryCollector.withPoolLock(actor) {
-                store.activate(actor, ZoneId.systemDefault().id, System.currentTimeMillis(), oldProfile, enabled = false, pool = pool)
+                manager.activateProfile(actor, requireNotNull(card.memoryProfileId)) {
+                    store.activate(actor, ZoneId.systemDefault().id, System.currentTimeMillis(), oldProfile, enabled = false, pool = pool)
+                }
                 CompanionStore(context).memoryFeedEnabled(actor, enabled && store.poolEnabled(actor))
                 manager.updateCharacterCard(card.copy(memoryProfileBindingMode = CharacterCardMemoryProfileBindingMode.FIXED_PROFILE,
                     memoryProfileId = profile, toolAccessConfig = if (!grantTool) card.toolAccessConfig else card.toolAccessConfig.copy(enabled = true,
@@ -89,21 +92,18 @@ internal class DailyMemorySettings(private val context: Context) {
         }
     }
 
-    fun preview(actor: String, query: String, order: String, filter: String, offset: Int): JSONObject {
-        require(query.length <= 200 && offset >= 0)
-        require(order in setOf("latest", "source", "importance") && filter in setOf("all", "protected", "cold"))
-        val sorting = when (order) { "importance" -> "r.importance DESC,r.source_at DESC"; "source" -> "r.source_at DESC"; else -> "r.recorded_at DESC" }
-        val clause = when (filter) { "protected" -> "AND r.protected=1"; "cold" -> "AND r.retention='cold'"; else -> "" }
-        val rows = db.query("""SELECT r.uuid,r.version,r.title,substr(s.body,1,240),r.kind,r.layer,r.importance,r.protected,r.state,r.source_at,r.recorded_at,r.retention
-            FROM dm_record r JOIN dm_search s ON s.actor=r.actor AND s.uuid=r.uuid AND s.version=r.version
-            WHERE r.actor=? $clause AND (?='' OR instr(lower(r.title||' '||s.body||' '||s.tags),lower(?))>0)
-            ORDER BY $sorting,r.uuid LIMIT 13 OFFSET ?""", arrayOf<Any>(actor, query, query, offset)).use { c -> buildList {
-            while (c.moveToNext()) add(JSONObject().put("uuid", c.getString(0)).put("version", c.getInt(1)).put("title", c.getString(2))
-                .put("excerpt", c.getString(3)).put("kind", c.getString(4)).put("layer", c.getInt(5)).put("importance", c.getDouble(6))
-                .put("protected", c.getInt(7) == 1).put("state", c.getString(8)).put("source_at", c.getLong(9)).put("recorded_at", c.getLong(10)).put("retention", c.getString(11)))
-        } }
-        return JSONObject().put("items", JSONArray(rows.take(12))).put("next_offset", if (rows.size > 12) offset + 12 else JSONObject.NULL)
+    fun preview(actor: String, query: String, order: String, filter: String, offset: Int,
+                section: String = "all", day: String? = null, zone: ZoneId = ZoneId.systemDefault(),
+                window: MemoryJournal.Window = MemoryJournal.Window()): JSONObject =
+        MemoryJournal(db).page(actor, query, order, filter, offset, section, day, zone, window)
+
+    fun overview(actor: String): JSONObject {
+        val published = db.query("""SELECT count(*) FROM dm_record r JOIN dm_search s
+            ON s.actor=r.actor AND s.uuid=r.uuid AND s.version=r.version WHERE r.actor=?""", arrayOf<Any>(actor))
+            .use { it.moveToFirst(); it.getLong(0) }
+        return store.status(actor).put("published", published).put("sync", DailyMemoryCloud(context).status(actor))
     }
+
     fun statistics(actor: String): JSONObject {
         val result = store.status(actor)
         val counts = JSONObject()

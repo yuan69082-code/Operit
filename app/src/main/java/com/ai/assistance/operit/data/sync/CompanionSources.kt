@@ -279,7 +279,9 @@ internal class LegacySource(context: Context, val profile: String) : CompanionSo
             if (profile.isBlank() || profile == "default" || profile.startsWith("daily_")) return null
             if (retired == null && card.memoryProfileBindingMode !=
                 com.ai.assistance.operit.data.model.CharacterCardMemoryProfileBindingMode.FIXED_PROFILE) return null
-            if (cards.any { it.id != role && it.memoryProfileId == profile }) return null
+            val claims = com.ai.assistance.operit.core.memory.MemorySpaceClaims.refresh(context)
+            if (!claims.allows(role, profile)) return null
+            if (retired == null && manager.memoryBindings()[role] != profile) return null
             return profile
         }
     }

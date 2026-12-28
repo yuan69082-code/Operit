@@ -237,9 +237,9 @@ class ChatMemoryRebuildManager private constructor(private val context: Context)
                     CharacterCardMemoryProfileBindingMode.FIXED_PROFILE &&
                 !card.memoryProfileId.isNullOrBlank()
         ) {
-            requireNotNull(card.memoryProfileId)
+            com.ai.assistance.operit.core.memory.MemorySpaceClaims.requireBinding(context, cardId, requireNotNull(card.memoryProfileId))
         } else {
-            activeProfileId
+            com.ai.assistance.operit.core.memory.MemorySpaceClaims.requireBinding(context, cardId, activeProfileId)
         }
     }
 

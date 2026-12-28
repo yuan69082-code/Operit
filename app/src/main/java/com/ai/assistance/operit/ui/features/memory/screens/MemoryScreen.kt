@@ -182,16 +182,20 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
 
     // Resolve the managed route before creating the legacy graph ViewModel. A
     // new library must not load its whole graph or expose manual edit controls.
-    val dailyRoute by key(selectedProfileId) {
+    val dailyRoute by key(owner, selectedProfileId) {
         androidx.compose.runtime.produceState<Pair<Boolean, String?>>(false to null) {
-            value = withContext(Dispatchers.IO) { true to com.ai.assistance.operit.core.memory.DailyMemoryStore(context).actorForProfile(selectedProfileId) }
+            value = withContext(Dispatchers.IO) {
+                val claims = com.ai.assistance.operit.core.memory.MemorySpaceClaims.refresh(context)
+                if (!claims.allows(owner, selectedProfileId)) true to ""
+                else true to com.ai.assistance.operit.core.memory.DailyMemoryStore(context).actorForProfile(selectedProfileId)
+            }
         }
     }
     // Activating the library changes the profile mid-operation. Keep the same
     // owner-scoped panel mounted until enable() and the subsequent refresh finish.
     when (val page = memoryPage(owner, dailyRoute.first, dailyRoute.second, dailySetup)) {
         MemoryPage.LOADING -> { CircularProgressIndicator(); return }
-        MemoryPage.WRONG_OWNER -> { Text("记忆库归属与所选助手不同，已停止读取。"); return }
+        MemoryPage.WRONG_OWNER -> { Text("这座记忆库有其他助手的归属记录，原资料已保留。请到角色卡选择独立记忆库。"); return }
         MemoryPage.DAILY_SETUP, MemoryPage.DAILY -> {
             val canReturn = dailyRoute.first && page == MemoryPage.DAILY_SETUP
             LaunchedEffect(page) { if (page == MemoryPage.DAILY) dailySetup = false }
@@ -451,8 +455,7 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
                         scope.launch {
                             if (AssistantScope.isGroup(owner)) return@launch
                             try {
-                                cards.selectMemorySpace(owner, id)
-                                cards.selectMemoryBrowserOwner(owner)
+                                cards.selectMemorySpace(owner, id, pinBrowser = true)
                             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                             catch (failure: Exception) {
                                 Toast.makeText(context, failure.message ?: "记忆库选择未保存", Toast.LENGTH_LONG).show()

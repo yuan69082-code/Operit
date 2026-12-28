@@ -15,7 +15,7 @@ internal class WebChatMemorySelectorBridge(
 
     suspend fun resolveState(): WebMemorySelectorState {
         val currentProfileId = userPreferencesManager.activeMemorySpaceIdFlow.first()
-        val profileIds = userPreferencesManager.memorySpaceListFlow.first()
+        val profileIds = userPreferencesManager.visibleMemorySpaces(currentProfileId).first()
         val profiles =
             profileIds.map { profileId ->
                 val profile = userPreferencesManager.getMemorySpaceFlow(profileId).first()
@@ -25,7 +25,7 @@ internal class WebChatMemorySelectorBridge(
                 )
             }
         return WebMemorySelectorState(
-            currentProfileId = currentProfileId,
+            currentProfileId = currentProfileId.takeIf { it in profileIds }.orEmpty(),
             profiles = profiles
         )
     }
@@ -36,7 +36,7 @@ internal class WebChatMemorySelectorBridge(
             return null
         }
 
-        val profileIds = userPreferencesManager.memorySpaceListFlow.first()
+        val profileIds = userPreferencesManager.assistantMemorySpaceListFlow.first()
         if (!profileIds.contains(normalizedProfileId)) {
             return null
         }

@@ -28,6 +28,7 @@ internal class DailyMemoryTransfer(private val context: Context) {
         private class Staging(var completed: Int = 0, var held: Int = 0)
         private val readers = ConcurrentHashMap<Pair<String, String>, Staging>()
         fun install(db: SupportSQLiteDatabase) {
+            MemorySpaceClaims.install(db)
             db.execSQL("CREATE TABLE IF NOT EXISTS dm_transfer_job(actor TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,error TEXT NOT NULL DEFAULT '',archive TEXT NOT NULL DEFAULT '',PRIMARY KEY(actor,id))")
             db.execSQL("CREATE TABLE IF NOT EXISTS dm_transfer_item(actor TEXT NOT NULL,id TEXT NOT NULL,job TEXT NOT NULL,origin TEXT NOT NULL,digest TEXT NOT NULL,raw TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,at INTEGER NOT NULL,importance REAL NOT NULL,protected INTEGER NOT NULL,tags TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',position INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '',PRIMARY KEY(actor,id))")
             db.execSQL("CREATE TABLE IF NOT EXISTS dm_transfer_extra(actor TEXT NOT NULL,item TEXT NOT NULL,category TEXT NOT NULL,seq INTEGER NOT NULL,raw TEXT NOT NULL,PRIMARY KEY(actor,item,category,seq))")
@@ -150,9 +151,12 @@ internal class DailyMemoryTransfer(private val context: Context) {
         require(previous==null || previous==raw) { "历史分片冲突，保留同步断点，不能覆盖原资料" }
         db.execSQL("INSERT OR IGNORE INTO dm_transfer_content(actor,item,category,seq,raw,origin,digest,last,acked) VALUES(?,?,?,?,?,?,?,?,1)",arrayOf<Any>(actor,id,category,seq,raw,origin,digest,DailyMemoryContract.integer(packet,"last",0,1)))
     }
+    // Skip a mixed library without blocking unrelated OB batches behind it.
+    private val unambiguous = """NOT EXISTS (SELECT 1 FROM dm_legacy_conflict x
+        WHERE j.source='operit:'||x.profile)"""
+
     private suspend fun syncOriginals(actor: String): Boolean {
-        if(DailyMemoryCloud(context).status(actor).optString("state")=="local") return false
-        val rows=db.query("SELECT c.* FROM dm_transfer_content c JOIN dm_transfer_item i ON i.actor=c.actor AND i.id=c.item JOIN dm_transfer_job j ON j.actor=i.actor AND j.id=i.job WHERE c.actor=? AND c.acked=0 AND j.state IN ('importing','done') ORDER BY j.created,c.item,c.category,c.seq LIMIT 4",arrayOf<Any>(actor)).use { c -> buildList { while(c.moveToNext()) add(row(c)) } }
+        val rows=db.query("SELECT c.* FROM dm_transfer_content c JOIN dm_transfer_item i ON i.actor=c.actor AND i.id=c.item JOIN dm_transfer_job j ON j.actor=i.actor AND j.id=i.job WHERE c.actor=? AND c.acked=0 AND $unambiguous AND j.state IN ('importing','done') ORDER BY j.created,c.item,c.category,c.seq LIMIT 4",arrayOf<Any>(actor)).use { c -> buildList { while(c.moveToNext()) add(row(c)) } }
         for(value in rows) {
             val packet=JSONObject(value.toString()); packet.remove("actor"); packet.remove("acked"); packet.put("type","legacy")
             val op="legacy:"+DailyMemoryContract.hash(store.canonical(packet))
@@ -184,6 +188,7 @@ internal class DailyMemoryTransfer(private val context: Context) {
         db.execSQL("UPDATE dm_transfer_job SET state='failed',error=? WHERE actor=? AND id=? AND state='staging'", arrayOf<Any>(error.take(800), actor, job))
     }
     fun adopt(actor: String, job: String) {
+        MemorySpaceClaims.requireJob(db, actor, job)
         val state = db.query("SELECT state FROM dm_transfer_job WHERE actor=? AND id=?", arrayOf<Any>(actor, job)).use { require(it.moveToFirst()); it.getString(0) }
         if (state in setOf("already_imported", "in_previous_batch", "empty")) return
         require(state in setOf("ready","paused","importing"))
@@ -194,6 +199,7 @@ internal class DailyMemoryTransfer(private val context: Context) {
     suspend fun stageLegacy(actor: String): String = withContext(Dispatchers.IO) {
         val profile = requireNotNull(store.config(actor)).getString("legacy_profile")
         require(profile.isNotBlank() && profile != store.profile(actor))
+        MemorySpaceClaims.refresh(context).requireOwner(actor, profile)
         val source = "operit:$profile"; val job = begin(actor, source)
         try {
             var offset = 0
@@ -227,6 +233,7 @@ internal class DailyMemoryTransfer(private val context: Context) {
                 if(records.size < 8) break
                 offset += records.size
             }
+            MemorySpaceClaims.refresh(context).requireOwner(actor, profile)
             ready(actor, job); job
         } catch(e: Exception) { failed(actor, job, e.message.orEmpty()); throw e }
     }
@@ -236,12 +243,14 @@ internal class DailyMemoryTransfer(private val context: Context) {
         return JSONObject().put("items", JSONArray(jobs.take(12))).put("next_offset", if(jobs.size > 12) offset+12 else JSONObject.NULL)
     }
     fun items(actor: String, job: String, offset: Int): JSONObject {
+        MemorySpaceClaims.requireJob(db, actor, job)
         require(offset >= 0)
         val items = db.query("SELECT id,origin,title,at,state,position,attempts,error FROM dm_transfer_item WHERE actor=? AND job=? ORDER BY id LIMIT 13 OFFSET ?", arrayOf<Any>(actor, job, offset)).use { c -> buildList { while(c.moveToNext()) add(row(c)) } }
         return JSONObject().put("items", JSONArray(items.take(12))).put("next_offset", if(items.size > 12) offset+12 else JSONObject.NULL)
     }
     fun extras(actor: String, id: String, category: String, offset: Int): JSONObject {
         require(category in setOf("properties","links","mapping") && offset>=0)
+        MemorySpaceClaims.requireItem(db, actor, id)
         return fragments(actor,id,category,offset)
     }
     private fun fragments(actor: String,id: String,category: String,offset: Int): JSONObject {
@@ -250,6 +259,7 @@ internal class DailyMemoryTransfer(private val context: Context) {
         return JSONObject().put("items",JSONArray(parts.take(3))).put("next_offset",if(parts.size>3) parts[3].getInt("part") else JSONObject.NULL).put("historical_not_current_authority",true)
     }
     fun original(actor: String, id: String, offset: Int): JSONObject {
+        MemorySpaceClaims.requireItem(db, actor, id)
         require(offset>=0)
         return db.query("SELECT raw,origin,digest,last FROM dm_transfer_content WHERE actor=? AND item=? AND category='original' AND seq=?",arrayOf<Any>(actor,id,offset)).use { c ->
             require(c.moveToFirst()) { "原始资料分片尚未到达，查看同步进度；不能把缺失片段当成空记录" }
@@ -263,8 +273,14 @@ internal class DailyMemoryTransfer(private val context: Context) {
     suspend fun tick(actor: String): Boolean {
         if(!store.enabled(actor) || !DailyMemoryCloud.mayWork(db, actor)) return false
         DailyMemoryResources.requireSpace(context)
-        val synced = syncOriginals(actor)
-        val item = db.query("SELECT i.* FROM dm_transfer_item i JOIN dm_transfer_job j ON j.actor=i.actor AND j.id=i.job WHERE i.actor=? AND j.state='importing' AND i.state='pending' AND i.attempts<3 AND i.retry_at<=? ORDER BY j.created,i.id LIMIT 1", arrayOf<Any>(actor, System.currentTimeMillis())).use { if(it.moveToFirst()) row(it) else null }
+        val syncing = DailyMemoryCloud(context).status(actor).optString("state") != "local"
+        if (db.query("""SELECT 1 FROM dm_transfer_job j WHERE j.actor=? AND j.source GLOB 'operit:?*'
+                AND (j.state='importing' OR (?=1 AND j.state='done' AND EXISTS (
+                    SELECT 1 FROM dm_transfer_item i JOIN dm_transfer_content c ON i.actor=c.actor AND i.id=c.item
+                    WHERE i.actor=j.actor AND i.job=j.id AND c.acked=0))) LIMIT 1""",
+                arrayOf<Any>(actor, if (syncing) 1 else 0)).use { it.moveToFirst() }) MemorySpaceClaims.refresh(context)
+        val synced = syncing && syncOriginals(actor)
+        val item = db.query("SELECT i.* FROM dm_transfer_item i JOIN dm_transfer_job j ON j.actor=i.actor AND j.id=i.job WHERE i.actor=? AND $unambiguous AND j.state='importing' AND i.state='pending' AND i.attempts<3 AND i.retry_at<=? ORDER BY j.created,i.id LIMIT 1", arrayOf<Any>(actor, System.currentTimeMillis())).use { if(it.moveToFirst()) row(it) else null }
         if(item == null) {
             db.execSQL("""UPDATE dm_transfer_job SET state=CASE WHEN EXISTS(
                 SELECT 1 FROM dm_transfer_item i WHERE i.actor=dm_transfer_job.actor AND i.job=dm_transfer_job.id
