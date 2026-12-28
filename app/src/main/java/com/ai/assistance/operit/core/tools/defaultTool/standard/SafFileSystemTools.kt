@@ -185,7 +185,7 @@ class SafFileSystemTools(
 
     suspend fun writeFileBinary(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val base64Content = tool.parameters.find { it.name == "base64Content" }?.value
+        val base64Content = tool.parameters.singleOrNull { it.name == "base64Content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "base64Content")
         val environment = tool.parameters.find { it.name == "environment" }?.value
         val envLabel = resolveEnvLabel(environment)
@@ -205,7 +205,7 @@ class SafFileSystemTools(
                 val synthetic = splitSyntheticChildPath(path)
                 val targetUri: Uri = if (synthetic != null) {
                     val (parentStr, name) = synthetic
-                    val parentUri = resolveSafPathToDocumentUriOrNull(parentStr, environment)
+                    val parentUri = resolveMutationPath(parentStr, environment)
                         ?: return@withContext ToolResult(
                             toolName = tool.name,
                             success = false,
@@ -221,12 +221,12 @@ class SafFileSystemTools(
                         )
                     created
                 } else {
-                    resolveSafPathToDocumentUriOrNull(path, environment)
+                    resolveMutationPath(path, environment)
                         ?: run {
                             val parts = splitParentAndNameForAbsolutePath(path)
                             if (parts != null && extractSafBookmarkNameOrNull(environment) != null) {
                                 val (parentPath, name) = parts
-                                val parentUri = resolveSafPathToDocumentUriOrNull(parentPath, environment)
+                                val parentUri = resolveMutationPath(parentPath, environment)
                                     ?: return@withContext ToolResult(
                                         toolName = tool.name,
                                         success = false,
@@ -287,32 +287,77 @@ class SafFileSystemTools(
         val document: Uri? = null,
         val local: File? = null,
         val parent: Uri? = null,
-        val childName: String? = null
+        val childName: String? = null,
+        val listedSize: Long? = null
     )
 
-    private data class Entry(val uri: Uri, val name: String, val mime: String) {
+    private data class Entry(val uri: Uri, val name: String, val mime: String, val size: Long? = null) {
         val directory get() = mime == DocumentsContract.Document.MIME_TYPE_DIR
     }
 
     private fun documentKey(uri: Uri): Pair<String?, String> =
         uri.authority to (runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: uri.toString())
 
+    private fun requireComplete(cursor: Cursor, uri: Uri) {
+        val extras = cursor.extras ?: return
+        val error = extras.getCharSequence(DocumentsContract.EXTRA_ERROR)
+        check(error == null) { "Provider could not list $uri: $error" }
+        check(!extras.getBoolean(DocumentsContract.EXTRA_LOADING)) { "Provider is still loading $uri" }
+    }
+
+    private fun optionalSize(cursor: Cursor): Long? {
+        val column = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+        if (column < 0 || cursor.isNull(column)) return null
+        return cursor.getLong(column).takeIf { it >= 0 }
+    }
+
+    private fun documentEntry(uri: Uri): Entry {
+        val fields = arrayOf(DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_SIZE)
+        val cursor = requireNotNull(contentResolver.query(uri, fields, null, null, null)) { "Could not query $uri" }
+        return cursor.use {
+            requireComplete(it, uri)
+            check(it.moveToFirst()) { "Document does not exist: $uri" }
+            val mime = it.getColumnIndexOrThrow(fields[0])
+            check(!it.isNull(mime)) { "Cannot identify document: $uri" }
+            val name = it.getColumnIndex(fields[1])
+            Entry(uri, if (name < 0 || it.isNull(name)) "" else it.getString(name), it.getString(mime), optionalSize(it))
+        }
+    }
+
     private fun children(directory: Uri): List<Entry> {
         val query = requireNotNull(resolveChildrenQueryUri(directory)) { "Directory requires a tree-backed document URI: $directory" }
         val fields = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE)
+            DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE)
         val cursor = requireNotNull(contentResolver.query(query.first, fields, null, null, null)) { "Could not list $directory" }
         return cursor.use {
+            requireComplete(it, directory)
             val id = it.getColumnIndexOrThrow(fields[0])
             val name = it.getColumnIndexOrThrow(fields[1])
             val mime = it.getColumnIndexOrThrow(fields[2])
             buildList {
                 while (it.moveToNext()) {
                     check(!it.isNull(id) && !it.isNull(name) && !it.isNull(mime)) { "Incomplete child entry in $directory" }
-                    add(Entry(DocumentsContract.buildDocumentUriUsingTree(directory, it.getString(id)), it.getString(name), it.getString(mime)))
+                    add(Entry(DocumentsContract.buildDocumentUriUsingTree(directory, it.getString(id)),
+                        it.getString(name), it.getString(mime), optionalSize(it)))
                 }
             }
         }
+    }
+
+    private fun findChild(directory: Uri, name: String): Entry? {
+        val matches = children(directory).filter { it.name == name }
+        require(matches.size <= 1) { "Ambiguous document name: $name" }
+        return matches.singleOrNull()
+    }
+
+    private suspend fun resolveMutationPath(path: String, environment: String?): Uri? {
+        if (isContentUri(path)) return Uri.parse(path)
+        var directory = resolveSafPathToDocumentUriOrNull("/", environment) ?: return null
+        for (name in normalizeAbsolutePath(path).split('/').filter { it.isNotEmpty() }) {
+            directory = findChild(directory, name)?.uri ?: return null
+        }
+        return directory
     }
 
     private suspend fun endpoint(path: String, env: String?, destination: Boolean): Endpoint {
@@ -330,14 +375,12 @@ class SafFileSystemTools(
         }
         val location = synthetic ?: splitParentAndNameForAbsolutePath(path)
         if (location == null) {
-            return Endpoint(document = requireNotNull(resolveSafPathToDocumentUriOrNull(path, env)) { "Unknown repository path: $path" })
+            return Endpoint(document = requireNotNull(resolveMutationPath(path, env)) { "Unknown repository path: $path" })
         }
         val (parent, name) = location
-        val parentUri = requireNotNull(resolveSafPathToDocumentUriOrNull(parent, env)) { "Unknown parent: $parent" }
+        val parentUri = requireNotNull(resolveMutationPath(parent, env)) { "Unknown parent: $parent" }
         val directory = toTreeDocumentUri(parentUri) ?: parentUri
-        val matches = children(directory).filter { it.name == name }
-        require(matches.size <= 1) { "Ambiguous document name: $name" }
-        matches.firstOrNull()?.let { return Endpoint(document = it.uri) }
+        findChild(directory, name)?.let { return Endpoint(document = it.uri, listedSize = it.size) }
         require(destination) { "Source does not exist: $path" }
         return Endpoint(parent = directory, childName = name)
     }
@@ -360,10 +403,14 @@ class SafFileSystemTools(
     private fun newDocument(parent: Uri, name: String, mime: String) =
         requireNotNull(DocumentsContract.createDocument(contentResolver, parent, mime, name)) { "Could not create $name in $parent" }
 
-    private fun copyBytes(stage: Boolean, read: () -> java.io.InputStream?, write: () -> java.io.OutputStream?) {
+    private fun copyBytes(stage: Boolean, expectedSize: Long?, read: () -> java.io.InputStream?, write: () -> java.io.OutputStream?) {
+        fun copySource(input: java.io.InputStream, output: java.io.OutputStream) {
+            val count = input.copyTo(output)
+            check(expectedSize == null || count == expectedSize) { "Source provided $count bytes, expected $expectedSize" }
+        }
         if (!stage) {
             requireNotNull(read()) { "Could not open source" }.use { input ->
-                requireNotNull(write()) { "Could not open destination" }.use { output -> input.copyTo(output) }
+                requireNotNull(write()) { "Could not open destination" }.use { output -> copySource(input, output) }
             }
             return
         }
@@ -371,7 +418,7 @@ class SafFileSystemTools(
         val snapshot = File.createTempFile("saf-copy-", ".tmp", context.cacheDir)
         try {
             requireNotNull(read()) { "Could not open source" }.use { input ->
-                snapshot.outputStream().use { output -> input.copyTo(output) }
+                snapshot.outputStream().use { output -> copySource(input, output) }
             }
             requireNotNull(write()) { "Could not open destination" }.use { output ->
                 snapshot.inputStream().use { input -> input.copyTo(output) }
@@ -395,8 +442,8 @@ class SafFileSystemTools(
         val source = param("source").orEmpty()
         val dest = param("destination").orEmpty()
         val defaultEnv = param("environment")
-        val explicitSource = param("source_environment")
-        val explicitDestination = param("dest_environment")
+        val explicitSource = param("source_environment")?.takeUnless { it.isBlank() }
+        val explicitDestination = param("dest_environment")?.takeUnless { it.isBlank() }
         // The original mixed content-URI/local-path form has no per-endpoint environments.
         val legacyMixed = explicitSource == null && explicitDestination == null && isContentUri(source) != isContentUri(dest)
         val sourceEnv = explicitSource ?: if (legacyMixed && !isContentUri(source)) "android" else defaultEnv
@@ -419,19 +466,20 @@ class SafFileSystemTools(
             require(src.local == null || dst.local == null) { "Repository transfer requires a repository endpoint" }
             val srcUri = src.document
             val srcFile = src.local
-            val mime = srcUri?.let { requireNotNull(queryMimeType(it)) { "Cannot identify source: $source" } } ?: "application/octet-stream"
+            val sourceEntry = srcUri?.let(::documentEntry)
+            val mime = sourceEntry?.mime ?: "application/octet-stream"
             val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
             if (srcFile != null) require(srcFile.isFile) { "Source must be a readable file: $source" }
-            val name = srcFile?.name ?: srcUri?.let(::queryDisplayName)
+            val name = srcFile?.name ?: sourceEntry?.name?.takeIf { it.isNotBlank() }
             val destDoc = dst.document
-            val destMime = destDoc?.let { requireNotNull(queryMimeType(it)) { "Cannot identify destination: $dest" } }
+            val destMime = destDoc?.let { documentEntry(it).mime }
             if (srcUri != null && destDoc != null && documentKey(srcUri) == documentKey(destDoc)) {
                 return@withContext receipt(true, "Source and destination are the same document; unchanged.")
             }
             if (isDir) {
                 require(param("recursive")?.toBoolean() != false) { "Cannot copy directory without recursive flag" }
                 require(dst.local == null) { "Directory transfer between repository and Android is unsupported" }
-                val root = Entry(requireNotNull(srcUri), name.orEmpty(), mime)
+                val root = requireNotNull(sourceEntry)
                 val tree = sourceTree(root)
                 val target = requireNotNull(dst.parent ?: destDoc)
                 require(documentKey(target) !in tree) { "Destination is inside the source directory" }
@@ -447,7 +495,10 @@ class SafFileSystemTools(
                             return newDocument(output, child.name, child.mime).also { changed = true }
                         }
                         if (child.directory) copyChildren(child.uri, create())
-                        else copyBytes(false, { contentResolver.openInputStream(child.uri) }, { contentResolver.openOutputStream(create(), "wt") })
+                        else {
+                            val size = child.size ?: documentEntry(child.uri).size
+                            copyBytes(false, size, { contentResolver.openInputStream(child.uri) }, { contentResolver.openOutputStream(create(), "wt") })
+                        }
                     }
                 }
                 copyChildren(root.uri, targetDir)
@@ -482,7 +533,7 @@ class SafFileSystemTools(
                         require(left != null && right != null) { "Cannot verify that move endpoints are distinct; source retained." }
                 }
                 val input = { if (srcFile != null) srcFile.inputStream() else contentResolver.openInputStream(requireNotNull(srcUri)) }
-                copyBytes(existing, input) {
+                copyBytes(existing, srcFile?.length() ?: sourceEntry?.size ?: src.listedSize, input) {
                     writing = true
                     if (local != null) {
                         actualDestination = local.path
@@ -524,13 +575,17 @@ class SafFileSystemTools(
         check(deleted) { "Provider refused to delete $uri" }
     }
 
-    private fun deleteTree(entry: Entry, tree: Map<Pair<String?, String>, List<Entry>>, onDeleted: () -> Unit = {}) {
+    private fun deleteTree(entry: Entry, tree: Map<Pair<String?, String>, List<Entry>>, remove: (Uri) -> Unit = ::deleteDocumentConfirmed) {
         if (entry.directory) {
-            for (child in tree.getValue(documentKey(entry.uri))) deleteTree(child, tree, onDeleted)
-            check(children(entry.uri).isEmpty()) { "Directory changed; retained ${entry.uri}" }
+            val expected = tree.getValue(documentKey(entry.uri))
+            val current = children(entry.uri).sortedBy { documentKey(it.uri).second }
+            check(current == expected) { "Directory changed; retained ${entry.uri}" }
+            for (child in expected) deleteTree(child, tree, remove)
+            if (expected.isNotEmpty()) {
+                check(children(entry.uri).isEmpty()) { "Directory changed; retained ${entry.uri}" }
+            }
         }
-        deleteDocumentConfirmed(entry.uri)
-        onDeleted()
+        remove(entry.uri)
     }
 
     private fun toTreeDocumentUri(uri: Uri): Uri? {
@@ -600,7 +655,7 @@ class SafFileSystemTools(
                 val synthetic = splitSyntheticChildPath(path)
                 if (synthetic != null) {
                     val (parentStr, name) = synthetic
-                    val parentUri = resolveSafPathToDocumentUriOrNull(parentStr, environment)
+                    val parentUri = resolveMutationPath(parentStr, environment)
                         ?: return@withContext ToolResult(
                             toolName = tool.name,
                             success = false,
@@ -626,12 +681,12 @@ class SafFileSystemTools(
                     }
                 }
 
-                val docUri = resolveSafPathToDocumentUriOrNull(path, environment)
+                val docUri = resolveMutationPath(path, environment)
                     ?: run {
                         val parts = splitParentAndNameForAbsolutePath(path)
                         if (parts != null && extractSafBookmarkNameOrNull(environment) != null) {
                             val (parentPath, name) = parts
-                            val parentUri = resolveSafPathToDocumentUriOrNull(parentPath, environment)
+                            val parentUri = resolveMutationPath(parentPath, environment)
                                 ?: return@withContext ToolResult(
                                     toolName = tool.name,
                                     success = false,
@@ -720,7 +775,7 @@ class SafFileSystemTools(
 
     suspend fun writeFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val content = tool.parameters.find { it.name == "content" }?.value
+        val content = tool.parameters.singleOrNull { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
         val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
         val createOnly = ToolInputs.createOnly(tool) ?: return ToolInputs.invalidCreateOnly(tool)
@@ -749,11 +804,11 @@ class SafFileSystemTools(
                 val targetUri: Uri = if (createOnly) {
                     val (parent, name) = synthetic ?: if (!isContentUri(path)) splitParentAndNameForAbsolutePath(path)
                         ?: error("An existing root is not a new file") else error("An existing document URI cannot be created")
-                    val parentUri = requireNotNull(resolveSafPathToDocumentUriOrNull(parent, environment)) { "Unknown parent: $parent" }
+                    val parentUri = requireNotNull(resolveMutationPath(parent, environment)) { "Unknown parent: $parent" }
                     createNewNamedFile(toTreeDocumentUri(parentUri) ?: parentUri, name).also { newFile = it }
                 } else if (synthetic != null) {
                     val (parentStr, name) = synthetic
-                    val parentUri = resolveSafPathToDocumentUriOrNull(parentStr, environment)
+                    val parentUri = resolveMutationPath(parentStr, environment)
                         ?: return@withContext ToolResult(
                             toolName = tool.name,
                             success = false,
@@ -782,12 +837,12 @@ class SafFileSystemTools(
                         )
                     created
                 } else {
-                    resolveSafPathToDocumentUriOrNull(path, environment)
+                    resolveMutationPath(path, environment)
                         ?: run {
                             val parts = splitParentAndNameForAbsolutePath(path)
                             if (parts != null && extractSafBookmarkNameOrNull(environment) != null) {
                                 val (parentPath, name) = parts
-                                val parentUri = resolveSafPathToDocumentUriOrNull(parentPath, environment)
+                                val parentUri = resolveMutationPath(parentPath, environment)
                                     ?: return@withContext ToolResult(
                                         toolName = tool.name,
                                         success = false,
@@ -1222,8 +1277,7 @@ class SafFileSystemTools(
         try {
             require(path.isNotBlank()) { "Path parameter is required" }
             val uri = requireNotNull(endpoint(path, env, destination = false).document) { "Invalid repository path: $path" }
-            val mime = requireNotNull(queryMimeType(uri)) { "Cannot identify target: $path" }
-            val entry = Entry(uri, path, mime)
+            val entry = documentEntry(uri)
             val tree = when {
                 !entry.directory -> emptyMap()
                 recursive -> sourceTree(entry)
@@ -1232,8 +1286,11 @@ class SafFileSystemTools(
                     mapOf(documentKey(uri) to emptyList())
                 }
             }
-            dispatched = true
-            deleteTree(entry, tree) { changed = true }
+            deleteTree(entry, tree) { target ->
+                dispatched = true
+                deleteDocumentConfirmed(target)
+                changed = true
+            }
             ToolResult(tool.name, true, FileOperationData(operation = "delete", env = resolveEnvLabel(env),
                 path = path, successful = true, details = "Successfully deleted $path", changed = true))
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
