@@ -52,14 +52,9 @@ internal class GroupMemoryDelivery(private val context: Context) {
                     selection.collect(binding.actor, group, binding.chat, messages)
                 } else {
                     require(!store.legacyRetired(binding.profile)) { MemoryTaskBinding.CHANGED }
-                    selection.verify(group, binding.chat, messages)
-                    val repository = MemoryAutoSaveCandidateRepository(context, binding.profile)
-                    val waiting = repository.selectedTimes(binding)
-                    val times = messages.map { it.timestamp }.distinct().filterNot { it in waiting }
-                    if (times.isNotEmpty()) {
-                        repository.enqueueSelectedUserMessages(binding, binding.chat, times)
-                    }
-                    times.size
+                    val originals = selection.verify(group, binding.chat, messages)
+                    MemoryAutoSaveCandidateRepository(context, binding.profile)
+                        .enqueueGroupSelection(binding, originals)
                 }
             }
         }

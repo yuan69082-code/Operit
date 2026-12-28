@@ -3,6 +3,7 @@ package com.ai.assistance.operit.core.memory
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.ai.assistance.operit.core.group.GroupGamePrivacy
 import com.ai.assistance.operit.data.model.ChatMessage
+import com.ai.assistance.operit.data.repository.SelectedMemoryOriginal
 import org.json.JSONObject
 
 /** Only for user-selected messages after choosing a current group member.
@@ -11,7 +12,9 @@ internal class GroupMemorySelection(private val db: SupportSQLiteDatabase) {
     private val store = DailyMemoryStore(db)
 
     fun verify(group: String, chat: String, messages: List<ChatMessage>) = store.transaction {
-        messages.forEach { original(group, chat, it) }
+        messages.map { message ->
+            SelectedMemoryOriginal.capture(original(group, chat, message), chat, message)
+        }
     }
 
     // Caller holds the pool and binding locks and has checked the speaker and writer.

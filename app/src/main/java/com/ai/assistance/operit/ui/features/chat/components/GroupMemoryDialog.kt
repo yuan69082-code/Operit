@@ -42,7 +42,10 @@ internal fun GroupMemoryDialog(
         title = { Text("交给哪位助手整理？") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("只提交你选中的 ${messages.size} 条用户发言。请点选一位群成员，发言会进入对方的个人记忆库，等待整理。")
+                Text("请选一位群成员，接收你选中的 ${messages.size} 条用户发言，等待整理。")
+                if (targets.orEmpty().any { !it.daily }) {
+                    Text("队列只整理所选版本。原话改了，这条会留在队列里。要用新版，请重新选择。")
+                }
                 when {
                     error != null -> Text(error.orEmpty())
                     targets == null -> Text("正在核对群成员和记忆库…")
