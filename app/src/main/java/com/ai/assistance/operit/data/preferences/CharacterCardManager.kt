@@ -636,15 +636,18 @@ class CharacterCardManager private constructor(private val context: Context) {
         return id
     }
 
-    private suspend fun independentCard(card: CharacterCard, isNew: Boolean): CharacterCard {
+    private suspend fun independentCard(card: CharacterCard, isNew: Boolean, fromEditor: Boolean = false): CharacterCard {
         val models = ModelConfigManager(context)
         val global = FunctionalConfigManager(context, globalOnly = true).getConfigMappingForFunction(com.ai.assistance.operit.data.model.FunctionType.CHAT)
         val needsModel = isNew || card.chatModelBindingMode == CharacterCardChatModelBindingMode.FOLLOW_GLOBAL
         val sourceModelId = if (card.chatModelBindingMode == CharacterCardChatModelBindingMode.FIXED_CONFIG)
             requireNotNull(card.chatModelConfigId) { "请选择助手模型" } else global.configId
         val modelId = if (needsModel) models.copyForAssistant(sourceModelId, card.id, "${card.name} · 模型") else card.chatModelConfigId
-        val needsMemory = isNew || card.memoryProfileBindingMode == CharacterCardMemoryProfileBindingMode.FOLLOW_GLOBAL ||
-            (!card.memoryProfileId.isNullOrBlank() && getAllCharacterCards().any { it.id != card.id && it.memoryProfileId == card.memoryProfileId })
+        // An existing card from a pre-binding backup may never have been activated.
+        // A non-empty editor snapshot must not cause an implicit reassignment.
+        val needsMemory = if (fromEditor) card.memoryProfileId.isNullOrBlank()
+            else isNew || card.memoryProfileBindingMode == CharacterCardMemoryProfileBindingMode.FOLLOW_GLOBAL ||
+                (!card.memoryProfileId.isNullOrBlank() && getAllCharacterCards().any { it.id != card.id && it.memoryProfileId == card.memoryProfileId })
         // Shared legacy memory stays intact in its original space. Never clone another
         // assistant's memories into a new identity or guess ownership of mixed records.
         val memoryId = if (needsMemory) userPreferencesManager.ensureAssistantMemorySpace(card.id, "${card.name} · 记忆") else card.memoryProfileId
@@ -714,15 +717,48 @@ class CharacterCardManager private constructor(private val context: Context) {
         saveIndependentCard(independent)
     }
 
-    private suspend fun saveIndependentCard(card: CharacterCard) {
-        if (!card.memoryProfileId.isNullOrBlank()) require(getAllCharacterCards().none {
+    data class EditorMemoryChoice(val original: String?, val generation: Long, val selected: String) {
+        internal fun checkCurrent(current: String?, currentGeneration: Long) {
+            require(selected.isNotBlank() && current == original && currentGeneration == generation) {
+                "编辑期间记忆库已变化，请重新打开角色卡再选择。"
+            }
+        }
+    }
+
+    internal suspend fun updateFromEditor(card: CharacterCard, choice: EditorMemoryChoice?) {
+        if (choice != null) {
+            require(choice.selected == card.memoryProfileId &&
+                choice.selected in userPreferencesManager.memorySpaceListFlow.first()) { "所选记忆库已不可用，请重新选择。" }
+        }
+        // A blank editor may predate a sync. Do not provision an unused library.
+        val editing = if (card.memoryProfileId.isNullOrBlank()) card.copy(memoryProfileId = memoryBindings()[card.id]) else card
+        val independent = independentCard(editing, isNew = false, fromEditor = true)
+        require(!independent.chatModelConfigId.isNullOrBlank()) { "请选择助手模型" }
+        saveIndependentCard(independent, fromEditor = true, choice = choice,
+            initializeMissing = editing.memoryProfileId.isNullOrBlank())
+    }
+
+    private suspend fun saveIndependentCard(
+        card: CharacterCard,
+        fromEditor: Boolean = false,
+        choice: EditorMemoryChoice? = null,
+        initializeMissing: Boolean = false
+    ) {
+        if (!fromEditor && !card.memoryProfileId.isNullOrBlank()) require(getAllCharacterCards().none {
             it.id != card.id && it.memoryProfileId == card.memoryProfileId
         }) { "记忆库已被另一位助手使用，请选择独立记忆库" }
         ChatHistoryManager.getInstance(context).pinLegacyChatOwners()
         val previousName = getCharacterCard(card.id).name
         editMemoryBinding(card.id) { preferences ->
-            // Editing a name is not a new grant for a quarantined library.
-            if (memoryBindings(preferences)[card.id] != card.memoryProfileId) {
+            val current = memoryBindings(preferences)[card.id]
+            if (fromEditor) {
+                require(card.id in (preferences[CHARACTER_CARD_LIST] ?: setOf(DEFAULT_CHARACTER_CARD_ID))) { "助手不存在" }
+                choice?.checkCurrent(current, preferences[generationKey(card.id)] ?: 0L)
+            }
+            // The same serialized edit decides whether to touch the binding. A sync
+            // may have activated the daily library while the dialog was open.
+            val writeMemory = !fromEditor || choice != null || (initializeMissing && current.isNullOrBlank())
+            if (writeMemory && current != card.memoryProfileId) {
                 checkProfile(preferences, card.id, card.memoryProfileId)
             }
             preferences[stringPreferencesKey("character_card_${card.id}_name")] = card.name
@@ -743,13 +779,15 @@ class CharacterCardManager private constructor(private val context: Context) {
                 preferences[chatModelConfigIdKey] = card.chatModelConfigId
             }
             preferences[intPreferencesKey("character_card_${card.id}_chat_model_index")] = card.chatModelIndex.coerceAtLeast(0)
-            preferences[stringPreferencesKey("character_card_${card.id}_memory_profile_binding_mode")] =
-                CharacterCardMemoryProfileBindingMode.normalize(card.memoryProfileBindingMode)
-            val memoryProfileIdKey = stringPreferencesKey("character_card_${card.id}_memory_profile_id")
-            if (card.memoryProfileId.isNullOrBlank()) {
-                preferences.remove(memoryProfileIdKey)
-            } else {
-                preferences[memoryProfileIdKey] = card.memoryProfileId
+            if (writeMemory) {
+                preferences[stringPreferencesKey("character_card_${card.id}_memory_profile_binding_mode")] =
+                    CharacterCardMemoryProfileBindingMode.normalize(card.memoryProfileBindingMode)
+                val memoryProfileIdKey = stringPreferencesKey("character_card_${card.id}_memory_profile_id")
+                if (card.memoryProfileId.isNullOrBlank()) {
+                    preferences.remove(memoryProfileIdKey)
+                } else {
+                    preferences[memoryProfileIdKey] = card.memoryProfileId
+                }
             }
             writeToolAccessConfig(preferences, card.id, card.toolAccessConfig)
             
