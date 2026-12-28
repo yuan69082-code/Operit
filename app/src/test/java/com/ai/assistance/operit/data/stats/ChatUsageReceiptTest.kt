@@ -46,6 +46,9 @@ class ChatUsageReceiptTest {
         assertNull(ChatUsageReceipt.decode("[[1,2,0,0,true,true,false,false,1,0]]", 1, 2, 0))
         assertNull(ChatUsageReceipt.decode("[[1,2,0,0,true,true,false,true,2,0]]", 1, 2, 0))
         assertNull(ChatUsageReceipt.decode("[[1,2,0,0,true,true,false,true,1,1]]", 1, 2, 0))
+        assertNull(ChatUsageReceipt.decode("[[1,2,0,0,true,true,false,true,1,0,6]]", 1, 2, 0))
+        assertNull(ChatUsageReceipt.decode("[[1,2,0,0,false,false,false,true,1,0,2]]", 1, 2, -1))
+        assertNotNull(ChatUsageReceipt.decode("[[1,2,0,0,false,false,false,true,1,0,3]]", 1, 2, -1))
     }
 
     @Test fun completedCorrectionsAreVisibleButFailedAttemptsStaySeparate() {

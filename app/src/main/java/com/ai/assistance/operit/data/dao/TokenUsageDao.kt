@@ -36,6 +36,20 @@ data class CacheWriteEvent(val id: Long, val occurredAtMs: Long, val configId: S
 
 @Dao
 abstract class TokenUsageDao {
+    // No new v22 columns. Retrieve only rows that can have a separate total.
+    @Query("""
+        SELECT * FROM token_usage_records
+        WHERE occurredAtMs >= :startMs AND occurredAtMs < :endMs
+          AND requestCount = 1 AND (totalInputTokens IS NULL OR outputTokens IS NULL)
+          AND (:allModels OR (provider || ':' || model) IN (:providerModels))
+    """)
+    abstract suspend fun incompleteSplits(
+        startMs: Long,
+        endMs: Long,
+        providerModels: List<String>,
+        allModels: Boolean,
+    ): List<TokenUsageRecordEntity>
+
     // Numeric join keys only. v22 rows store a total, not each write lifetime.
     @Query("""
         SELECT id, occurredAtMs, configId, cacheWriteTokens FROM token_usage_records

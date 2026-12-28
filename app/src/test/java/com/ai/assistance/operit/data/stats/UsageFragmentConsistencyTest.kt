@@ -58,12 +58,14 @@ class UsageFragmentConsistencyTest {
         assertEquals(70L, noExtra.billableOutputTokens)
         val ambiguous = google("""{"promptTokenCount":1000,"cachedContentTokenCount":600,"candidatesTokenCount":70,"totalTokenCount":1140}""")
         assertEquals(600L, ambiguous.cachedInputTokens)
+        assertEquals(1140L, ambiguous.unsplitTotal)
         assertNull(ambiguous.totalInputTokens)
         assertNull(ambiguous.billableOutputTokens)
         val tools = google("""{"toolUsePromptTokenCount":40}""")
         for (result in listOf(combine(ambiguous, tools), combine(tools, ambiguous), combine(ambiguous, tools, tools))) {
             assertEquals(1040L, result.totalInputTokens)
             assertEquals(100L, result.billableOutputTokens)
+            assertNull(result.unsplitTotal)
         }
     }
 
@@ -71,6 +73,8 @@ class UsageFragmentConsistencyTest {
         val details = google("""{"promptTokenCount":1000,"cachedContentTokenCount":600,
             "candidatesTokenCount":70,"thoughtsTokenCount":30}""")
         val total = google("""{"totalTokenCount":1140}""")
+        assertTrue(total.hasKnownFields())
+        assertEquals(1140L, total.unsplitTotal)
         for (usage in listOf(combine(details, total), combine(total, details), combine(total, details, total))) {
             assertEquals(1040L, usage.totalInputTokens)
             assertEquals(100L, usage.billableOutputTokens)
@@ -78,8 +82,20 @@ class UsageFragmentConsistencyTest {
         val conflict = combine(details, google("""{"totalTokenCount":1050}"""))
         assertNull(conflict.totalInputTokens)
         assertNull(conflict.billableOutputTokens)
+        assertNull(conflict.unsplitTotal)
         val mismatch = combine(details, total, google("""{"toolUsePromptTokenCount":80}"""))
         assertNull(mismatch.totalInputTokens)
         assertNull(mismatch.billableOutputTokens)
+        assertNull(mismatch.unsplitTotal)
+    }
+
+    @Test fun unsplitTotalRequiresConsistentEvidenceWithoutOverflow() {
+        for (json in listOf(
+            """{"candidatesTokenCount":80,"totalTokenCount":70}""",
+            """{"promptTokenCount":1000,"thoughtsTokenCount":100,"totalTokenCount":1050}""",
+            """{"promptTokenCount":1000,"toolUsePromptTokenCount":-1,"totalTokenCount":1140}""",
+            """{"promptTokenCount":9223372036854775807,"candidatesTokenCount":5,"totalTokenCount":9223372036854775807}"""
+        )) assertNull(google(json).unsplitTotal)
+        assertNull(ProviderUsageNormalizer.gemini(JSONObject()))
     }
 }
