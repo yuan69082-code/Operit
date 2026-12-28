@@ -17,6 +17,26 @@ import java.io.File
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class VisibleActivityArchiveTest {
+    @Test fun displayNotePreviewKeepsTheFullCharacterAtItsBoundary() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val ref = ActivityNotes.Ref("preview-role", "preview-chat", "preview-activity")
+        val store = CompanionStore(context)
+        store.activityWrite(ref.role, "activity", ref.id, "private") {
+            JSONObject().put("id", ref.id).put("owner", ref.role).put("parent", "private").put("storage_kind", "activity")
+        }
+        val preview = "字".repeat(239) + "🌱"
+        val fullText = preview + "随记的剩余正文"
+        ActivityNotes.note(context, ref, "synthetic-note", fullText, waking = false)
+
+        val archive = VisibleActivityArchive(context)
+        val summary = archive.page(archive.open(ref.role, VisibleActivitySource.NOTES), 0)
+            .getJSONArray("items").getJSONObject(0)
+        val part = archive.page(archive.open(ref.role, VisibleActivitySource.PARTS, ref.id), 0)
+            .getJSONArray("items").getJSONObject(0)
+        assertEquals(preview, summary.getString("note_preview"))
+        assertEquals(fullText, part.getJSONObject("content").getString("text"))
+    }
+
     @Test fun aWithdrawalRemainsAtItsOriginalOffsetInBothReadingViews() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val store = CompanionStore(context)

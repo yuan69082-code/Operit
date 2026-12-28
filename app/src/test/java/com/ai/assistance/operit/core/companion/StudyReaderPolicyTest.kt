@@ -5,8 +5,10 @@ import org.junit.Test
 
 class StudyReaderPolicyTest {
     @Test fun excerptRetainsAnEmojiAtTheLastCharacter() {
-        val boundary = "字".repeat(799) + "🌱"
-        assertEquals(boundary, StudyReaderPolicy.excerpt(boundary + "后续", 800))
+        for (limit in listOf(200, 240, 800)) {
+            val boundary = "字".repeat(limit - 1) + "🌱"
+            assertEquals(boundary, StudyReaderPolicy.excerpt(boundary + "后续", limit))
+        }
         assertEquals("简短原文", StudyReaderPolicy.excerpt("简短原文", 800))
     }
     @Test fun paginationPreservesTextAndUnicodeAndAbsoluteAnchorOffsets() {
