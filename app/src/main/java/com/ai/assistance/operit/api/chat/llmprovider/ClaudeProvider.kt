@@ -1115,6 +1115,34 @@ open class ClaudeProvider(
     private fun JSONObject.isCompatibleDelta(): Boolean =
         optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") != null
 
+    // A successful HTTP connection may end with an error event. Reject it before any
+    // content, tool call or finish flag can be accepted, even if [DONE] follows.
+    private fun Response.throwIfFrameError(context: Context, frame: JSONObject) {
+        val choice = frame.optJSONArray("choices")?.optJSONObject(0)
+        val failed = (choice?.opt("finish_reason") as? String)?.trim().equals("error", ignoreCase = true)
+        val error = frame.optJSONObject("error") ?: choice?.optJSONObject("error")
+        val text = (frame.opt("error") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        if (error == null && text == null && !failed && frame.opt("type") != "error") return
+
+        val code = error?.opt("code")?.takeUnless { it == JSONObject.NULL }?.toString()?.trim()
+        val status = code?.toIntOrNull()?.takeIf { it in 400..599 }
+        val detail = listOfNotNull(
+            (error?.opt("message") as? String) ?: text,
+            error?.opt("type") as? String,
+            code?.takeIf { status == null },
+        ).filter { it.isNotBlank() }.joinToString(" ").ifBlank {
+            context.getString(R.string.openai_error_no_error_details)
+        }
+        if (status != null) {
+            throw HttpStatusException(
+                context.getString(R.string.openai_error_api_request_failed_with_status, status, detail),
+                statusCode = status,
+                retryAfterMs = GeminiRetryDelay.retryAfterMillis(header("Retry-After"), System.currentTimeMillis()),
+            )
+        }
+        throw IOException(context.getString(R.string.openai_error_response_failed, detail))
+    }
+
     // OpenAI-compatible relays can interleave argument deltas by index. Never publish a
     // partial executable tag. Build the same tool_use blocks as a native Claude response.
     private class CompatibleToolCalls(private val context: Context, private val enabled: Boolean) {
@@ -1445,6 +1473,7 @@ open class ClaudeProvider(
                                 val line = jsonLine.trim()
                                 if (!line.startsWith("{")) continue
                                 val chunk = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                                response.throwIfFrameError(context, chunk)
                                 processCompatibleChunk(chunk, "openai_compatible_jsonl")
                             }
                         }
@@ -1464,6 +1493,7 @@ open class ClaudeProvider(
                                 return@withCancellableIo
                             }
                             val json = JSONObject(responseText)
+                            response.throwIfFrameError(context, json)
                             if (json.isCompatibleDelta()) {
                                 processCompatibleChunk(json, "openai_compatible_jsonl")
                                 return@withCancellableIo
@@ -1506,6 +1536,7 @@ open class ClaudeProvider(
                         if (!stream) {
                             val responseText = responseBody.string().trim()
                             val json = JSONObject(responseText)
+                            response.throwIfFrameError(context, json)
                             val resultText = parseAnthropicNonStreaming(json).ifBlank { parseOpenAiNonStreaming(json) }
                             if (resultText.isNotBlank()) {
                                 emit(resultText)
@@ -1564,6 +1595,7 @@ open class ClaudeProvider(
                             if (data.isBlank()) continue
 
                             val jsonResponse = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                            response.throwIfFrameError(context, jsonResponse)
                             val type = jsonResponse.optString("type", "")
 
                             // OpenAI-style chunk (no `type`)
@@ -1793,6 +1825,7 @@ open class ClaudeProvider(
                                 val reader = JSONTokener(buffered)
                                 (reader.nextValue() as? JSONObject)?.takeIf { reader.nextClean() == '\u0000' }
                             }.getOrNull()
+                            if (wholeJson != null) response.throwIfFrameError(context, wholeJson)
                             if (wholeJson != null && wholeJson.isCompatibleDelta()) {
                                 processCompatibleChunk(wholeJson, "openai_compatible_jsonl")
                             } else if (wholeJson != null) {
