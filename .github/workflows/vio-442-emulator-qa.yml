@@ -18,10 +18,10 @@ jobs:
         run: |
           set -euo pipefail
           repo=yuan69082-code/Operit
-          gh api repos/$repo/actions/artifacts/18072510706 > artifact.json
-          jq -e '.digest=="sha256:50c32615860101df3c520a88d5e2e5dbd21439db5698a49ab73697a74a538c18" and .expired==false and .workflow_run.head_sha=="0c38a6f3fbcd7b140de3f5f23fabfe5bb8f942ef" and .workflow_run.id==52340456536 and .workflow_run.head_branch=="test/vio-442-six-qa" and .name=="operit-android-443"' artifact.json
-          gh api repos/$repo/actions/artifacts/18072510706/zip > run.zip
-          echo '50c32615860101df3c520a88d5e2e5dbd21439db5698a49ab73697a74a538c18  run.zip' | sha256sum -c
+          gh api repos/$repo/actions/artifacts/18075693048 > artifact.json
+          jq -e '.digest=="sha256:445bf92e92533fa5d6517acf53e683962146c2c7d696e3fa673e9d0011a0cb1a" and .expired==false and .workflow_run.head_sha=="7dd0f1e25bcb7ddf4ea1e29169a046d22bbaf19b" and .workflow_run.id==52351548658 and .workflow_run.head_branch=="test/vio-442-six-qa" and .name=="operit-android-445"' artifact.json
+          gh api repos/$repo/actions/artifacts/18075693048/zip > run.zip
+          echo '445bf92e92533fa5d6517acf53e683962146c2c7d696e3fa673e9d0011a0cb1a  run.zip' | sha256sum -c
           unzip -Z1 run.zip |grep -E '^([A-Za-z0-9_-]+/)*app-debug[.]apk$' > apk.path
           test "$(wc -l < apk.path)" = 1
           unzip -p run.zip "$(cat apk.path)" > isolated.apk
@@ -36,7 +36,7 @@ jobs:
           test -w /dev/kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           sha256sum isolated.apk | tee evidence/digest.txt
-          echo "f01f4104c90568ccd89c2db6d1d6b23dfc8639cf2ab70650ed38886d1146b055  isolated.apk" | sha256sum --check
+          echo "f23ca2ca3292aacc00b15b650d12313c98b45d49284f08a5e84946230ecfa88e  isolated.apk" | sha256sum --check
           jq '{digest, name, id, workflow_run}' artifact.json > evidence/build.json
           image='system-images;android-35;google_apis;x86_64'
           sdkmanager "$image" 'emulator' 'platform-tools' 'build-tools;35.0.0' > /tmp/vio-sdk.log
@@ -414,7 +414,7 @@ jobs:
           # Compare only the controlled fixtures in this new test install. Export booleans and counters.
           import hashlib
           def sample(scope):
-           assert scope in ('diary:default_character:qa-note-3','diary:synthetic_second_owner:qa-note-3','surprises:default_character','diary-index:default_character','study-index:default_character')
+           assert scope in ('diary:default_character:20000000-0000-4000-8000-000000000001','diary:synthetic_second_owner:20000000-0000-4000-8000-000000000001','surprises:default_character','diary-index:default_character','study-index:default_character','study-book:default_character:20000000-0000-4000-8000-000000000002','reading:default_character')
            assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
            key=hashlib.sha256(scope.encode()).hexdigest()+'.json'
            original=pathlib.Path('legacy_qa')/key
@@ -422,9 +422,9 @@ jobs:
            return json.loads(original.read_bytes()),json.loads(adb('exec-out','run-as',pkg,'cat','files/companion/'+key))
           def inspect_sample(when):
            try:
-            own,actual=sample('diary:default_character:qa-note-3')
-            b,b2=sample('diary:synthetic_second_owner:qa-note-3')
-            note('diary-check',when,dict(version=actual.get('version'),exact_original=actual.get('text')==own['text'],only_first_year=actual.get('text')==own['text'].replace('三月份','2027年3月份',1),other_owner_unchanged=b==b2))
+            own,actual=sample('diary:default_character:20000000-0000-4000-8000-000000000001')
+            b,b2=sample('diary:synthetic_second_owner:20000000-0000-4000-8000-000000000001')
+            note('diary-check',when,dict(version=actual.get('version'),removed=actual.get('_room_deleted',False),exact_original=actual.get('text')==own['text'],only_first_year=actual.get('text')==own['text'].replace('三月份','2027年3月份',1),other_owner_unchanged=b==b2))
            except Exception as ex:note('diary-check-unavailable',when,type(ex).__name__)
            try:
             before,after=sample('surprises:default_character')
@@ -436,8 +436,23 @@ jobs:
            try:
             _,d=sample('diary-index:default_character')
             _,books=sample('study-index:default_character')
-            note('index-check',when,dict(diary_present=any(v.get('id')=='qa-note-3' for v in d.get('items',[])),book_present=any(v.get('id')=='qa-blue' for v in books.get('books',[]))))
+            note('index-check',when,dict(diary_present=any(v.get('id')=='20000000-0000-4000-8000-000000000001' for v in d.get('items',[])),book_indexed=any(v.get('id')=='20000000-0000-4000-8000-000000000002' for v in books.get('books',[]))))
            except Exception as ex:note('index-check-unavailable',when,type(ex).__name__)
+
+           try:
+            _,book=sample('study-book:default_character:20000000-0000-4000-8000-000000000002')
+            gone=book.get('removed',{})
+            note('book-check',when,dict(deleted=book.get('deleted',False),marker=gone.get('book',False),removed_version='20000000-0000-4000-8000-000000000004' in gone.get('versions',[]),chapters=len(book.get('chapters',[]))))
+           except Exception as ex:note('book-check-unavailable',when,type(ex).__name__)
+           try:
+            assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
+            key=hashlib.sha256(b'study-room-removals:default_character').hexdigest()+'.json'
+            check=adb('shell','run-as',pkg,'ls','files/companion')
+            markers=[]
+            if key.encode() in check:
+             markers=json.loads(adb('exec-out','run-as',pkg,'cat','files/companion/'+key)).get('rows',[])
+            note('removal-check',when,[(v.get('kind'),v.get('id')) for v in markers if v.get('id') in ('d80f3b72f61ca61a50b6657b1d8e3a0467a562a56651446ca6d4f5cc0d636ac0','20000000-0000-4000-8000-000000000001')])
+           except Exception as ex:note('removal-check-unavailable',when,type(ex).__name__)
           # Only this synthetic offline install. Never confirm for a record outside the labelled set.
           def texts():
            return [s for n in et.fromstring(xml).iter('node') if n.get('package')==pkg for s in (n.get('text'),n.get('content-desc')) if s]
@@ -458,7 +473,7 @@ jobs:
             if not(0<=x<r<=720 and 37<=y<b<=1245 and b-y>13):continue
             yield n,(x+r)//2,(y+b)//2
           def visible(fn,tab=False):
-           return [(t,x,y) for n,x,y in options() for t in [n.get('text') or n.get('content-desc')] if t and fn(t) and (y>1060 if tab else y<1152)]
+           return [(t,x,y) for n,x,y in options() for t in dict.fromkeys([n.get('text'),n.get('content-desc')]) if t and fn(t) and (y>1060 if tab else y<1152)]
           def push(name,hit):
            text,x,y=hit
            note('tap',name,text[:36],x,y)
@@ -593,10 +608,21 @@ jobs:
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           export ANDROID_SERIAL=emulator-5586
+          test -c /dev/kvm
+          if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          test -r /dev/kvm && test -w /dev/kvm
+          emulator -accel-check
+          df -h "$RUNNER_TEMP"
           adb start-server
           emulator -avd isolated442 -port 5586 -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot -accel on -cores 2 -memory 3072 -camera-front none -camera-back none -no-metrics -dns-server 127.0.0.1 > /tmp/vio-avd.log 2>&1 &
+          pid=$!
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
-          timeout 120 adb wait-for-device || { tail -20 /tmp/vio-avd.log; exit 1; }
+          for pulse in {1..60}; do
+            kill -0 "$pid" || { tail -32 /tmp/vio-avd.log; exit 1; }
+            if adb get-state 2>/dev/null | grep -q '^device$'; then break; fi
+            sleep 2
+          done
+          timeout 12 adb wait-for-device || { tail -32 /tmp/vio-avd.log; exit 1; }
           test "$(adb emu avd name | tr -d '\r'|head -1)" = isolated442
           timeout 210 bash -c 'until [[ $(adb shell getprop sys.boot_completed) == 1 ]]; do sleep 3; done'
           test "$(adb shell getprop ro.kernel.qemu)" = 1
@@ -607,7 +633,7 @@ jobs:
           pkg=com.ai.assistance.operit.debug
           timeout 180 adb install isolated.apk | tee evidence/install.txt
           adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee evidence/identity.txt
-          grep -F 'versionCode=5300443' evidence/identity.txt
+          grep -F 'versionCode=5300445' evidence/identity.txt
           collect_qa_screen() {
             name="$1"
             adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' |tee "evidence/$name.focus"
@@ -692,13 +718,15 @@ jobs:
           start_qa_app second
           clear_notice
           collect_qa_screen second
+          grep -F 'com.ai.assistance.operit.ui.main.MainActivity' evidence/second.focus
+          if grep -qE 'CrashReportActivity|ExceptionInInitializerError' evidence/*.focus evidence/*.xml; then exit 1; fi
           "$RUNNER_TEMP/route-qa/bin/python" -I -B "$RUNNER_TEMP/qa-chat.py"
           test "$cold" = OK
       - name: Store isolated chat evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-chat-443
+          name: android15-chat-445
           path: evidence/
           retention-days: 7
       - name: Open +442 synthetic records with the signed candidate and exercise year and deletion controls
@@ -718,10 +746,21 @@ jobs:
           printf '%s\n' 'avd.ini.encoding=UTF-8' "path=$ANDROID_AVD_HOME/isolated442.avd" 'target=android-35' > "$ANDROID_AVD_HOME/isolated442.ini"
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           export ANDROID_SERIAL=emulator-5586
+          test -c /dev/kvm
+          if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          test -r /dev/kvm && test -w /dev/kvm
+          emulator -accel-check
+          df -h "$RUNNER_TEMP"
           adb start-server
           emulator -avd isolated442 -port 5586 -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot -accel on -cores 2 -memory 3072 -camera-front none -camera-back none -no-metrics -dns-server 127.0.0.1 > /tmp/vio-avd.log 2>&1 &
+          pid=$!
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
-          timeout 120 adb wait-for-device || { tail -20 /tmp/vio-avd.log; exit 1; }
+          for pulse in {1..60}; do
+            kill -0 "$pid" || { tail -32 /tmp/vio-avd.log; exit 1; }
+            if adb get-state 2>/dev/null | grep -q '^device$'; then break; fi
+            sleep 2
+          done
+          timeout 12 adb wait-for-device || { tail -32 /tmp/vio-avd.log; exit 1; }
           test "$(adb emu avd name | tr -d '\r'|head -1)" = isolated442
           timeout 210 bash -c 'until [[ $(adb shell getprop sys.boot_completed) == 1 ]]; do sleep 3; done'
           test "$(adb shell getprop ro.kernel.qemu)" = 1
@@ -779,15 +818,15 @@ jobs:
           assert len(mail['items'])==3 and mail['items'][0]['secret']
           write('surprises:'+A,mail)
           for owner,title,body in [(A,'风铃与旅途','三月份自由。🌱今年6月23号相识，11月2号再见。'),(B,'乙的蓝伞不应出现','乙的蓝伞不应出现。明年五月。')]:
-           row=dict(id='qa-note-3',title=title,date='2026-12-26',author='user',preview=body)
-           write('diary:'+owner+':qa-note-3',dict(row,owner=owner,text=body,version=1,created=t,updated=t,edited_by='user',source_chat='qa-offline'))
+           row=dict(id='20000000-0000-4000-8000-000000000001',title=title,date='2026-12-26',author='user',preview=body)
+           write('diary:'+owner+':20000000-0000-4000-8000-000000000001',dict(row,owner=owner,text=body,version=1,created=t,updated=t,edited_by='user',source_chat='qa-offline'))
            write('diary-index:'+owner,dict(items=[row]))
-          entry=dict(id='qa-material-1',owner=A,title='孤岛地图',url='https://example.invalid/qa-island',added_by='user',summary='只用本机概述，不打开外部资料。',source='',added=t,expires=t+315360000000,state='queued',material='summary',note='')
+          entry=dict(id='d80f3b72f61ca61a50b6657b1d8e3a0467a562a56651446ca6d4f5cc0d636ac0',owner=A,title='孤岛地图',url='https://example.invalid/qa-island',summary='只用本机概述，不打开外部资料。',source='manual',added=t,expires=t+30*86400000,state='queued',material='summary',note='')
           write('reading-entry:'+A+':'+entry['id'],entry)
           write('reading:'+A,dict(entries=[{k:v for k,v in entry.items() if k not in ('summary','note')}],sources=[]))
-          book='qa-blue'
-          chapter=dict(id='qa-branch',title='木桥边',version='qa-first',author=A,published=True,history=[])
-          write('study-chapter:'+A+':'+book+':qa-first',dict(chapter,text='合成纸船。',at=t,photos=[]))
+          book='20000000-0000-4000-8000-000000000002'
+          chapter=dict(id='20000000-0000-4000-8000-000000000003',title='木桥边',version='20000000-0000-4000-8000-000000000004',author=A,published=True,history=[])
+          write('study-chapter:'+A+':'+book+':20000000-0000-4000-8000-000000000004',dict(chapter,text='合成纸船。',at=t,photos=[],fiction=True))
           write('study-book:'+A+':'+book,dict(id=book,title='森林邮局',author=A,updated=t,section='writing',category='daily',source='',notes=[],events=[],unread=0,chapters=[chapter]))
           write('study-index:'+A,dict(books=[dict(id=book)]))
           for f in sorted(folder.iterdir()):print(hashlib.sha256(f.read_bytes()).hexdigest(),f.name)
@@ -893,11 +932,13 @@ jobs:
           grep -F Success evidence/install.txt
           adb shell dumpsys package "$pkg" |grep -E 'firstInstallTime|lastUpdateTime|userId=|appId=' >evidence/session.txt
           adb shell dumpsys package "$pkg" |grep -E 'versionCode=|versionName=|primaryCpuAbi=' |tee evidence/identity.txt
-          grep -F 'versionCode=5300443' evidence/identity.txt
+          grep -F 'versionCode=5300445' evidence/identity.txt
           adb logcat -c
           start_qa_app second
           clear_notice
           collect_qa_screen second
+          grep -F 'com.ai.assistance.operit.ui.main.MainActivity' evidence/second.focus
+          if grep -qE 'CrashReportActivity|ExceptionInInitializerError' evidence/*.focus evidence/*.xml; then exit 1; fi
           "$RUNNER_TEMP/legacy-qa/bin/python" -I -B "$RUNNER_TEMP/qa-year.py"
           adb shell am force-stop "$pkg"
           inspect_db updated
@@ -1008,7 +1049,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-upgrade-443
+          name: android15-upgrade-445
           path: upgrade/evidence/
           retention-days: 7
       - name: Check the same nine fixtures as the released shelf and dream test
@@ -1028,10 +1069,21 @@ jobs:
           printf '%s\n' 'avd.ini.encoding=UTF-8' "path=$ANDROID_AVD_HOME/isolated442.avd" 'target=android-35' > "$ANDROID_AVD_HOME/isolated442.ini"
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           export ANDROID_SERIAL=emulator-5586
+          test -c /dev/kvm
+          if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          test -r /dev/kvm && test -w /dev/kvm
+          emulator -accel-check
+          df -h "$RUNNER_TEMP"
           adb start-server
           emulator -avd isolated442 -port 5586 -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot -accel on -cores 2 -memory 3072 -camera-front none -camera-back none -no-metrics -dns-server 127.0.0.1 > /tmp/vio-avd.log 2>&1 &
+          pid=$!
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
-          timeout 120 adb wait-for-device || { tail -20 /tmp/vio-avd.log; exit 1; }
+          for pulse in {1..60}; do
+            kill -0 "$pid" || { tail -32 /tmp/vio-avd.log; exit 1; }
+            if adb get-state 2>/dev/null | grep -q '^device$'; then break; fi
+            sleep 2
+          done
+          timeout 12 adb wait-for-device || { tail -32 /tmp/vio-avd.log; exit 1; }
           test "$(adb emu avd name | tr -d '\r'|head -1)" = isolated442
           timeout 210 bash -c 'until [[ $(adb shell getprop sys.boot_completed) == 1 ]]; do sleep 3; done'
           test "$(adb shell getprop ro.kernel.qemu)" = 1
@@ -1042,7 +1094,7 @@ jobs:
           pkg=com.ai.assistance.operit.debug
           timeout 180 adb install isolated.apk | tee evidence/install.txt
           adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee evidence/identity.txt
-          grep -F 'versionCode=5300443' evidence/identity.txt
+          grep -F 'versionCode=5300445' evidence/identity.txt
           collect_qa_screen() {
             name="$1"
             adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' |tee "evidence/$name.focus"
@@ -1162,6 +1214,8 @@ jobs:
           start_qa_app second
           clear_notice
           collect_qa_screen second
+          grep -F 'com.ai.assistance.operit.ui.main.MainActivity' evidence/second.focus
+          if grep -qE 'CrashReportActivity|ExceptionInInitializerError' evidence/*.focus evidence/*.xml; then exit 1; fi
           "$RUNNER_TEMP/shelf-test/bin/python" -I -B - <<'PYROUTE'
           """Disposable, offline Android UI route recorder. Never edits records, sends messages or approves a permission."""
           import subprocess as sp, pathlib, re, json, xml.etree.ElementTree as et, time, sys
@@ -1315,7 +1369,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-shelf-443
+          name: android15-shelf-445
           path: shelf/evidence/
           retention-days: 7
       - name: Compare the same offline query controls with +442
@@ -1334,10 +1388,21 @@ jobs:
           printf '%s\n' 'avd.ini.encoding=UTF-8' "path=$ANDROID_AVD_HOME/isolated442.avd" 'target=android-35' > "$ANDROID_AVD_HOME/isolated442.ini"
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           export ANDROID_SERIAL=emulator-5586
+          test -c /dev/kvm
+          if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          test -r /dev/kvm && test -w /dev/kvm
+          emulator -accel-check
+          df -h "$RUNNER_TEMP"
           adb start-server
           emulator -avd isolated442 -port 5586 -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot -accel on -cores 2 -memory 3072 -camera-front none -camera-back none -no-metrics -dns-server 127.0.0.1 > /tmp/vio-avd.log 2>&1 &
+          pid=$!
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
-          timeout 120 adb wait-for-device || { tail -20 /tmp/vio-avd.log; exit 1; }
+          for pulse in {1..60}; do
+            kill -0 "$pid" || { tail -32 /tmp/vio-avd.log; exit 1; }
+            if adb get-state 2>/dev/null | grep -q '^device$'; then break; fi
+            sleep 2
+          done
+          timeout 12 adb wait-for-device || { tail -32 /tmp/vio-avd.log; exit 1; }
           test "$(adb emu avd name | tr -d '\r'|head -1)" = isolated442
           timeout 210 bash -c 'until [[ $(adb shell getprop sys.boot_completed) == 1 ]]; do sleep 3; done'
           test "$(adb shell getprop ro.kernel.qemu)" = 1
@@ -1436,12 +1501,14 @@ jobs:
           start_qa_app second
           clear_notice
           collect_qa_screen second
+          grep -F 'com.ai.assistance.operit.ui.main.MainActivity' evidence/second.focus
+          if grep -qE 'CrashReportActivity|ExceptionInInitializerError' evidence/*.focus evidence/*.xml; then exit 1; fi
           "$RUNNER_TEMP/control-qa/bin/python" -I -B "$RUNNER_TEMP/qa-chat.py"
           test "$cold" = OK
       - name: Store isolated chat evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-compare442-443
+          name: android15-compare442-445
           path: control/evidence/
           retention-days: 7
