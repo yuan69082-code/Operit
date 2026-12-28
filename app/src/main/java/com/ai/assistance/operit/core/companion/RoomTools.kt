@@ -265,7 +265,7 @@ object RoomTools {
                                 val result = ChatHistoryManager.getInstance(context).assistantActivityDetail(actor, ToolInputs.long("details.message_id", ToolInputs.field(data, "message_id")), start)
                                 val m = result.message
                                 JSONObject().put("message_id", m.messageId).put("chat_id", m.chatId).put("timestamp", m.timestamp)
-                                    .put("author", ContactLedger.savedAuthor(context, actor, m.chatId, m.messageId, m.timestamp, m.sender)).put("text", m.content)
+                                    .put("author", ContactLedger.savedAuthor(context, actor, m.chatId, m.messageId, m.timestamp, m.sender, m.variantIndex)).put("text", m.content)
                                     .put("saved", true).put("completed_at", m.completedAt).put("offset", start).put("total_chars", result.totalChars)
                                     .put("next_offset", if (start.toLong() + 2400 < result.totalChars) start + 2400 else JSONObject.NULL)
                             }
