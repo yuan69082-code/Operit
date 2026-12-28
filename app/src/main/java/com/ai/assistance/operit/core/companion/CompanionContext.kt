@@ -170,7 +170,7 @@ object CompanionContext {
                     }).map { row ->
                         JSONObject().put("chat_id", row.chatId).put("message_id", row.messageId).put("timestamp", row.timestamp)
                             .apply { if (internalEnabled) put("start", row.sourceStart).put("variant", row.variantIndex) }
-                            .put("author", ContactLedger.savedAuthor(context, roleId, row.chatId, row.messageId, row.timestamp, row.sender))
+                            .put("author", ContactLedger.savedAuthor(context, roleId, row.chatId, row.messageId, row.timestamp, row.sender, row.variantIndex))
                             .put("excerpt", row.content.substringBefore("<attachment"))
                             .put("state", if (row.completedAt > 0) "reply_saved" else "persisted_message")
                     })).put("study", StudyStore(context, roleId).recentActivity())

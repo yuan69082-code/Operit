@@ -764,6 +764,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
         messageToPersist: ChatMessage,
         liveInput: Boolean = false,
         recordClock: Boolean = true,
+        onUserRecipient: ((String) -> Unit)? = null,
         onInserted: ((Long) -> Unit)? = null,
     ): ChatMessage {
         val nextOrderIndex = (messageDao.getMaxOrderIndex(chatId) ?: -1) + 1
@@ -778,41 +779,54 @@ class ChatHistoryManager private constructor(private val context: Context) {
         val caller = com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
         val user = messageToPersist.sender == "user"
         val assistant = messageToPersist.sender == "ai" || messageToPersist.sender == "assistant"
-        val role = if (liveInput && (user || (assistant && caller != null)) && !messageToPersist.isVariantPreview &&
-            messageToPersist.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL) {
-            chatDao.getChatById(chatId)?.takeIf {
-                it.characterGroupId.isNullOrBlank() && (caller == null || caller == it.characterCardId)
-            }?.characterCardId?.takeUnless { it.isBlank() || it.startsWith("group:") || it.startsWith("unassigned:") }
-        } else null
-        var recorded = false
-        val rowId = if (role == null) messageDao.insertMessage(messageEntity) else database.withTransaction {
+        val live = liveInput && (user || (assistant && caller != null)) && !messageToPersist.isVariantPreview &&
+            messageToPersist.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL
+        var recipient: String? = null
+        val rowId = if (!live) messageDao.insertMessage(messageEntity) else database.withTransaction {
+            // Bulk reassignment takes the database write lock, not this chat's
+            // mutex. Resolve the recipient only after taking the same lock.
+            val owner = chatDao.getChatById(chatId)
             val inserted = messageDao.insertMessage(messageEntity)
             val current = chatDao.getChatById(chatId)
-            if (current?.characterCardId == role && current.characterGroupId.isNullOrBlank()) {
+            val role = owner?.characterCardId
+            val group = owner?.characterGroupId
+            if (user && !group.isNullOrBlank() && current?.characterGroupId == group) {
+                recipient = "group:$group"
+            } else if (group.isNullOrBlank() && !role.isNullOrBlank() && !role.startsWith("group:") &&
+                !role.startsWith("unassigned:") && (caller == null || caller == role) &&
+                current?.characterCardId == role && current.characterGroupId.isNullOrBlank()) {
                 val db = database.openHelper.writableDatabase
                 if (user) {
                     ContactLedger.recordInsert(db, role, chatId, messageToPersist.timestamp, null)
-                    recorded = true
+                    recipient = role
                 } else {
-                    ContactLedger.recordAuthor(db, role, chatId, inserted, messageToPersist.timestamp)
+                    ContactLedger.recordAuthor(db, role, chatId, inserted, messageToPersist.timestamp,
+                        streaming = messageToPersist.contentStream != null)
                 }
             }
+            if (user) ContactLedger.recordRecipient(database.openHelper.writableDatabase, chatId, inserted,
+                messageToPersist.timestamp, recipient)
             inserted
         }
-        if (recorded) ContactLedger.committed(context, requireNotNull(role), chatId)
+        recipient?.let { target ->
+            if (!target.startsWith("group:")) {
+                ContactLedger.committed(context, target, chatId)
+                if (recordClock) com.ai.assistance.operit.core.companion.SubjectInteractionClock(context)
+                    .record(target, "user", messageToPersist.timestamp)
+            }
+            onUserRecipient?.invoke(target)
+        }
         onInserted?.invoke(rowId)
 
         chatDao.getChatById(chatId)?.let { chat ->
-            if (recordClock && chat.characterCardId != null && chat.characterGroupId.isNullOrBlank() &&
+            if (recordClock && assistant && messageToPersist.content.isNotBlank() &&
+                chat.characterCardId != null && chat.characterGroupId.isNullOrBlank() &&
+                (caller == null || caller == chat.characterCardId) &&
                 messageToPersist.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL) {
                 val clock = com.ai.assistance.operit.core.companion.SubjectInteractionClock(context)
-                if (messageToPersist.sender == "user") {
-                    clock.record(chat.characterCardId, "user", messageToPersist.timestamp)
-                } else if (messageToPersist.sender in setOf("ai", "assistant") && messageToPersist.content.isNotBlank()) {
-                    clock.record(chat.characterCardId, "assistant", messageToPersist.timestamp)
-                    if (chatContentDao.latestVisibleMessageAt(chat.characterCardId, true) != null)
-                        clock.record(chat.characterCardId, "exchange", messageToPersist.timestamp)
-                }
+                clock.record(chat.characterCardId, "assistant", messageToPersist.timestamp)
+                if (latestVisibleMessageAt(chat.characterCardId, true) != null)
+                    clock.record(chat.characterCardId, "exchange", messageToPersist.timestamp)
             }
             chatDao.updateChatMetadata(
                 chatId = chatId,
@@ -1018,12 +1032,12 @@ class ChatHistoryManager private constructor(private val context: Context) {
     }
 
     // 添加单条消息，并返回最终持久化的消息
-    suspend fun addMessage(chatId: String, message: ChatMessage): ChatMessage {
+    suspend fun addMessage(chatId: String, message: ChatMessage, onUserRecipient: ((String) -> Unit)? = null): ChatMessage {
         val activity = ActivityNotes.current(chatId)
         var rowId: Long? = null
         val saved = chatMutex(chatId).withLock {
             try {
-                persistMessageLocked(chatId, message, liveInput = true) { id ->
+                persistMessageLocked(chatId, message, liveInput = true, onUserRecipient = onUserRecipient) { id ->
                     rowId = id
                     activity?.insertedMessage(id, message)
                 }
@@ -1092,7 +1106,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
     suspend fun latestVisibleMessageAt(role: String, user: Boolean) = withContext(Dispatchers.IO) {
         com.ai.assistance.operit.core.companion.SubjectStateBoundary.authorize(role,
             com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
-        chatContentDao.latestVisibleMessageAt(role, user)
+        ContactLedger.latestInteraction(database.openHelper.writableDatabase, role, user)
     }
 
     suspend fun recentAssistantActivity(role: String) = withContext(Dispatchers.IO) {
@@ -1262,97 +1276,100 @@ class ChatHistoryManager private constructor(private val context: Context) {
     ) {
         chatMutex(chatId).withLock {
             try {
-                val baseMessage =
-                    chatContentDao.getMessageByTimestamp(chatId, messageTimestamp)
-                        ?: throw IllegalArgumentException(
-                            "Message $messageTimestamp does not exist in chat $chatId",
-                        )
-                if (baseMessage.sender != "ai") {
-                    throw IllegalArgumentException("Only AI messages can delete variants")
-                }
-
-                val variants =
-                    chatContentDao.getVariantsForMessage(chatId, messageTimestamp)
-                        .sortedBy { it.variantIndex }
-                if (variants.isEmpty()) {
-                    throw IllegalStateException("Message $messageTimestamp has no deletable variants")
-                }
-
-                if (variantIndex == 0) {
-                    val replacementVariant =
-                        variants.firstOrNull()
-                            ?: throw IllegalStateException(
-                                "Message $messageTimestamp has no replacement variant",
-                            )
-                    val promotedBaseMessage =
-                        baseMessage.copy(
-                            content = replacementVariant.content,
-                            roleName = replacementVariant.roleName.ifBlank { baseMessage.roleName },
-                            selectedVariantIndex = 0,
-                            provider = replacementVariant.provider,
-                            modelName = replacementVariant.modelName,
-                            inputTokens = replacementVariant.inputTokens,
-                            outputTokens = replacementVariant.outputTokens,
-                            cachedInputTokens = replacementVariant.cachedInputTokens,
-                            sentAt = replacementVariant.sentAt,
-                            outputDurationMs = replacementVariant.outputDurationMs,
-                            waitDurationMs = replacementVariant.waitDurationMs,
-                            completedAt = replacementVariant.completedAt,
-                        )
-                    messageDao.updateMessage(promotedBaseMessage)
-                    messageVariantDao.deleteVariant(
-                        chatId = chatId,
-                        messageTimestamp = messageTimestamp,
-                        variantIndex = replacementVariant.variantIndex,
-                    )
-                    variants
-                        .asSequence()
-                        .filter { it.variantIndex > replacementVariant.variantIndex }
-                        .forEach { variant ->
-                            messageVariantDao.updateVariant(
-                                variant.copy(variantIndex = variant.variantIndex - 1),
-                            )
-                        }
-                } else {
-                    val targetVariant =
-                        variants.firstOrNull { it.variantIndex == variantIndex }
+                database.withTransaction {
+                    val baseMessage =
+                        chatContentDao.getMessageByTimestamp(chatId, messageTimestamp)
                             ?: throw IllegalArgumentException(
-                                "Variant $variantIndex does not exist for message $messageTimestamp",
+                                "Message $messageTimestamp does not exist in chat $chatId",
                             )
-                    messageVariantDao.deleteVariant(
-                        chatId = chatId,
-                        messageTimestamp = messageTimestamp,
-                        variantIndex = targetVariant.variantIndex,
-                    )
-                    variants
-                        .asSequence()
-                        .filter { it.variantIndex > targetVariant.variantIndex }
-                        .forEach { variant ->
-                            messageVariantDao.updateVariant(
-                                variant.copy(variantIndex = variant.variantIndex - 1),
-                            )
-                        }
-                    val newSelectedVariantIndex =
-                        when {
-                            variants.any { it.variantIndex > targetVariant.variantIndex } -> targetVariant.variantIndex
-                            else -> (targetVariant.variantIndex - 1).coerceAtLeast(0)
-                        }
-                    messageDao.updateSelectedVariantIndex(
-                        chatId = chatId,
-                        timestamp = messageTimestamp,
-                        selectedVariantIndex = newSelectedVariantIndex,
-                    )
-                }
+                    if (baseMessage.sender != "ai") {
+                        throw IllegalArgumentException("Only AI messages can delete variants")
+                    }
 
-                chatDao.getChatById(chatId)?.let { chat ->
-                    chatDao.updateChatMetadata(
-                        chatId = chatId,
-                        title = chat.title,
-                        timestamp = System.currentTimeMillis(),
-                        inputTokens = chat.inputTokens,
-                        outputTokens = chat.outputTokens,
-                        currentWindowSize = chat.currentWindowSize,
-                    )
+                    val variants =
+                        chatContentDao.getVariantsForMessage(chatId, messageTimestamp)
+                            .sortedBy { it.variantIndex }
+                    if (variants.isEmpty()) {
+                        throw IllegalStateException("Message $messageTimestamp has no deletable variants")
+                    }
+
+                    if (variantIndex == 0) {
+                        val replacementVariant =
+                            variants.firstOrNull()
+                                ?: throw IllegalStateException(
+                                    "Message $messageTimestamp has no replacement variant",
+                                )
+                        val promotedBaseMessage =
+                            baseMessage.copy(
+                                content = replacementVariant.content,
+                                roleName = replacementVariant.roleName.ifBlank { baseMessage.roleName },
+                                selectedVariantIndex = 0,
+                                provider = replacementVariant.provider,
+                                modelName = replacementVariant.modelName,
+                                inputTokens = replacementVariant.inputTokens,
+                                outputTokens = replacementVariant.outputTokens,
+                                cachedInputTokens = replacementVariant.cachedInputTokens,
+                                sentAt = replacementVariant.sentAt,
+                                outputDurationMs = replacementVariant.outputDurationMs,
+                                waitDurationMs = replacementVariant.waitDurationMs,
+                                completedAt = replacementVariant.completedAt,
+                            )
+                        ContactLedger.replacedOriginal(database.openHelper.writableDatabase, baseMessage.messageId)
+                        messageDao.updateMessage(promotedBaseMessage)
+                        messageVariantDao.deleteVariant(
+                            chatId = chatId,
+                            messageTimestamp = messageTimestamp,
+                            variantIndex = replacementVariant.variantIndex,
+                        )
+                        variants
+                            .asSequence()
+                            .filter { it.variantIndex > replacementVariant.variantIndex }
+                            .forEach { variant ->
+                                messageVariantDao.updateVariant(
+                                    variant.copy(variantIndex = variant.variantIndex - 1),
+                                )
+                            }
+                    } else {
+                        val targetVariant =
+                            variants.firstOrNull { it.variantIndex == variantIndex }
+                                ?: throw IllegalArgumentException(
+                                    "Variant $variantIndex does not exist for message $messageTimestamp",
+                                )
+                        messageVariantDao.deleteVariant(
+                            chatId = chatId,
+                            messageTimestamp = messageTimestamp,
+                            variantIndex = targetVariant.variantIndex,
+                        )
+                        variants
+                            .asSequence()
+                            .filter { it.variantIndex > targetVariant.variantIndex }
+                            .forEach { variant ->
+                                messageVariantDao.updateVariant(
+                                    variant.copy(variantIndex = variant.variantIndex - 1),
+                                )
+                            }
+                        val newSelectedVariantIndex =
+                            when {
+                                variants.any { it.variantIndex > targetVariant.variantIndex } -> targetVariant.variantIndex
+                                else -> (targetVariant.variantIndex - 1).coerceAtLeast(0)
+                            }
+                        messageDao.updateSelectedVariantIndex(
+                            chatId = chatId,
+                            timestamp = messageTimestamp,
+                            selectedVariantIndex = newSelectedVariantIndex,
+                        )
+                    }
+
+                    chatDao.getChatById(chatId)?.let { chat ->
+                        chatDao.updateChatMetadata(
+                            chatId = chatId,
+                            title = chat.title,
+                            timestamp = System.currentTimeMillis(),
+                            inputTokens = chat.inputTokens,
+                            outputTokens = chat.outputTokens,
+                            currentWindowSize = chat.currentWindowSize,
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 AppLogger.e(
@@ -1366,7 +1383,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
     }
 
     // 更新现有消息
-    suspend fun updateMessage(chatId: String, message: ChatMessage) {
+    suspend fun updateMessage(chatId: String, message: ChatMessage, onUserRecipient: ((String) -> Unit)? = null) {
         val activity = ActivityNotes.current(chatId)
         var rowId: Long? = null
         chatMutex(chatId).withLock {
@@ -1422,7 +1439,24 @@ class ChatHistoryManager private constructor(private val context: Context) {
                             orderIndex = existingMessage.orderIndex,
                             messageId = existingMessage.messageId
                         )
-                    messageDao.updateMessage(updatedMessageEntity)
+                    val writer = com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
+                    if (existingMessage.sender == "ai" || existingMessage.sender == "assistant") {
+                        database.withTransaction {
+                            val db = database.openHelper.writableDatabase
+                            val id = existingMessage.messageId
+                            ContactLedger.prepareEdit(db)
+                            val streamWriter = writer?.takeIf {
+                                existingMessage.sender == message.sender &&
+                                    message.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL &&
+                                    (message.contentStream != null || message.completedAt > 0) &&
+                                    ContactLedger.ownsStream(db, it, chatId, id, message.timestamp)
+                            }
+                            messageDao.updateMessage(updatedMessageEntity)
+                            if (streamWriter != null) ContactLedger.advanceStream(db, id, streamWriter, message.contentStream != null)
+                        }
+                    } else {
+                        messageDao.updateMessage(updatedMessageEntity)
+                    }
 
                     if (shouldUpdateChatMetadata) {
                         // 更新聊天元数据时间戳
@@ -1441,7 +1475,8 @@ class ChatHistoryManager private constructor(private val context: Context) {
                 } else {
                     // Match addMessage for new user input, without counting streaming
                     // assistant upserts as completed exchanges.
-                    persistMessageLocked(chatId, message, liveInput = true, recordClock = message.sender == "user") { id ->
+                    persistMessageLocked(chatId, message, liveInput = true, recordClock = message.sender == "user",
+                        onUserRecipient = onUserRecipient) { id ->
                         rowId = id
                         activity?.insertedMessage(id, message)
                     }
@@ -2636,6 +2671,61 @@ class ChatHistoryManager private constructor(private val context: Context) {
         }
     }
 
+    /** Only an opening created by this path is replaceable. Unmarked assistant
+     * messages include quiet wakes and imported history, even with no model name. */
+    suspend fun syncOpeningStatement(chatId: String, role: String, roleName: String, opening: String): Boolean {
+        return chatMutex(chatId).withLock {
+            database.withTransaction {
+                val owner = chatDao.getChatById(chatId)
+                if (owner?.characterCardId != role || !owner.characterGroupId.isNullOrBlank()) return@withTransaction false
+                val db = database.openHelper.writableDatabase
+                val chat = arrayOf<Any>(chatId)
+                if (db.query("SELECT 1 FROM messages WHERE chatId=? AND sender='user' LIMIT 1", chat)
+                        .use { it.moveToFirst() }) return@withTransaction false
+                val marked = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_chat_openings'")
+                    .use { it.moveToFirst() }
+                val id = if (!marked) null else db.query(
+                    "SELECT m.messageId, (m.content=? AND m.roleName=?) FROM local_chat_openings o " +
+                        "JOIN messages m ON m.messageId=o.message AND m.chatId=o.chat AND m.timestamp=o.at " +
+                        "WHERE o.chat=? AND m.sender='ai' AND m.displayMode='NORMAL' AND m.selectedVariantIndex=0 " +
+                        "AND NOT EXISTS(SELECT 1 FROM message_variants v WHERE v.chatId=m.chatId AND v.messageTimestamp=m.timestamp)",
+                    arrayOf<Any>(opening, roleName, chatId)
+                ).use { rows ->
+                    if (!rows.moveToFirst()) null else {
+                        if (rows.getLong(1) == 1L && opening.isNotBlank()) return@withTransaction false
+                        rows.getLong(0)
+                    }
+                }
+                if (id == null) {
+                    if (opening.isBlank() || db.query(
+                            "SELECT 1 FROM messages WHERE chatId=? AND sender IN ('ai','assistant') LIMIT 1", chat
+                        ).use { it.moveToFirst() }) return@withTransaction false
+                    db.execSQL("CREATE TABLE IF NOT EXISTS local_chat_openings (" +
+                        "message INTEGER PRIMARY KEY REFERENCES messages(messageId) ON DELETE CASCADE, " +
+                        "chat TEXT NOT NULL UNIQUE, at INTEGER NOT NULL)")
+                    // A manual edit turns the opening into user-maintained history.
+                    db.execSQL("CREATE TRIGGER IF NOT EXISTS detach_edited_opening AFTER UPDATE OF content,roleName,sender,displayMode ON messages " +
+                        "WHEN NEW.content IS NOT OLD.content OR NEW.roleName IS NOT OLD.roleName OR NEW.sender IS NOT OLD.sender " +
+                        "OR NEW.displayMode IS NOT OLD.displayMode BEGIN DELETE FROM local_chat_openings WHERE message=OLD.messageId; END")
+                    val message = ChatMessage(sender = "ai", content = opening, roleName = roleName,
+                        timestamp = com.ai.assistance.operit.data.model.ChatMessageTimestampAllocator.next())
+                    val inserted = messageDao.insertMessage(MessageEntity.fromChatMessage(
+                        chatId, message, (messageDao.getMaxOrderIndex(chatId) ?: -1) + 1))
+                    db.execSQL("INSERT INTO local_chat_openings(message,chat,at) VALUES(?,?,?)",
+                        arrayOf<Any>(inserted, chatId, message.timestamp))
+                } else if (opening.isBlank()) {
+                    db.execSQL("DELETE FROM messages WHERE messageId=? AND chatId=?", arrayOf<Any>(id, chatId))
+                } else {
+                    db.execSQL("UPDATE messages SET content=?, roleName=? WHERE messageId=? AND chatId=?",
+                        arrayOf<Any>(opening, roleName, id, chatId))
+                    db.execSQL("INSERT OR REPLACE INTO local_chat_openings(message,chat,at) " +
+                        "SELECT messageId,chatId,timestamp FROM messages WHERE messageId=? AND chatId=?", arrayOf<Any>(id, chatId))
+                }
+                true
+            }
+        }
+    }
+
     suspend fun hasUserMessage(chatId: String): Boolean {
         return withContext(Dispatchers.IO) {
             try {
@@ -2666,6 +2756,31 @@ class ChatHistoryManager private constructor(private val context: Context) {
                         if (!trigger.startsWith("wake:")) continue
                         val id = ContactLedger.wakeMessageId(role, "$trigger:note")
                         if (id in missing && row.opt("id") == ActivityNotes.scheduledId(role, trigger)) verified.add(id)
+                    }
+                    if (page.size < 21) break
+                    offset += page.size
+                }
+                // A continuation reuses the first activity without changing its
+                // trigger. Only the actual claimed ticket identifies its own note.
+                offset = 0
+                while (verified.size < missing.size) {
+                    val page = archive.categoryPage("life_run", offset, 21, "technical")
+                    for (run in page) {
+                        if (run.opt("owner") != role || run.opt("source_chat") != chat ||
+                            run.opt("parent") != "technical" || run.opt("storage_kind") != "life_run" ||
+                            run.optBoolean("replica_only") || run.optBoolean("dream")) continue
+                        val ticket = run.opt("id") as? String ?: continue
+                        val activity = run.opt("activity") as? String ?: continue
+                        val version = ticket.substringAfterLast(':').toIntOrNull() ?: continue
+                        if (version < 1 || ticket != "resume:$activity:$version") continue
+                        val id = ContactLedger.wakeMessageId(role, "wake:$ticket:note")
+                        if (id !in missing) continue
+                        val origin = archive.categoryRow("activity", activity) ?: continue
+                        val trigger = origin.opt("trigger") as? String ?: continue
+                        if (origin.opt("owner") == role && origin.opt("source_chat") == chat &&
+                            origin.opt("storage_kind") == "activity" && origin.opt("parent") == "private" &&
+                            origin.opt("id") == activity && trigger.startsWith("wake:") &&
+                            activity == ActivityNotes.scheduledId(role, trigger)) verified.add(id)
                     }
                     if (page.size < 21) break
                     offset += page.size

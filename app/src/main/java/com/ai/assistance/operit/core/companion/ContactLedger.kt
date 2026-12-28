@@ -19,16 +19,96 @@ internal object ContactLedger {
     private fun owns(data: JSONObject, role: String, chat: String) =
         data.opt("owner") == role && data.opt("source_chat") == chat
 
-    // The current assignee can read visible history, but is not necessarily
-    // its author. Only a host-confirmed sender at insertion supplies that fact.
-    fun recordAuthor(db: SupportSQLiteDatabase, author: String, chat: String, id: Long, at: Long) {
+    private fun prepareSources(db: SupportSQLiteDatabase) {
         check(db.inTransaction())
-        SubjectStateBoundary.authorize(author, AssistantScope.callerId())
         db.execSQL("CREATE TABLE IF NOT EXISTS local_message_authors (" +
             "message INTEGER PRIMARY KEY REFERENCES messages(messageId) ON DELETE CASCADE, " +
-            "chat TEXT NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL)")
+            "chat TEXT NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, streaming INTEGER NOT NULL DEFAULT 0, recipient TEXT)")
+        installEditTrigger(db)
+    }
+
+    // The current assignee can read visible history, but is not necessarily
+    // its author. Only a host-confirmed sender at insertion supplies that fact.
+    fun recordAuthor(db: SupportSQLiteDatabase, author: String, chat: String, id: Long, at: Long, streaming: Boolean = false) {
+        SubjectStateBoundary.authorize(author, AssistantScope.callerId())
+        prepareSources(db)
         db.execSQL("INSERT INTO local_message_authors(message,chat,at,author) VALUES(?,?,?,?)",
             arrayOf<Any>(id, chat, at, author))
+        if (streaming) {
+            // Earlier candidates have no stream evidence. Do not infer it from
+            // old timestamps, an empty provider name, or an unfinished import.
+            if (!hasField(db, "streaming"))
+                db.execSQL("ALTER TABLE local_message_authors ADD COLUMN streaming INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE local_message_authors SET streaming=1 WHERE message=?", arrayOf<Any>(id))
+        }
+    }
+
+    private fun installEditTrigger(db: SupportSQLiteDatabase) {
+        // Editing a body can retain both its primary key and timestamp. Keep a
+        // negative entry so an edited wake cannot re-use legacy trigger evidence.
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS detach_edited_author AFTER UPDATE OF content,sender,displayMode ON messages " +
+            "WHEN NEW.content IS NOT OLD.content OR NEW.sender IS NOT OLD.sender OR NEW.displayMode IS NOT OLD.displayMode " +
+            "BEGIN UPDATE local_message_authors SET author='' WHERE message=OLD.messageId; END")
+    }
+
+    fun prepareEdit(db: SupportSQLiteDatabase) {
+        // The first write after an upgrade may edit a pre-existing message.
+        check(db.inTransaction())
+        if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_message_authors' " +
+                "AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='detach_edited_author')")
+                .use { it.moveToFirst() }) installEditTrigger(db)
+    }
+
+    private fun hasField(db: SupportSQLiteDatabase, name: String): Boolean =
+        db.query("PRAGMA table_info(local_message_authors)").use { rows ->
+            while (rows.moveToNext()) if (rows.getString(1) == name) return@use true
+            false
+        }
+
+    fun recordRecipient(db: SupportSQLiteDatabase, chat: String, id: Long, at: Long, recipient: String?) {
+        prepareSources(db)
+        if (!hasField(db, "recipient")) db.execSQL("ALTER TABLE local_message_authors ADD COLUMN recipient TEXT")
+        db.execSQL("INSERT INTO local_message_authors(message,chat,at,author,recipient) VALUES(?,?,?,'user',?)",
+            arrayOf<Any>(id, chat, at, recipient.orEmpty()))
+    }
+
+    /** A transferred chat remains readable. Its earlier turns do not reset the
+     * new assistant's personal clock. Preserve the original query for unindexed history. */
+    fun latestInteraction(db: SupportSQLiteDatabase, role: String, user: Boolean): Long? {
+        val indexed = hasField(db, if (user) "recipient" else "author")
+        val join = if (indexed) " LEFT JOIN local_message_authors a ON a.message=m.messageId AND a.chat=m.chatId AND a.at=m.timestamp" else ""
+        val known = if (!indexed) "" else if (user) " AND (a.message IS NULL OR a.recipient=c.characterCardId)"
+            else " AND (a.message IS NULL OR a.author=c.characterCardId)"
+        val sender = if (user) "m.sender='user'" else "m.sender IN ('ai','assistant') AND m.content<>''"
+        return db.query("SELECT MAX(m.timestamp) FROM messages m JOIN chats c ON c.id=m.chatId" + join +
+            " WHERE c.characterCardId=? AND COALESCE(c.characterGroupId,'')='' AND m.displayMode='NORMAL' AND " + sender + known,
+            arrayOf<Any>(role)).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
+    }
+
+    /** Only a verified live writer can carry attribution across a streaming body change. */
+    fun ownsStream(db: SupportSQLiteDatabase, role: String, chat: String, id: Long, at: Long): Boolean {
+        check(db.inTransaction())
+        if (!hasField(db, "streaming")) return false
+        return db.query("SELECT 1 FROM local_message_authors a JOIN chats c ON c.id=a.chat " +
+            "JOIN messages m ON m.messageId=a.message AND m.chatId=a.chat AND m.timestamp=a.at " +
+            "WHERE a.message=? AND a.chat=? AND a.at=? AND a.author=? AND a.streaming=1 AND c.characterCardId=a.author " +
+            "AND COALESCE(c.characterGroupId,'')='' AND m.displayMode='NORMAL' AND m.selectedVariantIndex=0 AND m.completedAt=0",
+            arrayOf<Any>(id, chat, at, role)).use { it.moveToFirst() }
+    }
+
+    fun advanceStream(db: SupportSQLiteDatabase, id: Long, role: String, streaming: Boolean) {
+        check(db.inTransaction())
+        db.execSQL("UPDATE local_message_authors SET author=?, streaming=? WHERE message=?",
+            arrayOf<Any>(role, if (streaming) 1 else 0, id))
+    }
+
+    /** Promoting a candidate replaces the version even when the text is identical. */
+    fun replacedOriginal(db: SupportSQLiteDatabase, id: Long) {
+        check(db.inTransaction())
+        if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_message_authors'").use { it.moveToFirst() })
+            db.execSQL("UPDATE local_message_authors SET author='' WHERE message=?", arrayOf<Any>(id))
+        if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_chat_openings'").use { it.moveToFirst() })
+            db.execSQL("DELETE FROM local_chat_openings WHERE message=?", arrayOf<Any>(id))
     }
 
     fun wakeMessageId(role: String, trigger: String): Long {
@@ -56,17 +136,17 @@ internal object ContactLedger {
     }
 
     /** Use only on rows returned by the caller's existing private history query. */
-    fun savedAuthor(context: Context, role: String, chat: String, id: Long, at: Long, sender: String): String {
+    fun savedAuthor(context: Context, role: String, chat: String, id: Long, at: Long, sender: String, variantIndex: Int = 0): String {
         SubjectStateBoundary.authorize(role, AssistantScope.callerId())
         if (sender == "user") return "user"
-        if (sender != "ai" && sender != "assistant") return "unknown"
+        if (variantIndex != 0 || (sender != "ai" && sender != "assistant")) return "unknown"
         val db = AppDatabase.getDatabase(context).openHelper.writableDatabase
         if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_message_authors'").use { it.moveToFirst() })
             return "unknown"
         return db.query("SELECT a.author FROM local_message_authors a JOIN chats c ON c.id=a.chat " +
             "JOIN messages m ON m.messageId=a.message AND m.chatId=a.chat AND m.timestamp=a.at " +
             "WHERE a.message=? AND a.chat=? AND a.at=? AND c.characterCardId=? AND COALESCE(c.characterGroupId,'')='' " +
-            "AND m.sender=? AND m.displayMode='NORMAL' AND m.selectedVariantIndex=0",
+            "AND a.author<>'' AND m.sender=? AND m.displayMode='NORMAL' AND m.selectedVariantIndex=0",
             arrayOf<Any>(id, chat, at, role, sender)).use { if (it.moveToFirst()) it.getString(0) else "unknown" }
     }
 
