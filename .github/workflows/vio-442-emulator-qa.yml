@@ -82,13 +82,51 @@ jobs:
           timeout 180 adb install baseline.apk | tee evidence/install.txt
           adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee evidence/identity.txt
           grep -F 'versionCode=5300442' evidence/identity.txt
-          timeout 100 adb shell am start -W -n "$pkg/com.ai.assistance.operit.ui.main.MainActivity" | tee evidence/start.txt
-          sleep 10
-          adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' | tee evidence/focus.txt
-          adb exec-out screencap -p >evidence/launch.png
-          timeout 25 adb shell uiautomator dump /data/local/tmp/launch.xml
-          adb exec-out cat /data/local/tmp/launch.xml >evidence/launch.xml
-          grep -Fq "package=\"$pkg\"" evidence/launch.xml
+          collect_qa_screen() {
+            name="$1"
+            adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' |tee "evidence/$name.focus"
+            adb exec-out screencap -p >"evidence/$name.png"
+            if timeout 20 adb shell uiautomator dump /data/local/tmp/"$name".xml; then
+              adb exec-out cat /data/local/tmp/"$name".xml >"evidence/$name.xml"
+              grep -oE 'text="[^"]{1,46}"' "evidence/$name.xml" |head -25 || true
+            fi
+            adb shell pidof "$pkg" || true
+            adb logcat -b crash -d | grep -E 'FATAL EXCEPTION|Caused by|operit.debug|java.lang.|UnsatisfiedLinkError|Fatal signal' | tail -24 | cut -c1-210 || true
+            adb logcat -b events -d | grep -E 'operit.debug' |grep -E 'wm_(finish|resume|restart|create|pause|task|destroy)|am_(crash|kill|proc_died|anr)' |tail -14 |cut -c1-188 || true
+            grep -Fq "mCurrentFocus=Window{" "evidence/$name.focus" && grep 'mCurrentFocus=' "evidence/$name.focus" | grep -Fq "$pkg/" && grep -Fq "package=\"$pkg\"" "evidence/$name.xml"
+          }
+          start_qa_app() {
+            timeout 90 adb shell am start -W -n "$pkg/com.ai.assistance.operit.ui.main.MainActivity" | tee "evidence/$1.start"
+            sleep 12
+          }
+          adb logcat -c
+          adb shell wm dismiss-keyguard
+          start_qa_app launch
+          cold=OK
+          if ! collect_qa_screen launch; then
+            echo 'Cold launch lost focus; retaining diagnostic and checking reopen separately.'
+            cold=FOCUS_LOST
+            adb shell wm dismiss-keyguard
+            start_qa_app reopen
+            collect_qa_screen reopen || { echo 'Reopen failed'; exit 1; }
+          fi
+          # Disposable local profile for a returning test user. No accounts or OS permissions.
+          test "$(adb shell cmd connectivity airplane-mode)" = enabled
+          adb shell am force-stop "$pkg"
+          adb shell -T run-as "$pkg" sh <<'PROFILE'
+          set -eu
+          mkdir -p shared_prefs files/datastore
+          echo PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiIHN0YW5kYWxvbmU9InllcyIgPz48bWFwPjxzdHJpbmcgbmFtZT0iYWNjZXB0ZWRfYWdyZWVtZW50X3ZlcnNpb24iPjIwMjYtMDctMTU8L3N0cmluZz48L21hcD4= | base64 -d >shared_prefs/agreement_preferences.xml
+          echo CigKGnByZWZlcnJlZF9wZXJtaXNzaW9uX2xldmVsEgoqCFNUQU5EQVJE | base64 -d >files/datastore/android_permission_preferences.preferences_pb
+          PROFILE
+          start_qa_app returning
+          if ! collect_qa_screen returning; then
+            echo 'Returning synthetic profile lost focus'
+            exit 1
+          fi
+          sleep 12
+          collect_qa_screen stable
+          test "$cold" = OK
       - name: Store synthetic QA evidence only
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
