@@ -113,6 +113,39 @@ class DreamArchiveReturnAndroidTest {
         compose.onNodeWithText("梦境次数").assertExists()
     }
 
+    @Test fun restoringTheSameWakingNoteUpdatesTheOpenEmptyTab() {
+        val context = fixtureContext()
+        val store = CompanionStore(context)
+        val role = "dream-waking-ui-${UUID.randomUUID()}"
+        val dreamId = "synthetic-dream"
+        val noteId = "synthetic-restored-note"
+        val text = "恢复后可见的合成随记。"
+        val at = System.currentTimeMillis()
+        store.activityWrite(role, "dream_process", dreamId, "private") {
+            JSONObject().put("owner", role).put("id", dreamId).put("parent", "private")
+                .put("at", at).put("status", "completed")
+        }
+        writeWakingNote(store, role, dreamId, noteId, text, at, withdrawn = true)
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalContext provides context) { Column { DreamArchivePanel(role) } }
+            }
+        }
+        compose.onNodeWithText("完整梦境 · 档案", substring = true).performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("参与式梦")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("参与式梦").performClick()
+        compose.onNodeWithText("梦醒随记").performClick()
+        val exhausted = "已查完，没有找到与这场梦关联的可见随记。"
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText(exhausted)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(text).assertDoesNotExist()
+
+        store.activityWrite(role, "waking_note", noteId, "private") { requireNotNull(it).put("withdrawn", false) }
+
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(text).assertIsDisplayed()
+        compose.onNodeWithText(exhausted).assertDoesNotExist()
+    }
+
     private fun writeLongDetail(store: CompanionStore, role: String, dreamId: String, at: Long) {
         repeat(12) { index ->
             val id = "$dreamId:$index"
@@ -125,14 +158,20 @@ class DreamArchiveReturnAndroidTest {
         for (number in 8 downTo 1) {
             val id = "synthetic-note-$number"
             val text = if (number == 8) "随记末段" else ("随记第${number}则\n" + "合成随记内容。\n".repeat(8)).trimEnd()
-            store.activityWrite(role, "waking_note", id, "private") {
-                JSONObject().put("owner", role).put("id", id).put("parent", "private").put("at", at)
-                    .put("storage_kind", "waking_note").put("kind", "waking")
-                    .put("visibility", "user_visible_private_domain")
-                    .put("content", JSONObject().put("origin", "explicit_model_display_note").put("text", text))
-                    .put("origins", JSONArray().put(JSONObject().put("owner", role)
-                        .put("kind", "dream_process").put("id", dreamId).put("version", 1)))
-            }
+            writeWakingNote(store, role, dreamId, id, text, at)
+        }
+    }
+
+    private fun writeWakingNote(
+        store: CompanionStore, role: String, dreamId: String, id: String, text: String, at: Long, withdrawn: Boolean = false,
+    ) {
+        store.activityWrite(role, "waking_note", id, "private") {
+            JSONObject().put("owner", role).put("id", id).put("parent", "private").put("at", at)
+                .put("storage_kind", "waking_note").put("kind", "waking").put("withdrawn", withdrawn)
+                .put("visibility", "user_visible_private_domain")
+                .put("content", JSONObject().put("origin", "explicit_model_display_note").put("text", text))
+                .put("origins", JSONArray().put(JSONObject().put("owner", role)
+                    .put("kind", "dream_process").put("id", dreamId).put("version", 1)))
         }
     }
 

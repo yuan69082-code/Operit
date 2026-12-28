@@ -102,7 +102,7 @@ class DreamArchiveBrowseTest {
         val id = "synthetic-dream"
         store.activityWrite(role, "dream_process", id, "private") {
             JSONObject().put("id", id).put("parent", "private").put("owner", role).put("at", 100L)
-                .put("status", "completed").put("next_step", 20)
+                .put("status", "completed").put("next_step", 19)
         }
         fun step(index: Int, status: String) {
             val stepId = "$id:$index"
@@ -111,11 +111,21 @@ class DreamArchiveBrowseTest {
                     .put("status", status).put("actor", "environment").put("text", "场景 $index")
             }
         }
-        repeat(20) { step(it, "completed") }
+        fun detail() = checkNotNull(archive.detail(role, "dream_process", id))
+        fun card() = archive.userBrowsePage(archive.openUserBrowse(role), 0).getJSONArray("items").getJSONObject(0)
+
+        repeat(19) { step(it, "completed") }
+        step(19, "partial")
+        assertEquals(9, card().getInt("subject_turns"))
+        assertEquals(9, detail().getInt("subject_turns"))
+        step(19, "completed")
+        assertEquals(10, card().getInt("subject_turns"))
+        assertEquals(10, detail().getInt("subject_turns"))
+        assertEquals(10, archive.page(role, 0).getJSONArray("items").getJSONObject(0).getInt("subject_turns"))
         step(20, "partial")
-        assertTrue(checkNotNull(archive.detail(role, "dream_process", id)).isNull("next_segment_offset"))
+        assertTrue(detail().isNull("next_segment_offset"))
         step(20, "completed")
-        val first = checkNotNull(archive.detail(role, "dream_process", id))
+        val first = detail()
         assertEquals(20, first.getJSONArray("segments").length())
         assertEquals(20, first.getInt("next_segment_offset"))
         val next = checkNotNull(archive.detail(role, "dream_process", id, first.getInt("next_segment_offset")))

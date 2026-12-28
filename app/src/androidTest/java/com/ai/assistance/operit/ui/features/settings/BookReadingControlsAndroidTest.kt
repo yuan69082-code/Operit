@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.filter
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ai.assistance.operit.ui.features.settings.screens.ReadingArticle
 import com.ai.assistance.operit.ui.features.settings.screens.BookshelfLayer
@@ -33,6 +35,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class BookReadingControlsAndroidTest {
@@ -155,6 +159,80 @@ class BookReadingControlsAndroidTest {
         compose.onNodeWithText("学习进度：第一个可读页面").assertExists()
         compose.runOnIdle { assertEquals(listOf(0, 5), requests.toList()) }
     }
+
+    @Test fun reopeningHistoryAfterTwoSuccessfulAnnotationSavesShowsBothNewVersions() {
+        val requests = ConcurrentLinkedQueue<Int>()
+        val history = AtomicReference(listOf(annotationVersion(1, "initial")))
+        val article = mutableStateOf(JSONObject().put("id", "archive-entry").put("url", "https://example.com/article")
+            .put("body", "合成正文").put("user_note", "initial").put("_research_revision", 1))
+        compose.setContent {
+            val record = article.value
+            ReadingBookDialog("归档文章", "合成来源", dismiss = {}) { size ->
+                ReadingArticle(record, "合成助手", size, fetch = {}, source = {}, saveNote = { text ->
+                    val revision = record.getLong("_research_revision") + 1
+                    history.updateAndGet { listOf(annotationVersion(revision, text)) + it }
+                    article.value = JSONObject(record.toString()).put("user_note", text).put("_research_revision", revision)
+                }, skip = {})
+                ReadingVersionPages(record.getString("id"), "entry", record.getLong("_research_revision")) { offset ->
+                    requests.add(offset)
+                    JSONObject().put("history", JSONArray(history.get().drop(offset))).put("next_history_offset", JSONObject.NULL)
+                }
+            }
+        }
+        compose.onNodeWithText("查看进度与随记的旧版本").performScrollTo().performClick()
+        compose.waitUntil(3_000) { compose.onAllNodesWithText("你的批注：initial").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("收起变化记录").performScrollTo().performClick()
+        compose.onNodeWithText("我的批注 · 已保存").performScrollTo().performClick()
+        for (text in listOf("A", "B")) {
+            compose.onNode(hasSetTextAction()).performTextReplacement(text)
+            compose.onNodeWithText("保存批注").performScrollTo().performClick()
+            compose.runOnIdle { assertEquals(text, article.value.getString("user_note")) }
+        }
+        compose.onNodeWithText("查看进度与随记的旧版本").performScrollTo().performClick()
+        compose.waitUntil(3_000) { compose.onAllNodesWithText("你的批注：B").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("你的批注：A").assertExists()
+        compose.onNodeWithText("你的批注：initial").assertExists()
+        compose.runOnIdle { assertEquals(listOf(0, 0), requests.toList()) }
+    }
+
+    @Test fun revisionChangeFromOlderPageRetriesFirstPageAndKeepsPreviousReadOnFailure() {
+        val revision = mutableStateOf(6L)
+        val badRead = AtomicBoolean(false)
+        val versions = AtomicReference(listOf(annotationVersion(6, "上一批")))
+        val requests = ConcurrentLinkedQueue<Int>()
+        compose.setContent {
+            Column {
+                ReadingVersionPages("archive-entry", "entry", revision.value) { offset ->
+                    requests.add(offset)
+                    if (badRead.get()) error("新版第一页读取失败")
+                    val rows = if (offset == 0) versions.get() else listOf(annotationVersion(1, "最早批注"))
+                    JSONObject().put("history", JSONArray(rows))
+                        .put("next_history_offset", if (offset == 0) 5 else JSONObject.NULL)
+                }
+            }
+        }
+        compose.onNodeWithText("查看进度与随记的旧版本").performClick()
+        compose.waitUntil(3_000) { compose.onAllNodesWithText("你的批注：上一批").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("更早版本").performClick()
+        compose.waitUntil(3_000) { compose.onAllNodesWithText("你的批注：最早批注").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle {
+            versions.set(listOf(annotationVersion(7, "最新批注")))
+            badRead.set(true)
+            revision.value = 7L
+        }
+        compose.waitUntil(3_000) { compose.onAllNodesWithText("读取失败 · 新版第一页读取失败").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("你的批注：最早批注").assertExists()
+        compose.onNodeWithText("下方仍显示上次打开的版本页。").assertExists()
+        compose.runOnIdle { badRead.set(false) }
+        compose.onNodeWithText("重新读取旧版本").performClick()
+        compose.waitUntil(3_000) { compose.onAllNodesWithText("你的批注：最新批注").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("你的批注：最早批注").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf(0, 5, 0, 0), requests.toList()) }
+    }
+
+    private fun annotationVersion(revision: Long, note: String) =
+        JSONObject().put("revision", revision).put("recorded_at", revision)
+            .put("record", JSONObject().put("user_note", note))
 
     @Test fun closingNestedReaderFromBottomReturnsToTheTitleListPosition() {
         val items = (1..40).map { JSONObject().put("id", "book-$it").put("title", "合成书 $it") }

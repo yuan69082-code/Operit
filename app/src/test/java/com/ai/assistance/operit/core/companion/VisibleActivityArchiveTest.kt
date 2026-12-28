@@ -17,6 +17,38 @@ import java.io.File
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class VisibleActivityArchiveTest {
+    @Test fun rollingBackTheLaterParagraphKeepsTheEarlierVisibleSummary() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val ref = ActivityNotes.Ref("retained-note-role", "retained-note-chat", "retained-note-activity")
+        val store = CompanionStore(context)
+        store.activityWrite(ref.role, "activity", ref.id, "private") {
+            JSONObject().put("id", ref.id).put("owner", ref.role).put("parent", "private").put("storage_kind", "activity")
+        }
+        val a = "应继续显示的随记 A"
+        val b = "已撤回的随记 B"
+        val stream = ActivityNoteStream(
+            "retained-summary",
+            { key, text, waking -> ActivityNotes.note(context, ref, key, text, waking) },
+            { key -> ActivityNotes.withdraw(context, ref, key) },
+            { key -> ActivityNotes.part(context, ref, key, "private_choice", JSONObject()) },
+        )
+        fun head() = checkNotNull(store.activityRead(ref.role, "activity", ref.id))
+        stream.savepoint("beginning")
+        stream.append("<activity_note>$a</activity_note>")
+        stream.savepoint("after-a")
+        repeat(21) { index -> ActivityNotes.part(context, ref, "unrelated-$index", "private_choice", JSONObject()) }
+        stream.append("<activity_note>$b</activity_note>")
+        assertEquals(b, head().getString("note_preview"))
+
+        stream.rollback("after-a")
+        assertEquals(a, head().getString("note_preview"))
+        assertTrue(head().getBoolean("has_note"))
+
+        stream.rollback("beginning")
+        assertTrue(!head().has("note_preview"))
+        assertTrue(!head().optBoolean("has_note"))
+    }
+
     @Test fun displayNotePreviewKeepsTheFullCharacterAtItsBoundary() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val ref = ActivityNotes.Ref("preview-role", "preview-chat", "preview-activity")

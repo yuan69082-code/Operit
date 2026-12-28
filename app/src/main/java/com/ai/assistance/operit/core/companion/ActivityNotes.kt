@@ -151,13 +151,41 @@ internal object ActivityNotes {
                 archive.activityWrite("waking_note", id, "private") { old -> requireNotNull(old).put("withdrawn", true) }
             }
             if (archive.categoryRow("activity", ref.id) != null) {
+                val preview = latestRetainedNote(archive, ref)?.takeCodePoints(240)
                 archive.activityWrite("activity", ref.id, "private") { old ->
-                    requireNotNull(old).apply { remove("note_preview"); remove("has_note") }
+                    requireNotNull(old).apply {
+                        if (preview == null) {
+                            remove("note_preview")
+                            remove("has_note")
+                        } else {
+                            put("note_preview", preview)
+                            put("has_note", true)
+                        }
+                    }
                 }
             }
             Unit
         }
         // Keep the original paragraph and mark a provider rollback; never present it as final.
+    }
+
+    /** Read the remaining text in the same archive transaction as the withdrawal. */
+    private fun latestRetainedNote(archive: InternalStateArchive, ref: Ref): String? {
+        val pageSize = 21
+        var offset = 0
+        while (true) {
+            val page = archive.categoryPage("activity_part", offset, pageSize, ref.id)
+            for (part in page) {
+                if (part.optBoolean("withdrawn") || part.optString("owner") != ref.role ||
+                    part.optString("source_chat") != ref.chat ||
+                    part.optString("visibility") != "user_visible_private_domain" ||
+                    part.optString("kind") !in setOf("note", "waking")) continue
+                val text = part.optJSONObject("content")?.opt("text") as? String
+                if (!text.isNullOrBlank()) return text
+            }
+            if (page.size < pageSize) return null
+            offset += pageSize
+        }
     }
 
     suspend fun operation(context: Context, ref: Ref, id: String, tool: String, result: ToolResult?, request: com.ai.assistance.operit.data.model.AITool? = null) {
