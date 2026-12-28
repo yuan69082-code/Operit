@@ -1,30 +1,189 @@
-name: Isolated Android 15 startup QA
+name: Isolated Android 15 temporary build and device QA
 on:
   push:
     branches: [test/vio-442-device-qa]
     paths: [.github/workflows/vio-442-emulator-qa.yml]
-permissions: {}
+permissions:
+  contents: read
+
+env:
+  # Google-hosted Central mirror avoids Maven Central shared-runner HTTP 429 limits.
+  # https://docs.cloud.google.com/docs/buildpacks/java#google_cloud_hosted_maven_central_mirror
+  OPERIT_MAVEN_CENTRAL_URL: 'https://maven-central.storage-download.googleapis.com/maven2/'
+  JAVA_VERSION: '21'
+  NODE_VERSION: '22'
+  ANDROID_NDK_VERSION: '25.1.8937393'
+  ANDROID_CMAKE_VERSION: '3.22.1'
+  ANDROID_API_LEVEL: '26'
+  RUST_VERSION: '1.88.0'
+  MANUAL_DEPS_DIR: manual-deps
+
 jobs:
   isolated-avd:
     if: github.repository == 'yuan69082-code/Operit' && github.ref == 'refs/heads/test/vio-442-device-qa'
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 65
     steps:
-      - name: Verify public +442 APK and prepare disposable AVD
+      - name: Checkout source
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          ref: 2912672c72b4001d914b0c97b29d8d4c4e92caae
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Initialize terminal submodule
         shell: bash
         run: |
           set -euo pipefail
+          git submodule sync -- terminal
+          git submodule update --init --recursive --depth 1 terminal
+          git submodule status -- terminal
+          git -C terminal apply --check ../ci/script/embedded-terminal.patch
+          git -C terminal apply ../ci/script/embedded-terminal.patch
+
+      - name: Set up JDK
+        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: gradle
+
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699 # v4
+        with:
+          packages: ''
+
+      - name: Install Android SDK, NDK and CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "platforms;android-36" \
+            "build-tools;34.0.0" \
+            "build-tools;35.0.0" \
+            "ndk;$ANDROID_NDK_VERSION" \
+            "cmake;$ANDROID_CMAKE_VERSION"
+
+      - name: Restore Android CMake source cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            **/.cxx/operit_deps/*-src
+          key: android-cmake-sources-${{ runner.os }}-${{ runner.arch }}-arm64-v8a-ndk-${{ env.ANDROID_NDK_VERSION }}-cmake-${{ env.ANDROID_CMAKE_VERSION }}-${{ hashFiles('cmake/**', '**/CMakeLists.txt', '**/*.cmake', '**/build.gradle.kts', 'gradle.properties') }}
+
+      - name: Restore Android dependency cache
+        id: cache-manual-deps
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ env.MANUAL_DEPS_DIR }}
+          key: android-full-deps-${{ runner.os }}-${{ hashFiles('ci/script/download_android_dependencies.sh', 'ci/script/prepare_android_dependencies.py') }}
+
+      - name: Restore generated STT asset cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: app/build/generated/stt-model-assets
+          key: stt-model-assets-${{ runner.os }}-${{ hashFiles('app/config/stt-model-assets.properties') }}
+
+      - name: Download Android dependencies
+        if: steps.cache-manual-deps.outputs.cache-hit != 'true'
+        run: bash ci/script/download_android_dependencies.sh full "$MANUAL_DEPS_DIR"
+
+      - name: Prepare Android dependencies
+        run: |
+          python3 ci/script/prepare_android_dependencies.py \
+            --profile full \
+            --archives "$MANUAL_DEPS_DIR" \
+            --repository "$GITHUB_WORKSPACE"
+
+      - name: Restore native ripgrep cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tools/native_ripgrep/target
+          key: native-ripgrep-arm64-${{ runner.os }}-${{ runner.arch }}-ndk-${{ env.ANDROID_NDK_VERSION }}-api-${{ env.ANDROID_API_LEVEL }}-rust-${{ env.RUST_VERSION }}-${{ hashFiles('tools/native_ripgrep/Cargo.toml', 'tools/native_ripgrep/Cargo.lock', 'tools/native_ripgrep/**/*.rs', 'tools/native_ripgrep/build_native_ripgrep.ps1') }}
+
+      - name: Build native ripgrep
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup target add --toolchain "$RUST_VERSION" aarch64-linux-android
+          cargo "+$RUST_VERSION" build \
+            --manifest-path tools/native_ripgrep/Cargo.toml \
+            --release \
+            --target aarch64-linux-android \
+            --locked
+          install -Dm755 \
+            tools/native_ripgrep/target/aarch64-linux-android/release/liboperit_ripgrep.so \
+            app/src/main/jniLibs/arm64-v8a/liboperit_ripgrep.so
+          test -s app/src/main/jniLibs/arm64-v8a/liboperit_ripgrep.so
+
+      - name: Install JavaScript dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install -g pnpm@10.34.5
+          npm ci --no-audit --no-fund
+          npm --prefix web-chat ci --no-audit --no-fund
+
+      - name: Build WebChat assets
+        run: |
+          npm run build:webchat
+
+      - name: Build bundled ToolPkg packages
+        run: |
+          npm run build:examples:github
+          python3 tools/example_packages/sync_example_packages.py --no-hot-reload
+
+      - name: Configure Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Assemble only for disposable offline QA on this runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 2912672c72b4001d914b0c97b29d8d4c4e92caae
+          test -z "${OPERIT_DEBUG_KEYSTORE_FILE:-}"
+          test -z "${OPERIT_PERSONAL_BUILD_NUMBER:-}"
           mkdir evidence
+          test -c /dev/kvm
+          git show -s --format='%H %T' >evidence/test-source.txt
+          chmod +x ./gradlew
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk isolated.apk
+          sha256sum isolated.apk | tee evidence/digest.txt
+      - name: Verify temporary debug signature and boot a new emulator
+        shell: bash
+        run: |
+          set -euo pipefail
           test -c /dev/kvm
           if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
           test -w /dev/kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          curl -fsSL --retry 2 --max-time 120 https://github.com/yuan69082-code/Operit/releases/download/shared-v1.12.2-pc.1+442/app-debug.apk -o baseline.apk
-          echo "7578cea21c18d5038b5d03b3ad976eecf9d0daaec46efeadfc7c8d7f69fee813  baseline.apk" | tee evidence/digest.txt | sha256sum --check
           image='system-images;android-35;google_apis;x86_64'
           sdkmanager "$image" 'emulator' 'platform-tools' 'build-tools;35.0.0' > /tmp/vio-sdk.log
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs baseline.apk > evidence/cert.txt
-          grep -F '11aab8ecd6c292e507fe4d75c9f6ae7bb6da535262b91d8c9618af815c4992dc' evidence/cert.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs isolated.apk > evidence/cert.txt
+          if grep -F '11aab8ecd6c292e507fe4d75c9f6ae7bb6da535262b91d8c9618af815c4992dc' evidence/cert.txt; then exit 1; fi
           export ANDROID_AVD_HOME="$RUNNER_TEMP/vio-test-avd"
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           mkdir -p "$ANDROID_AVD_HOME/isolated442.avd"
@@ -79,9 +238,9 @@ jobs:
           grep -qx enabled evidence/imaging.txt
           grep -q arm64-v8a evidence/imaging.txt
           pkg=com.ai.assistance.operit.debug
-          timeout 180 adb install baseline.apk | tee evidence/install.txt
+          timeout 180 adb install isolated.apk | tee evidence/install.txt
           adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee evidence/identity.txt
-          grep -F 'versionCode=5300442' evidence/identity.txt
+          grep -E 'versionCode=53( |$)' evidence/identity.txt
           collect_qa_screen() {
             name="$1"
             adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' |tee "evidence/$name.focus"
@@ -354,6 +513,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-shelf-442
+          name: android15-shelf-qa-2912672c
           path: evidence/
           retention-days: 7
