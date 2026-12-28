@@ -800,7 +800,8 @@ class ChatHistoryManager private constructor(private val context: Context) {
                     ContactLedger.recordInsert(db, role, chatId, messageToPersist.timestamp, null)
                     recipient = role
                 } else {
-                    ContactLedger.recordAuthor(db, role, chatId, inserted, messageToPersist.timestamp)
+                    ContactLedger.recordAuthor(db, role, chatId, inserted, messageToPersist.timestamp,
+                        streaming = messageToPersist.contentStream != null)
                 }
             }
             inserted
@@ -1436,7 +1437,24 @@ class ChatHistoryManager private constructor(private val context: Context) {
                             orderIndex = existingMessage.orderIndex,
                             messageId = existingMessage.messageId
                         )
-                    messageDao.updateMessage(updatedMessageEntity)
+                    val writer = com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
+                    if (existingMessage.sender == "ai" || existingMessage.sender == "assistant") {
+                        database.withTransaction {
+                            val db = database.openHelper.writableDatabase
+                            val id = existingMessage.messageId
+                            ContactLedger.prepareEdit(db)
+                            val streamWriter = writer?.takeIf {
+                                existingMessage.sender == message.sender &&
+                                    message.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL &&
+                                    (message.contentStream != null || message.completedAt > 0) &&
+                                    ContactLedger.ownsStream(db, it, chatId, id, message.timestamp)
+                            }
+                            messageDao.updateMessage(updatedMessageEntity)
+                            if (streamWriter != null) ContactLedger.advanceStream(db, id, streamWriter, message.contentStream != null)
+                        }
+                    } else {
+                        messageDao.updateMessage(updatedMessageEntity)
+                    }
 
                     if (shouldUpdateChatMetadata) {
                         // 更新聊天元数据时间戳

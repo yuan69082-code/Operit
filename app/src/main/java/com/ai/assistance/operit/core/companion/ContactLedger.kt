@@ -21,19 +21,61 @@ internal object ContactLedger {
 
     // The current assignee can read visible history, but is not necessarily
     // its author. Only a host-confirmed sender at insertion supplies that fact.
-    fun recordAuthor(db: SupportSQLiteDatabase, author: String, chat: String, id: Long, at: Long) {
+    fun recordAuthor(db: SupportSQLiteDatabase, author: String, chat: String, id: Long, at: Long, streaming: Boolean = false) {
         check(db.inTransaction())
         SubjectStateBoundary.authorize(author, AssistantScope.callerId())
         db.execSQL("CREATE TABLE IF NOT EXISTS local_message_authors (" +
             "message INTEGER PRIMARY KEY REFERENCES messages(messageId) ON DELETE CASCADE, " +
-            "chat TEXT NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL)")
+            "chat TEXT NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, streaming INTEGER NOT NULL DEFAULT 0)")
+        installEditTrigger(db)
+        db.execSQL("INSERT INTO local_message_authors(message,chat,at,author) VALUES(?,?,?,?)",
+            arrayOf<Any>(id, chat, at, author))
+        if (streaming) {
+            // Earlier candidates have no stream evidence. Do not infer it from
+            // old timestamps, an empty provider name, or an unfinished import.
+            if (!hasStreamField(db))
+                db.execSQL("ALTER TABLE local_message_authors ADD COLUMN streaming INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE local_message_authors SET streaming=1 WHERE message=?", arrayOf<Any>(id))
+        }
+    }
+
+    private fun installEditTrigger(db: SupportSQLiteDatabase) {
         // Editing a body can retain both its primary key and timestamp. Keep a
         // negative entry so an edited wake cannot re-use legacy trigger evidence.
         db.execSQL("CREATE TRIGGER IF NOT EXISTS detach_edited_author AFTER UPDATE OF content,sender,displayMode ON messages " +
             "WHEN NEW.content IS NOT OLD.content OR NEW.sender IS NOT OLD.sender OR NEW.displayMode IS NOT OLD.displayMode " +
             "BEGIN UPDATE local_message_authors SET author='' WHERE message=OLD.messageId; END")
-        db.execSQL("INSERT INTO local_message_authors(message,chat,at,author) VALUES(?,?,?,?)",
-            arrayOf<Any>(id, chat, at, author))
+    }
+
+    fun prepareEdit(db: SupportSQLiteDatabase) {
+        // The first write after an upgrade may edit a pre-existing message.
+        check(db.inTransaction())
+        if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_message_authors' " +
+                "AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='detach_edited_author')")
+                .use { it.moveToFirst() }) installEditTrigger(db)
+    }
+
+    private fun hasStreamField(db: SupportSQLiteDatabase): Boolean =
+        db.query("PRAGMA table_info(local_message_authors)").use { rows ->
+            while (rows.moveToNext()) if (rows.getString(1) == "streaming") return@use true
+            false
+        }
+
+    /** Only a verified live writer can carry attribution across a streaming body change. */
+    fun ownsStream(db: SupportSQLiteDatabase, role: String, chat: String, id: Long, at: Long): Boolean {
+        check(db.inTransaction())
+        if (!hasStreamField(db)) return false
+        return db.query("SELECT 1 FROM local_message_authors a JOIN chats c ON c.id=a.chat " +
+            "JOIN messages m ON m.messageId=a.message AND m.chatId=a.chat AND m.timestamp=a.at " +
+            "WHERE a.message=? AND a.chat=? AND a.at=? AND a.author=? AND a.streaming=1 AND c.characterCardId=a.author " +
+            "AND COALESCE(c.characterGroupId,'')='' AND m.displayMode='NORMAL' AND m.selectedVariantIndex=0 AND m.completedAt=0",
+            arrayOf<Any>(id, chat, at, role)).use { it.moveToFirst() }
+    }
+
+    fun advanceStream(db: SupportSQLiteDatabase, id: Long, role: String, streaming: Boolean) {
+        check(db.inTransaction())
+        db.execSQL("UPDATE local_message_authors SET author=?, streaming=? WHERE message=?",
+            arrayOf<Any>(role, if (streaming) 1 else 0, id))
     }
 
     /** Promoting a candidate replaces the version even when the text is identical. */
