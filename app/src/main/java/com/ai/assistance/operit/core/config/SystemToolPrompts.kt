@@ -176,7 +176,7 @@ object SystemToolPrompts {
             ),
             ToolPrompt(
                 name = "create_file",
-                description = "Create a new file by delegating to apply_file with type=create.",
+                description = "Create a new file without replacing an existing one. Pass new once, including an empty string for a blank file. Exclusive creation is unsupported on SSH.",
                 parametersStructured = listOf(
                     ToolParameterSchema(name = "path", type = "string", description = "file path", required = true),
                     ToolParameterSchema(name = "new", type = "string", description = "full file content for the new file", required = true),
@@ -328,7 +328,7 @@ object SystemToolPrompts {
             ),
             ToolPrompt(
                 name = "create_file",
-                description = "通过委托给 apply_file 且 type=create 来创建新文件。",
+                description = "创建新文件，同名原件保持不变。new 只传一次，空字符串表示空文件。当前 SSH 接口不支持排他新建。",
                 parametersStructured = listOf(
                     ToolParameterSchema(name = "path", type = "string", description = "文件路径", required = true),
                     ToolParameterSchema(name = "new", type = "string", description = "新文件的完整内容", required = true),

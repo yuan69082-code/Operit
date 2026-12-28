@@ -456,6 +456,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         
         try {
             readDocument(tool, path)?.let { return it }
+            DocumentFileReader.nonPdfPageError(tool, path, "android")?.let { return it }
             // First check if the file exists using shell command
             val existsResult =
                     AndroidShellExecutor.executeShellCommand(
@@ -477,6 +478,18 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                 return DocumentFileReader.unsupported(tool, "android", path)
             super.handleSpecialFileRead(tool, path, fileExt)?.let { return it }
 
+            // A line-oriented shell can trim whitespace and replace malformed UTF-8.
+            // Carry bytes across it, then validate the same payload the editor sees.
+            if (textOnly) {
+                val stat = AndroidShellExecutor.executeShellCommand("stat -Lc %s ${shQuote(path)}")
+                val size = stat.stdout.trim().toLongOrNull()
+                if (!stat.success || size == null || size < 0) throw java.io.IOException("无法确认文件大小。")
+                val raw = AndroidShellExecutor.executeShellCommand("base64 < ${shQuote(path)}")
+                if (!raw.success || raw.exitCode != 0) throw java.io.IOException("无法完整读取文件。")
+                val bytes = ToolInputs.decodeBinary(raw.stdout.trim())
+                    ?: throw java.io.IOException("文件传输不完整。")
+                return DocumentFileReader.editableText(tool, path, "android", bytes, size)
+            }
             // For text-like files, use shell `cat` to read full content
             val result = AndroidShellExecutor.executeShellCommand("cat ${shQuote(path)}")
             if (result.success) {
@@ -548,6 +561,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
         try {
             readDocument(tool, path)?.let { return it }
+            DocumentFileReader.nonPdfPageError(tool, path, "android")?.let { return it }
             val fileExt = path.substringAfterLast('.', "").lowercase()
 
             // For special types, full read then truncate text is the only way.
@@ -802,219 +816,19 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             return super.writeFile(tool)
         }
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
-        val content = tool.parameters.find { it.name == "content" }?.value
+        val content = tool.parameters.singleOrNull { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
         val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
-        
+        val createOnly = ToolInputs.createOnly(tool) ?: return ToolInputs.invalidCreateOnly(tool)
+
         // 如果是Operit内部存储路径，使用super的高权限方法
         if (isOperitInternalPath(path)) {
             return super.writeFile(tool)
         }
 
-        if (path.isBlank()) {
-            return ToolResult(
-                    toolName = tool.name,
-                    success = false,
-                    result =
-                            FileOperationData(
-                                    operation = "write",
-                                    path = "",
-                                    successful = false,
-                                    details = "Path parameter is required"
-                            ),
-                    correctableInput = true,
-                    error = "Path parameter is required"
-            )
-        }
-
-        return try {
-            // 确保目标目录存在
-            val directory = File(path).parent
-            if (directory != null) {
-                val mkdirResult = AndroidShellExecutor.executeShellCommand("mkdir -p '$directory'")
-                if (!mkdirResult.success) {
-                    AppLogger.w(TAG, "Warning: Failed to create parent directory: ${mkdirResult.stderr}")
-                }
-            }
-
-            // 直接使用echo命令写入内容
-            // 对内容进行base64编码，避免特殊字符问题
-            val contentBase64 =
-                    android.util.Base64.encodeToString(
-                            content.toByteArray(),
-                            android.util.Base64.NO_WRAP
-                    )
-
-            // 使用两种写入方法中的一种:
-            // 方法1: 使用base64命令解码并写入文件（大内容时分块，避免命令行过长）
-            val redirectOperator = if (append) ">>" else ">"
-            val maxInlineBase64 = 32768
-            val base64ChunkSize = 16384 // 4的倍数，保证base64解码边界正确
-            val writeResult =
-                    if (contentBase64.length <= maxInlineBase64) {
-                        AndroidShellExecutor.executeShellCommand(
-                                "echo '$contentBase64' | base64 -d $redirectOperator '$path'"
-                        )
-                    } else {
-                        var chunkSuccess = true
-                        var firstChunk = true
-                        var index = 0
-                        while (index < contentBase64.length) {
-                            val end = (index + base64ChunkSize).coerceAtMost(contentBase64.length)
-                            val chunk = contentBase64.substring(index, end)
-                            val chunkRedirect = if (firstChunk) redirectOperator else ">>"
-                            val chunkResult =
-                                    AndroidShellExecutor.executeShellCommand(
-                                            "echo '$chunk' | base64 -d $chunkRedirect '$path'"
-                                    )
-                            if (!chunkResult.success) {
-                                AppLogger.e(
-                                        TAG,
-                                        "Failed to write base64 chunk: ${chunkResult.stderr}"
-                                )
-                                chunkSuccess = false
-                                break
-                            }
-                            firstChunk = false
-                            index = end
-                        }
-                        if (chunkSuccess) {
-                            AndroidShellExecutor.CommandResult(true, "", "", 0)
-                        } else {
-                            AndroidShellExecutor.CommandResult(false, "", "Failed to write base64 chunks")
-                        }
-                    }
-
-            if (!writeResult.success) {
-                AppLogger.e(TAG, "Failed to write with base64 method: ${writeResult.stderr}")
-                if (content.length > maxInlineBase64) {
-                    return ToolResult(
-                            toolName = tool.name,
-                            success = false,
-                            result =
-                                    FileOperationData(
-                                            operation = if (append) "append" else "write",
-                                            path = path,
-                                            successful = false,
-                                            details =
-                                                    "Failed to write to file: ${writeResult.stderr}"
-                                    ),
-                            error = "Failed to write to file: ${writeResult.stderr}"
-                    )
-                }
-                // 方法2: 尝试直接写入，无需base64（仅适用于较小内容）
-                val fallbackResult =
-                        AndroidShellExecutor.executeShellCommand(
-                                "printf '%s' '$content' $redirectOperator '$path'"
-                        )
-                if (!fallbackResult.success) {
-                    return ToolResult(
-                            toolName = tool.name,
-                            success = false,
-                            result =
-                                    FileOperationData(
-                                            operation = if (append) "append" else "write",
-                                            path = path,
-                                            successful = false,
-                                            details =
-                                                    "Failed to write to file: ${fallbackResult.stderr}"
-                                    ),
-                            error = "Failed to write to file: ${fallbackResult.stderr}"
-                    )
-                }
-            }
-
-            // 验证写入是否成功
-            val verifyResult =
-                    AndroidShellExecutor.executeShellCommand(
-                            "test -f '$path' && echo 'exists' || echo 'not exists'"
-                    )
-            if (verifyResult.stdout.trim() != "exists") {
-                return ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result =
-                                FileOperationData(
-                                        operation = if (append) "append" else "write",
-                                        path = path,
-                                        successful = false,
-                                        details =
-                                                "Write command completed but file does not exist. Possible permission issue."
-                                ),
-                        error =
-                                "Write command completed but file does not exist. Possible permission issue."
-                )
-            }
-
-            // 检查文件大小确认内容被写入
-            val sizeResult =
-                    AndroidShellExecutor.executeShellCommand(
-                            "stat -c %s '$path' 2>/dev/null || echo '0'"
-                    )
-            val size = sizeResult.stdout.trim().toLongOrNull() ?: 0
-            if (size == 0L && content.isNotEmpty()) {
-                // 文件存在但是大小为0，可能写入失败
-                return ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result =
-                                FileOperationData(
-                                        operation = if (append) "append" else "write",
-                                        path = path,
-                                        successful = false,
-                                        details =
-                                                "File was created but appears to be empty. Possible write failure."
-                                ),
-                        error = "File was created but appears to be empty. Possible write failure."
-                )
-            }
-
-            val operation = if (append) "append" else "write"
-            val details = if (append) "Content appended to $path" else "Content written to $path"
-
-            return ToolResult(
-                    toolName = tool.name,
-                    success = true,
-                    result =
-                            FileOperationData(
-                                    operation = operation,
-                                    path = path,
-                                    successful = true,
-                                    details = details
-                            ),
-                    error = ""
-            )
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Error writing to file", e)
-
-            // 提供更具体的错误信息
-            val errorMessage =
-                    when {
-                        e is InterruptedException ||
-                                e.message?.contains("interrupted", ignoreCase = true) == true ->
-                                "ADB connection interrupted, possibly due to network instability. Please check ADB connection and retry. Error details: ${e.message}"
-                        e is java.net.SocketException ||
-                                e.message?.contains("socket", ignoreCase = true) == true ->
-                                "ADB network connection exception, please check if device is still connected and retry. Error details: ${e.message}"
-                        e is java.io.IOException -> "File IO error: ${e.message}. Please check if the file path has write permission."
-                        e.message?.contains("permission", ignoreCase = true) == true ->
-                                "Permission denied, cannot write to file: ${e.message}. Please check if the app has appropriate permissions."
-                        else -> "Error writing to file: ${e.message}"
-                    }
-
-            return ToolResult(
-                    toolName = tool.name,
-                    success = false,
-                    result =
-                            FileOperationData(
-                                    operation = if (append) "append" else "write",
-                                    path = path,
-                                    successful = false,
-                                    details = errorMessage
-                            ),
-                    error = errorMessage
-            )
-        }
+        return DebuggerFileWrite({ command -> AndroidShellExecutor.executeShellCommand(command) }).write(
+            tool.name, path, content, append, createOnly
+        )
     }
 
     /** Delete a file or directory */
@@ -1336,16 +1150,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
     /** Copy a file or directory */
     override suspend fun copyFile(tool: AITool): ToolResult {
-        // 检查是否是 Linux 环境或跨环境操作
-        val environment = tool.parameters.find { it.name == "environment" }?.value
-        val sourceEnvironment = tool.parameters.find { it.name == "source_environment" }?.value
-        val destEnvironment = tool.parameters.find { it.name == "dest_environment" }?.value
-        
-        // 确定源和目标环境
-        val srcEnv = sourceEnvironment ?: environment ?: "android"
-        val dstEnv = destEnvironment ?: environment ?: "android"
-        
-        // 如果是 Linux 环境或跨环境操作，委托给父类处理
+        val (srcEnv, dstEnv) = ToolInputs.copyEnvironments(tool)
         if (!srcEnv.equals("android", true) || !dstEnv.equals("android", true)) {
             return super.copyFile(tool)
         }

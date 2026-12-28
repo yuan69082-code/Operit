@@ -1375,6 +1375,11 @@ open class StandardFileSystemTools(protected val context: Context) {
 
             // Check if file is text-like by analyzing content
             if (FileUtils.isTextLike(file)) {
+                DocumentFileReader.nonPdfPageError(tool, path, "android")?.let { return it }
+                if (textOnly) {
+                    val size = file.length()
+                    return DocumentFileReader.editableText(tool, path, "android", file.readBytes(), size)
+                }
                 val content = file.readText()
                 return ToolResult(
                     toolName = tool.name,
@@ -1670,9 +1675,10 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun writeFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val content = tool.parameters.find { it.name == "content" }?.value
+        val content = tool.parameters.singleOrNull { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
         val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
+        val createOnly = ToolInputs.createOnly(tool) ?: return ToolInputs.invalidCreateOnly(tool)
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -1715,7 +1721,10 @@ open class StandardFileSystemTools(protected val context: Context) {
                 }
 
                 // Write content to file
-                if (append && file.exists()) {
+                if (createOnly) {
+                    java.nio.file.Files.newOutputStream(file.toPath(), java.nio.file.StandardOpenOption.CREATE_NEW,
+                        java.nio.file.StandardOpenOption.WRITE).use { it.write(content.toByteArray()) }
+                } else if (append) {
                     file.appendText(content)
                 } else {
                     file.writeText(content)
@@ -1775,6 +1784,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                     ),
                     error = ""
                 )
+            } catch (e: java.nio.file.FileAlreadyExistsException) {
+                ToolInputs.rejected(tool, "文件已存在，未覆盖。请选择其他名称或打开原文件编辑。")
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Error writing to file", e)
 
@@ -1810,7 +1821,7 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun writeFileBinary(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val base64Content = tool.parameters.find { it.name == "base64Content" }?.value
+        val base64Content = tool.parameters.singleOrNull { it.name == "base64Content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "base64Content")
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
@@ -2301,6 +2312,7 @@ open class StandardFileSystemTools(protected val context: Context) {
     ): ToolResult {
         val fromLinux = isLinuxEnvironment(sourceEnvironment)
         var started = false
+        var madeDirectory = false
         var files = 0L
         var bytes = 0L
         return try {
@@ -2320,7 +2332,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     started = true
                     if (fromLinux) {
-                        if (!local.mkdirs() && !local.isDirectory) throw IOException("Cannot create $dst")
+                        if (local.mkdirs()) madeDirectory = true
+                        else if (!local.isDirectory) throw IOException("Cannot create $dst")
                     } else {
                         val result = provider.createDirectory(dst, createParents = true)
                         if (!result.success) throw IOException(result.message)
@@ -2340,7 +2353,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 started = true
                 if (fromLinux) {
-                    local.parentFile?.mkdirs()
+                    if (local.parentFile?.mkdirs() == true) madeDirectory = true
                     local.writeBytes(data)
                 } else {
                     val result = provider.writeFileBytes(dst, data)
@@ -2351,15 +2364,18 @@ open class StandardFileSystemTools(protected val context: Context) {
             }
             copyEntry(sourcePath, destPath)
             val details = "Copied $sourceEnvironment:$sourcePath to $destEnvironment:$destPath ($files files, $bytes bytes)"
-            ToolResult(toolName, true, FileOperationData(operation = "copy", path = sourcePath,
+            ToolResult(toolName, true, FileOperationData(operation = "copy", env = sourceEnvironment, path = sourcePath,
                 successful = true, details = details, destination = destPath), error = "")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             val status = if (started) "Destination may be incomplete. Check it before retrying." else "Destination untouched."
-            val error = "Cross-environment copy failed: ${e.message}. $status"
-            ToolResult(toolName, false, FileOperationData(operation = "copy", path = sourcePath,
-                successful = false, details = error, destination = destPath), error = error)
+            val error = "Copy $sourceEnvironment:$sourcePath to $destEnvironment:$destPath failed after $files files. ${e.message}. $status"
+            val confirmedChange = files > 0 || madeDirectory
+            ToolResult(toolName, false, FileOperationData(operation = "copy", env = sourceEnvironment, path = sourcePath,
+                successful = false, details = error, destination = destPath,
+                changed = if (confirmedChange) true else if (started) null else false), error = error,
+                executionStatus = if (confirmedChange) "partial" else if (started) "unknown" else null)
         }
     }
 
@@ -2367,9 +2383,6 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun copyFile(tool: AITool): ToolResult {
         val sourcePath = tool.parameters.find { it.name == "source" }?.value ?: ""
         val destPath = tool.parameters.find { it.name == "destination" }?.value ?: ""
-        val sourceEnvironment = tool.parameters.find { it.name == "source_environment" }?.value
-        val destEnvironment = tool.parameters.find { it.name == "dest_environment" }?.value
-        val environment = tool.parameters.find { it.name == "environment" }?.value
         val recursive =
             tool.parameters.find { it.name == "recursive" }?.value?.toBoolean() ?: true
 
@@ -2390,9 +2403,7 @@ open class StandardFileSystemTools(protected val context: Context) {
             )
         }
 
-        // 确定源和目标环境
-        val srcEnv = (sourceEnvironment ?: environment).orEmpty().ifBlank { "android" }
-        val dstEnv = (destEnvironment ?: environment).orEmpty().ifBlank { "android" }
+        val (srcEnv, dstEnv) = ToolInputs.copyEnvironments(tool)
         if (listOf(srcEnv, dstEnv).any { !it.equals("android", true) && !isLinuxEnvironment(it) && !isSafEnvironment(it) }) {
             return ToolInputs.rejected(tool, "Unknown copy environment. Use android, linux or repo:<id>.")
         }
@@ -3448,7 +3459,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun createFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val newContent = tool.parameters.find { it.name == "new" }?.value ?: ""
+        val newContent = tool.parameters.singleOrNull { it.name == "new" }?.value
+            ?: return ToolInputs.missingWriteContent(tool, "new")
 
         val applyResult = applyFile(
             AITool(
@@ -3500,7 +3512,7 @@ open class StandardFileSystemTools(protected val context: Context) {
         val environment = tool.parameters.find { it.name == "environment" }?.value
         val typeParam = tool.parameters.find { it.name == "type" }?.value
         val oldParam = tool.parameters.find { it.name == "old" }?.value
-        val newParam = tool.parameters.find { it.name == "new" }?.value
+        val newParam = tool.parameters.singleOrNull { it.name == "new" }?.value
         // The write receipt is authoritative. An optional diff is not a second write.
         fun writtenDiff(before: String, after: String): String? = try {
             FileBindingService(context).generateUnifiedDiff(before, after)
@@ -3509,6 +3521,17 @@ open class StandardFileSystemTools(protected val context: Context) {
         } catch (failure: Exception) {
             AppLogger.e(TAG, "File written, unable to generate preview", failure)
             null
+        }
+        // A dispatched operation may have changed the target. Preserve its receipt
+        // through apply_file and the create_file/edit_file aliases.
+        fun writeFailure(result: ToolResult, operation: String, message: String): ToolResult {
+            val receipt = result.result as? FileOperationData
+            return result.copy(
+                toolName = tool.name,
+                result = FileOperationData(operation = operation, env = receipt?.env ?: environment.orEmpty().ifBlank { "android" },
+                    path = path, successful = false, details = message, destination = receipt?.destination, changed = receipt?.changed),
+                error = message
+            )
         }
         ToolProgressBus.update(tool.name, 0f, "Preparing...")
         try {
@@ -3601,8 +3624,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                     return@flow
                 }
 
-                val newContent = newParam ?: ""
-                if (newContent.isBlank()) {
+                val newContent = newParam
+                if (newContent == null) {
                     emit(
                         ToolResult(
                             toolName = tool.name,
@@ -3633,6 +3656,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                                 listOf(
                                     ToolParameter("path", path),
                                     ToolParameter("content", newContent),
+                                    ToolParameter("create_only", "true"),
                                     ToolParameter("environment", environment ?: "")
                                 )
                         )
@@ -3661,28 +3685,14 @@ open class StandardFileSystemTools(protected val context: Context) {
                         )
                     )
                 } else {
-                    emit(
-                        ToolResult(
-                            toolName = tool.name,
-                            success = false,
-                            result =
-                                FileOperationData(
-                                    operation = "create",
-                                    env = environment.orEmpty().trim().ifBlank { "android" },
-                                    path = path,
-                                    successful = false,
-                                    details = "Failed to create new file: ${writeResult.error}"
-                                ),
-                            error = "Failed to create new file: ${writeResult.error}"
-                        )
-                    )
+                    emit(writeFailure(writeResult, "create", "Failed to create new file: ${writeResult.error}"))
                 }
                 return@flow
             }
 
             if (operationType == "create") {
                 val errorMsg =
-                    "If you need to rewrite a whole existing file: do NOT use apply_file to overwrite it. Instead, call delete_file first, then write_file."
+                    "The file already exists. Read it and use apply_file with type=replace and matching old/new text, or create a different file. Keep the original until the new content is verified."
                 emit(
                     ToolResult(
                         toolName = tool.name,
@@ -3734,7 +3744,11 @@ open class StandardFileSystemTools(protected val context: Context) {
                 return@flow
             }
 
-            val originalContent = (readResult.result as? FileContentData)?.content ?: ""
+            val originalContent = (readResult.result as? FileContentData)?.content
+            if (originalContent == null) {
+                emit(ToolResult(tool.name, false, StringResultData(""), "No editable file content returned. No write attempted."))
+                return@flow
+            }
 
             val editOperations =
                 when (operationType) {
@@ -3867,22 +3881,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 )
 
             if (!writeResult.success) {
-                emit(
-                    ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result =
-                        FileOperationData(
-                            operation = "apply",
-                            env = environment.orEmpty().trim().ifBlank { "android" },
-                            path = path,
-                            successful = false,
-                            details =
-                            "Failed to write merged content: ${writeResult.error}"
-                        ),
-                        error = "Failed to write merged content: ${writeResult.error}"
-                    )
-                )
+                emit(writeFailure(writeResult, "apply", "Failed to write merged content: ${writeResult.error}"))
                 return@flow
             }
 

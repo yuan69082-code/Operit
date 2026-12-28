@@ -6,6 +6,9 @@ import com.ai.assistance.operit.data.model.ToolResult
 /** Only use at an input boundary, before the requested operation can have taken effect.
  * Never infer this from exception text, a package payload or a failed write. */
 internal object ToolInputs {
+    // An in-process consistency check from the editor. Never a routing key or an authorization.
+    const val WORKSPACE_LINUX_SOURCE = "__operit_workspace_linux_source"
+
     class Invalid(message: String) : IllegalArgumentException(message)
 
     fun rejected(tool: AITool, error: String) =
@@ -13,7 +16,37 @@ internal object ToolInputs {
 
     // An explicit empty value creates or clears a file. Omitting the field authorizes no write.
     fun missingWriteContent(tool: AITool, field: String) =
-        rejected(tool, "缺少必填参数 $field，未写入文件。需要空文件时请明确传入空字符串。")
+        if (tool.parameters.count { it.name == field } > 1) duplicateField(tool, field)
+        else rejected(tool, "缺少必填参数 $field，未写入文件。需要空文件时请明确传入空字符串。")
+
+    private fun duplicateField(tool: AITool, field: String) =
+        rejected(tool, "参数 $field 只能传一次。请核对后再提交，文件未写入。")
+
+    // XML keeps repeated arguments. Do not let an earlier empty element override
+    // the actual payload or silently pick one of two destinations.
+    private val fileFields = mapOf(
+        "write_file" to setOf("path", "environment", "content", "append", "create_only"),
+        "write_file_binary" to setOf("path", "environment", "base64Content"),
+        "create_file" to setOf("path", "environment", "new"),
+        "edit_file" to setOf("path", "environment", "old", "new"),
+        "apply_file" to setOf("path", "environment", "type", "old", "new"),
+        "copy_file" to setOf("source", "destination", "environment", "source_environment", "dest_environment", "recursive")
+    )
+
+    /** An empty per-end argument means the shared environment. The cloud URI plus
+     * local absolute path form predates per-end fields and keeps its local endpoint. */
+    fun copyEnvironments(tool: AITool): Pair<String, String> {
+        fun field(name: String) = tool.parameters.firstOrNull { it.name == name }?.value?.takeUnless { it.isBlank() }
+        val common = field("environment") ?: "android"
+        val from = field("source_environment")
+        val to = field("dest_environment")
+        if (from == null && to == null && common.startsWith("repo:", true)) {
+            val sourceUri = field("source")?.startsWith("content://", true) == true
+            val destinationUri = field("destination")?.startsWith("content://", true) == true
+            if (sourceUri != destinationUri) return if (sourceUri) common to "android" else "android" to common
+        }
+        return (from ?: common) to (to ?: common)
+    }
 
     // String.toBoolean() maps every typo to false, which means overwrite here.
     private fun flag(tool: AITool, key: String): Boolean? {
@@ -107,6 +140,12 @@ internal object ToolInputs {
     // Shared by foreground, scheduled, streamed and proxied calls. An executor
     // rejection here precedes invoke(), including for MCP and package tools.
     fun rejection(tool: AITool, executor: ToolExecutor): ToolResult? {
+        fileFields[tool.name]?.let { singular ->
+            val seen = mutableSetOf<String>()
+            for ((name, _) in tool.parameters) {
+                if (name in singular && !seen.add(name)) return duplicateField(tool, name)
+            }
+        }
         val payload = when (tool.name) {
             "write_file" -> "content"
             "write_file_binary" -> "base64Content"

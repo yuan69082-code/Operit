@@ -50,9 +50,7 @@ import androidx.compose.ui.zIndex
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.FileContentData
-import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ChatHistory
-import com.ai.assistance.operit.data.model.ToolParameter
 import com.ai.assistance.operit.ui.common.markdown.StreamMarkdownRenderer
 import com.ai.assistance.operit.ui.common.rememberLocal
 import com.ai.assistance.operit.ui.features.chat.components.rememberCompactDialogMetrics
@@ -211,11 +209,6 @@ fun WorkspaceManager(
         }
     }
 
-    fun withWorkspaceEnvParams(base: List<ToolParameter>): List<ToolParameter> {
-        if (workspaceEnv.isNullOrBlank()) return base
-        return base + ToolParameter("environment", workspaceEnv)
-    }
-
     // 将 webViewHandler 和 webView 实例提升到 remember 中，使其在重组中保持稳定
     val webViewHandler =
             remember(context) {
@@ -282,10 +275,12 @@ fun WorkspaceManager(
 
     // 文件管理和标签状态 - 使用内存态，避免编辑大文件时频繁持久化整份内容
     var showFileManager by remember { mutableStateOf(false) }
-    var openFiles by remember(workspacePath, workspaceEnv) { mutableStateOf(emptyList<OpenFileInfo>()) }
-    var currentFileIndex by remember(workspacePath, workspaceEnv) { mutableStateOf(-1) }
-    var filePreviewStates by remember { mutableStateOf(mapOf<String, Boolean>()) }
-    var unsavedFiles by remember(workspacePath, workspaceEnv) { mutableStateOf(emptySet<String>()) }
+    var tabs by remember(workspacePath, workspaceEnv) { mutableStateOf(WorkspaceEditorTabs()) }
+    val openFiles = tabs.files
+    val currentFileIndex = tabs.active
+    var filePreviewStates by remember(workspacePath, workspaceEnv) { mutableStateOf(mapOf<WorkspaceFileLocation, Boolean>()) }
+    var savingFiles by remember(workspacePath, workspaceEnv) { mutableStateOf(emptySet<WorkspaceFileLocation>()) }
+    val editorScope = key(workspacePath, workspaceEnv) { rememberCoroutineScope() }
     val isBrowserPreviewVisible =
         isVisible && currentFileIndex == -1 && workspaceConfig.preview.type == "browser"
     val isCommandPreviewVisible =
@@ -331,13 +326,13 @@ fun WorkspaceManager(
     }
     
     // 解绑确认对话框状态
-    var showUnbindConfirmDialog by remember { mutableStateOf(false) }
+    var showUnbindConfirmDialog by remember(currentChat.id, workspacePath, workspaceEnv) { mutableStateOf(false) }
     
     // 关闭文件确认对话框状态
-    var fileToCloseIndex by remember { mutableStateOf(-1) }
+    var fileToClose by remember(workspacePath, workspaceEnv) { mutableStateOf<WorkspaceFileLocation?>(null) }
     
     // 当前活动的编辑器引用
-    var activeEditor by remember { mutableStateOf<com.ai.assistance.operit.ui.features.chat.webview.workspace.editor.NativeCodeEditor?>(null) }
+    var activeEditor by remember(workspacePath, workspaceEnv) { mutableStateOf<com.ai.assistance.operit.ui.features.chat.webview.workspace.editor.NativeCodeEditor?>(null) }
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
@@ -371,12 +366,10 @@ fun WorkspaceManager(
     }
 
     // 当工作区可见时，检查文件更新
-    LaunchedEffect(isVisible) {
+    LaunchedEffect(isVisible, workspacePath, workspaceEnv) {
         if (isVisible) {
-            if (isSafEnv) {
-                return@LaunchedEffect
-            }
-            val updatedFiles = openFiles.map { fileInfo ->
+            val updatedFiles = tabs.files.map { fileInfo ->
+                if (fileInfo.location.environment != null || fileInfo.location in tabs.dirty) return@map fileInfo
                 val currentFile = File(fileInfo.path)
                 if (currentFile.exists() && currentFile.lastModified() > fileInfo.lastModified) {
                     if (fileInfo.isReadOnlyPreview) {
@@ -384,18 +377,10 @@ fun WorkspaceManager(
                     }
 
                     // 文件已在外部被修改，重新加载内容
-                    val tool = AITool(
-                        "read_file_full",
-                        withWorkspaceEnvParams(listOf(ToolParameter("path", fileInfo.path), ToolParameter("text_only", "true")))
-                    )
+                    val tool = fileInfo.location.readText()
                     val result = toolHandler.executeTool(tool)
                     if (result.success && result.result is FileContentData) {
                         val newContent = (result.result as FileContentData).content
-                        
-                        // 如果当前文件就是这个被修改的文件，则更新编辑器内容
-                        if (openFiles.getOrNull(currentFileIndex)?.path == fileInfo.path) {
-                             activeEditor?.replaceAllText(newContent)
-                        }
                         
                         // 返回更新后的文件信息
                         fileInfo.copy(
@@ -409,7 +394,7 @@ fun WorkspaceManager(
                     fileInfo // 文件未更改
                 }
             }
-            openFiles = updatedFiles
+            tabs = tabs.copy(files = updatedFiles)
         }
     }
 
@@ -448,93 +433,53 @@ fun WorkspaceManager(
         }
     }
     
-    // 保存文件函数
-    fun saveFile(fileInfo: OpenFileInfo) {
-        if (fileInfo.isReadOnlyPreview) return
-
-        coroutineScope.launch {
-            val tool =
-                AITool(
-                    "write_file",
-                    withWorkspaceEnvParams(
-                        listOf(
-                            ToolParameter("path", fileInfo.path),
-                            ToolParameter("content", fileInfo.content)
-                        )
-                    )
-                )
-            
-            // 使用toolHandler代替actualViewModel.executeAITool
-            toolHandler.executeTool(tool)
-            
-            // 如果是HTML文件且正在预览，刷新WebView
-            if (fileInfo.isHtml && filePreviewStates[fileInfo.path] == true) {
-                actualViewModel.refreshWebView()
+    fun saveFile(location: WorkspaceFileLocation, closeOnSuccess: Boolean = false) {
+        val target = if (closeOnSuccess) fileToClose else tabs.files.getOrNull(tabs.active)?.location
+        if (target != location || location !in tabs.dirty || location in savingFiles) return
+        // The button may still be composed with the previous text when the click arrives.
+        val snapshot = tabs.files.firstOrNull { it.location == location } ?: return
+        if (snapshot.isReadOnlyPreview) return
+        savingFiles = savingFiles + location
+        editorScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { toolHandler.executeTool(snapshot.writeEditedText()) }
+                if (!result.success) {
+                    actualViewModel.showToast(result.error?.takeIf { it.isNotBlank() } ?: context.getString(R.string.save_failed))
+                    return@launch
+                }
+                val shouldClose = closeOnSuccess && fileToClose == location
+                val updated = tabs.afterSave(snapshot, result, shouldClose)
+                if (updated === tabs) return@launch
+                tabs = updated
+                if (shouldClose) fileToClose = null
+                if (snapshot.isHtml && filePreviewStates[location] == true &&
+                    location.environment == workspaceEnv?.takeUnless { it.isBlank() || it == "android" } &&
+                    File(snapshot.path).toPath().normalize().startsWith(File(workspacePath).toPath().normalize())) {
+                    actualViewModel.refreshWebView()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                actualViewModel.showToast(e.localizedMessage ?: context.getString(R.string.save_failed))
+            } finally {
+                savingFiles = savingFiles - location
             }
         }
     }
 
-    // 实际执行关闭文件操作
-    fun confirmCloseFile(index: Int) {
-        if (index >= 0 && index < openFiles.size) {
-            val fileToClose = openFiles[index]
-            val updatedFiles = openFiles.toMutableList()
-            updatedFiles.removeAt(index)
-            openFiles = updatedFiles
-
-            // 从未保存集合中移除
-            unsavedFiles = unsavedFiles - fileToClose.path
-            
-            // 更新当前选中的标签
-            currentFileIndex = when {
-                updatedFiles.isEmpty() -> -1
-                index >= updatedFiles.size -> updatedFiles.size - 1
-                else -> index
-            }
-        }
-        fileToCloseIndex = -1 // 重置待关闭文件索引
+    fun closeFile(location: WorkspaceFileLocation) {
+        if (location in tabs.dirty) fileToClose = location else tabs = tabs.close(location)
     }
 
-    // 关闭文件标签
-    fun closeFile(index: Int) {
-        if (index >= 0 && index < openFiles.size) {
-            val fileToClose = openFiles[index]
-            // 如果文件有未保存的更改，显示确认对话框
-            if (unsavedFiles.contains(fileToClose.path)) {
-                fileToCloseIndex = index
-            } else {
-                // 否则直接关闭
-                confirmCloseFile(index)
-            }
-        }
+    fun togglePreview(location: WorkspaceFileLocation) {
+        filePreviewStates = filePreviewStates + (location to !(filePreviewStates[location] ?: false))
     }
 
-    // 切换文件预览状态
-    fun togglePreview(path: String) {
-        filePreviewStates =
-                filePreviewStates.toMutableMap().apply { this[path] = !(this[path] ?: false) }
-    }
-
-    // 打开文件
     fun openFile(fileInfo: OpenFileInfo) {
-        // 检查文件是否已经打开
-        val existingIndex = openFiles.indexOfFirst { it.path == fileInfo.path }
-
-        if (existingIndex != -1) {
-            // 如果文件已经打开，切换到该标签
-            currentFileIndex = existingIndex
-        } else {
-            // 否则添加到打开的文件列表
-            openFiles = openFiles + fileInfo
-            currentFileIndex = openFiles.size - 1
-
-            // 初始化预览状态
-            filePreviewStates =
-                    filePreviewStates.toMutableMap().apply {
-                        // HTML文件默认预览，Markdown保持默认编辑态，其他文件也默认编辑态
-                        this[fileInfo.path] = fileInfo.isHtml
-                    }
+        if (tabs.files.none { it.location == fileInfo.location }) {
+            filePreviewStates = filePreviewStates + (fileInfo.location to fileInfo.isHtml)
         }
+        tabs = tabs.open(fileInfo)
     }
 
     // 新的布局根节点，使用Box来支持FAB和底部面板的覆盖
@@ -574,18 +519,19 @@ fun WorkspaceManager(
                                 isActive = currentFileIndex == -1,
                                 isUnsaved = false,
                                 onClose = null,
-                                onClick = { currentFileIndex = -1 }
+                                onClick = { tabs = tabs.copy(active = -1) }
                         )
 
                         // 打开的文件标签
                         openFiles.forEachIndexed { index, fileInfo ->
                             VSCodeTab(
-                                    title = fileInfo.name,
+                                    title = if (openFiles.any { it.path == fileInfo.path && it.location != fileInfo.location })
+                                        "${fileInfo.name} (${fileInfo.linuxSource ?: fileInfo.location.environment ?: "Android"})" else fileInfo.name,
                                     icon = getFileIcon(fileInfo.name), // 使用统一的 getFileIcon
                                     isActive = currentFileIndex == index,
-                                    isUnsaved = unsavedFiles.contains(fileInfo.path),
-                                    onClose = { closeFile(index) },
-                                    onClick = { currentFileIndex = index }
+                                    isUnsaved = fileInfo.location in tabs.dirty,
+                                    onClose = { closeFile(fileInfo.location) },
+                                    onClick = { tabs = tabs.copy(active = index) }
                             )
                         }
                     }
@@ -594,12 +540,10 @@ fun WorkspaceManager(
                     val currentFile = openFiles.getOrNull(currentFileIndex)
 
                     // 保存按钮
-                    if (currentFile != null && unsavedFiles.contains(currentFile.path)) {
+                    if (currentFile != null && currentFile.location in tabs.dirty) {
                         IconButton(
-                            onClick = {
-                                saveFile(currentFile)
-                                unsavedFiles = unsavedFiles - currentFile.path
-                            },
+                            enabled = currentFile.location !in savingFiles,
+                            onClick = { saveFile(currentFile.location) },
                             modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
@@ -610,9 +554,9 @@ fun WorkspaceManager(
                     }
 
                     if (currentFile != null && (currentFile.isHtml || currentFile.isMarkdown)) {
-                        val isPreview = filePreviewStates[currentFile.path] ?: false
+                        val isPreview = filePreviewStates[currentFile.location] ?: false
                         IconButton(
-                                onClick = { togglePreview(currentFile.path) },
+                                onClick = { togglePreview(currentFile.location) },
                                 // 限制按钮大小，使其与标签高度(40.dp)保持一致，防止撑开父布局
                                 modifier = Modifier.size(40.dp)
                         ) {
@@ -784,16 +728,15 @@ fun WorkspaceManager(
                         }
                     }
                     // 显示打开的文件
-                    currentFileIndex in openFiles.indices -> {
+                    currentFileIndex in openFiles.indices -> key(openFiles[currentFileIndex].location) {
                         val fileInfo = openFiles[currentFileIndex]
-                        val isPreviewMode = filePreviewStates[fileInfo.path] ?: false
+                        val isPreviewMode = filePreviewStates[fileInfo.location] ?: false
 
                         when {
                             // 图片文件：显示图片预览
                             fileInfo.isImage -> {
                                 val previewFileState by rememberWorkspacePreviewFileState(
                                     fileInfo = fileInfo,
-                                    workspaceEnv = workspaceEnv,
                                     toolHandler = toolHandler
                                 )
                                 val previewUri = remember(previewFileState.file?.absolutePath) {
@@ -811,7 +754,6 @@ fun WorkspaceManager(
                             fileInfo.isAudio -> {
                                 val previewFileState by rememberWorkspacePreviewFileState(
                                     fileInfo = fileInfo,
-                                    workspaceEnv = workspaceEnv,
                                     toolHandler = toolHandler
                                 )
                                 val previewUri = remember(previewFileState.file?.absolutePath) {
@@ -845,7 +787,6 @@ fun WorkspaceManager(
                             fileInfo.isVideo -> {
                                 val previewFileState by rememberWorkspacePreviewFileState(
                                     fileInfo = fileInfo,
-                                    workspaceEnv = workspaceEnv,
                                     toolHandler = toolHandler
                                 )
                                 val previewUri = remember(previewFileState.file?.absolutePath) {
@@ -883,7 +824,6 @@ fun WorkspaceManager(
                             fileInfo.isReadOnlyDocumentPreviewable -> {
                                 WorkspaceReadOnlyDocumentPreview(
                                     fileInfo = fileInfo,
-                                    workspaceEnv = workspaceEnv,
                                     toolHandler = toolHandler,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -900,11 +840,11 @@ fun WorkspaceManager(
                                         factory = { context ->
                                             WebView(context).apply {
                                                 installWorkspaceTouchInterceptor()
-                                                webViewHandler.configureWebView(this, WebViewHandler.WebViewMode.WORKSPACE, "workspace_file_preview_${fileInfo.path}")
+                                                webViewHandler.configureWebView(this, WebViewHandler.WebViewMode.WORKSPACE, "workspace_file_preview_${fileInfo.location.cacheId()}")
                                             }
                                          },
                                         update = { webView ->
-                                            val baseUrl = "file://${File(fileInfo.path).parent}/"
+                                            val baseUrl = if (fileInfo.location.environment == null) "file://${File(fileInfo.path).parent}/" else null
                                             webView.loadDataWithBaseURL(
                                                     baseUrl,
                                                     fileInfo.content, // 使用最新的文件内容
@@ -921,26 +861,16 @@ fun WorkspaceManager(
                             }
                             // 其他所有情况：使用CodeEditor
                             else -> {
-                                key(fileInfo.path) {
-                                    val fileLanguage = LanguageDetector.detectLanguage(fileInfo.name)
-                                    CodeEditor(
-                                            code = fileInfo.content,
-                                            language = fileLanguage,
-                                            onCodeChange = { newContent ->
-                                                val updatedFiles = openFiles.toMutableList()
-                                                if (currentFileIndex in updatedFiles.indices) {
-                                                    val updatedFile = openFiles[currentFileIndex].copy(content = newContent)
-                                                    updatedFiles[currentFileIndex] = updatedFile
-                                                    openFiles = updatedFiles
-
-                                                    // 将文件标记为未保存
-                                                    unsavedFiles = unsavedFiles + updatedFile.path
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxSize(),
-                                            editorRef = { editor -> activeEditor = editor } // 传递editor引用
-                                    )
-                                }
+                                val fileLanguage = LanguageDetector.detectLanguage(fileInfo.name)
+                                CodeEditor(
+                                        code = fileInfo.content,
+                                        language = fileLanguage,
+                                        onCodeChange = { newContent ->
+                                            tabs = tabs.edit(fileInfo.location, newContent)
+                                        },
+                                        modifier = Modifier.fillMaxSize(),
+                                        editorRef = { editor -> activeEditor = editor } // 传递editor引用
+                                )
                             }
                         }
                     }
@@ -984,16 +914,18 @@ fun WorkspaceManager(
                     HorizontalDivider()
 
                     // 嵌入文件浏览器组件
-                    FileBrowser(
-                        initialPath = workspacePath,
-                        environment = workspaceEnv,
-                        onCancel = { showFileManager = false },
-                        isManageMode = true,
-                        onFileOpen = { fileInfo ->
-                            openFile(fileInfo)
-                            showFileManager = false
-                        }
-                    )
+                    key(workspacePath, workspaceEnv) {
+                        FileBrowser(
+                            initialPath = workspacePath,
+                            environment = workspaceEnv,
+                            onCancel = { showFileManager = false },
+                            isManageMode = true,
+                            onFileOpen = { fileInfo ->
+                                openFile(fileInfo)
+                                showFileManager = false
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -1020,15 +952,11 @@ fun WorkspaceManager(
                         val formattedCode = CodeFormatter.format(currentFile.content, language)
                         
                         // 更新文件内容
-                        val updatedFiles = openFiles.toMutableList()
-                        updatedFiles[currentFileIndex] = currentFile.copy(content = formattedCode)
-                        openFiles = updatedFiles
-                        
+                        tabs = tabs.edit(currentFile.location, formattedCode)
+
                         // 更新编辑器显示
                         activeEditor?.replaceAllText(formattedCode)
                         
-                        // 标记为未保存
-                        unsavedFiles = unsavedFiles + currentFile.path
                     }
                     isFabMenuExpanded = false
                 },
@@ -1038,7 +966,7 @@ fun WorkspaceManager(
                 },
                 renameEnabled = canRenameWorkspace,
                 onRenameWorkspaceClick = {
-                    if (unsavedFiles.isNotEmpty()) {
+                    if (tabs.dirty.isNotEmpty()) {
                         actualViewModel.showToast(context.getString(R.string.workspace_rename_save_first))
                     } else {
                         renameWorkspaceInput = File(workspacePath).name
@@ -1056,18 +984,34 @@ fun WorkspaceManager(
         
         // 解绑确认对话框
         if (showUnbindConfirmDialog) {
+            val displayedDirty = tabs.dirty
+            val displayedSaves = savingFiles
             AlertDialog(
                 onDismissRequest = { showUnbindConfirmDialog = false },
                 title = { Text(context.getString(R.string.unbind_workspace_title)) },
-                text = { Text(context.getString(R.string.unbind_workspace_confirm)) },
+                text = {
+                    Column {
+                        Text(context.getString(R.string.unbind_workspace_confirm))
+                        if (displayedSaves.isNotEmpty()) Text(context.getString(R.string.config_saving))
+                        if (displayedDirty.isNotEmpty()) {
+                            Text(context.getString(R.string.user_md_unsaved_title))
+                        }
+                    }
+                },
                 confirmButton = {
                     TextButton(
                         onClick = {
+                            if (displayedDirty != tabs.dirty || displayedSaves != savingFiles) return@TextButton
                             actualViewModel.unbindChatFromWorkspace(currentChat.id)
                             showUnbindConfirmDialog = false
                         }
                     ) {
-                        Text(context.getString(R.string.confirm_action))
+                        val label = when {
+                            displayedSaves.isNotEmpty() -> R.string.unbind
+                            displayedDirty.isNotEmpty() -> R.string.dont_save
+                            else -> R.string.confirm_action
+                        }
+                        Text(context.getString(label))
                     }
                 },
                 dismissButton = {
@@ -1113,7 +1057,7 @@ fun WorkspaceManager(
                     TextButton(
                         enabled = !isRenamingWorkspace,
                         onClick = {
-                            if (unsavedFiles.isNotEmpty()) {
+                            if (tabs.dirty.isNotEmpty()) {
                                 renameWorkspaceError =
                                     context.getString(R.string.workspace_rename_save_first)
                                 return@TextButton
@@ -1161,35 +1105,44 @@ fun WorkspaceManager(
         }
         
         // 关闭文件确认对话框
-        if (fileToCloseIndex != -1) {
-            val file = openFiles.getOrNull(fileToCloseIndex)
+        if (fileToClose != null) {
+            val file = openFiles.firstOrNull { it.location == fileToClose }
             if (file != null) {
+                val displayedSaving = file.location in savingFiles
                 AlertDialog(
-                    onDismissRequest = { fileToCloseIndex = -1 },
+                    onDismissRequest = { fileToClose = null },
                     title = { Text(context.getString(R.string.save_changes_question)) },
-                    text = { Text(context.getString(R.string.file_modified_save_prompt, file.name)) },
+                    text = {
+                        if (displayedSaving) {
+                            Column {
+                                Text(context.getString(R.string.config_saving))
+                                Text(context.getString(R.string.user_md_unsaved_title))
+                            }
+                        } else {
+                            Text(context.getString(R.string.file_modified_save_prompt, file.name))
+                        }
+                    },
                     confirmButton = {
                         TextButton(
-                            onClick = {
-                                saveFile(file)
-                                unsavedFiles = unsavedFiles - file.path
-                                confirmCloseFile(fileToCloseIndex)
-                            }
+                            enabled = file.location !in savingFiles,
+                            onClick = { saveFile(file.location, closeOnSuccess = true) }
                         ) {
                             Text(context.getString(R.string.save))
                         }
                     },
                     dismissButton = {
                         Row {
-                            TextButton(onClick = { fileToCloseIndex = -1 }) {
+                            TextButton(onClick = { fileToClose = null }) {
                                 Text(context.getString(R.string.cancel))
                             }
                             TextButton(
                                 onClick = {
-                                    confirmCloseFile(fileToCloseIndex)
+                                    if (fileToClose != file.location || displayedSaving != (file.location in savingFiles)) return@TextButton
+                                    tabs = tabs.close(file.location)
+                                    fileToClose = null
                                 }
                             ) {
-                                Text(context.getString(R.string.dont_save))
+                                Text(context.getString(if (displayedSaving) R.string.close else R.string.dont_save))
                             }
                         }
                     }

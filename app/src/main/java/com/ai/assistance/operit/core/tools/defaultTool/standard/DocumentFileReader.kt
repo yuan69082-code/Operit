@@ -209,8 +209,31 @@ internal object DocumentFileReader {
         return chars.toString()
     }
 
+    /** Samples classify a file, but cannot establish that writing the whole string back
+     * as UTF-8 is lossless. A literal U+FFFD in valid UTF-8 is valid user data. */
+    fun editableText(tool: AITool, path: String, env: String, bytes: ByteArray, size: Long?): ToolResult {
+        if (size != null && size > 0 && size != bytes.size.toLong()) {
+            return ToolResult(tool.name, false, StringResultData(""),
+                "[$env] $path · 文件读取不完整或大小已改变。请重新打开，原件未修改。")
+        }
+        val text = try {
+            Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            return ToolResult(tool.name, false, StringResultData(""),
+                "[$env] $path · 无法按 UTF-8 无损打开。请保留原件，用原编码打开并另存为 UTF-8 副本。")
+        }
+        return ToolResult(tool.name, true, FileContentData(path, text, bytes.size.toLong(), env), "")
+    }
+
+    fun nonPdfPageError(tool: AITool, path: String, env: String): ToolResult? {
+        if (tool.parameters.none { it.name == "start_page" || it.name == "end_page" }) return null
+        return ToolResult(tool.name, false, StringResultData(""),
+            "[$env] $path · 只有 PDF 支持 start_page 和 end_page。纯文本请用 read_file_part 按行读取。",
+            correctableInput = true)
+    }
+
     fun textPreview(tool: AITool, path: String, env: String, text: String, truncated: Boolean): ToolResult =
-        ToolResult(tool.name, true, excerpt(tool, path, env, text, moreText = truncated), "")
+        nonPdfPageError(tool, path, env) ?: ToolResult(tool.name, true, excerpt(tool, path, env, text, moreText = truncated), "")
 
     /** Validate before asking any backend for a slice. In particular a past-EOF request must
      * not silently turn into a successful read of the last line. */
@@ -221,8 +244,7 @@ internal object DocumentFileReader {
         return try {
             val first = tool.position("start_line") ?: 1
             val requested = tool.position("end_line")
-            if (tool.parameters.any { it.name == "start_page" || it.name == "end_page" })
-                throw InputError("纯文本请按行读取，只有 PDF 支持 start_page 和 end_page。")
+            nonPdfPageError(tool, path, env)?.let { return it }
             if (total == 0 && first == 1 && (tool.position("start_column") ?: 1) == 1)
                 return ToolResult(tool.name, true, FilePartContentData(path, "", 0, 1, 0, 0, 0, env), "")
             if (first > total || requested != null && requested < first)

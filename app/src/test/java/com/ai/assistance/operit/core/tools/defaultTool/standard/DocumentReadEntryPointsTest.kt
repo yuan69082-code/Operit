@@ -246,6 +246,88 @@ class DocumentReadEntryPointsTest {
         }
     }
 
+    @Test fun exclusiveCreateKeepsExistingBytesAndAllowsANewEmptyFile() {
+        val target = File(temp.root, "new.txt")
+        fun create() = read(target, "write_file", "content" to "", "create_only" to "true")
+        assertTrue(create().success)
+        assertEquals(0L, target.length())
+        target.writeText("KEEP-0123456789")
+        assertFalse(create().success)
+        assertEquals("KEEP-0123456789", target.readText())
+        assertFalse(read(target, "write_file", "content" to "", "create_only" to "invalid").success)
+        assertEquals("KEEP-0123456789", target.readText())
+        assertTrue(read(target, "write_file", "content" to "").success)
+        assertEquals(0L, target.length())
+    }
+
+    @Test fun editorValidatesTheWholeFileAndPreservesLiteralReplacementCharacters() {
+        val file = temp.newFile("legacy.txt")
+        val legacy = ByteArray(1200) { 65 } + byteArrayOf(-42, -48, -50, -60)
+        file.writeBytes(legacy)
+        val skipped = read(file, "read_file_full", "text_only" to "true")
+        assertFalse(skipped.success)
+        assertTrue(skipped.error.orEmpty().contains("UTF-8"))
+        assertArrayEquals(legacy, file.readBytes())
+        for (text in listOf("", "\ufeff中\ufffd\r\n📐  ", "a".repeat(511) + "中文")) {
+            file.writeText(text)
+            val result = read(file, "read_file_full", "text_only" to "true")
+            assertTrue(result.error, result.success)
+            assertEquals(text, (result.result as FileContentData).content)
+        }
+    }
+
+    @Test fun textPreviewsRejectPdfPageArgumentsForBothSmallAndTruncatedFiles() {
+        val file = temp.newFile("text.txt")
+        for (length in listOf(8, 50000)) {
+            file.writeText("x".repeat(length))
+            for (option in listOf("start_page" to "0", "start_page" to "2", "end_page" to "3")) {
+                val result = read(file, "read_file", option)
+                assertTrue(result.mayCorrectInput)
+                assertTrue(result.error.orEmpty().contains("PDF"))
+            }
+            assertTrue(read(file).success)
+        }
+    }
+
+    @Test fun creationDoesNotClobberAWriterThatWinsAfterTheProbe(): Unit = runBlocking {
+        val file = File(temp.root, "race")
+        val tools = object : StandardFileSystemTools(RuntimeEnvironment.getApplication()) {
+            override suspend fun fileExists(tool: AITool): ToolResult {
+                val result = super.fileExists(tool)
+                file.writeText("KEEP-0123456789")
+                return result
+            }
+        }
+        val result = tools.createFile(AITool("create_file", listOf(
+            ToolParameter("path", file.absolutePath), ToolParameter("new", "new")
+        )))
+        assertFalse(result.success)
+        assertEquals("KEEP-0123456789", file.readText())
+    }
+
+    @Test fun aliasesDoNotLoseUncertainOrPartialDispatchReceipts(): Unit = runBlocking {
+        val path = File(temp.root, "out").absolutePath
+        for (state in listOf("partial", "unknown")) {
+            var writes = 0
+            val tools = object : StandardFileSystemTools(RuntimeEnvironment.getApplication()) {
+                override suspend fun writeFile(tool: AITool): ToolResult {
+                    writes++
+                    assertTrue(tool.parameters.contains(ToolParameter("create_only", "true")))
+                    return ToolResult(tool.name, false, FileOperationData(operation = "write", path = path,
+                        successful = false, details = "fixture", changed = if (state == "partial") true else null),
+                        error = "fixture", executionStatus = state)
+                }
+            }
+            val result = tools.createFile(AITool("create_file", listOf(
+                ToolParameter("path", path), ToolParameter("new", "")
+            )))
+            assertEquals(1, writes)
+            assertEquals(state, result.executionStatus)
+            assertFalse(result.mayCorrectInput)
+            if (state == "partial") assertEquals(true, (result.result as FileOperationData).changed)
+        }
+    }
+
     @Test fun malformedWriteInputsCannotBecomeTruncation() {
         val target = temp.newFile("existing.txt").apply { writeText("KEEP-0123456789") }
         for (bad in listOf("!", "!!!!", " ", "A", "Y?WJj", "YWJj==")) {

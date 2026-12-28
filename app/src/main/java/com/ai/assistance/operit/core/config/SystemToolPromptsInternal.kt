@@ -49,9 +49,8 @@ object SystemToolPromptsInternal {
     - `old`: required for `replace` / `delete`
     - `new`: required for `replace` / `create`
 
-  - **CRITICAL RULES**:
-    1. **If you need to rewrite a whole existing file**: do **NOT** use apply_file to overwrite it. Instead, call `delete_file` first, then use `apply_file` with `type=create`.
-    2. **If you need to modify an existing file**: you **MUST** use `type=replace` (or `type=delete`) and provide `old` / `new`. Do **NOT** delete the whole file and rewrite it.
+  - Preserve the original when replacing a file. Use `type=replace` with matching `old` and `new`, or create a separate copy and verify it.
+  - For `type=create`, supply `new` exactly once. An explicit empty string creates an empty file. An existing target is left unchanged. The current SSH provider cannot guarantee exclusive creation.
 """
                         ),
                         ToolPrompt(
@@ -1420,7 +1419,7 @@ object SystemToolPromptsInternal {
                                     ToolParameterSchema(
                                         name = "text_only",
                                         type = "boolean",
-                                        description = "Read only text-like files; skip binary files.",
+                                        description = "Read editable UTF-8 text only. Reject binary files, extracted documents and invalid UTF-8 without rewriting the source.",
                                         required = false,
                                         default = "false"
                                     )
@@ -1465,14 +1464,21 @@ object SystemToolPromptsInternal {
                                     ToolParameterSchema(
                                         name = "append",
                                         type = "boolean",
-                                        description = "optional",
+                                        description = "Append to the current file. The default replaces the content, including an explicitly empty string.",
+                                        required = false,
+                                        default = "false"
+                                    ),
+                                    ToolParameterSchema(
+                                        name = "create_only",
+                                        type = "boolean",
+                                        description = "Create a new file only, preserving existing files. Unsupported on SSH. Supply content once.",
                                         required = false,
                                         default = "false"
                                     ),
                                     ToolParameterSchema(
                                         name = "environment",
                                         type = "string",
-                                        description = "optional, \"android\" (default) or \"linux\"",
+                                        description = "Same as read_file. Defaults to android.",
                                         required = false
                                     )
                                 )
@@ -3050,9 +3056,8 @@ object SystemToolPromptsInternal {
     - `old`: `replace` / `delete` 必填
     - `new`: `replace` / `create` 必填
 
-  - **关键规则**:
-    1. **如果需要重写整个已存在文件**：不要用 apply_file 直接覆盖。请先 `delete_file`，再使用 `apply_file` 且 `type=create`。
-    2. **如果需要修改已存在文件**：必须用 `type=replace`（或 `type=delete`）并提供 `old/new`（或 `old`）。不要删除整个文件再重写。
+  - 重写时保留原件。使用 `type=replace` 提供匹配的 `old` 和 `new`，或新建副本并核对内容。
+  - 用 `type=create` 时，`new` 只传一次。明确传空字符串可以新建空文件，同名文件保持原样。当前 SSH 接口不支持排他新建。
 """
                         ),
                         ToolPrompt(
@@ -4421,7 +4426,7 @@ object SystemToolPromptsInternal {
                                     ToolParameterSchema(
                                         name = "text_only",
                                         type = "boolean",
-                                        description = "只读取文本类文件，跳过二进制文件。",
+                                        description = "仅读取能无损编辑的 UTF-8 文本。遇到二进制文件、提取的文档或无效编码时返回失败，保留原件。",
                                         required = false,
                                         default = "false"
                                     )
@@ -4466,14 +4471,21 @@ object SystemToolPromptsInternal {
                                     ToolParameterSchema(
                                         name = "append",
                                         type = "boolean",
-                                        description = "可选",
+                                        description = "追加内容。默认覆盖，明确传空字符串会清空已有文件。",
+                                        required = false,
+                                        default = "false"
+                                    ),
+                                    ToolParameterSchema(
+                                        name = "create_only",
+                                        type = "boolean",
+                                        description = "仅新建，同名文件保持原样。当前 SSH 接口不支持。content 只传一次。",
                                         required = false,
                                         default = "false"
                                     ),
                                     ToolParameterSchema(
                                         name = "environment",
                                         type = "string",
-                                        description = "可选，\"android\"（默认）或 \"linux\"",
+                                        description = "与 read_file 的环境一致。默认 android。",
                                         required = false
                                     )
                                 )
