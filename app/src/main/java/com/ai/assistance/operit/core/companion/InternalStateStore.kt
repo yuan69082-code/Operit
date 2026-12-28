@@ -350,19 +350,20 @@ class InternalStateStore(private val context: Context) {
 
     // Persistence runs on the IO pool: these were called on the main looper and caused the ANRs
     // in anr_reports (CompanionStore.read under InternalStateStore.message).
-    suspend fun message(chat: String, message: ChatMessage) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        messageNow(chat, message)
+    suspend fun message(chat: String, message: ChatMessage, expectedRole: String? = null) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        messageNow(chat, message, expectedRole)
     }
     internal fun spokenMessage(content: String): String =
         CompanionPolicy.spoken(com.ai.assistance.operit.util.ChatUtils.removeThinkingContent(content))
             .replace(Regex("<tool(?:_result)?\\b[\\s\\S]*?</tool(?:_result)?>"), " ").trim()
 
-    private suspend fun messageNow(chat: String, message: ChatMessage) {
+    private suspend fun messageNow(chat: String, message: ChatMessage, expectedRole: String?) {
         if (message.isVariantPreview || message.displayMode != ChatMessageDisplayMode.NORMAL || message.content.isBlank()) return
         if (message.sender !in setOf("user", "ai", "assistant")) return
         if (message.sender != "user" && message.contentStream != null) return
         val metadata = ChatHistoryManager.getInstance(context).getChatMetadata(chat) ?: return
         val group = !metadata.characterGroupId.isNullOrBlank()
+        if (expectedRole != null && (group || metadata.characterCardId != expectedRole)) return
         val members = if (group && message.sender == "user") {
             com.ai.assistance.operit.data.preferences.CharacterGroupCardManager.getInstance(context)
                 .getCharacterGroupCard(metadata.characterGroupId!!)?.members.orEmpty().map { it.characterCardId }
@@ -1086,8 +1087,8 @@ class InternalStateStore(private val context: Context) {
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { AppLogger.e("InternalState", "后台事实状态记录失败；不重跑已完成活动", failure) }
         }
-        suspend fun noteMessage(context: Context, chat: String, message: ChatMessage) {
-            try { InternalStateStore(context).message(chat, message) }
+        suspend fun noteMessage(context: Context, chat: String, message: ChatMessage, expectedRole: String? = null) {
+            try { InternalStateStore(context).message(chat, message, expectedRole) }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { AppLogger.e("InternalState", "消息状态记录失败", failure) }
         }

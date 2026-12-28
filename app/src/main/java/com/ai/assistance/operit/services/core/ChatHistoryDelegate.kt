@@ -1513,6 +1513,10 @@ class ChatHistoryDelegate(
         historyUpdateMutex.withLock {
             val receipt = chatHistoryManager.persistWakeMessage(chatId, role, trigger, message)
             val saved = receipt.message
+            // Rebinding can commit after the message. A stale caller must not publish
+            // events or a cached response as though the new owner had sent it.
+            if (!com.ai.assistance.operit.core.companion.AssistantWindowRouter.ownsPrivate(context, role, chatId))
+                return@withLock receipt
             // Visible state is published only after durable success, using the actual timestamp.
             if (_currentChatId.value == chatId && allowAddMessage.get()) {
                 upsertCurrentChatMessageInMemory(saved)
@@ -1520,7 +1524,7 @@ class ChatHistoryDelegate(
             }
             if (receipt.newlySaved) {
                 ToolPkgChatMessageHookBridge.dispatchMessagePersisted(chatId, saved)
-                com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, chatId, saved)
+                com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, chatId, saved, expectedRole = role)
             }
             onMessagePersisted?.invoke(chatId, saved)
             receipt

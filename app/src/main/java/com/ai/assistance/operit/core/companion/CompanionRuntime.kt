@@ -1329,13 +1329,9 @@ object CompanionRuntime {
             SubjectInteractionClock(context).record(roleId, "contact", saved.message.timestamp)
             SubjectInteractionClock(context).record(roleId, "assistant", saved.message.timestamp)
             if (!saved.newlySaved) return null // A replay is not another contact or notification.
+            if (!AssistantWindowRouter.ownsPrivate(context, roleId, chatId)) return null
             rememberWake(response, "聊天表达已保存，消息时间标识：${saved.message.timestamp}；不代表用户已读")
-            ContactLedger.update(context, roleId, chatId) {
-                it.put("unanswered", it.optInt("unanswered") + 1)
-                it.put("quiet_streak", 0)
-                it.put("last_contact_at", System.currentTimeMillis())
-                it.put("last_contact_text", text.take(200))
-            }
+            if (!AssistantWindowRouter.ownsPrivate(context, roleId, chatId)) return null
             AIForegroundService.notifyReplyCompleted(context, chatId, card.name, text, null,
                 notifyReplyOverride = true, notifyWhileForeground = true)
             store.log(chatId, "主动消息", text.take(240))

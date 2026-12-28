@@ -2,6 +2,7 @@ package com.ai.assistance.operit.core.companion
 
 import android.app.Application
 import android.content.Context
+import com.ai.assistance.operit.data.db.AppDatabase
 import com.ai.assistance.operit.data.preferences.AssistantScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -16,24 +17,61 @@ import org.robolectric.annotation.Config
 class ContactLedgerTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
 
+    private fun stage(role: String, chat: String, at: Long, publicText: String? = null) {
+        val db = AppDatabase.getDatabase(context).openHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            ContactLedger.recordInsert(db, role, chat, at, publicText)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Test fun committedReceiptIsVisibleBeforeProjectionAndCannotCountTwice() {
+        val role = "actor"
+        val chat = "turn"
+        stage(role, chat, 1100, "hello")
+        stage(role, chat, 1050)
+        fun count() = ContactLedger.read(context, role, chat).getInt("unanswered")
+        assertEquals(1, count())
+        assertEquals(1, count())
+        val db = AppDatabase.getDatabase(context).openHelper.writableDatabase
+        db.execSQL("CREATE TEMP TRIGGER keep_ack BEFORE DELETE ON contact_receipts BEGIN SELECT RAISE(IGNORE); END")
+        try {
+            ContactLedger.committed(context, role, chat)
+            assertEquals(1, count())
+            stage(role, chat, 1200, "one more")
+            assertEquals(2, count())
+        } finally {
+            db.execSQL("DROP TRIGGER keep_ack")
+        }
+        stage(role, chat, 1300)
+        assertEquals(0, count())
+        ContactLedger.update(context, role, chat) { it.put("open", "mine") }
+        assertEquals("mine", ContactLedger.read(context, role, chat).getString("open"))
+        assertEquals(0, count())
+        assertEquals(0, ContactLedger.read(context, "other", chat).length())
+    }
+
     @Test fun onlyAnInputToThisRecipientResetsTheirOwnCounters() {
         for (role in listOf("A", "B")) ContactLedger.update(context, role, "X") {
             it.put("unanswered", 2).put("quiet_streak", 9).put("open", "mine-$role")
                 .put("last_contact_at", 100L).put("last_user_at", 90L)
         }
-        ContactLedger.userMessageSaved(context, "B", "X", 200L)
+        stage("B", "X", 200L)
         assertEquals(0, ContactLedger.read(context, "B", "X").getInt("unanswered"))
         assertEquals(0, ContactLedger.read(context, "B", "X").getInt("quiet_streak"))
         assertEquals("mine-B", ContactLedger.read(context, "B", "X").getString("open"))
-        ContactLedger.userMessageSaved(context, "A", "Y", 210L)
+        stage("A", "Y", 210L)
         assertEquals(0, ContactLedger.read(context, "A", "Y").length())
-        ContactLedger.userMessageSaved(context, "A", "X", 99L)
+        stage("A", "X", 99L)
         assertEquals(2, ContactLedger.read(context, "A", "X").getInt("unanswered"))
         assertEquals(9, ContactLedger.read(context, "A", "X").getInt("quiet_streak"))
-        ContactLedger.userMessageSaved(context, "A", "X", 220L)
+        stage("A", "X", 220L)
         assertEquals(0, ContactLedger.read(context, "A", "X").getInt("unanswered"))
         ContactLedger.update(context, "A", "X") { it.put("unanswered", 1) }
-        ContactLedger.userMessageSaved(context, "A", "X", 220L)
+        stage("A", "X", 220L)
         assertEquals(1, ContactLedger.read(context, "A", "X").getInt("unanswered"))
     }
 
