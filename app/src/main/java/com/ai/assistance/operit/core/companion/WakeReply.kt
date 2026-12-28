@@ -22,11 +22,13 @@ internal sealed interface WakeReply {
         private val quotes = mapOf('“' to '”', '‘' to '’', '「' to '」', '『' to '』',
             '«' to '»', '‹' to '›', '"' to '"', '\'' to '\'')
         private val quotedElements = setOf("blockquote", "quote", "pre", "code")
+        private val turnFields = setOf("<companion_open>", "<companion_note>")
         private val noteSyntax = Regex("""(\x60+)[ \t]*<(?:companion_note|activity_note|waking_note)>[ \t]*\1(?!\x60)""")
 
         fun parse(raw: String): WakeReply = parseTurn(raw).decision
 
         fun parseTurn(raw: String): Turn {
+            var hasPreamble = false
             var quiet = false
             var message: String? = null
             var body: StringBuilder? = null
@@ -56,6 +58,8 @@ internal sealed interface WakeReply {
                     }
                 }
                 val tag = if (ch == '<') privateTag.matchAt(raw, i) else null
+                // Private fields accompanying a decision are not a Markdown preamble.
+                if (visible && !ch.isWhitespace() && tag?.value !in turnFields) hasPreamble = true
                 if (tag != null) {
                     val name = tag.groupValues[2].lowercase()
                     val closing = tag.groupValues[1] == "/"
@@ -81,8 +85,7 @@ internal sealed interface WakeReply {
                         if (visible) body?.append(' ')
                         // Only a complete, top-level field can update private memory.
                         // Keep the first explicit value; nested materials have no say.
-                        if (visible && body == null && examples.isEmpty() &&
-                            (tag.value == "<companion_open>" || tag.value == "<companion_note>")) {
+                        if (visible && body == null && examples.isEmpty() && tag.value in turnFields) {
                             field = StringBuilder()
                             fieldStart = tag.range.last + 1
                         } else if (hidden.size == 1) field?.append(' ')
@@ -114,6 +117,13 @@ internal sealed interface WakeReply {
                 }
                 val end = when {
                     literal -> i + 1
+                    ch == '<' && raw.startsWith("<!--", i) -> raw.commentEnd(i)
+                    (hasPreamble || !visible) && raw.atIndent(i) -> raw.indentedEnd(i, when {
+                        !visible -> "</${hidden.last()}>"
+                        examples.isNotEmpty() -> "</${examples.last()}>"
+                        body != null -> CLOSE
+                        else -> null
+                    })
                     ch == '\\' -> minOf(i + 2, raw.length)
                     ch == '>' && visible && body == null && raw.linePrefixBlank(i) ->
                         raw.indexOfAny(charArrayOf('\r', '\n'), i).let { if (it < 0) raw.length else it }
@@ -149,8 +159,25 @@ internal sealed interface WakeReply {
         private fun String.opensQuote(i: Int): Boolean {
             if (this[i] !in quotes) return false
             val previous = getOrNull(i - 1) ?: return true
-            if (this[i] == '\'' && (previous.latinLetter() || previous.isDigit())) return false
-            return this[i] != '"' || !previous.isDigit()
+            val apostrophe = this[i] == '\'' && previous.latinLetter()
+            if (apostrophe && getOrNull(i + 1)?.latinLetter() == true) return false
+            // A foot/inch mark or possessive apostrophe can also open a quoted
+            // example. It needs a matching mark, outside any embedded message.
+            if (!apostrophe && !(previous.isDigit() && this[i] in "'\"")) return true
+            var j = i + 1
+            while (j < length) {
+                when {
+                    this[j] == '\\' -> j += 2
+                    this[j] == this[i] -> return true
+                    startsWith(OPEN, j) -> {
+                        val end = indexOf(CLOSE, j + OPEN.length)
+                        if (end < 0) return false
+                        j = end + CLOSE.length
+                    }
+                    else -> j++
+                }
+            }
+            return false
         }
 
         private fun Char.latinLetter() = this in 'a'..'z' || this in 'A'..'Z'
@@ -162,12 +189,15 @@ internal sealed interface WakeReply {
             while (i < length) {
                 val ch = this[i]
                 when {
+                    ch == '<' && startsWith("<!--", i) -> i = commentEnd(i).takeIf { it >= 0 } ?: return -1
+                    atIndent(i) -> i = indentedEnd(i, ends.last().toString())
                     ch == '\\' -> i += 2
                     ch == '`' || ch == '~' -> i = codeEnd(i).takeIf { it >= 0 } ?: (i + 1)
                     ch == ends.last() -> {
                         val contraction = (ch == '\'' || ch == '’') &&
                             this[i - 1].latinLetter() && getOrNull(i + 1)?.latinLetter() == true
-                        if (!contraction) ends.removeLast()
+                        val measurement = ch in "'\"" && this[i - 1].isDigit() && opensQuote(i)
+                        if (!contraction && !measurement) ends.removeLast()
                         if (ends.isEmpty()) return i + 1
                         i++
                     }
@@ -178,6 +208,61 @@ internal sealed interface WakeReply {
                 }
             }
             return -1
+        }
+
+        private fun String.commentEnd(start: Int): Int {
+            var depth = 1
+            var i = start + 4
+            while (i < length) {
+                when {
+                    startsWith("<!--", i) -> { depth++; i += 4 }
+                    startsWith("-->", i) -> {
+                        i += 3
+                        if (--depth == 0) return i
+                    }
+                    else -> i++
+                }
+            }
+            return -1
+        }
+
+        private fun String.atIndent(i: Int) = i > 0 && this[i] in " \t" && this[i - 1] in "\r\n"
+
+        // A separate indented example follows a paragraph break. Standalone
+        // indentation and a single line wrap are also common reply formatting.
+        private fun String.indentedEnd(start: Int, enclosing: String?): Int {
+            var prior = start - 1
+            if (this[prior] == '\n' && getOrNull(prior - 1) == '\r') prior--
+            if (!linePrefixBlank(prior)) return start + 1
+            var line = start
+            while (line < length) {
+                var pos = line
+                while (pos < length && this[pos] == ' ') pos++
+                if (pos - line < 4 && pos < length && this[pos] !in "\t\r\n") break
+                val end = indexOfAny(charArrayOf('\r', '\n'), pos)
+                if (end < 0) { line = length; break }
+                line = end + 1
+                if (this[end] == '\r' && getOrNull(line) == '\n') line++
+            }
+            if (line == start) return start + 1
+            if (enclosing == CLOSE) {
+                // Keep embedded message examples literal, but let the enclosing
+                // message end on that same line before any genuine private fields.
+                var depth = 0
+                for (i in start until line) {
+                    if (startsWith(OPEN, i)) depth++
+                    if (startsWith(CLOSE, i)) {
+                        if (depth == 0) return i
+                        depth--
+                    }
+                }
+            } else if (enclosing != null && indexOf(enclosing, line, ignoreCase = true) < 0) {
+                // A surrounding quote or field can finish on the last code line.
+                // A close *inside* the example cannot preempt the surrounding one.
+                val close = lastIndexOf(enclosing, line - 1, ignoreCase = true)
+                if (close >= start) return close
+            }
+            return line
         }
 
         private fun String.linePrefixBlank(offset: Int): Boolean {
