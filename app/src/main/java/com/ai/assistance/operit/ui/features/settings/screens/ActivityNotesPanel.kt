@@ -1,10 +1,14 @@
 package com.ai.assistance.operit.ui.features.settings.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import com.ai.assistance.operit.core.companion.ActivityNotes
@@ -14,6 +18,7 @@ import com.ai.assistance.operit.core.companion.VisibleActivityArchive
 import com.ai.assistance.operit.core.companion.VisibleActivityBrowse
 import com.ai.assistance.operit.core.companion.VisibleActivitySource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -70,6 +75,7 @@ internal fun ActivityNotesPanel(role: String, wakingOnly: Boolean = false) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boolean = true, displayZone: java.time.ZoneId? = null) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -78,6 +84,9 @@ internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boole
     val activityId = head.getString("id")
     val archive = remember(context) { VisibleActivityArchive(context) }
     var expanded by remember(role, activityId) { mutableStateOf(false) }
+    var returnToSummary by remember(role, activityId) { mutableStateOf(false) }
+    val summaryAnchor = remember(role, activityId) { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
     var offset by remember(role, activityId) { mutableIntStateOf(0) }
     var reload by remember(role, activityId) { mutableIntStateOf(0) }
     var browse by remember(role, activityId) { mutableStateOf<VisibleActivityBrowse?>(null) }
@@ -98,9 +107,17 @@ internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boole
     val next = (read.value?.opt("next_offset") as? Number)?.toInt()
     val busy = read.loading
 
-    OutlinedCard(Modifier.fillMaxWidth()) {
+    // Wait for the collapsed card and its scroll container to have their new bounds.
+    val restoreModifier = if (!expanded && returnToSummary) Modifier.onGloballyPositioned {
+        if (returnToSummary) {
+            returnToSummary = false
+            scope.launch { summaryAnchor.bringIntoView() }
+        }
+    } else Modifier
+    OutlinedCard(Modifier.fillMaxWidth().then(restoreModifier)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(displayTime(head.optLong("at")), style = MaterialTheme.typography.labelMedium)
+            Text(displayTime(head.optLong("at")), modifier = Modifier.bringIntoViewRequester(summaryAnchor),
+                style = MaterialTheme.typography.labelMedium)
             val status = when (head.optString("status")) {
                 "quiet" -> "安静 · 未发消息"
                 "message_saved" -> "聊天消息已保存"
@@ -125,7 +142,10 @@ internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boole
                     !summary.loading -> Text("未留存可见随记。", style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "展开当时的记录") }
+            TextButton(onClick = {
+                returnToSummary = false
+                expanded = !expanded
+            }) { Text(if (expanded) "收起" else "展开当时的记录") }
             if (expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -170,7 +190,10 @@ internal fun ActivityNoteCard(role: String, head: JSONObject, showPreview: Boole
                         TextButton(enabled = offset > 0 && !busy, onClick = { offset = (offset - 8).coerceAtLeast(0) }) { Text("较新片段") }
                         TextButton(enabled = next != null && !busy && !read.failed, onClick = { next?.let { offset = it } }) { Text("更早片段") }
                     }
-                    if (parts.isNotEmpty()) TextButton(onClick = { expanded = false }) { Text("收起活动记录") }
+                    if (parts.isNotEmpty()) TextButton(onClick = {
+                        returnToSummary = true
+                        expanded = false
+                    }) { Text("收起活动记录") }
                 }
             }
         }
