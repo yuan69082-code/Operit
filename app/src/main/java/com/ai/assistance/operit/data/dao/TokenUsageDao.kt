@@ -32,8 +32,18 @@ data class TokenUsageActivityDayRow(
     val tokens: Long,
 )
 
+data class CacheWriteEvent(val id: Long, val occurredAtMs: Long, val configId: String, val cacheWriteTokens: Long)
+
 @Dao
 abstract class TokenUsageDao {
+    // Numeric join keys only. v22 rows store a total, not each write lifetime.
+    @Query("""
+        SELECT id, occurredAtMs, configId, cacheWriteTokens FROM token_usage_records
+        WHERE provider = 'ANTHROPIC' AND model = 'claude-sonnet-4-6'
+          AND cacheWriteTokens > 0 AND occurredAtMs IS NOT NULL
+          AND occurredAtMs >= :startMs AND occurredAtMs < :endMs
+    """)
+    abstract suspend fun sonnetCacheWrites(startMs: Long, endMs: Long): List<CacheWriteEvent>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insertRecord(record: TokenUsageRecordEntity): Long
@@ -98,7 +108,8 @@ abstract class TokenUsageDao {
             COALESCE(SUM(uncachedInputTokens), 0) AS uncachedInputTokens,
             COALESCE(SUM(CASE WHEN uncachedInputTokens IS NOT NULL THEN requestCount ELSE 0 END), 0) AS uncachedInputKnown,
             COALESCE(SUM(cachedInputTokens), 0) AS cachedInputTokens,
-            COALESCE(SUM(CASE WHEN cachedInputTokens IS NOT NULL THEN requestCount ELSE 0 END), 0) AS cachedInputKnown,
+            COALESCE(SUM(CASE WHEN cachedInputTokens IS NOT NULL
+                AND provider NOT IN ('MNN', 'LLAMA_CPP') THEN requestCount ELSE 0 END), 0) AS cachedInputKnown,
             COALESCE(SUM(cacheWriteTokens), 0) AS cacheWriteTokens,
             COALESCE(SUM(CASE WHEN cacheWriteTokens IS NOT NULL THEN requestCount ELSE 0 END), 0) AS cacheWriteKnown,
             COALESCE(SUM(totalInputTokens), 0) AS totalInputTokens,
@@ -139,7 +150,8 @@ abstract class TokenUsageDao {
             COALESCE(SUM(uncachedInputTokens), 0) AS uncachedInputTokens,
             COALESCE(SUM(CASE WHEN uncachedInputTokens IS NOT NULL THEN requestCount ELSE 0 END), 0) AS uncachedInputKnown,
             COALESCE(SUM(cachedInputTokens), 0) AS cachedInputTokens,
-            COALESCE(SUM(CASE WHEN cachedInputTokens IS NOT NULL THEN requestCount ELSE 0 END), 0) AS cachedInputKnown,
+            COALESCE(SUM(CASE WHEN cachedInputTokens IS NOT NULL
+                AND provider NOT IN ('MNN', 'LLAMA_CPP') THEN requestCount ELSE 0 END), 0) AS cachedInputKnown,
             COALESCE(SUM(cacheWriteTokens), 0) AS cacheWriteTokens,
             COALESCE(SUM(CASE WHEN cacheWriteTokens IS NOT NULL THEN requestCount ELSE 0 END), 0) AS cacheWriteKnown,
             COALESCE(SUM(totalInputTokens), 0) AS totalInputTokens,

@@ -2,6 +2,8 @@ package com.ai.assistance.operit.api.chat
 
 import com.ai.assistance.operit.core.companion.SurprisePrivacy
 import android.content.Context
+import com.ai.assistance.operit.data.stats.ChatTurnMeter
+import com.ai.assistance.operit.data.stats.ChatTurnUsage
 import android.content.Intent
 import android.os.Build
 import com.ai.assistance.operit.util.AppLogger
@@ -17,6 +19,7 @@ import com.ai.assistance.operit.api.chat.enhance.RouteUse
 import com.ai.assistance.operit.api.chat.enhance.OrderedModelService
 import com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager
 import com.ai.assistance.operit.api.chat.llmprovider.AIService
+import com.ai.assistance.operit.api.chat.llmprovider.ToolDefinitionOrder
 import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteRoute
 import com.ai.assistance.operit.core.chat.logMessageTiming
 import com.ai.assistance.operit.core.chat.messageTimingNow
@@ -459,6 +462,7 @@ class EnhancedAIService private constructor(private val context: Context) {
     }
 
     private data class MessageExecutionContext(
+        val usage: ChatTurnMeter,
         val executionId: Int,
         val publishesInputState: Boolean,
         val streamBuffer: StringBuilder = StringBuilder(),
@@ -613,12 +617,14 @@ class EnhancedAIService private constructor(private val context: Context) {
     // private val conversationHistory = mutableListOf<Pair<String, String>>() // Moved to MessageExecutionContext
     // private val conversationMutex = Mutex() // Moved to MessageExecutionContext
 
-    private var accumulatedInputTokenCount = 0L
-    private var accumulatedOutputTokenCount = 0L
-    private var accumulatedCachedInputTokenCount = 0L
-    private var currentRequestInputTokenCount = 0L
-    private var currentRequestOutputTokenCount = 0L
-    private var currentRequestCachedInputTokenCount = 0L
+    @Volatile private var currentTurnUsage = ChatTurnMeter()
+
+    /** A text-only plugin can finish without entering sendMessage. Detach
+     * previous counters before matching, including synchronous plugin hooks. */
+    internal fun beginMessageUsage() {
+        currentTurnUsage = ChatTurnMeter()
+        _perRequestTokenCounts.value = null
+    }
 
     // Callbacks
     private var currentResponseCallback: ((content: String, thinking: String?) -> Unit)? = null
@@ -1169,12 +1175,8 @@ class EnhancedAIService private constructor(private val context: Context) {
             }
 
         AppLogger.d(TAG, "sendMessage调用开始: 功能类型=$functionType, 提示词类型=$promptFunctionType")
-        accumulatedInputTokenCount = 0L
-        accumulatedOutputTokenCount = 0L
-        accumulatedCachedInputTokenCount = 0L
-        currentRequestInputTokenCount = 0L
-        currentRequestOutputTokenCount = 0L
-        currentRequestCachedInputTokenCount = 0L
+        val turnUsage = ChatTurnMeter()
+        currentTurnUsage = turnUsage
 
         val eventChannel = MutableSharedStream<TextStreamEvent>(replay = Int.MAX_VALUE)
         val wrappedStream = stream {
@@ -1183,6 +1185,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                 WanderMeter.bind(context, chatId)) {
             val execContext =
                 MessageExecutionContext(
+                    usage = turnUsage,
                     memoryWork = com.ai.assistance.operit.core.companion.CompanionRuntime.isMemoryWork(chatId),
                     voiceNoteRoute = options.voiceNoteRoute,
                     inputBoundary = if (!isSubTask && !enableGroupOrchestrationHint &&
@@ -1275,9 +1278,6 @@ class EnhancedAIService private constructor(private val context: Context) {
 
                     // 清空之前的单次请求token计数
                     _perRequestTokenCounts.value = null
-                    currentRequestInputTokenCount = 0L
-                    currentRequestOutputTokenCount = 0L
-                    currentRequestCachedInputTokenCount = 0L
 
                     // 获取工具列表（如果启用Tool Call）
                     val availableTools = getAvailableToolsForFunction(
@@ -1381,6 +1381,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                             if (index == system) turn.copy(content = turn.content + "\n" + VoiceTranscriptStream.INSTRUCTION) else turn
                         }
                     }
+                    val requestUsage = execContext.usage.begin()
                     val responseStream =
                             serviceForFunction.sendMessage(
                                     context = this@EnhancedAIService.context,
@@ -1389,13 +1390,13 @@ class EnhancedAIService private constructor(private val context: Context) {
                                     enableThinking = enableThinking,
                                     stream = stream,
                                     availableTools = availableTools,
-                                    onTokensUpdated = { input, cachedInput, output ->
-                                        currentRequestInputTokenCount = input.coerceAtLeast(0)
-                                        currentRequestOutputTokenCount = output.coerceAtLeast(0)
-                                        currentRequestCachedInputTokenCount = cachedInput.coerceAtLeast(-1)
-                                        _perRequestTokenCounts.value = Pair(input, output)
+                                    onTokensUpdated = { input, _, output ->
+                                        requestUsage.update(input, output)
+                                        if (currentTurnUsage === execContext.usage) _perRequestTokenCounts.value = Pair(input, output)
                                     },
-                                     onNonFatalError = onNonFatalError,
+                                    onUsageReported = { value, attempt -> requestUsage.reported(value, attempt) },
+                                    onUsageFinalized = { attempt -> requestUsage.finalized(attempt) },
+                                    onNonFatalError = onNonFatalError,
                             )
                     val revisableStream = responseStream as? TextStreamEventCarrier
 
@@ -1530,22 +1531,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                             execContext.currentResponseHasStateReport = true
                         }
                     }
-                    // Update accumulated token counts and persist them
-                    val inputTokens = serviceForFunction.inputTokenCount
-                    val cachedInputTokens = serviceForFunction.cachedInputTokenCount
-                    val outputTokens = serviceForFunction.outputTokenCount
-                    accumulatedInputTokenCount += inputTokens
-                    accumulatedOutputTokenCount += outputTokens
-                    accumulatedCachedInputTokenCount =
-                        sumKnownCache(accumulatedCachedInputTokenCount, cachedInputTokens)
-                    currentRequestInputTokenCount = 0L
-                    currentRequestOutputTokenCount = 0L
-                    currentRequestCachedInputTokenCount = 0L
-
-                    AppLogger.d(
-                            TAG,
-                            "Token count updated for $functionType. Input: $inputTokens, Output: $outputTokens, CachedInput: $cachedInputTokens. Turn Accumulated: $accumulatedInputTokenCount, $accumulatedOutputTokenCount, $accumulatedCachedInputTokenCount"
-                    )
+                    requestUsage.finish(serviceForFunction.inputTokenCount, serviceForFunction.outputTokenCount)
                     logMessageTiming(
                         stage = "enhanced.sendMessage.streamComplete",
                         startTimeMs = requestStartTime,
@@ -2418,10 +2404,22 @@ class EnhancedAIService private constructor(private val context: Context) {
                         if (!isExecutionContextActive(execution)) return@withTimeoutOrNull null
                         val selected = route ?: model.active
                         val streamRequired = selected.service.providerModel.substringBefore(':') == ApiProviderType.OPENAI_CODEX.name
-                        selected.service.sendMessage(context=context,chatHistory=turns,modelParameters=selected.modelParameters,
-                            enableThinking=false,stream=streamRequired,availableTools=emptyList(),enableRetry=false).collect { chunk ->
-                            text.append(chunk)
-                            require(text.length <= SubjectContracts.JSON_CHARS + 512 * 1024) { "纠错接口数据超过限制" }
+                        // A completed correction consumes a separate send, even when
+                        // the draft later needs revision. Never replay the visible reply.
+                        val usage = execution.usage.begin(repair = true)
+                        try {
+                            selected.service.sendMessage(context=context,chatHistory=turns,modelParameters=selected.modelParameters,
+                                enableThinking=false,stream=streamRequired,availableTools=emptyList(),enableRetry=false,
+                                onTokensUpdated = { input, _, output -> usage.update(input, output) },
+                                onUsageReported = { value, attempt -> usage.reported(value, attempt) },
+                                onUsageFinalized = { attempt -> usage.finalized(attempt) }
+                            ).collect { chunk ->
+                                text.append(chunk)
+                                require(text.length <= SubjectContracts.JSON_CHARS + 512 * 1024) { "纠错接口数据超过限制" }
+                            }
+                            usage.finish(selected.service.inputTokenCount, selected.service.outputTokenCount)
+                        } finally {
+                            usage.discard()
                         }
                     } finally {
                         if (route != null) activeFunctionServices.remove(execution.executionId, route.service)
@@ -2989,15 +2987,13 @@ class EnhancedAIService private constructor(private val context: Context) {
 
         // 清空之前的单次请求token计数
         _perRequestTokenCounts.value = null
-        currentRequestInputTokenCount = 0L
-        currentRequestOutputTokenCount = 0L
-        currentRequestCachedInputTokenCount = 0L
         
         // 使用新的Stream API处理工具执行结果
         withContext(Dispatchers.IO) {
             try {
                 // 发送消息并获取响应流
                 val aiStartTime = messageTimingNow()
+                val requestUsage = context.usage.begin()
                 val responseStream =
                         serviceForFunction.sendMessage(
                                 context = this@EnhancedAIService.context,
@@ -3006,13 +3002,13 @@ class EnhancedAIService private constructor(private val context: Context) {
                                 enableThinking = enableThinking,
                                 stream = stream,
                                 availableTools = availableTools,
-                                onTokensUpdated = { input, cachedInput, output ->
-                                    currentRequestInputTokenCount = input.coerceAtLeast(0)
-                                    currentRequestOutputTokenCount = output.coerceAtLeast(0)
-                                    currentRequestCachedInputTokenCount = cachedInput.coerceAtLeast(-1)
-                                    _perRequestTokenCounts.value = Pair(input, output)
+                                onTokensUpdated = { input, _, output ->
+                                    requestUsage.update(input, output)
+                                    if (currentTurnUsage === context.usage) _perRequestTokenCounts.value = Pair(input, output)
                                 },
-                                 onNonFatalError = onNonFatalError,
+                                onUsageReported = { value, attempt -> requestUsage.reported(value, attempt) },
+                                onUsageFinalized = { attempt -> requestUsage.finalized(attempt) },
+                                onNonFatalError = onNonFatalError,
                         )
 
                 // 更新状态为接收中
@@ -3128,22 +3124,7 @@ class EnhancedAIService private constructor(private val context: Context) {
                     }
                 }
 
-                // Update accumulated token counts and persist them
-                val inputTokens = serviceForFunction.inputTokenCount
-                val cachedInputTokens = serviceForFunction.cachedInputTokenCount
-                val outputTokens = serviceForFunction.outputTokenCount
-                accumulatedInputTokenCount += inputTokens
-                accumulatedOutputTokenCount += outputTokens
-                accumulatedCachedInputTokenCount =
-                    sumKnownCache(accumulatedCachedInputTokenCount, cachedInputTokens)
-                currentRequestInputTokenCount = 0L
-                currentRequestOutputTokenCount = 0L
-                currentRequestCachedInputTokenCount = 0L
-
-                AppLogger.d(
-                        TAG,
-                        "Token count updated after tool result for $functionType. Input: $inputTokens, Output: $outputTokens, CachedInput: $cachedInputTokens. Turn Accumulated: $accumulatedInputTokenCount, $accumulatedOutputTokenCount, $accumulatedCachedInputTokenCount"
-                )
+                requestUsage.finish(serviceForFunction.inputTokenCount, serviceForFunction.outputTokenCount)
 
                 logMessageTiming(
                     stage = "enhanced.processToolResults.aiResponseComplete",
@@ -3192,58 +3173,73 @@ class EnhancedAIService private constructor(private val context: Context) {
             }
         }
     }
-    /**
-     * Get the current input token count from the last API call
-     * @return The number of input tokens used in the most recent request
-     */
-    fun getCurrentInputTokenCount(): Long {
-        return accumulatedInputTokenCount
-    }
+    internal fun completedChatUsage(): ChatTurnUsage = currentTurnUsage.snapshot()
 
-    /**
-     * Get the current output token count from the last API call
-     * @return The number of output tokens generated in the most recent response
-     */
-    fun getCurrentOutputTokenCount(): Long {
-        return accumulatedOutputTokenCount
-    }
+    fun getCurrentInputTokenCount(): Long = completedChatUsage().input
+    fun getCurrentOutputTokenCount(): Long = completedChatUsage().output
+    fun getCurrentCachedInputTokenCount(): Long = completedChatUsage().messageCache
 
-    /**
-     * Get the current cached input token count accumulated across the current turn
-     * @return The number of cached input tokens used in the current turn
-     */
-    private fun sumKnownCache(a: Long, b: Long) = if (a < 0 || b < 0) -1L else a + b
-
-    fun getCurrentCachedInputTokenCount(): Long {
-        return accumulatedCachedInputTokenCount
-    }
+    internal fun chatUsageIncludingActive(): ChatTurnUsage = currentTurnUsage.snapshot(includeActive = true)
 
     fun captureCurrentTurnTokenSnapshot(): TurnTokenSnapshot {
-        return TurnTokenSnapshot(
-            inputTokens = accumulatedInputTokenCount + currentRequestInputTokenCount,
-            outputTokens = accumulatedOutputTokenCount + currentRequestOutputTokenCount,
-            cachedInputTokens =
-                sumKnownCache(accumulatedCachedInputTokenCount, currentRequestCachedInputTokenCount)
-        )
+        val usage = chatUsageIncludingActive()
+        return TurnTokenSnapshot(usage.input, usage.output, usage.messageCache)
     }
 
+    // The JS bridge gets a capability for this run's newly allocated children only.
+    // Never reconstruct per-request evidence by subtracting or summing sentinel values.
+    @androidx.annotation.Keep
+    class DeepSearchUsage internal constructor(
+        private val host: EnhancedAIService,
+        private val meter: ChatTurnMeter
+    ) {
+        private val children = mutableMapOf<String, EnhancedAIService>()
+        private var closed = false
+
+        @Synchronized
+        fun openChild(id: String): EnhancedAIService {
+            require(id.startsWith("__deepsearch_internal__:"))
+            check(!closed && host.currentTurnUsage === meter)
+            val child = EnhancedAIService(host.context)
+            check(CHAT_INSTANCES.putIfAbsent(id, child) == null)
+            children[id] = child
+            return child
+        }
+
+        @Synchronized
+        fun collectChild(id: String) {
+            val child = children.remove(id) ?: return
+            if (!closed && host.currentTurnUsage === meter) meter.appendCompleted(child.completedChatUsage())
+        }
+
+        @Synchronized
+        fun finish() {
+            closed = true
+            if (host.currentTurnUsage !== meter) return
+            val usage = meter.snapshot()
+            host._perRequestTokenCounts.value = Pair(usage.input, usage.output)
+        }
+    }
+
+    @androidx.annotation.Keep
+    fun beginDeepSearchUsage(): DeepSearchUsage {
+        val meter = ChatTurnMeter()
+        currentTurnUsage = meter
+        return DeepSearchUsage(this, meter)
+    }
+
+    @Suppress("UNUSED_PARAMETER")
     fun setCurrentTurnTokenCounts(
         inputTokens: Long,
         outputTokens: Long,
-        cachedInputTokens: Long = 0L
+        cachedInputTokens: Long = -1L
     ) {
-        accumulatedInputTokenCount = inputTokens.coerceAtLeast(0L)
-        accumulatedOutputTokenCount = outputTokens.coerceAtLeast(0L)
-        accumulatedCachedInputTokenCount = cachedInputTokens.coerceAtLeast(-1L)
-        currentRequestInputTokenCount = 0L
-        currentRequestOutputTokenCount = 0L
-        currentRequestCachedInputTokenCount = 0L
-        _perRequestTokenCounts.value =
-            Pair(accumulatedInputTokenCount, accumulatedOutputTokenCount)
-        AppLogger.d(
-            TAG,
-            "Current turn token counts overridden. Input: $accumulatedInputTokenCount, Output: $accumulatedOutputTokenCount, CachedInput: $accumulatedCachedInputTokenCount"
-        )
+        // Older plugins can only send totals. Their sum may include -1 for missing reads,
+        // so neither the numerator nor the number of reporting requests is recoverable.
+        val meter = ChatTurnMeter(legacyTotals = inputTokens.coerceAtLeast(0) to outputTokens.coerceAtLeast(0))
+        currentTurnUsage = meter
+        val usage = meter.snapshot()
+        _perRequestTokenCounts.value = Pair(usage.input, usage.output)
     }
 
     /** Reset token counters to zero Use this when starting a new conversation */
@@ -3569,12 +3565,7 @@ class EnhancedAIService private constructor(private val context: Context) {
 
         // Reset per-request token counts
         _perRequestTokenCounts.value = null
-        accumulatedInputTokenCount = 0L
-        accumulatedOutputTokenCount = 0L
-        accumulatedCachedInputTokenCount = 0L
-        currentRequestInputTokenCount = 0L
-        currentRequestOutputTokenCount = 0L
-        currentRequestCachedInputTokenCount = 0L
+        currentTurnUsage = ChatTurnMeter()
 
         // Clear callback references
         currentResponseCallback = null
@@ -3690,7 +3681,9 @@ class EnhancedAIService private constructor(private val context: Context) {
                     TAG,
                     "CLI Tool Mode已启用，提供 ${selectedTools.size} 个工具 (provider=${config.apiProviderType})"
                 )
-            } else if (config.enableToolCall) {
+            } else if (config.enableToolCall && roleCardToolAccess.isBuiltinToolAllowed("package_proxy")) {
+                // Match ToolExecutionManager before advertising the native proxy.
+                // A newly activated package still uses this same stable schema.
                 selectedTools.add(
                     ToolPrompt(
                         name = "package_proxy",
@@ -3730,7 +3723,27 @@ class EnhancedAIService private constructor(private val context: Context) {
                 TAG,
                 "Tool Call已启用，提供 ${hookedTools.size} 个工具 (base=${selectedTools.size}, enableTools=$enableTools, visibleToolOverrides=${toolPromptVisibility.size}, roleCardCustomTools=${roleCardToolAccess.customEnabled})"
             )
-            hookedTools
+            // CLI and prompt hooks may deliberately arrange tools. Only standard,
+            // unranked declarations can be normalized by the provider.
+            if (toolExposureMode == ToolExposureMode.CLI || hookedTools != selectedTools) {
+                ToolDefinitionOrder.preserve(hookedTools)
+            } else {
+                val preference = try {
+                    apiPreferences.getToolPromptOrder()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A missing preference must not drop the tools that are already available.
+                    null
+                }
+                when {
+                    preference == null -> ToolDefinitionOrder.preserve(hookedTools)
+                    preference.isEmpty() -> hookedTools
+                    else -> ToolDefinitionOrder.preserve(hookedTools, preference)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "获取工具列表失败", e)
             null

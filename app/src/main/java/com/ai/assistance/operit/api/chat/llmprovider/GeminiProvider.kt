@@ -547,7 +547,7 @@ open class GeminiProvider(
     private fun buildToolDefinitionsForGemini(toolPrompts: List<ToolPrompt>): JSONArray {
         val functionDeclarations = JSONArray()
 
-        for (tool in toolPrompts) {
+        for (tool in ToolDefinitionOrder.declarations(toolPrompts)) {
             functionDeclarations.put(JSONObject().apply {
                 put("name", tool.name)
                 // 组合description和details作为完整描述
@@ -1201,13 +1201,6 @@ open class GeminiProvider(
         val responseStream = stream {
         isManuallyCancelled = false
         val requestId = System.currentTimeMillis().toString()
-        // 重置输出token计数（保留输入历史缓存）
-        tokenCacheManager.addOutputTokens(-tokenCacheManager.outputTokenCount)
-        onTokensUpdated(
-                tokenCacheManager.totalInputTokenCount,
-                tokenCacheManager.cachedInputTokenCount,
-                tokenCacheManager.outputTokenCount
-        )
 
         AppLogger.d(TAG, "发送消息到Gemini API, 模型: $modelName")
 
@@ -1250,6 +1243,8 @@ open class GeminiProvider(
             }
             
             try {
+                // Only publish after input has been recalculated for this attempt.
+                tokenCacheManager.setOutputTokens(0)
                 if (retryCount > 0) {
                     AppLogger.d(
                         TAG,
@@ -1615,6 +1610,7 @@ open class GeminiProvider(
         var jsonStartSymbol = ' ' // 记录JSON是以 { 还是 [ 开始的
 
         try {
+            val frames = SseJsonFrames()
             reader.useLines { lines ->
                 lines.forEach { line ->
                     lineCount++
@@ -1623,20 +1619,20 @@ open class GeminiProvider(
                         return@forEach
                     }
 
-                    // 处理SSE数据
-                    if (line.startsWith("data: ")) {
-                        val data = line.substring(6).trim()
+                    // Keep raw JSON/array responses separate from SSE framing.
+                    if (line.isEmpty() || line == "data" || line.startsWith("data:")) {
+                        val data = frames.accept(line) ?: return@forEach
                         dataCount++
 
                         // 跳过结束标记
                         if (data == "[DONE]") {
                             logDebug("收到流结束标记 [DONE]")
                             streamCompletionConfirmed = true
-                            return@forEach
+                            return@useLines
                         }
 
                         try {
-                            // 立即解析每个SSE数据行的JSON
+                            // 一个 JSON 事件可包含多行 data 字段。
                             val json = JSONObject(data)
                             jsonCount++
 
@@ -1924,6 +1920,7 @@ open class GeminiProvider(
                 onTokensUpdated,
                 responseState,
                 includeThoughtsInOutput,
+                completeSnapshot = true,
             )
             val content = extraction.content
             
@@ -1964,6 +1961,7 @@ open class GeminiProvider(
         onTokensUpdated: suspend (input: Long, cachedInput: Long, output: Long) -> Unit,
         responseState: GeminiResponseState,
         includeThoughtsInOutput: Boolean,
+        completeSnapshot: Boolean = false,
     ): GeminiContentExtractionResult {
         val contentBuilder = StringBuilder()
         val searchSourcesBuilder = StringBuilder()
@@ -1975,7 +1973,7 @@ open class GeminiProvider(
 
             // 提取实际的token使用数据：必须先于 candidates/content 的提前返回执行，
             // 否则“无 candidates 但带 usageMetadata”的响应（如 prompt 被拦截）会漏记用量。
-            usage = ProviderUsageNormalizer.gemini(json.optJSONObject("usageMetadata"))
+            usage = ProviderUsageNormalizer.gemini(json.optJSONObject("usageMetadata"), completeSnapshot)
             val serverUsageApplied = usage?.outputTokens != null
             if (usage != null) {
                 responseState.counters.update(tokenCacheManager, usage)

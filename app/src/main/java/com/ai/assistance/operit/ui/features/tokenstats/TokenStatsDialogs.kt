@@ -209,31 +209,31 @@ internal fun PriceSettingsDialog(
     }
     var inputPrice by remember(existing, initialDraft) {
         mutableStateOf(
-            formatEditablePrice(existing?.inputPricePerMillion ?: initialDraft.inputPricePerMillion)
+            formatEditablePrice(if (existing != null) existing.inputPricePerMillion else initialDraft.inputPricePerMillion)
         )
     }
     var cachedInputPrice by remember(existing, initialDraft) {
         mutableStateOf(
             formatEditablePrice(
-                existing?.cachedInputPricePerMillion ?: initialDraft.cachedInputPricePerMillion
+                if (existing != null) existing.cachedInputPricePerMillion else initialDraft.cachedInputPricePerMillion
             )
         )
     }
     var cacheWritePrice by remember(existing, initialDraft) {
         mutableStateOf(
             formatEditablePrice(
-                existing?.cacheWritePricePerMillion ?: initialDraft.cacheWritePricePerMillion
+                if (existing != null) existing.cacheWritePricePerMillion else initialDraft.cacheWritePricePerMillion
             )
         )
     }
     var outputPrice by remember(existing, initialDraft) {
         mutableStateOf(
-            formatEditablePrice(existing?.outputPricePerMillion ?: initialDraft.outputPricePerMillion)
+            formatEditablePrice(if (existing != null) existing.outputPricePerMillion else initialDraft.outputPricePerMillion)
         )
     }
     var pricePerRequest by remember(existing, initialDraft) {
         mutableStateOf(
-            formatEditablePrice(existing?.pricePerRequest ?: initialDraft.pricePerRequest)
+            formatEditablePrice(if (existing != null) existing.pricePerRequest else initialDraft.pricePerRequest)
         )
     }
     val priceFields =

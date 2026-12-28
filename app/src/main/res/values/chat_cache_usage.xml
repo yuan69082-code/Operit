@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="turn_usage_ledger_partial">缓存读至少 %1$d，已记录的 %3$d 次中有 %2$d 次上报读数。</string>
+    <string name="turn_usage_ledger_scope">仅统计有用量记录的请求。缺报步骤见消息信息。* 表示用量、单价或写入时长不完整。</string>
+    <string name="turn_usage_coverage">用量已报 %1$d/%3$d 步 · 缓存读已报 %2$d/%3$d 步</string>
+    <string name="turn_usage_sample">仅已报步骤 %1$d / %2$d，读占输入 %3$s</string>
+    <string name="turn_usage_interval">整轮读占输入范围 %1$s–%2$s</string>
+    <string name="turn_usage_tools">输入含工具结果 %1$d</string>
+    <string name="turn_usage_prompt">仅提示词 %1$d / %2$d，缓存读占 %3$s</string>
+    <string name="turn_usage_ttl">写入时长  5 分钟 %1$d · 1 小时 %2$d</string>
+    <string name="turn_usage_no_usage">本步没有用量回报</string>
+    <string name="turn_usage_repair">第 %1$d 步 · 报告补交  ↑ %2$s  ↓ %3$s</string>
+    <string name="turn_usage_total">%1$s Token  ↑ %2$s  ↓ %3$s</string>
+    <string name="turn_usage_read">缓存读 %1$s</string>
+    <string name="turn_usage_write">缓存写 %1$s</string>
+    <string name="turn_usage_fraction">占输入 %1$s</string>
+    <string name="turn_usage_missing">≥%1$d · 缺 %2$d/%3$d 步</string>
+    <string name="turn_usage_unknown">未上报</string>
+    <string name="turn_usage_absent">无记录</string>
+    <string name="turn_usage_no_ratio">整轮缓存读占比未知。计算需要每步的读数和完整的输入总量。</string>
+    <string name="turn_usage_scope">整轮占比按各步缓存读之和除以各步输入之和计算。</string>
+    <string name="turn_usage_notes">↑ 输入，↓ 输出。≈ 含估算或不完整计数，≥ 是已知下界。用量不等于实际扣费。</string>
+    <string name="turn_usage_unavailable">本机没有可核对的分步记录。</string>
+    <string name="turn_usage_show">查看 %1$d 步明细</string>
+    <string name="turn_usage_hide">收起明细</string>
+    <string name="turn_usage_step">第 %1$d 步  ↑ %2$s  ↓ %3$s</string>
+    <string name="turn_usage_loading">读取用量中…</string>
+    <string name="turn_usage_legacy">原记录 %1$d</string>
+    <string name="turn_usage_none">本条消息没有用量记录。</string>
+    <string name="turn_usage_missing_all">未上报 · 缺 %1$d/%1$d 步</string>
+</resources>

@@ -13,6 +13,15 @@ class CacheUsageAccountingTest {
     private fun chat(body: String, provider: String) =
         ProviderUsageNormalizer.openAiChatCompletions(JSONObject(body), providerId = provider)!!
 
+    @Test fun relayMissIncludesAnyNewlyCachedInput() {
+        val usage = chat("""{"prompt_tokens":1000,"prompt_cache_hit_tokens":600,"prompt_cache_miss_tokens":400,
+            "prompt_tokens_details":{"cached_tokens":600,"cache_write_tokens":100}}""", "OPENROUTER")
+        assertEquals(300L, usage.uncachedInputTokens)
+        assertEquals(600L, usage.cachedInputTokens)
+        assertEquals(100L, usage.cacheWriteTokens)
+        assertEquals(1000L, usage.totalInputTokens)
+    }
+
     @Test fun deepSeekUsesItsOwnCountersOnlyOnce() {
         val body = JSONObject(
             """{"prompt_tokens":10000,"prompt_cache_hit_tokens":8000,"prompt_cache_miss_tokens":2000}"""
@@ -20,7 +29,10 @@ class CacheUsageAccountingTest {
         val split = chat(body.toString(), "DEEPSEEK")
         assertEquals(8000L, split.cachedInputTokens)
         assertEquals(2000L, split.uncachedInputTokens)
-        assertNull(chat(body.toString(), "OPENAI_GENERIC").cachedInputTokens)
+        assertEquals(8000L, chat(body.toString(), "OPENAI_GENERIC").cachedInputTokens)
+        assertNull(chat("""{"prompt_tokens":10000,"prompt_cache_miss_tokens":2000}""", "OPENAI_GENERIC").cachedInputTokens)
+        assertNull(chat("""{"prompt_tokens":10000,"prompt_cache_hit_tokens":7000,"prompt_cache_miss_tokens":2000}""",
+            "OPENAI_GENERIC").cachedInputTokens)
         body.put("prompt_tokens_details", JSONObject().put("cached_tokens", 8000))
         assertEquals(split, chat(body.toString(), "DEEPSEEK"))
         body.remove("prompt_tokens")
@@ -128,6 +140,34 @@ class CacheUsageAccountingTest {
         assertNull(combined.reasoningTokens)
         val zero = ProviderUsageNormalizer.gemini(JSONObject("""{"thoughtsTokenCount":0}"""))!!
         assertEquals(0L, ProviderUsageNormalizer.merge(combined, zero).reasoningTokens)
+    }
+
+    @Test fun geminiIncludesToolInputOnceButValidatesReadsAgainstThePromptOnly() {
+        fun usage(json: String) = ProviderUsageNormalizer.gemini(JSONObject(json))!!
+        val first = usage("""{"promptTokenCount":1000,"cachedContentTokenCount":600}""")
+        val second = usage("""{"toolUsePromptTokenCount":40}""")
+        val expected = usage("""{"promptTokenCount":1000,"cachedContentTokenCount":600,"toolUsePromptTokenCount":40}""")
+        assertEquals(1040L, expected.totalInputTokens)
+        assertEquals(440L, expected.uncachedInputTokens)
+        assertEquals(expected, ProviderUsageNormalizer.merge(first, second))
+        assertEquals(expected, ProviderUsageNormalizer.merge(second, first))
+        assertEquals(expected, ProviderUsageNormalizer.merge(expected, second))
+        assertNull(usage("""{"promptTokenCount":1000,"cachedContentTokenCount":1010,"toolUsePromptTokenCount":40}""").cachedInputTokens)
+    }
+
+    @Test fun outputOnlySseTailAndRepeatedSnapshotPreserveEarlierInput() {
+        val first = ProviderUsageNormalizer.openAiChatCompletions(JSONObject(
+            """{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":600,"cache_write_tokens":50}}"""
+        ), false, "OPENROUTER")!!
+        val tail = ProviderUsageNormalizer.openAiChatCompletions(JSONObject("""{"completion_tokens":70}"""),
+            false, "OPENROUTER")!!
+        val full = ProviderUsageNormalizer.merge(first, tail)
+        assertEquals(350L, full.uncachedInputTokens)
+        assertEquals(600L, full.cachedInputTokens)
+        assertEquals(50L, full.cacheWriteTokens)
+        assertEquals(70L, full.outputTokens)
+        assertEquals(full, ProviderUsageNormalizer.merge(full, tail))
+        assertNull(ProviderUsageNormalizer.merge(full, tail.copy(completeSnapshot = true)).cachedInputTokens)
     }
 
     @Test fun billableOutputCountsThinkingOnceAndDistinguishesMissingFromZero() {

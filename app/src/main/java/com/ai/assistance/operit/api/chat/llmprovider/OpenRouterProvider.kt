@@ -69,12 +69,19 @@ open class OpenRouterProvider(
             preserveThinkInHistory
         )
         val jsonObject = JSONObject(baseRequestBodyJson)
+        val generatedMessages = jsonObject.optJSONArray("messages")
 
         applyOpenRouterReasoning(
             context = context,
             requestJson = jsonObject,
             enableThinking = enableThinking
         )
+
+        if (jsonObject.optJSONArray("messages") === generatedMessages && jsonObject.opt("model") == modelName) {
+            ClaudeCacheBreakpoints.markOpenRouterPrefix(
+                jsonObject, openRouterProviderType, openRouterApiEndpoint, chatHistory
+            )
+        }
 
         val logJson = JSONObject(jsonObject.toString())
         if (logJson.has("tools")) {

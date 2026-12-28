@@ -60,6 +60,17 @@ class RequestEvidenceStoreTest {
         } finally { db.close() }
     }
 
+    @Test fun numericReceiptsStayBoundedAcrossBatchesAndNamespaces() {
+        val context = context(temporary.newFolder())
+        val store = RequestEvidenceStore(context, RequestEvidenceStore.DIAGNOSTICS)
+        val rows = (0..404).associate { "write-$it" to it.toString() }
+        store.putAll(rows + mapOf("non-number" to "none", "large" to "9".repeat(5000)))
+        RequestEvidenceStore(context, RequestEvidenceStore.RECALL).put("write-0", "123")
+        assertEquals(rows.mapValues { it.value.toLong() },
+            store.readNumbers(rows.keys.toList() + listOf("missing", "large", "non-number")))
+        assertTrue(store.readNumbers(emptyList()).isEmpty())
+    }
+
     @Test fun committedBackupWinsAndReopenedStoreNeverImportsOverNewRecords() {
         val context = context(temporary.newFolder())
         val namespace = RequestEvidenceStore.RECALL

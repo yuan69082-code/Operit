@@ -231,6 +231,18 @@ private fun TokenStatsPageContent(
 
         // 3. 2×2 核心指标：峰值 Token / 总请求、缓存率 / 输出
         item {
+            val reads = range?.summary?.cachedInput
+            val partial = if (reads != null && !reads.isFullyKnown && reads.knownEventCount > 0L) {
+                stringResource(R.string.turn_usage_ledger_partial, reads.knownSum,
+                    reads.knownEventCount, reads.totalEventCount) + "\n"
+            } else ""
+            Text(
+                text = partial + stringResource(R.string.turn_usage_ledger_scope),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        item {
             TokenStatsMetricGrid(
                 peakTokens = activityStats?.takeIf { range?.summary?.totalTokens?.isFullyKnown == true }?.let {
                     formatTokenCount(it.peakTokens, state.tokenDisplayUnit)

@@ -313,6 +313,9 @@ class TokenTrackingAIService(
         }
 
         fun markPersisted(): Boolean = !cancelled.get() && finished.compareAndSet(false, true)
+        fun oneHourWrites(): Long? = synchronized(lock) {
+            successfulAttempt?.let(attempts::get)?.cacheWriteOneHourTokens
+        }
     }
 
     companion object {
@@ -324,7 +327,7 @@ class TokenTrackingAIService(
             record: TokenUsageRecordEntity?,
         ) {
             if ((record != null || request.charge != null) && request.markPersisted()) {
-                if (record != null) persist(repository, record)
+                if (record != null) persist(repository, record, request.oneHourWrites())
                 request.charge?.record(record)
             }
         }
@@ -332,10 +335,14 @@ class TokenTrackingAIService(
         private suspend fun persist(
             repository: TokenUsageRepository,
             record: TokenUsageRecordEntity,
+            oneHour: Long?,
         ) {
             withContext(Dispatchers.IO + NonCancellable) {
                 try {
-                    repository.record(record)
+                    if (oneHour != null && (record.cacheWriteTokens ?: 0L) > 0 &&
+                        record.providerModel == com.ai.assistance.operit.data.stats.CacheWriteTimes.MODEL) {
+                        repository.recordWithWriteTime(record, oneHour)
+                    } else repository.record(record)
                 } catch (e: Exception) {
                     AppLogger.e(TAG, "token usage insert failed", e)
                 }

@@ -882,6 +882,7 @@ private fun MessageItem(
                 )
             ) {
                 MessageFooterBar(
+                    chatId = currentChatId,
                     message = message,
                     showMessageTokenStats = showMessageTokenStats,
                     showMessageTimingStats = showMessageTimingStats,
@@ -1548,6 +1549,7 @@ private fun formatCompactTimestamp(completedAt: Long): String {
 
 @Composable
 private fun MessageFooterBar(
+    chatId: String,
     message: ChatMessage,
     showMessageTokenStats: Boolean,
     showMessageTimingStats: Boolean,
@@ -1558,18 +1560,6 @@ private fun MessageFooterBar(
     val hasPrevious = message.selectedVariantIndex > 0
     val hasNext = message.selectedVariantIndex < message.variantCount - 1
     val context = LocalContext.current
-    val tokenSummary =
-        remember(message.inputTokens, message.cachedInputTokens, message.outputTokens) {
-            val totalTokens = message.inputTokens + message.outputTokens
-            context.getString(
-                R.string.chat_message_token_stats_compact,
-                totalTokens,
-                message.cachedInputTokens,
-                message.inputTokens,
-                message.outputTokens,
-                formatCacheHitRate(message.cachedInputTokens, message.inputTokens),
-            ).let { if (message.cachedInputTokens < 0) it.replace("-1", "?") else it }
-        }
     val timeSummary =
         remember(message.waitDurationMs, message.outputDurationMs) {
             val totalDuration = (message.waitDurationMs + message.outputDurationMs).coerceAtLeast(0L)
@@ -1657,7 +1647,7 @@ private fun MessageFooterBar(
 
         if (showMessageTokenStats && hasDisplayableTokenStats(message)) {
             Text(
-                text = tokenSummary,
+                text = chatUsageSummary(chatId, message),
                 style = MaterialTheme.typography.labelSmall,
                 color = statsTextColor,
             )
