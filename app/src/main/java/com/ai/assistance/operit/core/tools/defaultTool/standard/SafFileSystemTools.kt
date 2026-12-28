@@ -1468,6 +1468,8 @@ class SafFileSystemTools(
                 if (bytes.isNotEmpty() && !FileUtils.isTextLike(bytes.take(1024).toByteArray())) {
                     return@withContext ToolResult(toolName = tool.name, success = false, result = StringResultData(""), error = "File does not appear to be a text file. Use specialized tools for binary files.")
                 }
+                DocumentFileReader.nonPdfPageError(tool, path, envLabel)?.let { return@withContext it }
+                if (textOnly) return@withContext DocumentFileReader.editableText(tool, path, envLabel, bytes, querySize(uri))
                 val content = bytes.toString(Charsets.UTF_8)
                 ToolResult(toolName = tool.name, success = true, result = FileContentData(path = path, content = content, size = querySize(uri) ?: bytes.size.toLong(), env = envLabel), error = "")
             } catch (cancelled: kotlinx.coroutines.CancellationException) {

@@ -1420,7 +1420,7 @@ object SystemToolPromptsInternal {
                                     ToolParameterSchema(
                                         name = "text_only",
                                         type = "boolean",
-                                        description = "Read only text-like files; skip binary files.",
+                                        description = "Read editable UTF-8 text only. Reject binary files, extracted documents and invalid UTF-8 without rewriting the source.",
                                         required = false,
                                         default = "false"
                                     )
@@ -4421,7 +4421,7 @@ object SystemToolPromptsInternal {
                                     ToolParameterSchema(
                                         name = "text_only",
                                         type = "boolean",
-                                        description = "只读取文本类文件，跳过二进制文件。",
+                                        description = "仅读取能无损编辑的 UTF-8 文本。遇到二进制文件、提取的文档或无效编码时返回失败，保留原件。",
                                         required = false,
                                         default = "false"
                                     )

@@ -163,6 +163,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
             }
 
             readDocument(tool, path)?.let { return it }
+            DocumentFileReader.nonPdfPageError(tool, path, "linux")?.let { return it }
             val fileExt = path.substringAfterLast('.', "").lowercase()
             
             // 图片识别需要本地 Android 文件
@@ -176,6 +177,12 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
+            if (tool.parameters.any { it.name == "text_only" && it.value.toBoolean() }) {
+                val provider = fs
+                val size = provider.getFileSize(path)
+                val bytes = provider.readFileBytes(path) ?: throw java.io.IOException("Failed to read file: $path")
+                return DocumentFileReader.editableText(tool, path, "linux", bytes, size)
+            }
             val content = fs.readFile(path)
             if (content == null) {
                 return ToolResult(
@@ -377,6 +384,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
             val limit = ToolExecutionLimits.MAX_FILE_READ_BYTES
             if (fileSize <= limit) return readFileFull(tool)
             readDocument(tool, path)?.let { return it }
+            DocumentFileReader.nonPdfPageError(tool, path, "linux")?.let { return it }
             val bytes = fs.readFileSample(path, limit)
                 ?: throw java.io.IOException("无法读取文件开头。")
             val text = DocumentFileReader.utf8Prefix(bytes, true)

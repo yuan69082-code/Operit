@@ -456,6 +456,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         
         try {
             readDocument(tool, path)?.let { return it }
+            DocumentFileReader.nonPdfPageError(tool, path, "android")?.let { return it }
             // First check if the file exists using shell command
             val existsResult =
                     AndroidShellExecutor.executeShellCommand(
@@ -477,6 +478,18 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                 return DocumentFileReader.unsupported(tool, "android", path)
             super.handleSpecialFileRead(tool, path, fileExt)?.let { return it }
 
+            // A line-oriented shell can trim whitespace and replace malformed UTF-8.
+            // Carry bytes across it, then validate the same payload the editor sees.
+            if (textOnly) {
+                val stat = AndroidShellExecutor.executeShellCommand("stat -Lc %s ${shQuote(path)}")
+                val size = stat.stdout.trim().toLongOrNull()
+                if (!stat.success || size == null || size < 0) throw java.io.IOException("无法确认文件大小。")
+                val raw = AndroidShellExecutor.executeShellCommand("base64 < ${shQuote(path)}")
+                if (!raw.success || raw.exitCode != 0) throw java.io.IOException("无法完整读取文件。")
+                val bytes = ToolInputs.decodeBinary(raw.stdout.trim())
+                    ?: throw java.io.IOException("文件传输不完整。")
+                return DocumentFileReader.editableText(tool, path, "android", bytes, size)
+            }
             // For text-like files, use shell `cat` to read full content
             val result = AndroidShellExecutor.executeShellCommand("cat ${shQuote(path)}")
             if (result.success) {
@@ -548,6 +561,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
         try {
             readDocument(tool, path)?.let { return it }
+            DocumentFileReader.nonPdfPageError(tool, path, "android")?.let { return it }
             val fileExt = path.substringAfterLast('.', "").lowercase()
 
             // For special types, full read then truncate text is the only way.

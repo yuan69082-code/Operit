@@ -1375,6 +1375,11 @@ open class StandardFileSystemTools(protected val context: Context) {
 
             // Check if file is text-like by analyzing content
             if (FileUtils.isTextLike(file)) {
+                DocumentFileReader.nonPdfPageError(tool, path, "android")?.let { return it }
+                if (textOnly) {
+                    val size = file.length()
+                    return DocumentFileReader.editableText(tool, path, "android", file.readBytes(), size)
+                }
                 val content = file.readText()
                 return ToolResult(
                     toolName = tool.name,

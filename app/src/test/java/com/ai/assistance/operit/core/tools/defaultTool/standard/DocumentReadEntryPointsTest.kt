@@ -260,6 +260,35 @@ class DocumentReadEntryPointsTest {
         assertEquals(0L, target.length())
     }
 
+    @Test fun editorValidatesTheWholeFileAndPreservesLiteralReplacementCharacters() {
+        val file = temp.newFile("legacy.txt")
+        val legacy = ByteArray(1200) { 65 } + byteArrayOf(-42, -48, -50, -60)
+        file.writeBytes(legacy)
+        val skipped = read(file, "read_file_full", "text_only" to "true")
+        assertFalse(skipped.success)
+        assertTrue(skipped.error.orEmpty().contains("UTF-8"))
+        assertArrayEquals(legacy, file.readBytes())
+        for (text in listOf("", "\ufeff中\ufffd\r\n📐  ", "a".repeat(511) + "中文")) {
+            file.writeText(text)
+            val result = read(file, "read_file_full", "text_only" to "true")
+            assertTrue(result.error, result.success)
+            assertEquals(text, (result.result as FileContentData).content)
+        }
+    }
+
+    @Test fun textPreviewsRejectPdfPageArgumentsForBothSmallAndTruncatedFiles() {
+        val file = temp.newFile("text.txt")
+        for (length in listOf(8, 50000)) {
+            file.writeText("x".repeat(length))
+            for (option in listOf("start_page" to "0", "start_page" to "2", "end_page" to "3")) {
+                val result = read(file, "read_file", option)
+                assertTrue(result.mayCorrectInput)
+                assertTrue(result.error.orEmpty().contains("PDF"))
+            }
+            assertTrue(read(file).success)
+        }
+    }
+
     @Test fun malformedWriteInputsCannotBecomeTruncation() {
         val target = temp.newFile("existing.txt").apply { writeText("KEEP-0123456789") }
         for (bad in listOf("!", "!!!!", " ", "A", "Y?WJj", "YWJj==")) {
