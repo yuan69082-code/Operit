@@ -25,7 +25,41 @@ jobs:
           sdkmanager "$image" 'emulator' 'platform-tools' 'build-tools;35.0.0' > /tmp/vio-sdk.log
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs baseline.apk > evidence/cert.txt
           grep -F '11aab8ecd6c292e507fe4d75c9f6ae7bb6da535262b91d8c9618af815c4992dc' evidence/cert.txt
-          echo no | avdmanager create avd --name isolated442 --package "$image" --device pixel_2
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vio-test-avd"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_AVD_HOME/isolated442.avd"
+          printf '%s\n' 'avd.ini.encoding=UTF-8' "path=$ANDROID_AVD_HOME/isolated442.avd" 'target=android-30' > "$ANDROID_AVD_HOME/isolated442.ini"
+          cat > "$ANDROID_AVD_HOME/isolated442.avd/config.ini" <<'AVD'
+          AvdId=isolated442
+          avd.ini.displayname=Vio baseline synthetic API 30
+          avd.ini.encoding=UTF-8
+          abi.type=x86_64
+          hw.cpu.arch=x86_64
+          hw.cpu.ncore=2
+          hw.device.name=pixel_2
+          hw.device.manufacturer=Google
+          hw.ramSize=3072
+          hw.lcd.density=320
+          hw.lcd.width=720
+          hw.lcd.height=1280
+          hw.gpu.enabled=yes
+          hw.gpu.mode=swiftshader_indirect
+          hw.keyboard=yes
+          hw.audioInput=no
+          hw.audioOutput=no
+          hw.camera.back=none
+          hw.camera.front=none
+          hw.gps=no
+          image.sysdir.1=system-images/android-30/google_apis/x86_64/
+          tag.id=google_apis
+          tag.display=Google APIs
+          showDeviceFrame=no
+          disk.dataPartition.size=6144M
+          vm.heapSize=384
+          PlayStore.enabled=false
+          fastboot.forceColdBoot=yes
+          AVD
+          emulator -list-avds | grep -Fx isolated442
           emulator -accel-check
       - name: Start offline test device and collect package-owned UI
         shell: bash
