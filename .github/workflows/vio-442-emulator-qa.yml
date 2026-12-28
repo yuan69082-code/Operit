@@ -245,9 +245,9 @@ jobs:
            adb('shell','input','swipe',410,890,410,890-dy,585)
            xml=shot(name)
           tap('clock',find('24小时时钟')[0])
-          for index in range(12):
+          for index in range(7):
            buttons=find('查看当天唤醒记录')
-           if buttons and buttons[0][4]<1130:break
+           if buttons and buttons[0][4]<=1200 and buttons[0][4]-buttons[0][2]>=32:break
            slide('clock-menu-'+str(index),395)
           else:raise ValueError('day action unavailable')
           tap('today',buttons[0])
@@ -258,13 +258,14 @@ jobs:
             preview=previews[0]
             buttons=[button for button in find('展开当时的记录') if 0<=button[2]-preview[4]<120 and button[4]<1100]
             if buttons and 215<preview[2]<894:break
-            if preview[2]<=215:raise ValueError('target clipped')
+            if preview[2]<=215:
+             adb('shell','input','swipe',410,350,410,545,500);xml=shot('prepare-target-'+str(index));continue
            slide('before-'+str(index),295)
           else:raise ValueError('no middle activity')
           note('target-preview',preview)
           tap('expanded',buttons[0])
           for index in range(18):
-           if any('第4张最后一行' in v[0] and v[4]<1170 for v in entries()):break
+           if any('第4张最后一行' in v[0] and v[4]<1170 for v in entries()) and find("合成活动第5张"):break
            slide('long-'+str(index),411)
           else:raise ValueError('missing last line')
           note('last-line-present')
