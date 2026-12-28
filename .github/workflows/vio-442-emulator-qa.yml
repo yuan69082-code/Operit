@@ -1,0 +1,64 @@
+name: Isolated Android 11 startup QA
+on:
+  push:
+    branches: [test/vio-442-device-qa]
+    paths: [.github/workflows/vio-442-emulator-qa.yml]
+permissions: {}
+jobs:
+  isolated-avd:
+    if: github.repository == 'yuan69082-code/Operit' && github.ref == 'refs/heads/test/vio-442-device-qa'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - name: Verify public +442 APK and prepare disposable AVD
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          test -c /dev/kvm
+          if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          test -w /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          curl -fsSL --retry 2 --max-time 120 https://github.com/yuan69082-code/Operit/releases/download/shared-v1.12.2-pc.1+442/app-debug.apk -o baseline.apk
+          echo "7578cea21c18d5038b5d03b3ad976eecf9d0daaec46efeadfc7c8d7f69fee813  baseline.apk" | tee evidence/digest.txt | sha256sum --check
+          image='system-images;android-30;google_apis;x86_64'
+          sdkmanager "$image" 'emulator' 'platform-tools' 'build-tools;35.0.0' > /tmp/vio-sdk.log
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs baseline.apk > evidence/cert.txt
+          grep -F '11aab8ecd6c292e507fe4d75c9f6ae7bb6da535262b91d8c9618af815c4992dc' evidence/cert.txt
+          echo no | avdmanager create avd --name isolated442 --package "$image" --device pixel_2
+          emulator -accel-check
+      - name: Start offline test device and collect package-owned UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_SERIAL=emulator-5586
+          adb start-server
+          emulator -avd isolated442 -port 5586 -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot -accel on -cores 2 -memory 3072 -camera-front none -camera-back none -no-metrics -dns-server 127.0.0.1 > /tmp/vio-avd.log 2>&1 &
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          timeout 120 adb wait-for-device || { tail -20 /tmp/vio-avd.log; exit 1; }
+          test "$(adb emu avd name | tr -d '\r'|head -1)" = isolated442
+          timeout 210 bash -c 'until [[ $(adb shell getprop sys.boot_completed) == 1 ]]; do sleep 3; done'
+          test "$(adb shell getprop ro.kernel.qemu)" = 1
+          adb shell 'cmd connectivity airplane-mode enable; svc wifi disable; svc data disable; settings put system screen_off_timeout 1800000; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; wm size 720x1280; wm density 320; wm dismiss-keyguard'
+          adb shell 'cmd connectivity airplane-mode; getprop ro.build.fingerprint; getprop ro.product.cpu.abilist; getprop ro.dalvik.vm.native.bridge; wm size; wm density; df -h /data' | tee evidence/imaging.txt
+          grep -qx enabled evidence/imaging.txt
+          grep -q arm64-v8a evidence/imaging.txt
+          pkg=com.ai.assistance.operit.debug
+          timeout 180 adb install baseline.apk | tee evidence/install.txt
+          adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee evidence/identity.txt
+          grep -F 'versionCode=5300442' evidence/identity.txt
+          timeout 100 adb shell am start -W -n "$pkg/com.ai.assistance.operit.ui.main.MainActivity" | tee evidence/start.txt
+          sleep 10
+          adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' | tee evidence/focus.txt
+          adb exec-out screencap -p >evidence/launch.png
+          timeout 25 adb shell uiautomator dump /data/local/tmp/launch.xml
+          adb exec-out cat /data/local/tmp/launch.xml >evidence/launch.xml
+          grep -Fq "package=\"$pkg\"" evidence/launch.xml
+      - name: Store synthetic QA evidence only
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: android11-synthetic-launch
+          path: evidence/
+          retention-days: 7
