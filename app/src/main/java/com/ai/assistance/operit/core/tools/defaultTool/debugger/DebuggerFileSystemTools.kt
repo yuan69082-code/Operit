@@ -816,7 +816,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             return super.writeFile(tool)
         }
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
-        val content = tool.parameters.find { it.name == "content" }?.value
+        val content = tool.parameters.singleOrNull { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
         val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
         val createOnly = ToolInputs.createOnly(tool) ?: return ToolInputs.invalidCreateOnly(tool)

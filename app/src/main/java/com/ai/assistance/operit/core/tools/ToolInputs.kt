@@ -13,7 +13,22 @@ internal object ToolInputs {
 
     // An explicit empty value creates or clears a file. Omitting the field authorizes no write.
     fun missingWriteContent(tool: AITool, field: String) =
-        rejected(tool, "缺少必填参数 $field，未写入文件。需要空文件时请明确传入空字符串。")
+        if (tool.parameters.count { it.name == field } > 1) duplicateField(tool, field)
+        else rejected(tool, "缺少必填参数 $field，未写入文件。需要空文件时请明确传入空字符串。")
+
+    private fun duplicateField(tool: AITool, field: String) =
+        rejected(tool, "参数 $field 只能传一次。请核对后再提交，文件未写入。")
+
+    // XML keeps repeated arguments. Do not let an earlier empty element override
+    // the actual payload or silently pick one of two destinations.
+    private val fileFields = mapOf(
+        "write_file" to setOf("path", "environment", "content", "append", "create_only"),
+        "write_file_binary" to setOf("path", "environment", "base64Content"),
+        "create_file" to setOf("path", "environment", "new"),
+        "edit_file" to setOf("path", "environment", "old", "new"),
+        "apply_file" to setOf("path", "environment", "type", "old", "new"),
+        "copy_file" to setOf("source", "destination", "environment", "source_environment", "dest_environment", "recursive")
+    )
 
     // String.toBoolean() maps every typo to false, which means overwrite here.
     private fun flag(tool: AITool, key: String): Boolean? {
@@ -107,6 +122,12 @@ internal object ToolInputs {
     // Shared by foreground, scheduled, streamed and proxied calls. An executor
     // rejection here precedes invoke(), including for MCP and package tools.
     fun rejection(tool: AITool, executor: ToolExecutor): ToolResult? {
+        fileFields[tool.name]?.let { singular ->
+            val seen = mutableSetOf<String>()
+            for ((name, _) in tool.parameters) {
+                if (name in singular && !seen.add(name)) return duplicateField(tool, name)
+            }
+        }
         val payload = when (tool.name) {
             "write_file" -> "content"
             "write_file_binary" -> "base64Content"

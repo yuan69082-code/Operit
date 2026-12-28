@@ -1917,14 +1917,12 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
             descriptionGenerator = { tool ->
                 val path = tool.parameters.find { it.name == "path" }?.value ?: ""
                 val environment = tool.parameters.find { it.name == "environment" }?.value
-                val append = tool.parameters.find { it.name == "append" }?.value == "true"
                 val envInfo = formatEnvInfo(environment)
-                val operation =
-                        if (append) {
-                            s(R.string.toolreg_write_file_append_operation)
-                        } else {
-                            s(R.string.toolreg_write_file_overwrite_operation)
-                        }
+                val operation = when {
+                    ToolInputs.createOnly(tool) == true -> s(R.string.file_manager_create_new_file)
+                    ToolInputs.append(tool) == true -> s(R.string.toolreg_write_file_append_operation)
+                    else -> s(R.string.toolreg_write_file_overwrite_operation)
+                }
                 s(R.string.toolreg_write_file_desc, operation, path, envInfo)
             },
             executor = { tool ->

@@ -1675,7 +1675,7 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun writeFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val content = tool.parameters.find { it.name == "content" }?.value
+        val content = tool.parameters.singleOrNull { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
         val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
         val createOnly = ToolInputs.createOnly(tool) ?: return ToolInputs.invalidCreateOnly(tool)
@@ -1821,7 +1821,7 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun writeFileBinary(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val base64Content = tool.parameters.find { it.name == "base64Content" }?.value
+        val base64Content = tool.parameters.singleOrNull { it.name == "base64Content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "base64Content")
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
@@ -3459,7 +3459,7 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun createFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val newContent = tool.parameters.find { it.name == "new" }?.value
+        val newContent = tool.parameters.singleOrNull { it.name == "new" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "new")
 
         val applyResult = applyFile(
@@ -3512,7 +3512,7 @@ open class StandardFileSystemTools(protected val context: Context) {
         val environment = tool.parameters.find { it.name == "environment" }?.value
         val typeParam = tool.parameters.find { it.name == "type" }?.value
         val oldParam = tool.parameters.find { it.name == "old" }?.value
-        val newParam = tool.parameters.find { it.name == "new" }?.value
+        val newParam = tool.parameters.singleOrNull { it.name == "new" }?.value
         // The write receipt is authoritative. An optional diff is not a second write.
         fun writtenDiff(before: String, after: String): String? = try {
             FileBindingService(context).generateUnifiedDiff(before, after)

@@ -472,7 +472,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
     /** 写入Linux文件 */
     override suspend fun writeFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val content = tool.parameters.find { it.name == "content" }?.value
+        val content = tool.parameters.singleOrNull { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
         val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
         val createOnly = ToolInputs.createOnly(tool) ?: return ToolInputs.invalidCreateOnly(tool)
@@ -601,7 +601,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
     /** 写入二进制文件到Linux */
     override suspend fun writeFileBinary(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
-        val base64Content = tool.parameters.find { it.name == "base64Content" }?.value
+        val base64Content = tool.parameters.singleOrNull { it.name == "base64Content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "base64Content")
         PathValidator.validateLinuxPath(path, tool.name)?.let { return it }
 
