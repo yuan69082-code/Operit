@@ -160,9 +160,18 @@ class PlanModeManager {
         console.log(`${TAG} shouldUseDeepSearchMode elapsedMs=${Date.now() - startTime} matched=true mode=always_on`);
         return true;
     }
-    async executeDeepSearchMode(userMessage, chatHistory, workspacePath, maxTokens, tokenUsageThreshold, onChunk) {
+    async executeDeepSearchMode(userMessage, chatHistory, workspacePath, maxTokens, tokenUsageThreshold, onChunk, onStarted) {
         this.isCancelled = false;
-        this.usage = this.enhancedAIService.beginDeepSearchUsage();
+        try {
+            this.usage = this.enhancedAIService.beginDeepSearchUsage();
+            if (!this.usage)
+                throw new Error("Missing deep search collector");
+        }
+        catch (error) {
+            // The host already selected this stream at probe time and cannot re-route it.
+            console.log(`${TAG} failed to start deep search`, String(error));
+            return `<error>${getI18n().planModeStartFailed}</error>\n`;
+        }
         let output = "";
         const append = (chunk) => {
             output += chunk;
@@ -175,6 +184,7 @@ class PlanModeManager {
         };
         this.taskExecutor.setChunkEmitter(append);
         try {
+            onStarted?.();
             const i18n = getI18n();
             const processingState = newInputProcessingState("Processing", i18n.planModeExecutingDeepSearch);
             this.enhancedAIService

@@ -201,52 +201,10 @@ internal fun PriceSettingsDialog(
     val provider = initialDraft.provider
     val model = initialDraft.model
     val configId = initialDraft.configId.orEmpty()
-    var billingMode by remember(existing, initialDraft) {
-        mutableStateOf(existing?.billingMode ?: initialDraft.billingMode)
-    }
-    var currency by remember(existing, initialDraft) {
-        mutableStateOf(existing?.currency ?: initialDraft.currency)
-    }
-    var inputPrice by remember(existing, initialDraft) {
-        mutableStateOf(
-            formatEditablePrice(if (existing != null) existing.inputPricePerMillion else initialDraft.inputPricePerMillion)
-        )
-    }
-    var cachedInputPrice by remember(existing, initialDraft) {
-        mutableStateOf(
-            formatEditablePrice(
-                if (existing != null) existing.cachedInputPricePerMillion else initialDraft.cachedInputPricePerMillion
-            )
-        )
-    }
-    var cacheWritePrice by remember(existing, initialDraft) {
-        mutableStateOf(
-            formatEditablePrice(
-                if (existing != null) existing.cacheWritePricePerMillion else initialDraft.cacheWritePricePerMillion
-            )
-        )
-    }
-    var outputPrice by remember(existing, initialDraft) {
-        mutableStateOf(
-            formatEditablePrice(if (existing != null) existing.outputPricePerMillion else initialDraft.outputPricePerMillion)
-        )
-    }
-    var pricePerRequest by remember(existing, initialDraft) {
-        mutableStateOf(
-            formatEditablePrice(if (existing != null) existing.pricePerRequest else initialDraft.pricePerRequest)
-        )
-    }
-    val priceFields =
-        if (billingMode == BillingMode.TOKEN) {
-            listOf(inputPrice, cachedInputPrice, cacheWritePrice, outputPrice)
-        } else {
-            listOf(pricePerRequest)
-        }
-    val allPricesValid =
-        priceFields.all { raw ->
-            raw.isBlank() ||
-                raw.toDoubleOrNull()?.let { it.isFinite() && it >= 0.0 } == true
-        }
+    val initial = remember(existing, initialDraft) { TokenPriceEditor.open(initialDraft, existing) }
+    var editor by remember(existing, initialDraft) { mutableStateOf(initial) }
+    val draft = remember(editor, initialDraft) { editor.draft(initialDraft) }
+    val rates = remember(draft, initialDraft) { draft.previewPricing(initialDraft) }
     val targetValid = scope != TokenStatsPriceScope.CONFIG || configId.isNotBlank()
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -270,113 +228,79 @@ internal fun PriceSettingsDialog(
                 HorizontalDivider()
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
-                        selected = billingMode == BillingMode.TOKEN,
-                        onClick = {
-                            if (billingMode != BillingMode.TOKEN) {
-                                pricePerRequest = ""
-                                billingMode = BillingMode.TOKEN
-                            }
-                        },
+                        selected = editor.billingMode == BillingMode.TOKEN,
+                        onClick = { editor = editor.copy(billingMode = BillingMode.TOKEN) },
                         label = { Text(stringResource(R.string.settings_billing_mode_token)) },
                         modifier = Modifier.weight(1f),
                     )
                     FilterChip(
-                        selected = billingMode == BillingMode.COUNT,
-                        onClick = {
-                            if (billingMode != BillingMode.COUNT) {
-                                inputPrice = ""
-                                cachedInputPrice = ""
-                                cacheWritePrice = ""
-                                outputPrice = ""
-                                billingMode = BillingMode.COUNT
-                            }
-                        },
+                        selected = editor.billingMode == BillingMode.COUNT,
+                        onClick = { editor = editor.copy(billingMode = BillingMode.COUNT) },
                         label = { Text(stringResource(R.string.settings_billing_mode_count)) },
                         modifier = Modifier.weight(1f),
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
-                        selected = currency == PricingCurrency.CNY,
-                        onClick = { currency = PricingCurrency.CNY },
+                        selected = editor.currency == PricingCurrency.CNY,
+                        onClick = { editor = editor.copy(currency = PricingCurrency.CNY) },
                         label = { Text(stringResource(R.string.token_stats_currency_cny)) },
                         modifier = Modifier.weight(1f),
                     )
                     FilterChip(
-                        selected = currency == PricingCurrency.USD,
-                        onClick = { currency = PricingCurrency.USD },
+                        selected = editor.currency == PricingCurrency.USD,
+                        onClick = { editor = editor.copy(currency = PricingCurrency.USD) },
                         label = { Text(stringResource(R.string.token_stats_currency_usd)) },
                         modifier = Modifier.weight(1f),
                     )
                 }
                 HorizontalDivider()
-                if (billingMode == BillingMode.TOKEN) {
+                if (editor.billingMode == BillingMode.TOKEN) {
                     PriceField(
                         label = stringResource(R.string.token_stats_pricing_input),
-                        value = inputPrice,
-                        onChange = { inputPrice = it },
+                        value = editor.input,
+                        currency = editor.currency,
+                        hint = priceHint(rates.inputPricePerMillion, rates.inputCurrency, rates.inputRateMissing),
+                        onChange = { editor = editor.copy(input = it) },
                     )
                     PriceField(
                         label = stringResource(R.string.token_stats_pricing_cached),
-                        value = cachedInputPrice,
-                        onChange = { cachedInputPrice = it },
+                        value = editor.read,
+                        currency = editor.currency,
+                        hint = priceHint(rates.cachedInputPricePerMillion, rates.readCurrency, rates.readRateMissing),
+                        onChange = { editor = editor.copy(read = it) },
                     )
                     PriceField(
                         label = stringResource(R.string.token_stats_pricing_cache_write),
-                        value = cacheWritePrice,
-                        onChange = { cacheWritePrice = it },
+                        value = editor.write,
+                        currency = editor.currency,
+                        hint = rates.writeHint(provider, model),
+                        onChange = { editor = editor.copy(write = it) },
                     )
                     PriceField(
                         label = stringResource(R.string.token_stats_pricing_output),
-                        value = outputPrice,
-                        onChange = { outputPrice = it },
+                        value = editor.output,
+                        currency = editor.currency,
+                        hint = priceHint(rates.outputPricePerMillion, rates.outputCurrency, rates.outputRateMissing),
+                        onChange = { editor = editor.copy(output = it) },
                     )
                 } else {
                     PriceField(
                         label = stringResource(R.string.token_stats_pricing_per_request),
-                        value = pricePerRequest,
-                        onChange = { pricePerRequest = it },
+                        value = editor.request,
+                        currency = editor.currency,
+                        hint = rates.requestHint(),
+                        onChange = { editor = editor.copy(request = it) },
                     )
                 }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = targetValid && allPricesValid,
+                enabled = targetValid && editor.valid,
                 onClick = {
-                    val parse = { raw: String -> raw.trim().toDoubleOrNull() }
-                    onSave(
-                        TokenStatsPriceDraft(
-                            scope = scope,
-                            provider = provider,
-                            model = model,
-                            configId = configId.takeIf { scope == TokenStatsPriceScope.CONFIG },
-                            billingMode = billingMode,
-                            currency = currency,
-                            inputPricePerMillion =
-                                if (billingMode == BillingMode.TOKEN) parse(inputPrice) else null,
-                            cachedInputPricePerMillion =
-                                if (billingMode == BillingMode.TOKEN) {
-                                    parse(cachedInputPrice)
-                                } else {
-                                    null
-                                },
-                            cacheWritePricePerMillion =
-                                if (billingMode == BillingMode.TOKEN) {
-                                    parse(cacheWritePrice)
-                                } else {
-                                    null
-                                },
-                            outputPricePerMillion =
-                                if (billingMode == BillingMode.TOKEN) parse(outputPrice) else null,
-                            pricePerRequest =
-                                if (billingMode == BillingMode.COUNT) {
-                                    parse(pricePerRequest)
-                                } else {
-                                    null
-                                },
-                        )
-                    )
+                    // Even a row with all rates null would pin the currency and billing mode.
+                    if (draft != initial.draft(initialDraft)) onSave(draft)
                     onDismiss()
                 },
             ) {
@@ -409,16 +333,26 @@ internal fun PriceSettingsDialog(
 }
 
 @Composable
-private fun PriceField(label: String, value: String, onChange: (String) -> Unit) {
+private fun PriceField(
+    label: String,
+    value: String,
+    currency: PricingCurrency,
+    hint: String?,
+    onChange: (String) -> Unit,
+) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         label = { Text(label) },
+        supportingText = {
+            when {
+                value.isNotBlank() -> Text(currency.code)
+                hint == null -> Text(stringResource(R.string.token_stats_unknown_pricing))
+                else -> Text(stringResource(R.string.default_value_format, hint))
+            }
+        },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
 }
-
-private fun formatEditablePrice(value: Double?): String =
-    value?.let { String.format(Locale.US, "%.6f", it).trimEnd('0').trimEnd('.') } ?: ""

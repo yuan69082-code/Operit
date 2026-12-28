@@ -15,11 +15,12 @@ internal class ProviderTokenCounters {
         previous = current
         val read = current.cachedInputTokens
         val total = current.totalInputTokens
-        if (total != null || read != null || manager.cachedInputTokenCount >= 0) {
+        val prompt = current.suppliedInput.takeIf { current.unsplitTotal != null }
+        if (total != null || prompt != null || read != null || manager.cachedInputTokenCount >= 0) {
             // Claude may report reads without a write count. The live context
             // estimate must accommodate the observed components, but is never
             // sent to the ledger or used to infer a missing cache count.
-            val context = total ?: maxOf(estimatedInput, observedInput(current))
+            val context = total ?: prompt ?: maxOf(estimatedInput, observedInput(current))
             manager.updateActualTokens(context - (read ?: 0L), read ?: -1L)
         }
         if (overwriteOutput) {

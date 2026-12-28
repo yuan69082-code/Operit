@@ -33,12 +33,15 @@ class ClaudeCompatibleResponseTest {
         whenever(it.applicationContext).thenReturn(it)
         whenever(it.getString(any<Int>())).thenReturn("synthetic")
         whenever(it.getString(any<Int>(), any())).thenReturn("synthetic")
+        whenever(it.getString(any<Int>(), any(), any())).thenReturn("synthetic")
     }
     private val first = """{"choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":600}}}"""
     private val tail = """{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":70}}"""
     private val call = """{"choices":[{"delta":{"content":null,"tool_calls":[{"index":0,"type":"function","function":{"name":"use_package","arguments":"{\"package_name\":\"sample\"}"}}]},"finish_reason":"tool_calls"}]}"""
 
     private fun sse(vararg frames: String) = frames.joinToString("") { "data: $it\n\n" } + "data: [DONE]\n\n"
+    private val pending = call.replace("\"finish_reason\":\"tool_calls\"", "\"finish_reason\":null")
+    private val rateLimit = """{"error":{"code":429,"message":"retry"},"choices":[{"finish_reason":"error"}]}"""
 
     private class Result {
         var requests = 0
@@ -50,25 +53,84 @@ class ClaudeCompatibleResponseTest {
 
     private suspend fun read(
         body: String, stream: Boolean = true, tools: Boolean = true, result: Result = Result(),
+        replacement: String? = null,
     ): Result {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             result.requests++
-            val mime = if (body.startsWith("{")) "application/json" else "text/event-stream"
+            val wire = if (result.requests == 1) body else requireNotNull(replacement)
+            val mime = if (wire.startsWith("{")) "application/json" else "text/event-stream"
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
                 .code(200).message("OK").header("Content-Type", mime)
-                .body(body.toResponseBody(mime.toMediaType())).build()
+                .body(wire.toResponseBody(mime.toMediaType())).build()
         }.build()
         val provider = ClaudeProvider("https://example.test/v1", SingleApiKeyProvider("test-key"), "test",
             client, providerType = ApiProviderType.ANTHROPIC_GENERIC, enableToolCall = tools)
         result.provider = provider
         provider.sendMessage(context, listOf(PromptTurn(PromptTurnKind.USER, "test")),
-            stream = stream, enableRetry = false, recordTokenUsage = false,
+            stream = stream, enableRetry = replacement != null, recordTokenUsage = false,
             onUsageReported = { usage, _ -> result.usage = ProviderUsageNormalizer.merge(result.usage, usage) },
             onUsageFinalized = { result.finals += it },
         ).collect { result.text.append(it) }
-        assertEquals(1, result.requests)
-        assertEquals(listOf(1), result.finals)
+        val expectedAttempt = if (replacement == null) 1 else 2
+        assertEquals(expectedAttempt, result.requests)
+        assertEquals(listOf(expectedAttempt), result.finals)
         return result
+    }
+
+    @Test fun errorTailNeverCommitsPendingToolEvenWithDone() = runTest {
+        val onlyError = """{"error":{"code":429}}"""
+        val onlyFinish = """{"choices":[{"finish_reason":"error"}]}"""
+        val typed = """{"type":"error","error":{"code":"429"}}"""
+        for (last in listOf(rateLimit, onlyError, onlyFinish, typed)) {
+            val lines = "$pending\n$last\n"
+            val events = sse(pending, last)
+            for (wire in listOf(events, events.removeSuffix("data: [DONE]\n\n"), lines, ": keepalive\n$lines")) {
+                val result = Result()
+                val failure = runCatching { read(wire, result = result) }.exceptionOrNull()
+                assertTrue(failure is IOException)
+                if (last != onlyFinish) {
+                    val reported = generateSequence(failure) { it.cause }
+                        .filterIsInstance<ClaudeProvider.HttpStatusException>().firstOrNull()
+                    assertEquals(429, reported?.statusCode)
+                }
+                assertEquals(1, result.requests)
+                assertTrue(result.text.isEmpty())
+                assertTrue(result.finals.isEmpty())
+            }
+        }
+    }
+
+    @Test fun errorsWinOverToolCallsInTheSameFrameAndEarlierFinishFlags() = runTest {
+        val bad = call.replace("\"finish_reason\":\"tool_calls\"", "\"finish_reason\":\"error\"")
+        val message = bad.replace("delta", "message")
+        for ((wire, stream) in listOf(sse(bad) to true, sse(call, rateLimit) to true,
+                message to true, message to false, ": keepalive\n$message\n" to true)) {
+            val result = Result()
+            val failure = runCatching { read(wire, stream, result = result) }.exceptionOrNull()
+            assertTrue(failure is IOException)
+            assertTrue(result.text.isEmpty())
+            assertTrue(result.finals.isEmpty())
+        }
+        val success = """{"error":null,"choices":[{"finish_reason":"tool_calls"}]}"""
+        val text = read(sse(pending, success)).text
+        assertEquals("use_package", ChatMarkupRegex.toolCallPattern.findAll(text).single().groupValues[2])
+    }
+
+    @Test fun onlyRetryableErrorsCanStartAnotherAttemptAndOnlyItsToolIsEmitted() = runTest {
+        val replacement = sse(call.replace("sample", "replacement"))
+        val success = read(sse(pending, rateLimit), replacement = replacement)
+        val tool = ChatMarkupRegex.toolCallPattern.findAll(success.text).single()
+        assertTrue(tool.value.contains("replacement"))
+        assertFalse(success.text.contains("sample"))
+
+        val refused = Result()
+        val failure = runCatching {
+            read(sse(pending, rateLimit.replace("429", "400")), result = refused, replacement = replacement)
+        }.exceptionOrNull()
+        assertEquals(400, (failure as? ClaudeProvider.HttpStatusException)?.statusCode)
+        assertEquals(1, refused.requests)
+        assertTrue(refused.text.isEmpty())
+        assertTrue(refused.finals.isEmpty())
     }
 
     @Test fun compatibleSseJsonLinesAndBufferedLinesKeepInputAcrossOutputOnlyTail() = runTest {

@@ -18,7 +18,8 @@ internal object ChatUsageReceipt {
                 .put(step.read ?: JSONObject.NULL).put(step.write ?: JSONObject.NULL)
                 .put(step.reportedInput).put(step.reportedOutput).put(step.repair)
                 .put(step.usageReceived).put(step.toolInput ?: JSONObject.NULL)
-                .put(step.oneHourWrite ?: JSONObject.NULL))
+                .put(step.oneHourWrite ?: JSONObject.NULL)
+                .apply { step.unsplitTotal?.let { put(it) } })
         }
     }.toString()
 
@@ -28,7 +29,7 @@ internal object ChatUsageReceipt {
             if (rows.length() == 0) return null
             val steps = List(rows.length()) { index ->
                 val row = rows.getJSONArray(index)
-                require(row.length() == 10)
+                require(row.length() in 10..11)
                 val step = ChatUsageStep(
                     row.count(0), row.count(1),
                     if (row.isNull(2)) null else row.count(2),
@@ -36,8 +37,13 @@ internal object ChatUsageReceipt {
                     row.get(4) as Boolean, row.get(5) as Boolean, row.get(6) as Boolean,
                     row.get(7) as Boolean,
                     if (row.isNull(8)) null else row.count(8),
-                    if (row.isNull(9)) null else row.count(9)
+                    if (row.isNull(9)) null else row.count(9),
+                    if (row.length() == 11) row.count(10) else null,
                 )
+                step.unsplitTotal?.let { total ->
+                    require(step.usageReceived && !(step.reportedInput && step.reportedOutput))
+                    require(total >= step.input && total - step.input >= step.output)
+                }
                 require(step.read == null || step.read <= step.input)
                 require(step.toolInput == null || !step.reportedInput ||
                     step.toolInput <= step.input - (step.read ?: 0L))

@@ -23,13 +23,13 @@ internal object CacheWriteTimes {
 
     suspend fun save(context: Context, row: CacheWriteEvent, oneHour: Long) {
         if (oneHour !in 0L..row.cacheWriteTokens) return
-        guarded(context) { it.put(key(row), oneHour.toString()) }
+        withNumericEvidence(context) { it.put(key(row), oneHour.toString()) }
     }
 
     suspend fun load(context: Context, dao: TokenUsageDao, rows: List<TokenUsageModelAggregateRow>,
         start: Long = Long.MIN_VALUE, end: Long = Long.MAX_VALUE): List<Pair<CacheWriteEvent, Long>> {
         if (rows.none { it.providerModel == MODEL && it.cacheWriteTokens > 0 }) return emptyList()
-        return guarded(context) { store ->
+        return withNumericEvidence(context) { store ->
             val byKey = dao.sonnetCacheWrites(start, end).associateBy(::key)
             store.readNumbers(byKey.keys.toList()).mapNotNull { (key, count) ->
                 byKey[key]?.takeIf { count in 0L..it.cacheWriteTokens }?.let { it to count }
@@ -51,16 +51,16 @@ internal object CacheWriteTimes {
         }
         return CacheWriteSplit(longer, remaining == 0L)
     }
-
-    private suspend fun <T> guarded(context: Context, operation: suspend (RequestEvidenceStore) -> T): T? =
-        withContext(Dispatchers.IO) {
-            try {
-                operation(RequestEvidenceStore(context, RequestEvidenceStore.DIAGNOSTICS))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                AppLogger.w("CacheWriteTimes", "Write duration unavailable")
-                null
-            }
-        }
 }
+
+internal suspend fun <T> withNumericEvidence(context: Context, operation: suspend (RequestEvidenceStore) -> T): T? =
+    withContext(Dispatchers.IO) {
+        try {
+            operation(RequestEvidenceStore(context, RequestEvidenceStore.DIAGNOSTICS))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            AppLogger.w("TokenUsage", "Numeric usage receipt unavailable")
+            null
+        }
+    }

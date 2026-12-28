@@ -13,6 +13,8 @@ internal data class ChatUsageStep(
     val usageReceived: Boolean = true,
     val toolInput: Long? = null,
     val oneHourWrite: Long? = null,
+    /** Exact total, with only observed lower bounds for the missing sides. */
+    val unsplitTotal: Long? = null,
 )
 
 internal class ChatTurnUsage(val steps: List<ChatUsageStep>, legacyTotals: Pair<Long, Long>? = null) {
@@ -111,9 +113,14 @@ internal class ChatTurnMeter(private val legacyTotals: Pair<Long, Long>? = null)
                 usage?.source == ProviderUsageNormalizer.SOURCE_MNN
             val read = usage?.cachedInputTokens?.takeIf { !local && it >= 0 && (total == null || it <= total) }
             val generated = usage?.billableOutputTokens ?: usage?.outputTokens
+            val unsplit = usage?.unsplitTotal
             return ChatUsageStep(
-                input = total ?: input.coerceAtLeast(read ?: 0L),
-                output = generated ?: output.coerceAtLeast(0),
+                input = total ?: if (unsplit != null) {
+                    (usage.suppliedInput ?: read ?: 0L) + (usage.toolUsePromptTokens ?: 0L)
+                } else input.coerceAtLeast(read ?: 0L),
+                output = if (unsplit != null) {
+                    (usage.outputTokens ?: 0L) + (usage.reasoningTokens ?: 0L)
+                } else generated ?: output.coerceAtLeast(0),
                 read = read,
                 write = usage?.cacheWriteTokens?.takeIf { !local && it >= 0 },
                 reportedInput = total != null && (usage.source != ProviderUsageNormalizer.SOURCE_ANTHROPIC ||
@@ -123,6 +130,7 @@ internal class ChatTurnMeter(private val legacyTotals: Pair<Long, Long>? = null)
                 usageReceived = usage?.hasKnownFields() == true,
                 toolInput = usage?.toolUsePromptTokens,
                 oneHourWrite = usage?.cacheWriteOneHourTokens,
+                unsplitTotal = unsplit,
             )
         }
 

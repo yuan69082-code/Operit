@@ -12,6 +12,7 @@ const ToolPkgMessageProcessingCancellationRegistry =
 
 const FEATURE_KEY = "ai_planning";
 const PROBE_LOG_TAG = "[deepsearching_probe]";
+const USAGE_CLASS = "com.ai.assistance.operit.api.chat.EnhancedAIService$DeepSearchUsage";
 
 function logProbe(message: string) {
   console.log(`${PROBE_LOG_TAG} ${message}`);
@@ -129,6 +130,13 @@ export async function onMessageProcessing(
       return { matched: false };
     }
 
+    // Missing instance methods can appear callable through the JS bridge. Probe the
+    // @Keep class without starting a collector, which would reset the chat's usage.
+    if (probeOnly && !Java.classExists(USAGE_CLASS)) {
+      logProbe("onMessageProcessing return matched=false reason=unsupported_host");
+      return { matched: false };
+    }
+
     const getServiceStartTime = Date.now();
     const chatId = String((payload.chatId as string | undefined) ?? "").trim();
     enhancedAIService = chatId
@@ -149,7 +157,6 @@ export async function onMessageProcessing(
       logProbe(`onMessageProcessing return probe matched=${shouldUse} elapsedMs=${Date.now() - totalStartTime}`);
       return { matched: shouldUse };
     }
-    disableDeepSearchAfterSend(context, "execute_start");
     if (!executionId) {
       throw new Error("deepsearching missing executionId");
     }
@@ -189,7 +196,8 @@ export async function onMessageProcessing(
       workspacePath,
       maxTokens,
       tokenUsageThreshold,
-      emitIntermediateChunk
+      emitIntermediateChunk,
+      () => disableDeepSearchAfterSend(context, "execute_start")
     );
     logProbe(`executeDeepSearchMode elapsedMs=${Date.now() - executeDeepSearchModeStartTime} hasText=${Boolean(text)}`);
 
@@ -205,10 +213,12 @@ export async function onMessageProcessing(
     return { matched: false };
   } finally {
     try {
-      if (executionId) {
+      if (cancellationHandle && executionId) {
         ToolPkgMessageProcessingCancellationRegistry.unregister(executionId);
       }
-    } catch (_e) { }
+    } catch (error) {
+      console.log("deepsearching unregister error", String(error));
+    }
     logProbe(`onMessageProcessing finally elapsedMs=${Date.now() - totalStartTime}`);
   }
 }
@@ -270,7 +280,7 @@ export function onInputMenuToggle(input: ToolPkg.InputMenuToggleHookEvent | unkn
       {
         id: FEATURE_KEY,
         title: i18n.menuTitle,
-        description: i18n.menuDescription,
+        description: Java.classExists(USAGE_CLASS) ? i18n.menuDescription : i18n.menuUpdateRequired,
         isChecked: enabled,
       },
     ];

@@ -105,6 +105,13 @@ class TokenUsageRepository private constructor(context: Context) {
         withDao { dao -> dao.insertRecord(record) }
     }
 
+    internal suspend fun recordWithTotal(record: TokenUsageRecordEntity, total: Long) {
+        withDao { dao ->
+            val id = dao.insertRecord(record)
+            UnsplitTotals.save(appContext, record.copy(id = id), total)
+        }
+    }
+
     internal suspend fun recordWithWriteTime(record: TokenUsageRecordEntity, oneHour: Long) {
         withDao { dao ->
             val id = dao.insertRecord(record)

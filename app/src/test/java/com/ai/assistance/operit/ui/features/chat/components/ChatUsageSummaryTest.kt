@@ -13,6 +13,7 @@ import com.ai.assistance.operit.data.stats.ChatTurnMeter
 import com.ai.assistance.operit.data.stats.ChatTurnUsage
 import com.ai.assistance.operit.data.stats.ChatUsageEvidence
 import com.ai.assistance.operit.data.stats.ChatUsageStep
+import com.ai.assistance.operit.data.stats.ProviderUsageNormalizer
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
@@ -69,6 +70,29 @@ class ChatUsageSummaryTest {
         assertTrue(context.turnSummary(message.copy(inputTokens = 1040, outputTokens = 10), turn).contains("57.69%"))
         assertTrue(context.turnCoverage(turn).joinToString().contains("60.00%"))
         assertEquals("66.67%", formatCacheHitRate(2, 3, upperBound = true))
+    }
+
+    @Test fun unsplitGoogleTotalSurvivesWithoutInventingTheTwoSides(): Unit = runBlocking {
+        val meter = ChatTurnMeter()
+        val request = meter.begin()
+        val usage = ProviderUsageNormalizer.gemini(JSONObject(
+            """{"promptTokenCount":1000,"candidatesTokenCount":70,"totalTokenCount":1140}"""
+        ))!!
+        request.reported(usage, 1)
+        request.finalized(1)
+        request.finish(3, 7)
+        val chat = UUID.randomUUID().toString()
+        val record = message.copy(inputTokens = 1000, outputTokens = 70)
+        ChatUsageEvidence.save(context, chat, record.sentAt, meter.snapshot())
+        val restored = ChatUsageEvidence.read(context, chat, record)!!
+        val summary = context.turnSummary(record, restored)
+        for (part in listOf("1140", "≥1000", "≥70")) assertTrue(summary, summary.contains(part))
+        assertFalse(summary.contains("%") || summary.contains("≈1140"))
+        assertEquals(0, restored.readReports)
+        assertEquals(-1L, restored.messageCache)
+        val combined = ChatTurnUsage(restored.steps + ChatUsageStep(1040, 100, 600, null, true, true))
+        val two = context.turnSummary(message.copy(inputTokens = 2040, outputTokens = 170), combined)
+        assertTrue(two, two.contains("2280") && two.contains("≥2040") && two.contains("≥170"))
     }
 
     @Test fun sixToolResultsAndOneMissingCacheReadingSurviveToSummary(): Unit = runBlocking {

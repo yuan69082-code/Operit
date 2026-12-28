@@ -19,7 +19,12 @@ import com.ai.assistance.operit.data.stats.ChatTurnUsage
 import com.ai.assistance.operit.data.stats.ChatUsageEvidence
 import java.math.BigInteger
 
-private fun shown(count: Number, complete: Boolean): String = if (complete) count.toString() else "≈$count"
+private fun shown(count: Number, complete: Boolean, lowerBound: Boolean = false): String = when {
+    complete -> count.toString()
+    !lowerBound -> "≈$count"
+    count.toLong() == 0L -> "?"
+    else -> "≥$count"
+}
 
 private fun Context.reported(value: Long, reports: Int, steps: Int, exact: Boolean): String = when {
     reports == 0 -> getString(R.string.turn_usage_missing_all, steps)
@@ -29,11 +34,18 @@ private fun Context.reported(value: Long, reports: Int, steps: Int, exact: Boole
 }
 
 internal fun Context.turnSummary(message: ChatMessage, usage: ChatTurnUsage?): String {
-    val total = BigInteger.valueOf(message.inputTokens) + BigInteger.valueOf(message.outputTokens)
+    val steps = usage?.steps.orEmpty()
+    val hasUnsplit = steps.any { it.unsplitTotal != null }
+    val total = if (hasUnsplit) steps.fold(BigInteger.ZERO) { sum, step ->
+        sum + (step.unsplitTotal?.toBigInteger() ?: (step.input.toBigInteger() + step.output.toBigInteger()))
+    } else BigInteger.valueOf(message.inputTokens) + BigInteger.valueOf(message.outputTokens)
     val input = usage?.exactInput == true
     val output = usage?.exactOutput == true
-    val counts = getString(R.string.turn_usage_total, shown(total, input && output),
-        shown(message.inputTokens, input), shown(message.outputTokens, output))
+    val exactTotal = if (hasUnsplit) steps.all { it.unsplitTotal != null || (it.reportedInput && it.reportedOutput) }
+        else input && output
+    val counts = getString(R.string.turn_usage_total, shown(total, exactTotal),
+        shown(message.inputTokens, input, hasUnsplit && steps.all { it.reportedInput || it.unsplitTotal != null }),
+        shown(message.outputTokens, output, hasUnsplit && steps.all { it.reportedOutput || it.unsplitTotal != null }))
     val read = when {
         usage != null -> reported(usage.reads, usage.readReports, usage.steps.size, usage.exactReads)
         message.cachedInputTokens !in 0..message.inputTokens -> getString(R.string.turn_usage_absent)
@@ -138,7 +150,8 @@ internal fun ChatUsageDetails(chatId: String?, message: ChatMessage) {
                 usage.steps.forEachIndexed { index, step ->
                     val stepLabel = if (step.repair) R.string.turn_usage_repair else R.string.turn_usage_step
                     Text(stringResource(stepLabel, index + 1,
-                        shown(step.input, step.reportedInput), shown(step.output, step.reportedOutput)),
+                        shown(step.input, step.reportedInput, step.unsplitTotal != null),
+                        shown(step.output, step.reportedOutput, step.unsplitTotal != null)),
                         style = MaterialTheme.typography.bodyMedium)
                     if (!step.usageReceived) {
                         Text(stringResource(R.string.turn_usage_no_usage), style = label, color = muted)

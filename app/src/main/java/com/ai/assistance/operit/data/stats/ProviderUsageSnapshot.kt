@@ -56,6 +56,8 @@ data class ProviderUsageSnapshot(
     internal val suppliedThoughts: Long? = null,
     internal val suppliedTotal: Long? = null,
     internal val invalidFields: Boolean = false,
+    /** A consistent provider total for which the input/output split is incomplete. */
+    val unsplitTotal: Long? = null,
 ) {
     /** 候选输出可用于展示。单独计费的思考量未返回时，不能断言计费输出等于候选输出。 */
     val billableOutputTokens: Long?
@@ -74,7 +76,8 @@ data class ProviderUsageSnapshot(
             totalInputTokens != null ||
             toolUsePromptTokens != null ||
             outputTokens != null ||
-            reasoningTokens != null
+            reasoningTokens != null ||
+            unsplitTotal != null
 }
 
 /**
@@ -337,6 +340,8 @@ object ProviderUsageNormalizer {
             source = SOURCE_GEMINI,
             invalidCacheRead = usageMetadata.invalidCount("cachedContentTokenCount"),
             invalidFields = usageMetadata.invalidCount("totalTokenCount") ||
+                usageMetadata.invalidCount("promptTokenCount") ||
+                usageMetadata.invalidCount("candidatesTokenCount") ||
                 usageMetadata.invalidCount("toolUsePromptTokenCount") ||
                 usageMetadata.invalidCount("thoughtsTokenCount"),
         ).reconcileGoogle()
@@ -376,7 +381,17 @@ object ProviderUsageNormalizer {
             ambiguous = tools == null && total > prompt
         }
         val input = prompt?.takeUnless { conflict || ambiguous }?.let { sumCounts(it, tools ?: 0L) }
+        // A cumulative total is useful even when tools and thoughts cannot be
+        // separated. Validate all lower bounds, without counting reads twice.
+        val unsplit = total?.takeIf { !conflict && (input == null || outputTokens == null || thoughts == null) }
+            ?.takeIf { reported ->
+                var left = reported
+                listOfNotNull(prompt ?: read, tools, outputTokens, thoughts).all { part ->
+                    (part <= left).also { fits -> if (fits) left -= part }
+                }
+            }
         return copy(
+            unsplitTotal = unsplit,
             totalInputTokens = input, cachedInputTokens = read,
             uncachedInputTokens = if (read != null && input != null) input - read else null,
             toolUsePromptTokens = tools.takeUnless { conflict },

@@ -15,6 +15,7 @@ const MessageProcessingController = Java.com.ai.assistance.operit.core.chat.plug
 const ToolPkgMessageProcessingCancellationRegistry = Java.com.ai.assistance.operit.plugins.toolpkg.ToolPkgMessageProcessingCancellationRegistry;
 const FEATURE_KEY = "ai_planning";
 const PROBE_LOG_TAG = "[deepsearching_probe]";
+const USAGE_CLASS = "com.ai.assistance.operit.api.chat.EnhancedAIService$DeepSearchUsage";
 function logProbe(message) {
     console.log(`${PROBE_LOG_TAG} ${message}`);
 }
@@ -112,6 +113,12 @@ async function onMessageProcessing(input) {
             logProbe(`onMessageProcessing return matched=false reason=feature_disabled elapsedMs=${Date.now() - totalStartTime}`);
             return { matched: false };
         }
+        // Missing instance methods can appear callable through the JS bridge. Probe the
+        // @Keep class without starting a collector, which would reset the chat's usage.
+        if (probeOnly && !Java.classExists(USAGE_CLASS)) {
+            logProbe("onMessageProcessing return matched=false reason=unsupported_host");
+            return { matched: false };
+        }
         const getServiceStartTime = Date.now();
         const chatId = String(payload.chatId ?? "").trim();
         enhancedAIService = chatId
@@ -128,7 +135,6 @@ async function onMessageProcessing(input) {
             logProbe(`onMessageProcessing return probe matched=${shouldUse} elapsedMs=${Date.now() - totalStartTime}`);
             return { matched: shouldUse };
         }
-        disableDeepSearchAfterSend(context, "execute_start");
         if (!executionId) {
             throw new Error("deepsearching missing executionId");
         }
@@ -156,7 +162,7 @@ async function onMessageProcessing(input) {
             }
         };
         const executeDeepSearchModeStartTime = Date.now();
-        const text = await manager.executeDeepSearchMode(message, history, workspacePath, maxTokens, tokenUsageThreshold, emitIntermediateChunk);
+        const text = await manager.executeDeepSearchMode(message, history, workspacePath, maxTokens, tokenUsageThreshold, emitIntermediateChunk, () => disableDeepSearchAfterSend(context, "execute_start"));
         logProbe(`executeDeepSearchMode elapsedMs=${Date.now() - executeDeepSearchModeStartTime} hasText=${Boolean(text)}`);
         if (!text) {
             logProbe(`onMessageProcessing return matched=false reason=empty_result elapsedMs=${Date.now() - totalStartTime}`);
@@ -172,11 +178,13 @@ async function onMessageProcessing(input) {
     }
     finally {
         try {
-            if (executionId) {
+            if (cancellationHandle && executionId) {
                 ToolPkgMessageProcessingCancellationRegistry.unregister(executionId);
             }
         }
-        catch (_e) { }
+        catch (error) {
+            console.log("deepsearching unregister error", String(error));
+        }
         logProbe(`onMessageProcessing finally elapsedMs=${Date.now() - totalStartTime}`);
     }
 }
@@ -224,7 +232,7 @@ function onInputMenuToggle(input) {
             {
                 id: FEATURE_KEY,
                 title: i18n.menuTitle,
-                description: i18n.menuDescription,
+                description: Java.classExists(USAGE_CLASS) ? i18n.menuDescription : i18n.menuUpdateRequired,
                 isChecked: enabled,
             },
         ];
