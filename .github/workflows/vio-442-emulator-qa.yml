@@ -1,4 +1,4 @@
-name: Isolated Android 15 integrated upgrade, chat and shelf QA
+name: Isolated signed compatibility installation on synthetic Android 15
 on:
   push:
     branches: [test/vio-442-device-qa]
@@ -25,6 +25,13 @@ jobs:
           unzip -Z1 run.zip |grep -E '^([A-Za-z0-9_-]+/)*app-debug[.]apk$' > apk.path
           test "$(wc -l < apk.path)" = 1
           unzip -p run.zip "$(cat apk.path)" > isolated.apk
+          gh api repos/$repo/actions/artifacts/18077886383 > compat.json
+          jq -e '.digest=="sha256:42efa53575c2a72a485245a35be449f3bebc3b59bbee77f9654b19dc10b40008" and .expired==false and .workflow_run.head_sha=="e71e218c6d7c749eb7ff2b7127c04c6a6ad0f246" and .workflow_run.id==52354625619 and .workflow_run.head_branch=="test/vio-442-compat-qa" and .name=="operit-android-446"' compat.json
+          gh api repos/$repo/actions/artifacts/18077886383/zip > compat.zip
+          echo '42efa53575c2a72a485245a35be449f3bebc3b59bbee77f9654b19dc10b40008  compat.zip' | sha256sum -c
+          unzip -Z1 compat.zip |grep -E '^([A-Za-z0-9_-]+/)*app-debug[.]apk$' > compat.path
+          test "$(wc -l < compat.path)" = 1
+          unzip -p compat.zip "$(cat compat.path)" > compat.apk
       - name: Verify isolated candidate and prepare disposable AVD
         id: verified
         shell: bash
@@ -79,291 +86,6 @@ jobs:
           cp "$ANDROID_AVD_HOME/isolated442.avd/config.ini" "$RUNNER_TEMP/vio-pristine.ini"
           emulator -list-avds | grep -Fx isolated442
           emulator -accel-check
-      - name: Prepare chat verification script
-        shell: bash
-        run: |
-          set -euo pipefail
-          cat > "$RUNNER_TEMP/qa-chat.py" <<'PYROUTE'
-          """Offline synthetic app only. No real model requests or OS permission approvals."""
-          import subprocess as sp, pathlib, re, json, xml.etree.ElementTree as et, time, sys
-          pkg='com.ai.assistance.operit.debug'
-          out=pathlib.Path('evidence')
-          def adb(*args):
-           return sp.check_output(['adb','-s','emulator-5586',*map(str,args)],timeout=24)
-          def locate(xml,labels,tab=False):
-           hits=[]
-           for n in et.fromstring(xml).iter('node'):
-            a=n.attrib
-            if a.get('package')!=pkg or a.get('enabled')!='true':continue
-            name=a.get('text') or a.get('content-desc')
-            if name not in labels:continue
-            x,y,r,b=map(int,re.findall(r'-?\d+',a['bounds']))
-            if not (0<=x<r<=720 and 20<y<b<=1270):continue
-            if tab and y<1000:continue
-            hits.append((name,(x+r)//2,(y+b)//2))
-           return hits[0] if len(hits)==1 else None
-          if len(sys.argv)>1:
-           x=pathlib.Path(sys.argv[1]).read_bytes()
-           for label in ('工具','私域','空间','生活','我的'):
-            assert locate(x,(label,),True),label
-           print('baseline labels verified')
-           raise SystemExit(0)
-          assert adb('emu','avd','name').decode().strip().splitlines()[0]=='isolated442'
-          assert adb('shell','getprop','ro.kernel.qemu').strip()==b'1'
-          assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
-          def note(*args):
-           line=json.dumps(args,ensure_ascii=False)
-           print(line,flush=True)
-           with (out/'navigation.jsonl').open('a') as f:f.write(line+'\n')
-          def shot(name):
-           time.sleep(1.6)
-           remote='/data/local/tmp/qa-'+name+'.xml'
-           adb('shell','uiautomator','dump',remote)
-           xml=adb('exec-out','cat',remote)
-           if not any(node.get('package')==pkg for node in et.fromstring(xml).iter('node')):
-            raise RuntimeError('foreground no longer belongs to test package: '+name)
-           (out/(name+'.xml')).write_bytes(xml)
-           (out/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
-           note(name,[n.get('text','')[:25] for n in et.fromstring(xml).iter('node') if n.get('text')][:12])
-           return xml
-          xml=(out/'second.xml').read_bytes()
-
-          import json,threading,time,http.server
-          issued=threading.Event()
-          resumed=threading.Event()
-          class Provider(http.server.BaseHTTPRequestHandler):
-              protocol_version='HTTP/1.1'
-              def log_message(self,*a):pass
-              def do_POST(self):
-                  if self.client_address[0]!='127.0.0.1' or not self.path.startswith('/v1/') or not self.path.endswith('/chat/completions'):
-                      return self.send_error(404)
-                  n=int(self.headers.get('Content-Length','0'))
-                  if n<=0 or n>8*1024*1024:return self.send_error(413)
-                  data=json.loads(self.rfile.read(n))
-                  stream=data.get('stream')==True
-                  if data.get('model')!='vio-offline-fixture':return self.send_error(422)
-                  main=stream and any('hello' in str(m.get('content','')).lower() and m.get('role')=='user' for m in data.get('messages',[]))
-                  usage=dict(prompt_tokens=23,completion_tokens=13,total_tokens=36,prompt_tokens_details={'cached_tokens':3})
-                  marker=None
-                  if stream:
-                      latest=next((m for m in reversed(data.get('messages',[])) if m.get('role')=='user'),{})
-                      for k in ('absent','zero','hit'):
-                          if 'qacache'+k in str(latest.get('content','')):
-                              marker=k
-                              break
-                  if marker:
-                      main=False
-                      usage=dict(prompt_tokens=100,completion_tokens=10,total_tokens=110)
-                      if marker!='absent':usage['prompt_tokens_details']={'cached_tokens':60 if marker=='hit' else 0}
-                      print('local usage',marker,usage,flush=True)
-                  print('synthetic_loopback', 'bytes',n,'stream',stream,'user_marker',main,flush=True)
-                  self.send_response(200)
-                  self.send_header('Content-Type','text/event-stream' if stream else 'application/json')
-                  self.send_header('Connection','close')
-                  self.send_header('Cache-Control','no-cache')
-                  self.end_headers()
-                  packet=dict(id='fixture',object='chat.completion.chunk' if stream else 'chat.completion',model='vio-offline-fixture',created=1798286400)
-                  def emit(msg,final=False):
-                      body=dict(packet,choices=[dict(index=0,finish_reason='stop' if final else None,**{('delta' if stream else 'message'):dict(role='assistant',content=msg)})],usage=usage)
-                      self.wfile.write((('data: ' if stream else '')+json.dumps(body)+('\n\n' if stream else '')).encode())
-                      self.wfile.flush()
-                  try:
-                      if main:
-                          emit('First paper boat.')
-                          issued.set()
-                          for _ in range(48):
-                              if resumed.wait(.8):break
-                              self.wfile.write(b': waiting\n\n')
-                              self.wfile.flush()
-                          emit(' End.',True)
-                      elif marker:
-                          emit('Cache check '+marker+'.')
-                          emit('',True)
-                      else:emit('Paper boat',True)
-                      if stream:self.wfile.write(b'data: [DONE]\n\n')
-                  except (ConnectionError,BrokenPipeError):print('synthetic stream closed',flush=True)
-                  finally:self.close_connection=True
-          server=http.server.ThreadingHTTPServer(('127.0.0.1',18531),Provider)
-          threading.Thread(target=server.serve_forever,daemon=True).start()
-
-          def textset(xml):
-           return [t for node in et.fromstring(xml).iter('node') if node.get('package')==pkg for t in [node.get('text',''),node.get('content-desc','')] if t]
-          def candidate(xml,labels=(),field=False):
-           hits=[]
-           for n in et.fromstring(xml).iter('node'):
-            if n.get('package')!=pkg or n.get('enabled')!='true':continue
-            x,t,r,b=map(int,re.findall(r'-?\d+',n.get('bounds')))
-            if not (0<=x<r<=720 and 95<t<b<=1250 and t>=455 and b-t>18):continue
-            if field:
-             if n.get('class')!='android.widget.EditText':continue
-            elif (n.get('text') or n.get('content-desc')) not in labels:continue
-            hits.append(((x+r)//2,(t+b)//2))
-           return hits[0] if len(hits)==1 else None
-          def tap(label,xy):
-           if not xy:raise RuntimeError('No unique control for '+label)
-           note('tap',label,xy);adb('shell','input','tap',*xy)
-          def open_friend(page,which):
-           if '搜索好友或群聊' not in textset(page):return page
-           if '1 位好友 · 0 个群聊' not in textset(page) or 'System default character card configuration' not in textset(page):
-            raise RuntimeError('not the isolated default friend')
-           tap('default-contact',candidate(page,('Vio Life',)))
-           time.sleep(2)
-           return shot(which)
-          def usage_demo(page):
-           def choices(page,labels,*,text=False):
-            hits=[]
-            for n in et.fromstring(page).iter('node'):
-             if n.get('package')!=pkg or n.get('enabled')!='true':continue
-             t=n.get('text') if text else (n.get('text') or n.get('content-desc'))
-             if t not in labels:continue
-             x,y,r,b=map(int,re.findall(r'-?\d+',n.get('bounds')))
-             if 0<=x<r<=720 and 36<y<b<=1248:
-              hits.append(((x+r)//2,(y+b)//2))
-            return hits[0] if len(hits)==1 else None
-           for marker in ('hit','zero','absent'):
-            if 'vio-offline-fixture' not in textset(page):raise RuntimeError('not the local test model')
-            assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
-            at=candidate(page,field=True)
-            tap('type-'+marker,at);time.sleep(.7)
-            adb('shell','input','text','qacache'+marker)
-            time.sleep(.8)
-            if b'mInputShown=true' in adb('shell','dumpsys','input_method'):adb('shell','input','keyevent','KEYCODE_BACK')
-            typed=shot('request-'+marker)
-            if not any(n.get('package')==pkg and n.get('class')=='android.widget.EditText' and n.get('text')=='qacache'+marker for n in et.fromstring(typed).iter('node')):raise RuntimeError('test marker not in composer')
-            tap('submit-'+marker,candidate(typed,('Send','发送','Send Message','发送消息')))
-            time.sleep(3)
-            for i in range(3):
-             page=shot('answer-'+marker+'-'+str(i))
-             target=choices(page,('Cache check '+marker+'.',))
-             if target and 'Receiving AI response...' not in textset(page):break
-            else:
-             note('missing-answer',marker)
-             return
-            note('long-press',marker,target)
-            x,y=target
-            adb('shell','input','swipe',x,y,x,y,788)
-            menu=shot('menu-'+marker)
-            info=choices(menu,('Info','信息'),text=True)
-            if not info:
-             note('unconfirmed-info',marker)
-             if candidate(menu,field=True):page=menu;continue
-             adb('shell','input','keyevent','KEYCODE_BACK')
-             page=shot('no-info-'+marker)
-             continue
-            tap('info-'+marker,info)
-            dialog=shot('info-'+marker)
-            if not any(t in ('Message Info','消息信息','消息详情') for t in textset(dialog)):
-             note('unconfirmed-dialog',marker);return
-            note('usage-info',marker,textset(dialog))
-            adb('shell','input','keyevent','KEYCODE_BACK')
-            page=shot('after-info-'+marker)
-
-          def walk():
-           pos=locate(xml,('聊天',),True)
-           if not pos:raise RuntimeError('no chat tab')
-           tap('chat',pos[1:])
-           time.sleep(2)
-           page=open_friend(shot('chat'),'private-chat')
-           pos=candidate(page,field=True)
-           if not pos:
-            time.sleep(2)
-            page=shot('chat-ready')
-            pos=candidate(page,field=True)
-           if not pos:raise RuntimeError('No unique composer')
-           tap('composer',pos)
-           time.sleep(.6)
-           adb('shell','input','text','hello')
-           time.sleep(.6)
-           if b'mInputShown=true' in adb('shell','dumpsys','input_method'):
-            adb('shell','input','keyevent','KEYCODE_BACK')
-           page=shot('typed')
-           if not any(n.get('package')==pkg and n.get('class')=='android.widget.EditText' and n.get('text')=='hello' for n in et.fromstring(page).iter('node')):raise RuntimeError('synthetic input not ready')
-           assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
-           tap('send',candidate(page,('Send','发送','Send Message','发送消息')))
-           if not issued.wait(20):
-            shot('not-streaming')
-            raise RuntimeError('no fake chat stream')
-           for i in range(3):
-            page=shot('stream-'+str(i))
-            pos=candidate(page,('Cancel','取消','停止','Stop'))
-            if pos and any('paper boat' in t.lower() for t in textset(page)):break
-           else:raise RuntimeError('no verified stopping state')
-           tap('stop',pos)
-           time.sleep(3)
-           page=shot('stopped')
-           note('on-screen hello count',sum(t=='hello' for t in textset(page)))
-           time.sleep(2)
-           adb('shell','am','force-stop',pkg)
-           adb('shell','am','start','-W','-n',pkg+'/com.ai.assistance.operit.ui.main.MainActivity')
-           time.sleep(13)
-           for i in range(4):
-            focused=next((l for l in adb('shell','dumpsys','window').splitlines() if b'mCurrentFocus=' in l),b'')
-            if b'permissioncontroller' in focused:
-             adb('shell','input','keyevent','KEYCODE_BACK')
-             time.sleep(2)
-            elif pkg.encode()+b'/' in focused:break
-            else:time.sleep(3)
-           page=shot('reopen')
-           again=locate(page,('聊天',),True)
-           if again:tap('chat-after-reopen',again[1:])
-           time.sleep(2)
-           page=open_friend(shot('reloaded'),'reopened-chat')
-           note('on-screen after restart',sum(t=='hello' for t in textset(page)))
-           note('completed-synthetic-route')
-           try:usage_demo(page)
-           except Exception as e:note('cache-limited',str(e)[:105])
-          try:walk()
-          except Exception as e:note('route-incomplete',type(e).__name__,str(e)[:105])
-          finally:
-           resumed.set()
-           server.shutdown()
-           server.server_close()
-
-          # Only a new isolated, offline emulator seeded by this job. Never upload the databases.
-          import sqlite3,tempfile,hashlib
-          assert adb('emu','avd','name').decode().strip().splitlines()[0]=='isolated442'
-          assert adb('shell','getprop','ro.kernel.qemu').strip()==b'1'
-          assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
-          events=[json.loads(line) for line in (out/'navigation.jsonl').read_text().splitlines()]
-          if not any(e[0]=='on-screen hello count' for e in events):raise SystemExit(0)
-          adb('shell','am','force-stop',pkg)
-          if adb('exec-out','run-as',pkg,'cat','files/datastore/model_configs.preferences_pb').find(b'127.0.0.1:18531')==-1:raise RuntimeError('not the seeded offline user')
-          with tempfile.TemporaryDirectory() as t:
-           dbs=adb('exec-out','run-as',pkg,'ls','databases').splitlines()
-           def opened(name):
-            if name.encode() not in dbs:return None
-            file=pathlib.Path(t)/name
-            file.write_bytes(adb('exec-out','run-as',pkg,'cat','databases/'+name))
-            if not file.read_bytes().startswith(b'SQLite format 3'):return None
-            wal=adb('exec-out','run-as',pkg,'cat','databases/'+name+'-wal') if (name+'-wal').encode() in dbs else b''
-            if wal[:4] in (bytes.fromhex('377f0682'),bytes.fromhex('377f0683')):pathlib.Path(str(file)+'-wal').write_bytes(wal)
-            db=sqlite3.connect(file)
-            assert db.execute('PRAGMA quick_check').fetchall()==[('ok',)]
-            return db
-           db=opened('app_database')
-           assert db is not None
-           chats=db.execute('SELECT DISTINCT chatId FROM messages WHERE sender=? AND content=?',('user','hello')).fetchall()
-           note('room-schema',db.execute('PRAGMA user_version').fetchone()[0])
-           note('chats-containing-hello',len(chats))
-           count=0
-           if len(chats)==1:
-            chat=chats[0][0]
-            rows=db.execute('SELECT messageId,sender,sentAt,inputTokens,outputTokens,cachedInputTokens,content=?,instr(lower(content),?)>0,completedAt>0 FROM messages WHERE chatId=? ORDER BY messageId',('hello','first paper boat',chat)).fetchall()
-            note('synthetic-only: id side sentAt in out cache hello partial completed',rows)
-            note('surviving-rows',sum(r[1]=='user' and r[6] for r in rows),sum(r[1] in ('ai','assistant') and r[7] for r in rows))
-            for marker in ('hit','zero','absent'):
-             related=db.execute('SELECT sender,sentAt,inputTokens,outputTokens,cachedInputTokens FROM messages WHERE chatId=? AND (content=? OR instr(content,?)>0) ORDER BY messageId',(chat,'qacache'+marker,'Cache check '+marker+'.')).fetchall()
-             note('persisted-usage',marker,related)
-            extra=opened('request_evidence.sqlite')
-            if extra is not None:
-             for _,side,at,ip,op,cc,*rest in rows:
-              if not at or (not rest[0] and not rest[1]):continue
-              key='turn-usage-v1-'+hashlib.sha256(f'{chat}:{at}:{ip}:{op}:{cc}'.encode()).hexdigest()
-              q=extra.execute('SELECT count(*) FROM evidence WHERE namespace=? AND key=?',('experience_request_diagnostics',key)).fetchone()[0]
-              note('receipt-records-matching-this-row',side,q)
-             extra.close()
-           db.close()
-          PYROUTE
       - name: Prepare year verification script
         shell: bash
         run: |
@@ -543,10 +265,13 @@ jobs:
            if not press('year-applied','确认'):return
            inspect_sample('year-saved')
            note('applied-result',texts()[:20])
-           if not select('year-history',lambda s:s.startswith('修订记录（1'),9,-1):return
+           if not (has('返回预览') and has('已补年份 1 条')):
+            if not select('year-history',lambda s:s.startswith('修订记录（1'),9,-1):return
            if not press('year-undo-dialog','撤销修订',5):return
            if not has('确认撤销修订？'):return
-           if press('year-undone','确认'):note('undo-result',texts()[:18])
+           if press('year-undone','确认'):
+            note('undo-result',texts()[:18])
+            inspect_sample('post-undo')
           def letters():
            if not tab('life','生活') or not press('letters','藏着的心意',6):return
            if not choose('mail'):return
@@ -568,7 +293,7 @@ jobs:
           def diary():
            if not room('diary'):return
            if not select('diary-item',lambda s:'风铃与旅途，打开书页' in s,5):return
-           if not has('三月份自由'):return
+           if not has('风铃与旅途') or not (has('三月份自由') or has('2027年3月份自由')):return
            if not press('diary-confirm','删除日记',4):return
            if not has('确定要删除日记？') or not has('风铃与旅途'):return
            if press('diary-removed','删除日记'):note('after-diary',texts()[:18])
@@ -602,135 +327,99 @@ jobs:
         run: |
           set -euo pipefail
           echo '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' | base64 --decode | gzip -dc > "$RUNNER_TEMP/old-synthetic.mdb"
-      - name: Start offline test device and collect package-owned UI
+      - name: Prepare narrow read-only receipt inspector
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          export ANDROID_SERIAL=emulator-5586
-          test -c /dev/kvm
-          if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
-          test -r /dev/kvm && test -w /dev/kvm
-          emulator -accel-check
-          df -h "$RUNNER_TEMP"
-          adb start-server
-          emulator -avd isolated442 -port 5586 -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot -accel on -cores 2 -memory 3072 -camera-front none -camera-back none -no-metrics -dns-server 127.0.0.1 > /tmp/vio-avd.log 2>&1 &
-          pid=$!
-          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
-          for pulse in {1..60}; do
-            kill -0 "$pid" || { tail -32 /tmp/vio-avd.log; exit 1; }
-            if adb get-state 2>/dev/null | grep -q '^device$'; then break; fi
-            sleep 2
-          done
-          timeout 12 adb wait-for-device || { tail -32 /tmp/vio-avd.log; exit 1; }
-          test "$(adb emu avd name | tr -d '\r'|head -1)" = isolated442
-          timeout 210 bash -c 'until [[ $(adb shell getprop sys.boot_completed) == 1 ]]; do sleep 3; done'
-          test "$(adb shell getprop ro.kernel.qemu)" = 1
-          adb shell 'cmd connectivity airplane-mode enable; svc wifi disable; svc data disable; settings put system screen_off_timeout 1800000; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; wm size 720x1280; wm density 320; wm dismiss-keyguard'
-          adb shell 'cmd connectivity airplane-mode; getprop ro.build.fingerprint; getprop ro.product.cpu.abilist; getprop ro.dalvik.vm.native.bridge; wm size; wm density; df -h /data' | tee evidence/imaging.txt
-          grep -qx enabled evidence/imaging.txt
-          grep -q arm64-v8a evidence/imaging.txt
-          pkg=com.ai.assistance.operit.debug
-          timeout 180 adb install isolated.apk | tee evidence/install.txt
-          adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee evidence/identity.txt
-          grep -F 'versionCode=5300445' evidence/identity.txt
-          collect_qa_screen() {
-            name="$1"
-            adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' |tee "evidence/$name.focus"
-            adb exec-out screencap -p >"evidence/$name.png"
-            if timeout 20 adb shell uiautomator dump /data/local/tmp/"$name".xml; then
-              adb exec-out cat /data/local/tmp/"$name".xml >"evidence/$name.xml"
-              grep -oE 'text="[^"]{1,46}"' "evidence/$name.xml" |head -25 || true
-            fi
-            adb shell pidof "$pkg" || true
-            adb logcat -b crash -d | grep -E 'FATAL EXCEPTION|Caused by|operit.debug|java.lang.|UnsatisfiedLinkError|Fatal signal|#[0-9][0-9] pc|signal [0-9]+' | tail -24 | cut -c1-210 || true
-            adb logcat -b events -d | grep -E 'operit.debug' |grep -E 'wm_(finish|resume|restart|create|pause|task|destroy)|am_(crash|kill|proc_died|anr)' |tail -14 |cut -c1-188 || true
-            grep -Fq "mCurrentFocus=Window{" "evidence/$name.focus" && grep 'mCurrentFocus=' "evidence/$name.focus" | grep -Fq "$pkg/" && grep -Fq "package=\"$pkg\"" "evidence/$name.xml"
-          }
-          start_qa_app() {
-            timeout 90 adb shell am start -W -n "$pkg/com.ai.assistance.operit.ui.main.MainActivity" | tee "evidence/$1.start"
-            sleep 12
-          }
-          # On API 33+ a notification choice would otherwise obscure this no-grant UI test.
-          # Dismiss that specific system dialog only if it appears. No permissions are granted.
-          clear_notice() {
-            if adb shell dumpsys window | grep 'mCurrentFocus=' | grep -q 'permissioncontroller'; then
-              adb shell input keyevent KEYCODE_BACK
-              sleep 2
-            fi
-          }
-          test "$(adb shell cmd connectivity airplane-mode)" = enabled
-          python3 -m venv --without-pip "$RUNNER_TEMP/route-qa"
-          "$RUNNER_TEMP/route-qa/bin/python" -I -B - <<'MODEL'
-          """Only the new test AVD. A plain synthetic OpenAI-compatible local endpoint."""
-          from pathlib import Path
-          import json
-          def v(n):
-              assert n>=0
-              return bytes([(n&127)|128])+v(n>>7) if n>127 else bytes([n])
-          def field(k,b):
-              if isinstance(b,str): b=b.encode()
-              return v((k<<3)|2)+v(len(b))+b
-          config=dict(id='default',name='QA loopback',apiKey='fixture-on-emulator-only',apiProviderType='OPENAI_GENERIC',apiProviderTypeId='OPENAI_GENERIC',apiEndpoint='http://127.0.0.1:18531/v1/chat/completions',modelName='vio-offline-fixture',enableToolCall=False)
-          prefs=dict(__operit_preferences_schema_version='7',config_list='["default"]',config_default=json.dumps(config,separators=(',',':')))
-          result=b''.join(field(1,field(1,k)+field(2,field(5,s))) for k,s in prefs.items())
-          with Path('fixture-model.pb').open('xb') as f:f.write(result)
-          MODEL
-          adb shell run-as "$pkg" mkdir -p files/datastore
-          adb shell -T run-as "$pkg" sh -c "'set -C && cat >files/datastore/model_configs.preferences_pb'" < fixture-model.pb
-          adb exec-out run-as "$pkg" cat files/datastore/model_configs.preferences_pb > verified-model.pb
-          cmp fixture-model.pb verified-model.pb
-          sha256sum fixture-model.pb >evidence/fixture.txt
-          adb reverse tcp:18531 tcp:18531
-          adb logcat -c
-          adb shell wm dismiss-keyguard
-          start_qa_app launch
-          clear_notice
-          cold=OK
-          if ! collect_qa_screen launch; then
-            echo 'Cold launch lost focus; retaining diagnostic and checking reopen separately.'
-            cold=FOCUS_LOST
-            adb shell wm dismiss-keyguard
-            start_qa_app reopen
-            clear_notice
-            collect_qa_screen reopen || { echo 'Reopen failed'; exit 1; }
-          fi
-          # Disposable local profile for a returning test user. No accounts or OS permissions.
-          test "$(adb shell cmd connectivity airplane-mode)" = enabled
-          adb shell am force-stop "$pkg"
-          adb shell -T run-as "$pkg" sh <<'PROFILE'
-          set -eu
-          mkdir -p shared_prefs files/datastore
-          echo PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiIHN0YW5kYWxvbmU9InllcyIgPz48bWFwPjxzdHJpbmcgbmFtZT0iYWNjZXB0ZWRfYWdyZWVtZW50X3ZlcnNpb24iPjIwMjYtMDctMTU8L3N0cmluZz48L21hcD4= | base64 -d >shared_prefs/agreement_preferences.xml
-          echo CigKGnByZWZlcnJlZF9wZXJtaXNzaW9uX2xldmVsEgoqCFNUQU5EQVJE | base64 -d >files/datastore/android_permission_preferences.preferences_pb
-          PROFILE
-          start_qa_app returning
-          clear_notice
-          if ! collect_qa_screen returning; then
-            echo 'Returning synthetic profile lost focus'
-            exit 1
-          fi
-          sleep 12
-          collect_qa_screen stable
-          # Exercise the actual open/close path once more on the same returning profile.
-          adb shell input keyevent KEYCODE_HOME
-          sleep 1
-          start_qa_app second
-          clear_notice
-          collect_qa_screen second
-          grep -F 'com.ai.assistance.operit.ui.main.MainActivity' evidence/second.focus
-          if grep -qE 'CrashReportActivity|ExceptionInInitializerError' evidence/*.focus evidence/*.xml; then exit 1; fi
-          "$RUNNER_TEMP/route-qa/bin/python" -I -B "$RUNNER_TEMP/qa-chat.py"
-          test "$cold" = OK
-      - name: Store isolated chat evidence
-        if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: android15-chat-445
-          path: evidence/
-          retention-days: 7
+          cat > "$RUNNER_TEMP/inspect.py" <<'CHECK'
+          import subprocess as sp, pathlib, re, json, xml.etree.ElementTree as et, time, sys
+          pkg='com.ai.assistance.operit.debug'
+          out=pathlib.Path('evidence')
+          def adb(*args):
+           return sp.check_output(['adb','-s','emulator-5586',*map(str,args)],timeout=24)
+          def locate(xml,labels,tab=False):
+           hits=[]
+           for n in et.fromstring(xml).iter('node'):
+            a=n.attrib
+            if a.get('package')!=pkg or a.get('enabled')!='true':continue
+            name=a.get('text') or a.get('content-desc')
+            if name not in labels:continue
+            x,y,r,b=map(int,re.findall(r'-?\d+',a['bounds']))
+            if not (0<=x<r<=720 and 20<y<b<=1270):continue
+            if tab and y<1000:continue
+            hits.append((name,(x+r)//2,(y+b)//2))
+           return hits[0] if len(hits)==1 else None
+          if False:
+           x=pathlib.Path(sys.argv[1]).read_bytes()
+           for label in ('工具','私域','空间','生活','我的'):
+            assert locate(x,(label,),True),label
+           print('baseline labels verified')
+           raise SystemExit(0)
+          assert adb('emu','avd','name').decode().strip().splitlines()[0]=='isolated442'
+          assert adb('shell','getprop','ro.kernel.qemu').strip()==b'1'
+          assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
+          def note(*args):
+           line=json.dumps(args,ensure_ascii=False)
+           print(line,flush=True)
+           with (out/'navigation.jsonl').open('a') as f:f.write(line+'\n')
+          def shot(name):
+           time.sleep(1.6)
+           remote='/data/local/tmp/qa-'+name+'.xml'
+           adb('shell','uiautomator','dump',remote)
+           xml=adb('exec-out','cat',remote)
+           if not any(node.get('package')==pkg for node in et.fromstring(xml).iter('node')):
+            raise RuntimeError('foreground no longer belongs to test package: '+name)
+           (out/(name+'.xml')).write_bytes(xml)
+           (out/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
+           note(name,[n.get('text','')[:25] for n in et.fromstring(xml).iter('node') if n.get('text')][:12])
+           return xml
+          xml=(out/'second.xml').read_bytes()
+          # Compare only the controlled fixtures in this new test install. Export booleans and counters.
+          import hashlib
+          def sample(scope):
+           assert scope in ('diary:default_character:20000000-0000-4000-8000-000000000001','diary:synthetic_second_owner:20000000-0000-4000-8000-000000000001','surprises:default_character','diary-index:default_character','study-index:default_character','study-book:default_character:20000000-0000-4000-8000-000000000002','reading:default_character')
+           assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
+           key=hashlib.sha256(scope.encode()).hexdigest()+'.json'
+           original=pathlib.Path('legacy_qa')/key
+           assert original.is_file()
+           return json.loads(original.read_bytes()),json.loads(adb('exec-out','run-as',pkg,'cat','files/companion/'+key))
+          def inspect_sample(when):
+           try:
+            own,actual=sample('diary:default_character:20000000-0000-4000-8000-000000000001')
+            b,b2=sample('diary:synthetic_second_owner:20000000-0000-4000-8000-000000000001')
+            note('diary-check',when,dict(version=actual.get('version'),removed=actual.get('_room_deleted',False),exact_original=actual.get('text')==own['text'],only_first_year=actual.get('text')==own['text'].replace('三月份','2027年3月份',1),other_owner_unchanged=b==b2))
+           except Exception as ex:note('diary-check-unavailable',when,type(ex).__name__)
+           try:
+            before,after=sample('surprises:default_character')
+            rows={v['id']:v for v in after['items']}
+            hidden,sent,inbox=before['items']
+            protected=rows.get(inbox['id'],{})
+            note('mail-check',when,dict(incoming_body_kept=protected.get('body')==inbox['body'],collected=protected.get('mail_epoch',0)%2==1,has_receipt='mail_collections' in protected,sent_present=sent['id'] in rows,sent_deleted=any(v['id']==sent['id'] for v in after.get('deleted_letters',[])),sealed_unopened=hidden['id'] in rows and not rows[hidden['id']].get('opened_USER',False)))
+           except Exception as ex:note('mail-check-unavailable',when,type(ex).__name__)
+           try:
+            _,d=sample('diary-index:default_character')
+            _,books=sample('study-index:default_character')
+            note('index-check',when,dict(diary_present=any(v.get('id')=='20000000-0000-4000-8000-000000000001' for v in d.get('items',[])),book_indexed=any(v.get('id')=='20000000-0000-4000-8000-000000000002' for v in books.get('books',[]))))
+           except Exception as ex:note('index-check-unavailable',when,type(ex).__name__)
+
+           try:
+            _,book=sample('study-book:default_character:20000000-0000-4000-8000-000000000002')
+            gone=book.get('removed',{})
+            note('book-check',when,dict(deleted=book.get('deleted',False),marker=gone.get('book',False),removed_version='20000000-0000-4000-8000-000000000004' in gone.get('versions',[]),chapters=len(book.get('chapters',[]))))
+           except Exception as ex:note('book-check-unavailable',when,type(ex).__name__)
+           try:
+            assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
+            key=hashlib.sha256(b'study-room-removals:default_character').hexdigest()+'.json'
+            check=adb('shell','run-as',pkg,'ls','files/companion')
+            markers=[]
+            if key.encode() in check:
+             markers=json.loads(adb('exec-out','run-as',pkg,'cat','files/companion/'+key)).get('rows',[])
+            note('removal-check',when,[(v.get('kind'),v.get('id')) for v in markers if v.get('id') in ('d80f3b72f61ca61a50b6657b1d8e3a0467a562a56651446ca6d4f5cc0d636ac0','20000000-0000-4000-8000-000000000001')])
+           except Exception as ex:note('removal-check-unavailable',when,type(ex).__name__)
+          inspect_sample(sys.argv[1])
+          CHECK
       - name: Open +442 synthetic records with the signed candidate and exercise year and deletion controls
-        if: always() && !cancelled() && steps.verified.outcome == 'success'
+        if: success() && steps.verified.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
@@ -942,573 +631,35 @@ jobs:
           "$RUNNER_TEMP/legacy-qa/bin/python" -I -B "$RUNNER_TEMP/qa-year.py"
           adb shell am force-stop "$pkg"
           inspect_db updated
-          start_qa_app activity-start
-          clear_notice
-          collect_qa_screen activity-start
-          "$RUNNER_TEMP/legacy-qa/bin/python" -I -B - <<'ACTIVITY'
-          """Disposable, offline Android UI route recorder. Never edits records, sends messages or approves a permission."""
-          import subprocess as sp, pathlib, re, json, xml.etree.ElementTree as et, time, sys
-          pkg='com.ai.assistance.operit.debug'
-          out=pathlib.Path('evidence')
-          def adb(*args):
-           return sp.check_output(['adb','-s','emulator-5586',*map(str,args)],timeout=24)
-          def locate(xml,labels,tab=False):
-           hits=[]
-           for n in et.fromstring(xml).iter('node'):
-            a=n.attrib
-            if a.get('package')!=pkg or a.get('enabled')!='true':continue
-            name=a.get('text') or a.get('content-desc')
-            if name not in labels:continue
-            x,y,r,b=map(int,re.findall(r'-?\d+',a['bounds']))
-            if not (0<=x<r<=720 and 20<y<b<=1270):continue
-            if tab and y<1000:continue
-            hits.append((name,(x+r)//2,(y+b)//2))
-           return hits[0] if len(hits)==1 else None
-          if len(sys.argv)>1:
-           x=pathlib.Path(sys.argv[1]).read_bytes()
-           for label in ('工具','私域','空间','生活','我的'):
-            assert locate(x,(label,),True),label
-           print('baseline labels verified')
-           raise SystemExit(0)
-          assert adb('emu','avd','name').decode().strip().splitlines()[0]=='isolated442'
-          assert adb('shell','getprop','ro.kernel.qemu').strip()==b'1'
-          assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
-          def note(*args):
-           line=json.dumps(args,ensure_ascii=False)
-           print(line,flush=True)
-           with (out/'navigation.jsonl').open('a') as f:f.write(line+'\n')
-          def shot(name):
-           time.sleep(1.6)
-           remote='/data/local/tmp/qa-'+name+'.xml'
-           adb('shell','uiautomator','dump',remote)
-           xml=adb('exec-out','cat',remote)
-           if not any(node.get('package')==pkg for node in et.fromstring(xml).iter('node')):
-            raise RuntimeError('foreground no longer belongs to test package: '+name)
-           (out/(name+'.xml')).write_bytes(xml)
-           (out/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
-           note(name,[n.get('text','')[:25] for n in et.fromstring(xml).iter('node') if n.get('text')][:12])
-           return xml
-          xml=(out/'activity-start.xml').read_bytes()
-          def entries():
-           for node in et.fromstring(xml).iter('node'):
-            if node.get('package')!=pkg or node.get('enabled')!='true':continue
-            name=node.get('text') or node.get('content-desc') or ''
-            if not name:continue
-            x,t,r,b=map(int,re.findall(r'-?\d+',node.get('bounds')))
-            if x<r and t<b and 35<=t and b<1262:yield name,x,t,r,b
-          def center(item):return ((item[1]+item[3])//2,(item[2]+item[4])//2)
-          def find(label):
-           return [a for a in entries() if a[0].startswith(label)]
-          def tap(name,item):
-           global xml
-           note('tap',name,item[0][:25],center(item))
-           adb('shell','input','tap',*center(item));xml=shot(name)
-          def slide(name,dy):
-           global xml
-           note('slide',name,dy)
-           adb('shell','input','swipe',410,890,410,890-dy,585)
-           xml=shot(name)
-          for index in range(5):
-           if find('日程与活动'):break
-           slide('find-clock-'+str(index),353)
-          tap('clock',find('日程与活动')[0])
-          if not find('当天活动与随记'):xml=shot('clock-wait')
-          tap('today',find('当天活动与随记')[0])
-          label='合成活动第4张'
-          for index in range(10):
-           previews=find(label)
-           if previews:
-            preview=previews[0]
-            buttons=[button for button in find('展开当时的记录') if 0<=button[2]-preview[4]<120 and button[4]<1100]
-            if buttons and 215<preview[2]<894:break
-            if preview[2]<=215:
-             adb('shell','input','swipe',410,350,410,545,500);xml=shot('prepare-target-'+str(index));continue
-           slide('before-'+str(index),295)
-          else:raise ValueError('no middle activity')
-          note('target-preview',preview)
-          tap('expanded',buttons[0])
-          for index in range(16):
-           buttons=find('收起活动记录')
-           if buttons and buttons[0][2]>154 and buttons[0][4]<1110:break
-           slide('long-'+str(index),430 if not buttons else 180)
-          else:raise ValueError('missing end')
-          assert any('第4张最后一行' in v[0] for v in entries())
-          (out/'end.png').write_bytes(adb('exec-out','screencap','-p'))
-          note('last-line-present')
-          note('tap-collapse',center(buttons[0]))
-          adb('shell','input','tap',*center(buttons[0]))
-          time.sleep(0.55)
-          (out/'immediate.png').write_bytes(adb('exec-out','screencap','-p'))
-          xml=shot('collapsed')
-          note('after-no-reverse-scroll',find(label),find('合成活动第1张'),[(n[:7],t,b) for n,x,t,r,b in find('合成活动第')])
-          note('result','target visible' if find(label) else 'target NOT visible')
-          ACTIVITY
-          adb shell am force-stop "$pkg"
-          inspect_db reopened
+          "$RUNNER_TEMP/legacy-qa/bin/python" -I -B "$RUNNER_TEMP/inspect.py" main445
+          test "$(adb shell getprop ro.kernel.qemu)" = 1
+          test "$(adb shell cmd connectivity airplane-mode)" = enabled
+          echo '5ccd1ccd190c57c9eafcf38a355bbbaba24c274f9f925bfbf742e708402117eb  ../compat.apk'|sha256sum -c
+          sha256sum ../compat.apk >evidence/compat-digest.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs ../compat.apk >evidence/compat-cert.txt
+          grep -F '11aab8ecd6c292e507fe4d75c9f6ae7bb6da535262b91d8c9618af815c4992dc' evidence/compat-cert.txt
+          jq '{digest,name,id,workflow_run}' ../compat.json >evidence/compat-build.json
+          adb logcat -c
+          timeout 180 adb install -r ../compat.apk | tee evidence/compat-install.txt
+          grep -F Success evidence/compat-install.txt
+          adb shell dumpsys package "$pkg" |grep -E 'firstInstallTime|lastUpdateTime|userId=|appId=' >evidence/compat-session.txt
+          diff <(grep firstInstallTime= evidence/session.txt) <(grep firstInstallTime= evidence/compat-session.txt)
+          adb shell dumpsys package "$pkg"|grep -E 'versionCode=|versionName=|primaryCpuAbi=' >evidence/compat-identity.txt
+          grep -F 'versionCode=5300446' evidence/compat-identity.txt
+          for phase in compat compat-reopened;do
+            start_qa_app "$phase"
+            clear_notice
+            collect_qa_screen "$phase"
+            grep -F 'com.ai.assistance.operit.ui.main.MainActivity' "evidence/$phase.focus"
+            if grep -qE 'CrashReportActivity|ExceptionInInitializerError' evidence/*.focus evidence/*.xml; then exit 1; fi
+            adb shell am force-stop "$pkg"
+            inspect_db "$phase"
+            "$RUNNER_TEMP/legacy-qa/bin/python" -I -B "$RUNNER_TEMP/inspect.py" "$phase"
+          done
       - name: Store isolated upgrade evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-upgrade-445
+          name: android15-continuity-446
           path: upgrade/evidence/
-          retention-days: 7
-      - name: Check the same nine fixtures as the released shelf and dream test
-        if: always() && !cancelled() && steps.verified.outcome == 'success'
-        shell: bash
-        run: |
-          set -euo pipefail
-          sleep 4
-          test ! -e "shelf"
-          mkdir -p shelf/evidence
-          cp evidence/{build.json,digest.txt,cert.txt} shelf/evidence/
-          cd shelf
-          ln -s ../isolated.apk isolated.apk
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/shelf-avatar"
-          mkdir -p "$ANDROID_AVD_HOME/isolated442.avd"
-          cp "$RUNNER_TEMP/vio-pristine.ini" "$ANDROID_AVD_HOME/isolated442.avd/config.ini"
-          printf '%s\n' 'avd.ini.encoding=UTF-8' "path=$ANDROID_AVD_HOME/isolated442.avd" 'target=android-35' > "$ANDROID_AVD_HOME/isolated442.ini"
-          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          export ANDROID_SERIAL=emulator-5586
-          test -c /dev/kvm
-          if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
-          test -r /dev/kvm && test -w /dev/kvm
-          emulator -accel-check
-          df -h "$RUNNER_TEMP"
-          adb start-server
-          emulator -avd isolated442 -port 5586 -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot -accel on -cores 2 -memory 3072 -camera-front none -camera-back none -no-metrics -dns-server 127.0.0.1 > /tmp/vio-avd.log 2>&1 &
-          pid=$!
-          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
-          for pulse in {1..60}; do
-            kill -0 "$pid" || { tail -32 /tmp/vio-avd.log; exit 1; }
-            if adb get-state 2>/dev/null | grep -q '^device$'; then break; fi
-            sleep 2
-          done
-          timeout 12 adb wait-for-device || { tail -32 /tmp/vio-avd.log; exit 1; }
-          test "$(adb emu avd name | tr -d '\r'|head -1)" = isolated442
-          timeout 210 bash -c 'until [[ $(adb shell getprop sys.boot_completed) == 1 ]]; do sleep 3; done'
-          test "$(adb shell getprop ro.kernel.qemu)" = 1
-          adb shell 'cmd connectivity airplane-mode enable; svc wifi disable; svc data disable; settings put system screen_off_timeout 1800000; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; wm size 720x1280; wm density 320; wm dismiss-keyguard'
-          adb shell 'cmd connectivity airplane-mode; getprop ro.build.fingerprint; getprop ro.product.cpu.abilist; getprop ro.dalvik.vm.native.bridge; wm size; wm density; df -h /data' | tee evidence/imaging.txt
-          grep -qx enabled evidence/imaging.txt
-          grep -q arm64-v8a evidence/imaging.txt
-          pkg=com.ai.assistance.operit.debug
-          timeout 180 adb install isolated.apk | tee evidence/install.txt
-          adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee evidence/identity.txt
-          grep -F 'versionCode=5300445' evidence/identity.txt
-          collect_qa_screen() {
-            name="$1"
-            adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' |tee "evidence/$name.focus"
-            adb exec-out screencap -p >"evidence/$name.png"
-            if timeout 20 adb shell uiautomator dump /data/local/tmp/"$name".xml; then
-              adb exec-out cat /data/local/tmp/"$name".xml >"evidence/$name.xml"
-              grep -oE 'text="[^"]{1,46}"' "evidence/$name.xml" |head -25 || true
-            fi
-            adb shell pidof "$pkg" || true
-            adb logcat -b crash -d | grep -E 'FATAL EXCEPTION|Caused by|operit.debug|java.lang.|UnsatisfiedLinkError|Fatal signal|#[0-9][0-9] pc|signal [0-9]+' | tail -24 | cut -c1-210 || true
-            adb logcat -b events -d | grep -E 'operit.debug' |grep -E 'wm_(finish|resume|restart|create|pause|task|destroy)|am_(crash|kill|proc_died|anr)' |tail -14 |cut -c1-188 || true
-            grep -Fq "mCurrentFocus=Window{" "evidence/$name.focus" && grep 'mCurrentFocus=' "evidence/$name.focus" | grep -Fq "$pkg/" && grep -Fq "package=\"$pkg\"" "evidence/$name.xml"
-          }
-          start_qa_app() {
-            timeout 90 adb shell am start -W -n "$pkg/com.ai.assistance.operit.ui.main.MainActivity" | tee "evidence/$1.start"
-            sleep 12
-          }
-          # On API 33+ a notification choice would otherwise obscure this no-grant UI test.
-          # Dismiss that specific system dialog only if it appears. No permissions are granted.
-          clear_notice() {
-            if adb shell dumpsys window | grep 'mCurrentFocus=' | grep -q 'permissioncontroller'; then
-              adb shell input keyevent KEYCODE_BACK
-              sleep 2
-            fi
-          }
-          test "$(adb shell cmd connectivity airplane-mode)" = enabled
-          adb shell 'getprop persist.sys.locale; getprop ro.product.locale; settings get system font_scale; getprop persist.sys.timezone' >evidence/locale.txt
-          python3 -m venv --without-pip "$RUNNER_TEMP/shelf-test"
-          "$RUNNER_TEMP/shelf-test/bin/python" -I -B - <<'SEED' | tee evidence/fixture.txt
-          """A small, fixed, offline test profile for a never-launched disposable QA install."""
-          from pathlib import Path
-          from hashlib import sha256
-          import json, sqlite3
-          folder=Path('qa_shelf')
-          folder.mkdir()
-          A='default_character'
-          B='synthetic_second_owner'
-          t=1798286400000
-          def dump(x):return json.dumps(x,ensure_ascii=False,sort_keys=True,separators=(',',':'))
-          def write(scope,data):
-           name=sha256(scope.encode()).hexdigest()+'.json'
-           with (folder/name).open('xb') as f:f.write(dump(data).encode())
-          def diaries(role,names):
-           rows=[]
-           for i,suffix in enumerate(names):
-            row=dict(id='qa-note-'+str(i),title='KITE 河岸的散步 · '+suffix,date='2026-12-'+str(26-i),author='user',preview='我在木桥上放了一只风筝。'+suffix)
-            rows.append(row)
-            write('diary:'+role+':'+row['id'],dict(row,owner=role,text=row['preview'],version=1,created=t-i*86400000,updated=t-i*86400000,edited_by='user',source_chat='qa-offline'))
-           write('diary-index:'+role,dict(items=rows))
-          diaries(A,['白桦','灯塔'])
-          diaries(B,['乙的蓝伞不应出现'])
-          book='qa-winter'
-          chapter=dict(id='qa-c1',title='第一章 纸船',version='qa-v1',author=A,published=True,history=[])
-          write('study-chapter:'+A+':'+book+':qa-v1',dict(chapter,text='小船靠在石桥旁，船里有一封还没寄出的信。',at=t,photos=[]))
-          write('study-book:'+A+':'+book,dict(id=book,title='冬天的港口',author=A,updated=t,section='writing',category='daily',source='',notes=[],events=[],unread=1,chapters=[chapter]))
-          write('study-index:'+A,dict(books=[dict(id=book)]))
-          con=sqlite3.connect(folder/'internal-state-history.sqlite')
-          with con:
-           con.execute('CREATE TABLE category_current (scope TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, parent TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,kind,id))')
-           def keep(owner,kind,key,parent,**attrs):
-            data=dict(owner=owner,source_chat='qa-offline',storage_kind=kind,id=key,parent=parent,version=1,**attrs)
-            con.execute('INSERT INTO category_current VALUES(?,?,?,?,?)',('internal-state:'+owner,kind,key,parent,dump(data)))
-           keep(B,'dream','qa-foreign','private',at=t,content=dict(title='乙的蓝伞不应出现',content='另一个角色的合成梦。'))
-           for i in range(9,1,-1):
-            keep(A,'dream',f'qa-{i}','private',at=t-i*86400000,content=dict(title=f'纸船的第{i}场梦',content=f'窗前第{i}盏灯亮起。'))
-           for i in range(20):
-            keep(A,'dream_step','qa-tide:'+str(i),'qa-tide',at=t+i,status='completed',actor='environment' if i%2==0 else 'subject',text='晨雾里出现一只白鹭。' if i==0 else f'第{i+1}段，小船慢慢靠岸。')
-           keep(A,'dream_process','qa-tide','private',at=t,status='completed',rest_session='qa-nap',end_reason='woke_up',next_step=19,design=dict(rhythm='custom',intensity='normal',interactions=10))
-           assert con.execute('PRAGMA integrity_check').fetchone()==('ok',)
-           assert con.execute("SELECT count(*) FROM category_current WHERE scope=? AND kind IN ('dream','dream_process')",('internal-state:'+A,)).fetchone()==(9,)
-          con.close()
-          rows=[sha256(f.read_bytes()).hexdigest()+'  '+f.name for f in sorted(folder.iterdir())]
-          assert len(rows)==9 and len(set(rows))==9
-          print('\n'.join(rows))
-          SEED
-          adb shell run-as "$pkg" mkdir -p files/companion
-          for path in qa_shelf/*; do
-            name="${path##*/}"
-            [[ "$name" == internal-state-history.sqlite || "$name" =~ ^[0-9a-f]{64}[.]json$ ]]
-            adb shell -T run-as "$pkg" sh -c "'set -C && cat >files/companion/$name'" < "$path"
-            adb exec-out run-as "$pkg" cat "files/companion/$name" > check.bin
-            cmp "$path" check.bin
-          done
-          adb logcat -c
-          adb shell wm dismiss-keyguard
-          start_qa_app launch
-          clear_notice
-          cold=OK
-          if ! collect_qa_screen launch; then
-            echo 'Cold launch lost focus; retaining diagnostic and checking reopen separately.'
-            cold=FOCUS_LOST
-            adb shell wm dismiss-keyguard
-            start_qa_app reopen
-            clear_notice
-            collect_qa_screen reopen || { echo 'Reopen failed'; exit 1; }
-          fi
-          # Disposable local profile for a returning test user. No accounts or OS permissions.
-          test "$(adb shell cmd connectivity airplane-mode)" = enabled
-          adb shell am force-stop "$pkg"
-          adb shell -T run-as "$pkg" sh <<'PROFILE'
-          set -eu
-          mkdir -p shared_prefs files/datastore
-          echo PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiIHN0YW5kYWxvbmU9InllcyIgPz48bWFwPjxzdHJpbmcgbmFtZT0iYWNjZXB0ZWRfYWdyZWVtZW50X3ZlcnNpb24iPjIwMjYtMDctMTU8L3N0cmluZz48L21hcD4= | base64 -d >shared_prefs/agreement_preferences.xml
-          echo CigKGnByZWZlcnJlZF9wZXJtaXNzaW9uX2xldmVsEgoqCFNUQU5EQVJE | base64 -d >files/datastore/android_permission_preferences.preferences_pb
-          PROFILE
-          start_qa_app returning
-          clear_notice
-          if ! collect_qa_screen returning; then
-            echo 'Returning synthetic profile lost focus'
-            exit 1
-          fi
-          sleep 12
-          collect_qa_screen stable
-          # Exercise the actual open/close path once more on the same returning profile.
-          adb shell input keyevent KEYCODE_HOME
-          sleep 1
-          start_qa_app second
-          clear_notice
-          collect_qa_screen second
-          grep -F 'com.ai.assistance.operit.ui.main.MainActivity' evidence/second.focus
-          if grep -qE 'CrashReportActivity|ExceptionInInitializerError' evidence/*.focus evidence/*.xml; then exit 1; fi
-          "$RUNNER_TEMP/shelf-test/bin/python" -I -B - <<'PYROUTE'
-          """Disposable, offline Android UI route recorder. Never edits records, sends messages or approves a permission."""
-          import subprocess as sp, pathlib, re, json, xml.etree.ElementTree as et, time, sys
-          pkg='com.ai.assistance.operit.debug'
-          out=pathlib.Path('evidence')
-          def adb(*args):
-           return sp.check_output(['adb','-s','emulator-5586',*map(str,args)],timeout=24)
-          def locate(xml,labels,tab=False):
-           hits=[]
-           for n in et.fromstring(xml).iter('node'):
-            a=n.attrib
-            if a.get('package')!=pkg or a.get('enabled')!='true':continue
-            name=a.get('text') or a.get('content-desc')
-            if name not in labels:continue
-            x,y,r,b=map(int,re.findall(r'-?\d+',a['bounds']))
-            if not (0<=x<r<=720 and 20<y<b<=1270):continue
-            if tab and y<1000:continue
-            hits.append((name,(x+r)//2,(y+b)//2))
-           return hits[0] if len(hits)==1 else None
-          if len(sys.argv)>1:
-           x=pathlib.Path(sys.argv[1]).read_bytes()
-           for label in ('工具','私域','空间','生活','我的'):
-            assert locate(x,(label,),True),label
-           print('baseline labels verified')
-           raise SystemExit(0)
-          assert adb('emu','avd','name').decode().strip().splitlines()[0]=='isolated442'
-          assert adb('shell','getprop','ro.kernel.qemu').strip()==b'1'
-          assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
-          def note(*args):
-           line=json.dumps(args,ensure_ascii=False)
-           print(line,flush=True)
-           with (out/'navigation.jsonl').open('a') as f:f.write(line+'\n')
-          def shot(name):
-           time.sleep(1.6)
-           remote='/data/local/tmp/qa-'+name+'.xml'
-           adb('shell','uiautomator','dump',remote)
-           xml=adb('exec-out','cat',remote)
-           if not any(node.get('package')==pkg for node in et.fromstring(xml).iter('node')):
-            raise RuntimeError('foreground no longer belongs to test package: '+name)
-           (out/(name+'.xml')).write_bytes(xml)
-           (out/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
-           note(name,[n.get('text','')[:25] for n in et.fromstring(xml).iter('node') if n.get('text')][:12])
-           return xml
-          xml=(out/'second.xml').read_bytes()
-          def open_page(name,*labels,tab=False,scroll=0):
-           global xml
-           for i in range(scroll+1):
-            where=locate(xml,labels,tab)
-            if where:
-             note('tap',name,*where)
-             adb('shell','input','tap',where[1],where[2])
-             xml=shot(name)
-             return True
-            if i<scroll:
-             note('swipe-up',name,i)
-             adb('shell','input','swipe',420,951,420,330,364)
-             xml=shot(name+'-scroll-'+str(i))
-           note('unconfirmed',name,labels)
-           return False
-          def root(name,label):
-           global xml
-           if not locate(xml,(label,),True):
-            note('back',name)
-            adb('shell','input','keyevent','KEYCODE_BACK')
-            xml=shot(name+'-back')
-           return open_page(name,label,tab=True)
-          def matching(fn):
-           for n in et.fromstring(xml).iter('node'):
-            if n.get('package')!=pkg or n.get('enabled')!='true':continue
-            x,y,u,v=map(int,re.findall(r'-?\d+',n.get('bounds')))
-            if not (0<=x<u<=720 and 42<y<v<1150 and v-y>17):continue
-            for t in (n.get('text'),n.get('content-desc')):
-             if t and fn(t):yield (t,(x+u)//2,(y+v)//2)
-          def findTap(name,fn,scroll=0,dy=346,justLook=False):
-           global xml
-           for step in range(scroll+1):
-            hits=list(matching(fn))
-            if len(hits)==1:
-             txt,x,y=hits[0];note('visible',name,txt[:64],x,y)
-             if justLook:
-              xml=shot(name);return True
-             note('tap',name,x,y);adb('shell','input','tap',x,y);xml=shot(name);return True
-            if step<scroll:
-             note('scroll',name,dy)
-             adb('shell','input','swipe',392,942,392,942-dy,501)
-             xml=shot(name+'-find-'+str(step))
-           note('unconfirmed',name);return False
-          def back(name):
-           global xml
-           adb('shell','input','keyevent','KEYCODE_BACK')
-           xml=shot(name)
-          def homeTab(name,label):
-           global xml
-           for i in range(4):
-            if locate(xml,(label,),True):return open_page(name,label,tab=True)
-            if i<3:back(name+'-back-'+str(i))
-           note('unconfirmed',name)
-           return False
-          def rests():
-           global xml
-           if not homeTab('private','私域'):return
-           for i in range(5):
-            if locate(xml,('休息',)):break
-            anchor=next((v for name in ('当前','挂心的事','人格与自我','偏好','关系','牵挂与事件','相互影响','打算与行动','心绪','联系','念头','记忆','内在状态','时间','生活') if (v:=locate(xml,(name,))) and v[2]<1060),None)
-            if not anchor:break
-            note('swipe-left',anchor)
-            adb('shell','input','swipe',612,anchor[2],68,anchor[2],390)
-            xml=shot('rest-tabs-'+str(i))
-           if not open_page('rest','休息'):return
-           if not findTap('archive',lambda s:s.strip('▸▾▶▼ ').startswith('完整梦境'),scroll=7,dy=545):return
-           if not findTap('dream-front',lambda s:'参与式梦' in s,scroll=4,dy=330,justLook=True):return
-           if findTap('dream-detail',lambda s:'参与式梦' in s):
-            note('dream-count-read',[(s,x,y) for s,x,y in matching(lambda s:'10' in s or '次' in s)])
-            back('dream-return')
-          def writing():
-           global xml
-           if not homeTab('space','空间') or not open_page('study','书房',scroll=2):return
-           if not open_page('writing','写作'):return
-           if not findTap('book-open',lambda s:s.startswith('冬天的港口 · ') and ('章未看' in s or '条未读' in s),scroll=5,dy=402):
-            if not findTap('book-open',lambda s:'冬天的港口，打开书页' in s):return
-           if findTap('open-update',lambda s:s.startswith('阅读未看章节') or ('条更新与留言' in s and s.startswith('查看'))):
-            note('actual-page',[(s[:48],x,y) for s,x,y in matching(lambda s:'石桥旁' in s or '没有' in s or '第一章' in s)])
-          def search():
-           global xml
-           if not homeTab('space-again','空间') or not open_page('study-again','书房',scroll=2):return
-           if not open_page('study-search','搜索整个书房','搜索书架、日记、资料与来源'):return
-           fields=[n for n in et.fromstring(xml).iter('node') if n.get('package')==pkg and n.get('class')=='android.widget.EditText']
-           if len(fields)!=1:note('unconfirmed','search-field');return
-           x,y,u,v=map(int,re.findall(r'-?\d+',fields[0].get('bounds')))
-           assert 0<x<u<=720 and 150<y<v<1000
-           note('type','KITE')
-           adb('shell','input','tap',(x+u)//2,(y+v)//2);time.sleep(.6)
-           adb('shell','input','text','KITE');time.sleep(.6)
-           if b'mInputShown=true' in adb('shell','dumpsys','input_method'):adb('shell','input','keyevent','KEYCODE_BACK')
-           xml=shot('kite')
-           if not list(matching(lambda s:s=='KITE')):note('unconfirmed','search-input');return
-           note('check-visible-by-title',[(s,x,y) for s,x,y in matching(lambda s:'KITE 河岸' in s or '本' in s)])
-           if list(matching(lambda s:'乙的蓝伞' in s)):raise RuntimeError('other profile appeared')
-           if findTap('kite-open',lambda s:'灯塔，打开书页' in s,scroll=2,dy=224):
-            back('kite-back')
-           if len(list(matching(lambda s:s=='查看标题')))==1:
-            if findTap('kite-titles',lambda s:s=='查看标题'):
-             if findTap('kite-chosen',lambda s:s.endswith('· 灯塔')):back('kite-title-return')
-          for route in (rests,writing,search):
-           note('begin',route.__name__)
-           route()
-          note('route-collection-ended')
-          PYROUTE
-          test "$cold" = OK
-      - name: Store isolated shelf evidence
-        if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: android15-shelf-445
-          path: shelf/evidence/
-          retention-days: 7
-      - name: Compare the same offline query controls with +442
-        if: always() && !cancelled() && steps.verified.outcome == 'success'
-        shell: bash
-        run: |
-          set -euo pipefail
-          sleep 4
-          test ! -e "control"
-          mkdir -p control/evidence
-          cd control
-          ln -s ../upgrade/official.apk official.apk
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/control-avatar"
-          mkdir -p "$ANDROID_AVD_HOME/isolated442.avd"
-          cp "$RUNNER_TEMP/vio-pristine.ini" "$ANDROID_AVD_HOME/isolated442.avd/config.ini"
-          printf '%s\n' 'avd.ini.encoding=UTF-8' "path=$ANDROID_AVD_HOME/isolated442.avd" 'target=android-35' > "$ANDROID_AVD_HOME/isolated442.ini"
-          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          export ANDROID_SERIAL=emulator-5586
-          test -c /dev/kvm
-          if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
-          test -r /dev/kvm && test -w /dev/kvm
-          emulator -accel-check
-          df -h "$RUNNER_TEMP"
-          adb start-server
-          emulator -avd isolated442 -port 5586 -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot -accel on -cores 2 -memory 3072 -camera-front none -camera-back none -no-metrics -dns-server 127.0.0.1 > /tmp/vio-avd.log 2>&1 &
-          pid=$!
-          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
-          for pulse in {1..60}; do
-            kill -0 "$pid" || { tail -32 /tmp/vio-avd.log; exit 1; }
-            if adb get-state 2>/dev/null | grep -q '^device$'; then break; fi
-            sleep 2
-          done
-          timeout 12 adb wait-for-device || { tail -32 /tmp/vio-avd.log; exit 1; }
-          test "$(adb emu avd name | tr -d '\r'|head -1)" = isolated442
-          timeout 210 bash -c 'until [[ $(adb shell getprop sys.boot_completed) == 1 ]]; do sleep 3; done'
-          test "$(adb shell getprop ro.kernel.qemu)" = 1
-          adb shell 'cmd connectivity airplane-mode enable; svc wifi disable; svc data disable; settings put system screen_off_timeout 1800000; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; wm size 720x1280; wm density 320; wm dismiss-keyguard'
-          adb shell 'cmd connectivity airplane-mode; getprop ro.build.fingerprint; getprop ro.product.cpu.abilist; getprop ro.dalvik.vm.native.bridge; wm size; wm density; df -h /data' | tee evidence/imaging.txt
-          grep -qx enabled evidence/imaging.txt
-          grep -q arm64-v8a evidence/imaging.txt
-          pkg=com.ai.assistance.operit.debug
-          echo "7578cea21c18d5038b5d03b3ad976eecf9d0daaec46efeadfc7c8d7f69fee813  official.apk" | tee evidence/digest.txt | sha256sum --check
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs official.apk > evidence/cert.txt
-          grep -F '11aab8ecd6c292e507fe4d75c9f6ae7bb6da535262b91d8c9618af815c4992dc' evidence/cert.txt
-          timeout 180 adb install official.apk | tee evidence/install.txt
-          adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee evidence/identity.txt
-          grep -F 'versionCode=5300442' evidence/identity.txt
-          collect_qa_screen() {
-            name="$1"
-            adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' |tee "evidence/$name.focus"
-            adb exec-out screencap -p >"evidence/$name.png"
-            if timeout 20 adb shell uiautomator dump /data/local/tmp/"$name".xml; then
-              adb exec-out cat /data/local/tmp/"$name".xml >"evidence/$name.xml"
-              grep -oE 'text="[^"]{1,46}"' "evidence/$name.xml" |head -25 || true
-            fi
-            adb shell pidof "$pkg" || true
-            adb logcat -b crash -d | grep -E 'FATAL EXCEPTION|Caused by|operit.debug|java.lang.|UnsatisfiedLinkError|Fatal signal|#[0-9][0-9] pc|signal [0-9]+' | tail -24 | cut -c1-210 || true
-            adb logcat -b events -d | grep -E 'operit.debug' |grep -E 'wm_(finish|resume|restart|create|pause|task|destroy)|am_(crash|kill|proc_died|anr)' |tail -14 |cut -c1-188 || true
-            grep -Fq "mCurrentFocus=Window{" "evidence/$name.focus" && grep 'mCurrentFocus=' "evidence/$name.focus" | grep -Fq "$pkg/" && grep -Fq "package=\"$pkg\"" "evidence/$name.xml"
-          }
-          start_qa_app() {
-            timeout 90 adb shell am start -W -n "$pkg/com.ai.assistance.operit.ui.main.MainActivity" | tee "evidence/$1.start"
-            sleep 12
-          }
-          # On API 33+ a notification choice would otherwise obscure this no-grant UI test.
-          # Dismiss that specific system dialog only if it appears. No permissions are granted.
-          clear_notice() {
-            if adb shell dumpsys window | grep 'mCurrentFocus=' | grep -q 'permissioncontroller'; then
-              adb shell input keyevent KEYCODE_BACK
-              sleep 2
-            fi
-          }
-          test "$(adb shell cmd connectivity airplane-mode)" = enabled
-          python3 -m venv --without-pip "$RUNNER_TEMP/control-qa"
-          "$RUNNER_TEMP/control-qa/bin/python" -I -B - <<'MODEL'
-          """Only the new test AVD. A plain synthetic OpenAI-compatible local endpoint."""
-          from pathlib import Path
-          import json
-          def v(n):
-              assert n>=0
-              return bytes([(n&127)|128])+v(n>>7) if n>127 else bytes([n])
-          def field(k,b):
-              if isinstance(b,str): b=b.encode()
-              return v((k<<3)|2)+v(len(b))+b
-          config=dict(id='default',name='QA loopback',apiKey='fixture-on-emulator-only',apiProviderType='OPENAI_GENERIC',apiProviderTypeId='OPENAI_GENERIC',apiEndpoint='http://127.0.0.1:18531/v1/chat/completions',modelName='vio-offline-fixture',enableToolCall=False)
-          prefs=dict(__operit_preferences_schema_version='7',config_list='["default"]',config_default=json.dumps(config,separators=(',',':')))
-          result=b''.join(field(1,field(1,k)+field(2,field(5,s))) for k,s in prefs.items())
-          with Path('fixture-model.pb').open('xb') as f:f.write(result)
-          MODEL
-          adb shell run-as "$pkg" mkdir -p files/datastore
-          adb shell -T run-as "$pkg" sh -c "'set -C && cat >files/datastore/model_configs.preferences_pb'" < fixture-model.pb
-          adb exec-out run-as "$pkg" cat files/datastore/model_configs.preferences_pb > verified-model.pb
-          cmp fixture-model.pb verified-model.pb
-          sha256sum fixture-model.pb >evidence/fixture.txt
-          adb reverse tcp:18531 tcp:18531
-          adb logcat -c
-          adb shell wm dismiss-keyguard
-          start_qa_app launch
-          clear_notice
-          cold=OK
-          if ! collect_qa_screen launch; then
-            echo 'Cold launch lost focus; retaining diagnostic and checking reopen separately.'
-            cold=FOCUS_LOST
-            adb shell wm dismiss-keyguard
-            start_qa_app reopen
-            clear_notice
-            collect_qa_screen reopen || { echo 'Reopen failed'; exit 1; }
-          fi
-          # Disposable local profile for a returning test user. No accounts or OS permissions.
-          test "$(adb shell cmd connectivity airplane-mode)" = enabled
-          adb shell am force-stop "$pkg"
-          adb shell -T run-as "$pkg" sh <<'PROFILE'
-          set -eu
-          mkdir -p shared_prefs files/datastore
-          echo PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiIHN0YW5kYWxvbmU9InllcyIgPz48bWFwPjxzdHJpbmcgbmFtZT0iYWNjZXB0ZWRfYWdyZWVtZW50X3ZlcnNpb24iPjIwMjYtMDctMTU8L3N0cmluZz48L21hcD4= | base64 -d >shared_prefs/agreement_preferences.xml
-          echo CigKGnByZWZlcnJlZF9wZXJtaXNzaW9uX2xldmVsEgoqCFNUQU5EQVJE | base64 -d >files/datastore/android_permission_preferences.preferences_pb
-          PROFILE
-          start_qa_app returning
-          clear_notice
-          if ! collect_qa_screen returning; then
-            echo 'Returning synthetic profile lost focus'
-            exit 1
-          fi
-          sleep 12
-          collect_qa_screen stable
-          # Exercise the actual open/close path once more on the same returning profile.
-          adb shell input keyevent KEYCODE_HOME
-          sleep 1
-          start_qa_app second
-          clear_notice
-          collect_qa_screen second
-          grep -F 'com.ai.assistance.operit.ui.main.MainActivity' evidence/second.focus
-          if grep -qE 'CrashReportActivity|ExceptionInInitializerError' evidence/*.focus evidence/*.xml; then exit 1; fi
-          "$RUNNER_TEMP/control-qa/bin/python" -I -B "$RUNNER_TEMP/qa-chat.py"
-          test "$cold" = OK
-      - name: Store isolated chat evidence
-        if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: android15-compare442-445
-          path: control/evidence/
           retention-days: 7
