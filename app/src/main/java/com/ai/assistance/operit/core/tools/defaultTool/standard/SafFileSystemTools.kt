@@ -428,6 +428,30 @@ class SafFileSystemTools(
         }
     }
 
+    // A stream can reach EOF without an exception after returning only a prefix.
+    // An independent length is required before copy-and-delete. Plain copy still
+    // supports streaming providers with no size, and never removes the source.
+    private fun moveSourceSize(entry: Entry, listedSize: Long? = null): Long {
+        val size = entry.size ?: listedSize
+        if (size != null) {
+            check(listedSize == null || listedSize == size) { "源文件大小已变化，未移动：${entry.name}" }
+            return size
+        }
+        val descriptorSize = try {
+            contentResolver.openFileDescriptor(entry.uri, "r")?.use { it.statSize.takeIf { bytes -> bytes >= 0 } }
+        } catch (_: java.io.IOException) {
+            null
+        }
+        return checkNotNull(descriptorSize) {
+            "无法核实源文件长度，未移动：${entry.name}。原件已保留。可用 copy_file 另存副本并核对内容。"
+        }
+    }
+
+    private fun verifyMoveDestination(uri: Uri, expected: Long) {
+        val actual = documentEntry(uri).size ?: contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+        check(actual == expected) { "无法确认目标文件已完整写入，已保留源文件。请核对目标：$uri" }
+    }
+
     private fun physicalFile(endpoint: Endpoint): Pair<Long, Long>? = try {
         val stat = endpoint.local?.let { android.system.Os.stat(it.path) }
             ?: endpoint.document?.let { uri -> contentResolver.openFileDescriptor(uri, "r")?.use { android.system.Os.fstat(it.fileDescriptor) } }
@@ -484,6 +508,10 @@ class SafFileSystemTools(
                 val target = requireNotNull(dst.parent ?: destDoc)
                 require(documentKey(target) !in tree) { "Destination is inside the source directory" }
                 require(dst.parent != null || destMime == DocumentsContract.Document.MIME_TYPE_DIR) { "Destination must be a directory" }
+                // Preflight the entire tree before creating anything. One unverified child
+                // prevents the move, including removal of its already verified siblings.
+                val moveSizes = if (move) tree.values.asSequence().flatten().filterNot { it.directory }
+                    .associate { it.uri to (it.size ?: moveSourceSize(documentEntry(it.uri))) } else emptyMap()
                 val targetDir = if (dst.parent != null) {
                     writing = true
                     newDocument(dst.parent, requireNotNull(dst.childName), mime).also { changed = true; actualDestination = it.toString() }
@@ -496,8 +524,13 @@ class SafFileSystemTools(
                         }
                         if (child.directory) copyChildren(child.uri, create())
                         else {
-                            val size = child.size ?: documentEntry(child.uri).size
-                            copyBytes(false, size, { contentResolver.openInputStream(child.uri) }, { contentResolver.openOutputStream(create(), "wt") })
+                            val size = if (move) moveSizes.getValue(child.uri) else child.size ?: documentEntry(child.uri).size
+                            lateinit var targetFile: Uri
+                            copyBytes(false, size, { contentResolver.openInputStream(child.uri) }) {
+                                targetFile = create()
+                                contentResolver.openOutputStream(targetFile, "wt")
+                            }
+                            if (move) verifyMoveDestination(targetFile, checkNotNull(size))
                         }
                     }
                 }
@@ -533,7 +566,9 @@ class SafFileSystemTools(
                         require(left != null && right != null) { "Cannot verify that move endpoints are distinct; source retained." }
                 }
                 val input = { if (srcFile != null) srcFile.inputStream() else contentResolver.openInputStream(requireNotNull(srcUri)) }
-                copyBytes(existing, srcFile?.length() ?: sourceEntry?.size ?: src.listedSize, input) {
+                val size = srcFile?.length() ?: if (move) moveSourceSize(requireNotNull(sourceEntry), src.listedSize)
+                    else sourceEntry?.size ?: src.listedSize
+                copyBytes(existing, size, input) {
                     writing = true
                     if (local != null) {
                         actualDestination = local.path
@@ -551,8 +586,13 @@ class SafFileSystemTools(
                     }
                 }
                 changed = true
-                copied = true
                 if (move) {
+                    if (local != null) {
+                        check(local.isFile && local.length() == size) { "目标文件写入不完整，已保留源文件：$local" }
+                    } else {
+                        verifyMoveDestination(Uri.parse(actualDestination), checkNotNull(size))
+                    }
+                    copied = true
                     if (srcUri != null) deleteDocumentConfirmed(srcUri)
                     else check(requireNotNull(srcFile).delete()) { "Provider refused to delete source: $source" }
                 }

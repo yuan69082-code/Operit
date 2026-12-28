@@ -45,6 +45,7 @@ class SafTransferReceiptTest {
         val reportedSizes = mutableMapOf<String, Long?>()
         val listViews = mutableMapOf<String, List<Bundle>>()
         val listCount = mutableMapOf<String, Int>()
+        val opaqueReads = mutableSetOf<String>()
         val outputs = mutableListOf<String>()
         val created = mutableListOf<String>()
         var refuseDelete = false
@@ -77,6 +78,12 @@ class SafTransferReceiptTest {
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
             val id = DocumentsContract.getDocumentId(uri)
             if ('w' in mode) outputs.add(id)
+            if (id in opaqueReads && mode == "r") {
+                val prefix = File(dir, "$id-prefix").apply { writeBytes(bytes.getValue(id).readBytes().copyOf(3)) }
+                return object : ParcelFileDescriptor(ParcelFileDescriptor.open(prefix, ParcelFileDescriptor.MODE_READ_ONLY)) {
+                    override fun getStatSize() = -1L
+                }
+            }
             return ParcelFileDescriptor.open(bytes.getValue(id), ParcelFileDescriptor.parseMode(mode))
         }
         fun file(id: String, parent: String, name: String, content: ByteArray) {
@@ -253,7 +260,7 @@ class SafTransferReceiptTest {
         assertTrue(provider.deletes.isEmpty())
     }
 
-    @Test fun nullableSizeStillAllowsACompleteCloudFileMove() = runBlocking {
+    @Test fun nullableSizeWithVerifiableDescriptorStillAllowsACompleteMove() = runBlocking {
         val (provider, fs) = setup()
         val original = "fixture-15-byte".toByteArray()
         provider.file("F", "C", "keep.txt", original)
@@ -263,5 +270,41 @@ class SafTransferReceiptTest {
         assertTrue(result.error, result.success)
         assertArrayEquals(original, provider.bytes.getValue("B").readBytes())
         assertEquals(listOf("F"), provider.deletes)
+    }
+
+    @Test fun opaqueEarlyEofPreventsSingleAndWholeDirectoryMovesBeforeAnyMutation() = runBlocking {
+        val original = "fixture-15-byte".toByteArray()
+        val previous = "previous".toByteArray()
+        for (directory in listOf(false, true)) {
+            val (provider, fs) = setup()
+            provider.file("E", "C", "first.txt", original)
+            provider.file("F", "C", "keep.txt", original)
+            provider.file("B", "U", "out.txt", previous)
+            provider.reportedSizes["F"] = null
+            provider.opaqueReads.add("F")
+            val result = fs.moveFile(action("move_file", "source" to doc("T", if (directory) "C" else "F"),
+                "destination" to doc("U", if (directory) "U" else "B")))
+            assertFalse(result.success)
+            assertEquals(false, (result.result as com.ai.assistance.operit.core.tools.FileOperationData).changed)
+            assertTrue(provider.deletes.isEmpty())
+            assertTrue(provider.outputs.isEmpty())
+            assertTrue(provider.created.isEmpty())
+            assertArrayEquals(previous, provider.bytes.getValue("B").readBytes())
+            assertArrayEquals(original, provider.bytes.getValue("F").readBytes())
+        }
+    }
+
+    @Test fun unconfirmedDestinationLengthPreservesTheSourceAndReportsPartialCopy() = runBlocking {
+        val (provider, fs) = setup()
+        val original = "fixture-15-byte".toByteArray()
+        provider.file("F", "C", "keep.txt", original)
+        provider.file("B", "U", "out.txt", byteArrayOf())
+        provider.reportedSizes["B"] = 3L
+        val result = fs.moveFile(action("move_file", "source" to doc("T", "F"), "destination" to doc("U", "B")))
+        assertFalse(result.success)
+        assertEquals("partial", result.executionStatus)
+        assertTrue(provider.deletes.isEmpty())
+        assertEquals(listOf("B"), provider.outputs)
+        assertArrayEquals(original, provider.bytes.getValue("F").readBytes())
     }
 }
