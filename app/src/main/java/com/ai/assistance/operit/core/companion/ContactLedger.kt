@@ -72,16 +72,16 @@ internal object ContactLedger {
             arrayOf<Any>(id, chat, at, recipient.orEmpty()))
     }
 
-    /** A transferred chat remains readable. Its earlier turns do not reset the
-     * new assistant's personal clock. Preserve the original query for unindexed history. */
+    /** A transferred or imported chat remains readable. Its membership alone
+     * cannot prove who participated in a turn. The separate role clock is retained. */
     fun latestInteraction(db: SupportSQLiteDatabase, role: String, user: Boolean): Long? {
-        val indexed = hasField(db, if (user) "recipient" else "author")
-        val join = if (indexed) " LEFT JOIN local_message_authors a ON a.message=m.messageId AND a.chat=m.chatId AND a.at=m.timestamp" else ""
-        val known = if (!indexed) "" else if (user) " AND (a.message IS NULL OR a.recipient=c.characterCardId)"
-            else " AND (a.message IS NULL OR a.author=c.characterCardId)"
+        val field = if (user) "recipient" else "author"
+        if (!hasField(db, field)) return null
         val sender = if (user) "m.sender='user'" else "m.sender IN ('ai','assistant') AND m.content<>''"
-        return db.query("SELECT MAX(m.timestamp) FROM messages m JOIN chats c ON c.id=m.chatId" + join +
-            " WHERE c.characterCardId=? AND COALESCE(c.characterGroupId,'')='' AND m.displayMode='NORMAL' AND " + sender + known,
+        return db.query("SELECT MAX(m.timestamp) FROM messages m JOIN chats c ON c.id=m.chatId " +
+            "JOIN local_message_authors a ON a.message=m.messageId AND a.chat=m.chatId AND a.at=m.timestamp " +
+            "WHERE c.characterCardId=? AND COALESCE(c.characterGroupId,'')='' AND m.displayMode='NORMAL' " +
+            "AND a.$field=c.characterCardId AND " + sender,
             arrayOf<Any>(role)).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
     }
 

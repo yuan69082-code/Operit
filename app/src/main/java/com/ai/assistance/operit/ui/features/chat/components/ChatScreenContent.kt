@@ -248,8 +248,11 @@ fun ChatScreenContent(
         }
     }
 
-    val onSelectMessageToEditCallback = remember(editingMessageIndex, editingMessageContent, editingMessageType) {
+    // Paging can move a different row into the original index while the editor is open.
+    var editingSource by remember { mutableStateOf<Pair<String, ChatMessage>?>(null) }
+    val onSelectMessageToEditCallback = remember(currentChatId, editingMessageIndex, editingMessageContent, editingMessageType) {
         { index: Int, message: ChatMessage, senderType: String ->
+            editingSource = currentChatId to message.copy()
             editingMessageIndex.value = index
             editingMessageContent.value = message.content
             editingMessageType = senderType
@@ -1129,23 +1132,21 @@ fun ChatScreenContent(
             MessageEditor(
                 editingMessageContent = editingMessageContent,
                 onCancel = {
+                    editingSource = null
                     editingMessageIndex.value = null
                     editingMessageContent.value = ""
                 },
                 onSave = {
-                    val index = editingMessageIndex.value
-                    if (index != null) {
-                        val editedMessage =
-                            chatHistory[index].copy(
-                                content = editingMessageContent.value,
-                                contentStream = null
-                            )
-                        actualViewModel.updateMessage(index, editedMessage)
+                    editingSource?.let { (chatId, original) ->
+                        actualViewModel.updateMessage(chatId, original,
+                            original.copy(content = editingMessageContent.value, contentStream = null))
                     }
+                    editingSource = null
                     editingMessageIndex.value = null
                     editingMessageContent.value = ""
                 },
                 onResend = {
+                    editingSource = null
                     val index = editingMessageIndex.value
                     if (index != null) {
                         val currentChat = chatHistories.find { it.id == currentChatId }

@@ -32,7 +32,11 @@ data class ChatMessage(
         val speakerIsCurrentAssistant: Boolean? = null,
         @Transient
         var contentStream: Stream<String>? =
-                null // 修改为Stream<String>类型，与EnhancedAIService.sendMessage返回类型匹配
+                null, // 修改为Stream<String>类型，与EnhancedAIService.sendMessage返回类型匹配
+        // Local display identity only. Imported rows can have identical times and text.
+        @Transient
+        @kotlin.jvm.Transient
+        val persistedMessageId: Long? = null,
 ) : Parcelable {
     init {
         ChatMessageTimestampAllocator.observe(timestamp)

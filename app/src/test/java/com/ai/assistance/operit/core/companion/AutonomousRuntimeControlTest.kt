@@ -132,11 +132,17 @@ class AutonomousRuntimeControlTest {
         val history = ChatHistoryManager.getInstance(context)
         val chat = ChatHistory(title = "当前窗口", messages = emptyList(), characterCardId = role)
         val other = ChatHistory(title = "之前的窗口", messages = listOf(
-            ChatMessage(sender = "user", content = "之前的真实消息", timestamp = 1000)), characterCardId = role)
+            ChatMessage("user", "导入的旧话", 2000L),
+            ChatMessage("ai", "导入的回复", 3000L)), characterCardId = role)
         history.saveChatHistory(chat)
         history.saveChatHistory(other)
         InternalStateStore(context).configure(role, true)
         val clock = SubjectInteractionClock(context)
+        val imported = clock.snapshot(role)
+        assertTrue(imported.isNull("last_user"))
+        assertTrue(imported.isNull("last_assistant"))
+        assertEquals(2, history.loadChatMessages(other.id).size)
+        history.addMessage(other.id, ChatMessage("user", "之前的真实消息", 1000L))
         val normal = CompanionContext.compose(context, chat.id, role, JSONObject(), true, "普通聊天")
         assertFalse(normal.state.contains("[后台唤醒时钟]"))
         val preview = CompanionContext.compose(context, chat.id, role, JSONObject(), false, wakeId = "wake")
