@@ -2636,6 +2636,61 @@ class ChatHistoryManager private constructor(private val context: Context) {
         }
     }
 
+    /** Only an opening created by this path is replaceable. Unmarked assistant
+     * messages include quiet wakes and imported history, even with no model name. */
+    suspend fun syncOpeningStatement(chatId: String, role: String, roleName: String, opening: String): Boolean {
+        return chatMutex(chatId).withLock {
+            database.withTransaction {
+                val owner = chatDao.getChatById(chatId)
+                if (owner?.characterCardId != role || !owner.characterGroupId.isNullOrBlank()) return@withTransaction false
+                val db = database.openHelper.writableDatabase
+                val chat = arrayOf<Any>(chatId)
+                if (db.query("SELECT 1 FROM messages WHERE chatId=? AND sender='user' LIMIT 1", chat)
+                        .use { it.moveToFirst() }) return@withTransaction false
+                val marked = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_chat_openings'")
+                    .use { it.moveToFirst() }
+                val id = if (!marked) null else db.query(
+                    "SELECT m.messageId, (m.content=? AND m.roleName=?) FROM local_chat_openings o " +
+                        "JOIN messages m ON m.messageId=o.message AND m.chatId=o.chat AND m.timestamp=o.at " +
+                        "WHERE o.chat=? AND m.sender='ai' AND m.displayMode='NORMAL' AND m.selectedVariantIndex=0 " +
+                        "AND NOT EXISTS(SELECT 1 FROM message_variants v WHERE v.chatId=m.chatId AND v.messageTimestamp=m.timestamp)",
+                    arrayOf<Any>(opening, roleName, chatId)
+                ).use { rows ->
+                    if (!rows.moveToFirst()) null else {
+                        if (rows.getLong(1) == 1L && opening.isNotBlank()) return@withTransaction false
+                        rows.getLong(0)
+                    }
+                }
+                if (id == null) {
+                    if (opening.isBlank() || db.query(
+                            "SELECT 1 FROM messages WHERE chatId=? AND sender IN ('ai','assistant') LIMIT 1", chat
+                        ).use { it.moveToFirst() }) return@withTransaction false
+                    db.execSQL("CREATE TABLE IF NOT EXISTS local_chat_openings (" +
+                        "message INTEGER PRIMARY KEY REFERENCES messages(messageId) ON DELETE CASCADE, " +
+                        "chat TEXT NOT NULL UNIQUE, at INTEGER NOT NULL)")
+                    // A manual edit turns the opening into user-maintained history.
+                    db.execSQL("CREATE TRIGGER IF NOT EXISTS detach_edited_opening AFTER UPDATE OF content,roleName,sender,displayMode ON messages " +
+                        "WHEN NEW.content IS NOT OLD.content OR NEW.roleName IS NOT OLD.roleName OR NEW.sender IS NOT OLD.sender " +
+                        "OR NEW.displayMode IS NOT OLD.displayMode BEGIN DELETE FROM local_chat_openings WHERE message=OLD.messageId; END")
+                    val message = ChatMessage(sender = "ai", content = opening, roleName = roleName,
+                        timestamp = com.ai.assistance.operit.data.model.ChatMessageTimestampAllocator.next())
+                    val inserted = messageDao.insertMessage(MessageEntity.fromChatMessage(
+                        chatId, message, (messageDao.getMaxOrderIndex(chatId) ?: -1) + 1))
+                    db.execSQL("INSERT INTO local_chat_openings(message,chat,at) VALUES(?,?,?)",
+                        arrayOf<Any>(inserted, chatId, message.timestamp))
+                } else if (opening.isBlank()) {
+                    db.execSQL("DELETE FROM messages WHERE messageId=? AND chatId=?", arrayOf<Any>(id, chatId))
+                } else {
+                    db.execSQL("UPDATE messages SET content=?, roleName=? WHERE messageId=? AND chatId=?",
+                        arrayOf<Any>(opening, roleName, id, chatId))
+                    db.execSQL("INSERT OR REPLACE INTO local_chat_openings(message,chat,at) " +
+                        "SELECT messageId,chatId,timestamp FROM messages WHERE messageId=? AND chatId=?", arrayOf<Any>(id, chatId))
+                }
+                true
+            }
+        }
+    }
+
     suspend fun hasUserMessage(chatId: String): Boolean {
         return withContext(Dispatchers.IO) {
             try {
@@ -2666,6 +2721,31 @@ class ChatHistoryManager private constructor(private val context: Context) {
                         if (!trigger.startsWith("wake:")) continue
                         val id = ContactLedger.wakeMessageId(role, "$trigger:note")
                         if (id in missing && row.opt("id") == ActivityNotes.scheduledId(role, trigger)) verified.add(id)
+                    }
+                    if (page.size < 21) break
+                    offset += page.size
+                }
+                // A continuation reuses the first activity without changing its
+                // trigger. Only the actual claimed ticket identifies its own note.
+                offset = 0
+                while (verified.size < missing.size) {
+                    val page = archive.categoryPage("life_run", offset, 21, "technical")
+                    for (run in page) {
+                        if (run.opt("owner") != role || run.opt("source_chat") != chat ||
+                            run.opt("parent") != "technical" || run.opt("storage_kind") != "life_run" ||
+                            run.optBoolean("replica_only") || run.optBoolean("dream")) continue
+                        val ticket = run.opt("id") as? String ?: continue
+                        val activity = run.opt("activity") as? String ?: continue
+                        val version = ticket.substringAfterLast(':').toIntOrNull() ?: continue
+                        if (version < 1 || ticket != "resume:$activity:$version") continue
+                        val id = ContactLedger.wakeMessageId(role, "wake:$ticket:note")
+                        if (id !in missing) continue
+                        val origin = archive.categoryRow("activity", activity) ?: continue
+                        val trigger = origin.opt("trigger") as? String ?: continue
+                        if (origin.opt("owner") == role && origin.opt("source_chat") == chat &&
+                            origin.opt("storage_kind") == "activity" && origin.opt("parent") == "private" &&
+                            origin.opt("id") == activity && trigger.startsWith("wake:") &&
+                            activity == ActivityNotes.scheduledId(role, trigger)) verified.add(id)
                     }
                     if (page.size < 21) break
                     offset += page.size

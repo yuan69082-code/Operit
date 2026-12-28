@@ -18,6 +18,84 @@ import org.robolectric.annotation.Config
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class ContactPersistenceTest {
+    @Test fun reopenOnlyTouchesTheGreetingCreatedByTheHost(): Unit = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {
+            manager.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
+        }
+        val cards = CharacterCardManager.getInstance(context)
+        val a = cards.createCharacterCard(CharacterCard("", "甲"))
+        val b = cards.createCharacterCard(CharacterCard("", "乙"))
+        val history = ChatHistoryManager.getInstance(context)
+        suspend fun chat() = ChatHistory(title = "X", messages = emptyList(), characterCardId = a)
+            .also { history.saveChatHistory(it) }.id
+        for (mode in listOf(ChatMessageDisplayMode.NORMAL, ChatMessageDisplayMode.HIDDEN_PLACEHOLDER)) {
+            val x = chat()
+            val first = history.persistWakeMessage(x, a, "wake:$mode", ChatMessage("ai", "甲原文", displayMode = mode))
+            history.updateChatCharacterBinding(x, "乙", null, b)
+            assertFalse(history.syncOpeningStatement(x, b, "乙", ""))
+            assertFalse(history.syncOpeningStatement(x, b, "乙", "乙开场"))
+            history.updateChatCharacterBinding(x, "甲", null, a)
+            assertEquals(first.message.content, history.loadRuntimeChatMessages(x).single().content)
+            assertFalse(history.persistWakeMessage(x, a, "wake:$mode", first.message).newlySaved)
+        }
+        val x = chat()
+        assertTrue(history.syncOpeningStatement(x, a, "甲", "初次"))
+        assertTrue(history.syncOpeningStatement(x, a, "甲", "改后"))
+        assertTrue(history.syncOpeningStatement(x, a, "甲", ""))
+        assertTrue(history.loadChatMessages(x).isEmpty())
+        assertTrue(history.syncOpeningStatement(x, a, "甲", "开场"))
+        history.updateMessage(x, history.loadChatMessages(x).single().copy(content = "手动编辑"))
+        assertFalse(history.syncOpeningStatement(x, a, "甲", ""))
+        assertEquals("手动编辑", history.loadChatMessages(x).single().content)
+    }
+
+    @Test fun legacyResumeNeedsBothTheOriginalActivityAndItsClaimedTicket(): Unit = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {
+            manager.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
+        }
+        val cards = CharacterCardManager.getInstance(context)
+        val role = cards.createCharacterCard(CharacterCard("", "甲"))
+        val other = cards.createCharacterCard(CharacterCard("", "乙"))
+        val history = ChatHistoryManager.getInstance(context)
+        val chat = ChatHistory(title = "X", messages = emptyList(), characterCardId = role)
+            .also { history.saveChatHistory(it) }.id
+        val ref = ActivityNotes.begin(context, role, chat, "wake:origin", "first")
+        ActivityNotes.release(ref)
+        val ticket = "resume:${ref.id}:3"
+        val continued = ActivityNotes.begin(context, role, chat, "wake:$ticket", "next", ref.id)
+        ActivityNotes.release(continued)
+        val note = ChatMessage("ai", "first", displayMode = ChatMessageDisplayMode.HIDDEN_PLACEHOLDER)
+        history.persistWakeMessage(chat, role, "wake:origin:note", note)
+        history.persistWakeMessage(chat, role, "wake:$ticket:note", note.copy(content = "continued"))
+        // Simulate the pre-index database. Only the original activity can prove the first note.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.ai.assistance.operit.data.db.AppDatabase.getDatabase(context).openHelper.writableDatabase
+                .execSQL("DELETE FROM local_message_authors WHERE chat=?", arrayOf<Any>(chat))
+        }
+        suspend fun expect(vararg expected: String) {
+            assertEquals(expected.toList(), history.loadRuntimeChatMessages(chat).map { it.content })
+            assertEquals(expected.toList(), history.loadRuntimeChatMessagesUpTo(chat, Long.MAX_VALUE).map { it.content })
+            assertEquals(expected.toList(), history.loadMessagesAfterLatestSummaryInRange(chat).map { it.content })
+        }
+        fun claim(window: String) {
+            CompanionStore(context).activityWrite(role, "life_run", ticket, "technical") {
+                org.json.JSONObject().put("id", ticket).put("parent", "technical").put("owner", role)
+                    .put("source_chat", window).put("activity", ref.id).put("dream", false).put("status", "claimed")
+            }
+        }
+        expect("first")
+        claim("Y")
+        expect("first")
+        claim(chat)
+        expect("first", "continued")
+        history.updateChatCharacterBinding(chat, "乙", null, other)
+        expect()
+        history.updateChatCharacterBinding(chat, "甲", null, role)
+        expect("first", "continued")
+    }
+
     @Test fun hiddenNotesBelongToTheirAuthorAcrossReassignment(): Unit = runBlocking {
         val context: Context = RuntimeEnvironment.getApplication()
         for (manager in listOf(ChatHistoryManager::class.java, CharacterCardManager::class.java)) {
