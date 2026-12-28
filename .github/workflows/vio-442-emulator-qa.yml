@@ -1,4 +1,4 @@
-name: Isolated Android 15 stopped-turn storage QA
+name: Android 15 signed upgrade, long-card collapse and private recovery
 on:
   push:
     branches: [test/vio-442-device-qa]
@@ -7,6 +7,828 @@ permissions:
   actions: read
 jobs:
   isolated-avd:
+    if: github.repository == 'yuan69082-code/Operit' && github.ref == 'refs/heads/test/vio-442-device-qa'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 43
+    steps:
+      - name: Read one pinned Android Build artifact from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=yuan69082-code/Operit
+          gh api repos/$repo/actions/artifacts/18082501095 > artifact.json
+          jq -e '.digest=="sha256:394f5bb517e6a9aee1aa94d8dced1187b800b83ccbd96b7c48ef055f5fa6890c" and .expired==false and .workflow_run.head_sha=="6cac2a2c123d79a83b96d4963df8eb899338b4c4" and .workflow_run.id==52365895960 and .workflow_run.head_branch=="test/vio-442-six-qa" and .name=="operit-android-447"' artifact.json
+          gh api repos/$repo/actions/artifacts/18082501095/zip > run.zip
+          echo '394f5bb517e6a9aee1aa94d8dced1187b800b83ccbd96b7c48ef055f5fa6890c  run.zip' | sha256sum -c
+          unzip -Z1 run.zip |grep -E '^([A-Za-z0-9_-]+/)*app-debug[.]apk$' > apk.path
+          test "$(wc -l < apk.path)" = 1
+          unzip -p run.zip "$(cat apk.path)" > isolated.apk
+          gh api repos/$repo/actions/artifacts/18081900752 > compat.json
+          jq -e '.digest=="sha256:cba3273f76b61a8c5599549601a3c3a48a08000f19576d8943dc37cb6b72cce8" and .expired==false and .workflow_run.head_sha=="e71e218c6d7c749eb7ff2b7127c04c6a6ad0f246" and .workflow_run.id==52365937619 and .workflow_run.head_branch=="test/vio-442-compat-qa" and .name=="operit-android-448"' compat.json
+          gh api repos/$repo/actions/artifacts/18081900752/zip > compat.zip
+          echo 'cba3273f76b61a8c5599549601a3c3a48a08000f19576d8943dc37cb6b72cce8  compat.zip' | sha256sum -c
+          unzip -Z1 compat.zip |grep -E '^([A-Za-z0-9_-]+/)*app-debug[.]apk$' > compat.path
+          test "$(wc -l < compat.path)" = 1
+          unzip -p compat.zip "$(cat compat.path)" > compat.apk
+      - name: Verify isolated candidate and prepare disposable AVD
+        id: verified
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          test -c /dev/kvm
+          if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          test -w /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          sha256sum isolated.apk | tee evidence/digest.txt
+          echo "eb621517adb563a2803e97b45d171ea52206617b931922e242ef95760ea115be  isolated.apk" | sha256sum --check
+          jq '{digest, name, id, workflow_run}' artifact.json > evidence/build.json
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager "$image" 'emulator' 'platform-tools' 'build-tools;35.0.0' > /tmp/vio-sdk.log
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs isolated.apk > evidence/cert.txt
+          grep -F '11aab8ecd6c292e507fe4d75c9f6ae7bb6da535262b91d8c9618af815c4992dc' evidence/cert.txt
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vio-test-avd"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_AVD_HOME/isolated442.avd"
+          printf '%s\n' 'avd.ini.encoding=UTF-8' "path=$ANDROID_AVD_HOME/isolated442.avd" 'target=android-35' > "$ANDROID_AVD_HOME/isolated442.ini"
+          cat > "$ANDROID_AVD_HOME/isolated442.avd/config.ini" <<'AVD'
+          AvdId=isolated442
+          avd.ini.displayname=Vio baseline synthetic API 35
+          avd.ini.encoding=UTF-8
+          abi.type=x86_64
+          hw.cpu.arch=x86_64
+          hw.cpu.ncore=2
+          hw.device.name=pixel_2
+          hw.device.manufacturer=Google
+          hw.ramSize=3072
+          hw.lcd.density=320
+          hw.lcd.width=720
+          hw.lcd.height=1280
+          hw.gpu.enabled=yes
+          hw.gpu.mode=swiftshader_indirect
+          hw.keyboard=yes
+          hw.audioInput=no
+          hw.audioOutput=no
+          hw.camera.back=none
+          hw.camera.front=none
+          hw.gps=no
+          image.sysdir.1=system-images/android-35/google_apis/x86_64/
+          tag.id=google_apis
+          tag.display=Google APIs
+          showDeviceFrame=no
+          disk.dataPartition.size=6144M
+          vm.heapSize=384
+          PlayStore.enabled=false
+          fastboot.forceColdBoot=yes
+          AVD
+          cp "$ANDROID_AVD_HOME/isolated442.avd/config.ini" "$RUNNER_TEMP/vio-pristine.ini"
+          emulator -list-avds | grep -Fx isolated442
+          emulator -accel-check
+      - name: Prepare year verification script
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/qa-year.py" <<'YEARS'
+          import subprocess as sp, pathlib, re, json, xml.etree.ElementTree as et, time, sys
+          pkg='com.ai.assistance.operit.debug'
+          out=pathlib.Path('evidence')
+          def adb(*args):
+           return sp.check_output(['adb','-s','emulator-5586',*map(str,args)],timeout=24)
+          def locate(xml,labels,tab=False):
+           hits=[]
+           for n in et.fromstring(xml).iter('node'):
+            a=n.attrib
+            if a.get('package')!=pkg or a.get('enabled')!='true':continue
+            name=a.get('text') or a.get('content-desc')
+            if name not in labels:continue
+            x,y,r,b=map(int,re.findall(r'-?\d+',a['bounds']))
+            if not (0<=x<r<=720 and 20<y<b<=1270):continue
+            if tab and y<1000:continue
+            hits.append((name,(x+r)//2,(y+b)//2))
+           return hits[0] if len(hits)==1 else None
+          if len(sys.argv)>1:
+           x=pathlib.Path(sys.argv[1]).read_bytes()
+           for label in ('工具','私域','空间','生活','我的'):
+            assert locate(x,(label,),True),label
+           print('baseline labels verified')
+           raise SystemExit(0)
+          assert adb('emu','avd','name').decode().strip().splitlines()[0]=='isolated442'
+          assert adb('shell','getprop','ro.kernel.qemu').strip()==b'1'
+          assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
+          def note(*args):
+           line=json.dumps(args,ensure_ascii=False)
+           print(line,flush=True)
+           with (out/'navigation.jsonl').open('a') as f:f.write(line+'\n')
+          def shot(name):
+           time.sleep(1.6)
+           remote='/data/local/tmp/qa-'+name+'.xml'
+           adb('shell','uiautomator','dump',remote)
+           xml=adb('exec-out','cat',remote)
+           if not any(node.get('package')==pkg for node in et.fromstring(xml).iter('node')):
+            raise RuntimeError('foreground no longer belongs to test package: '+name)
+           (out/(name+'.xml')).write_bytes(xml)
+           (out/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
+           note(name,[n.get('text','')[:25] for n in et.fromstring(xml).iter('node') if n.get('text')][:12])
+           return xml
+          xml=(out/'second.xml').read_bytes()
+          # Compare only the controlled fixtures in this new test install. Export booleans and counters.
+          import hashlib
+          def sample(scope):
+           assert scope in ('diary:default_character:20000000-0000-4000-8000-000000000001','diary:synthetic_second_owner:20000000-0000-4000-8000-000000000001','surprises:default_character','diary-index:default_character','study-index:default_character','study-book:default_character:20000000-0000-4000-8000-000000000002','reading:default_character','study-book:default_character:21000000-0000-4000-8000-000000000002','study-chapter:default_character:21000000-0000-4000-8000-000000000002:21000000-0000-4000-8000-000000000004')
+           assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
+           key=hashlib.sha256(scope.encode()).hexdigest()+'.json'
+           original=pathlib.Path('legacy_qa')/key
+           assert original.is_file()
+           return json.loads(original.read_bytes()),json.loads(adb('exec-out','run-as',pkg,'cat','files/companion/'+key))
+          def inspect_sample(when):
+           try:
+            own,actual=sample('diary:default_character:20000000-0000-4000-8000-000000000001')
+            b,b2=sample('diary:synthetic_second_owner:20000000-0000-4000-8000-000000000001')
+            note('diary-check',when,dict(version=actual.get('version'),removed=actual.get('_room_deleted',False),exact_original=actual.get('text')==own['text'],only_first_year=actual.get('text')==own['text'].replace('三月份','2027年3月份',1),other_owner_unchanged=b==b2))
+           except Exception as ex:note('diary-check-unavailable',when,type(ex).__name__)
+           try:
+            before,after=sample('surprises:default_character')
+            rows={v['id']:v for v in after['items']}
+            hidden,sent,inbox=before['items']
+            protected=rows.get(inbox['id'],{})
+            note('mail-check',when,dict(incoming_body_kept=protected.get('body')==inbox['body'],collected=protected.get('mail_epoch',0)%2==1,has_receipt='mail_collections' in protected,sent_present=sent['id'] in rows,sent_deleted=any(v['id']==sent['id'] for v in after.get('deleted_letters',[])),sealed_unopened=hidden['id'] in rows and not rows[hidden['id']].get('opened_USER',False)))
+           except Exception as ex:note('mail-check-unavailable',when,type(ex).__name__)
+           try:
+            _,d=sample('diary-index:default_character')
+            _,books=sample('study-index:default_character')
+            note('index-check',when,dict(diary_present=any(v.get('id')=='20000000-0000-4000-8000-000000000001' for v in d.get('items',[])),book_indexed=any(v.get('id')=='20000000-0000-4000-8000-000000000002' for v in books.get('books',[]))))
+           except Exception as ex:note('index-check-unavailable',when,type(ex).__name__)
+
+           try:
+            _,book=sample('study-book:default_character:20000000-0000-4000-8000-000000000002')
+            gone=book.get('removed',{})
+            note('book-check',when,dict(deleted=book.get('deleted',False),marker=gone.get('book',False),removed_version='20000000-0000-4000-8000-000000000004' in gone.get('versions',[]),chapters=len(book.get('chapters',[]))))
+           except Exception as ex:note('book-check-unavailable',when,type(ex).__name__)
+           try:
+            original,kept=sample('study-book:default_character:21000000-0000-4000-8000-000000000002')
+            old,live=sample('study-chapter:default_character:21000000-0000-4000-8000-000000000002:21000000-0000-4000-8000-000000000004')
+            note('untouched-check',when,dict(indexed=any(r.get('id')=='21000000-0000-4000-8000-000000000002' for r in books['books']),live=not kept.get('deleted',False),version=kept['chapters'][0]['version']=='21000000-0000-4000-8000-000000000004',original=old['text']==live['text']=='旧章保留。🌱'))
+           except Exception as ex:note('untouched-check-unavailable',when,type(ex).__name__)
+           try:
+            assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
+            key=hashlib.sha256(b'study-room-removals:default_character').hexdigest()+'.json'
+            check=adb('shell','run-as',pkg,'ls','files/companion')
+            markers=[]
+            if key.encode() in check:
+             markers=json.loads(adb('exec-out','run-as',pkg,'cat','files/companion/'+key)).get('rows',[])
+            note('removal-check',when,[(v.get('kind'),v.get('id')) for v in markers if v.get('id') in ('d80f3b72f61ca61a50b6657b1d8e3a0467a562a56651446ca6d4f5cc0d636ac0','20000000-0000-4000-8000-000000000001')])
+           except Exception as ex:note('removal-check-unavailable',when,type(ex).__name__)
+          # Only this synthetic offline install. Never confirm for a record outside the labelled set.
+          def texts():
+           return [s for n in et.fromstring(xml).iter('node') if n.get('package')==pkg for s in (n.get('text'),n.get('content-desc')) if s]
+          def has(s):
+           return any(s in v for v in texts())
+          def clean():
+           if has('乙的蓝伞不应出现') or has('密封正文不可见') or has('密封信不可见'):
+            note('unexpected-visible-record')
+            raise AssertionError('privacy marker visible')
+          def fetch(name):
+           global xml
+           xml=shot(name)
+           clean()
+          def options():
+           for n in et.fromstring(xml).iter('node'):
+            if n.get('package')!=pkg or n.get('enabled')!='true':continue
+            x,y,r,b=map(int,re.findall(r'-?\d+',n.get('bounds')))
+            if not(0<=x<r<=720 and 37<=y<b<=1245 and b-y>13):continue
+            yield n,(x+r)//2,(y+b)//2
+          def visible(fn,tab=False):
+           return [(t,x,y) for n,x,y in options() for t in dict.fromkeys([n.get('text'),n.get('content-desc')]) if t and fn(t) and (y>1060 if tab else y<1152)]
+          def push(name,hit):
+           text,x,y=hit
+           note('tap',name,text[:36],x,y)
+           adb('shell','input','tap',x,y)
+           fetch(name)
+          def select(name,fn,scrolls=0,direction=1):
+           for i in range(scrolls+1):
+            hit=visible(fn)
+            if len(hit)==1:
+             push(name,hit[0])
+             return True
+            if i<scrolls:
+             if direction>0:adb('shell','input','swipe',356,912,356,440,504)
+             else:adb('shell','input','swipe',318,450,318,960,510)
+             fetch(name+'-scroll-'+str(i))
+           note('unconfirmed',name)
+           return False
+          def press(name,label,*args):
+           return select(name,lambda s:s==label,*args)
+          def tab(name,label):
+           for i in range(6):
+            hits=visible(lambda v:v==label,True)
+            if len(hits)==1:
+             push(name,hits[0]);return True
+            if i==5:break
+            adb('shell','input','keyevent','KEYCODE_BACK')
+            fetch(name+'-back-'+str(i))
+           note('missing-tab',name);return False
+          def choose(w):
+           if not has('选择助手 ▾'):return has('Vio Life')
+           if not press(w+'-actors','选择助手 ▾'):return False
+           return press(w+'-selected','Vio Life')
+          def years():
+           if not tab('mine','我的'):return
+           if not select('settings',lambda s:s=='主题与外观、语音、数据和软件偏好',5):return
+           if not press('year-entry','一键补年份',10):return
+           if not choose('year'):return
+           if not press('scan','扫描并预览',3):return
+           time.sleep(2)
+           fetch('year-result')
+           for i in range(11):
+            prompt='三月份'
+            if has('风铃与旅途') and has(prompt) and has('填四位年份'):
+             label='为“三月份”填四位年份'
+             labels=[(x,y) for n,x,y in options() if (n.get('text') or n.get('content-desc'))==label]
+             fields=[]
+             for n,x,y in options():
+              if n.get('class')!='android.widget.EditText' or n.get('text','') not in ('',label) or not 150<y<1100:continue
+              left,top,right,bottom=map(int,re.findall(r'-?\d+',n.get('bounds')))
+              if bottom-top < 45:continue
+              own=any(label in (m.get('text') or m.get('content-desc') or '') for m in n.iter('node'))
+              if own or (len(labels)==1 and left<=labels[0][0]<=right and top<=labels[0][1]<=bottom):
+               fields.append((n,x,y))
+             if len(fields)==1:
+              n,x,y=fields[0]
+              note('manual-year',prompt,x,y)
+              adb('shell','input','tap',x,y);time.sleep(.7);adb('shell','input','text','2027');time.sleep(.8)
+              if b'mInputShown=true' in adb('shell','dumpsys','input_method'):adb('shell','input','keyevent','KEYCODE_BACK')
+              fetch('year-manual')
+              break
+            if i==10:note('year-not-entered');return
+            adb('shell','input','swipe',335,846,335,535,460)
+            fetch('year-date-'+str(i))
+           if not has('2027'):return
+           if not press('year-confirm','一键补年份（1 处）',9,-1):return
+           if not has('确认补年份？') or not has('手填的 1 处'):return
+           if not press('year-applied','确认'):return
+           inspect_sample('year-saved')
+           note('applied-result',texts()[:20])
+           if not (has('返回预览') and has('已补年份 1 条')):
+            if not select('year-history',lambda s:s.startswith('修订记录（1'),9,-1):return
+           if not press('year-undo-dialog','撤销修订',5):return
+           if not has('确认撤销修订？'):return
+           if press('year-undone','确认'):
+            note('undo-result',texts()[:18])
+            inspect_sample('post-undo')
+          def letters():
+           if not tab('life','生活') or not press('letters','藏着的心意',6):return
+           if not choose('mail'):return
+           if not press('mail-incoming','收藏的合成海鸥',5):return
+           if not has('海鸥在灯塔下'):return
+           if not press('mail-collected','典藏这封信',3):return
+           note('after-collection',texts())
+           adb('shell','input','keyevent','KEYCODE_BACK')
+           fetch('mail-back')
+           if not press('mail-outgoing','寄出的合成纸船',4):return
+           if not has('供测试删除的寄信正文'):return
+           if not press('mail-confirm','删除寄信',3):return
+           if not has('确定要删除寄信吗？'):return
+           if press('mail-removed','删除寄信'):note('after-delete',texts()[:25])
+           if press('mail-collection','典藏',2,-1):note('retained',has('收藏的合成海鸥'))
+          def room(name):
+           if not tab(name+'-space','空间'):return False
+           return press(name+'-study','书房',4)
+          def diary():
+           if not room('diary'):return
+           if not select('diary-item',lambda s:'风铃与旅途，打开书页' in s,5):return
+           if not has('风铃与旅途') or not (has('三月份自由') or has('2027年3月份自由')):return
+           if not press('diary-confirm','删除日记',4):return
+           if not has('确定要删除日记？') or not has('风铃与旅途'):return
+           if press('diary-removed','删除日记'):note('after-diary',texts()[:18])
+          def reading():
+           if not room('reading'):return
+           if not select('reading-item',lambda s:'孤岛地图，打开书页' in s,6):return
+           if not has('孤岛地图'):return
+           if not press('reading-confirm','删除阅读资料',4):return
+           if not has('确定要删除阅读资料？') or not has('孤岛地图'):return
+           if press('reading-removed','删除阅读资料'):note('after-reading',texts()[:18])
+          def writing():
+           if not room('writing') or not press('write-tab','写作',3):return
+           if not select('write-item',lambda s:'森林邮局，打开书页' in s,5):return
+           if not has('森林邮局'):return
+           if not press('writing-confirm','删除整本',5):return
+           if not has('删除整本《森林邮局》？'):return
+           if press('writing-removed','确认删除'):note('after-writing',texts()[:18])
+          inspect_sample('upgrade')
+          for action in (years,letters,diary,reading,writing):
+           try:
+            note('start',action.__name__)
+            clean()
+            action()
+            inspect_sample(action.__name__)
+           except AssertionError:raise
+           except Exception as e:note('not-completed',action.__name__,type(e).__name__,str(e)[:100])
+          note('ended')
+          YEARS
+      - name: Prepare synthetic +442 ObjectBox data for an empty emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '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' | base64 --decode | gzip -dc > "$RUNNER_TEMP/old-synthetic.mdb"
+      - name: Prepare narrow read-only receipt inspector
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/inspect.py" <<'CHECK'
+          import subprocess as sp, pathlib, re, json, xml.etree.ElementTree as et, time, sys
+          pkg='com.ai.assistance.operit.debug'
+          out=pathlib.Path('evidence')
+          def adb(*args):
+           return sp.check_output(['adb','-s','emulator-5586',*map(str,args)],timeout=24)
+          def locate(xml,labels,tab=False):
+           hits=[]
+           for n in et.fromstring(xml).iter('node'):
+            a=n.attrib
+            if a.get('package')!=pkg or a.get('enabled')!='true':continue
+            name=a.get('text') or a.get('content-desc')
+            if name not in labels:continue
+            x,y,r,b=map(int,re.findall(r'-?\d+',a['bounds']))
+            if not (0<=x<r<=720 and 20<y<b<=1270):continue
+            if tab and y<1000:continue
+            hits.append((name,(x+r)//2,(y+b)//2))
+           return hits[0] if len(hits)==1 else None
+          if False:
+           x=pathlib.Path(sys.argv[1]).read_bytes()
+           for label in ('工具','私域','空间','生活','我的'):
+            assert locate(x,(label,),True),label
+           print('baseline labels verified')
+           raise SystemExit(0)
+          assert adb('emu','avd','name').decode().strip().splitlines()[0]=='isolated442'
+          assert adb('shell','getprop','ro.kernel.qemu').strip()==b'1'
+          assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
+          def note(*args):
+           line=json.dumps(args,ensure_ascii=False)
+           print(line,flush=True)
+           with (out/'navigation.jsonl').open('a') as f:f.write(line+'\n')
+          def shot(name):
+           time.sleep(1.6)
+           remote='/data/local/tmp/qa-'+name+'.xml'
+           adb('shell','uiautomator','dump',remote)
+           xml=adb('exec-out','cat',remote)
+           if not any(node.get('package')==pkg for node in et.fromstring(xml).iter('node')):
+            raise RuntimeError('foreground no longer belongs to test package: '+name)
+           (out/(name+'.xml')).write_bytes(xml)
+           (out/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
+           note(name,[n.get('text','')[:25] for n in et.fromstring(xml).iter('node') if n.get('text')][:12])
+           return xml
+          xml=(out/'second.xml').read_bytes()
+          # Compare only the controlled fixtures in this new test install. Export booleans and counters.
+          import hashlib
+          def sample(scope):
+           assert scope in ('diary:default_character:20000000-0000-4000-8000-000000000001','diary:synthetic_second_owner:20000000-0000-4000-8000-000000000001','surprises:default_character','diary-index:default_character','study-index:default_character','study-book:default_character:20000000-0000-4000-8000-000000000002','reading:default_character','study-book:default_character:21000000-0000-4000-8000-000000000002','study-chapter:default_character:21000000-0000-4000-8000-000000000002:21000000-0000-4000-8000-000000000004')
+           assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
+           key=hashlib.sha256(scope.encode()).hexdigest()+'.json'
+           original=pathlib.Path('legacy_qa')/key
+           assert original.is_file()
+           return json.loads(original.read_bytes()),json.loads(adb('exec-out','run-as',pkg,'cat','files/companion/'+key))
+          def inspect_sample(when):
+           try:
+            own,actual=sample('diary:default_character:20000000-0000-4000-8000-000000000001')
+            b,b2=sample('diary:synthetic_second_owner:20000000-0000-4000-8000-000000000001')
+            note('diary-check',when,dict(version=actual.get('version'),removed=actual.get('_room_deleted',False),exact_original=actual.get('text')==own['text'],only_first_year=actual.get('text')==own['text'].replace('三月份','2027年3月份',1),other_owner_unchanged=b==b2))
+           except Exception as ex:note('diary-check-unavailable',when,type(ex).__name__)
+           try:
+            before,after=sample('surprises:default_character')
+            rows={v['id']:v for v in after['items']}
+            hidden,sent,inbox=before['items']
+            protected=rows.get(inbox['id'],{})
+            note('mail-check',when,dict(incoming_body_kept=protected.get('body')==inbox['body'],collected=protected.get('mail_epoch',0)%2==1,has_receipt='mail_collections' in protected,sent_present=sent['id'] in rows,sent_deleted=any(v['id']==sent['id'] for v in after.get('deleted_letters',[])),sealed_unopened=hidden['id'] in rows and not rows[hidden['id']].get('opened_USER',False)))
+           except Exception as ex:note('mail-check-unavailable',when,type(ex).__name__)
+           try:
+            _,d=sample('diary-index:default_character')
+            _,books=sample('study-index:default_character')
+            note('index-check',when,dict(diary_present=any(v.get('id')=='20000000-0000-4000-8000-000000000001' for v in d.get('items',[])),book_indexed=any(v.get('id')=='20000000-0000-4000-8000-000000000002' for v in books.get('books',[]))))
+           except Exception as ex:note('index-check-unavailable',when,type(ex).__name__)
+
+           try:
+            _,book=sample('study-book:default_character:20000000-0000-4000-8000-000000000002')
+            gone=book.get('removed',{})
+            note('book-check',when,dict(deleted=book.get('deleted',False),marker=gone.get('book',False),removed_version='20000000-0000-4000-8000-000000000004' in gone.get('versions',[]),chapters=len(book.get('chapters',[]))))
+           except Exception as ex:note('book-check-unavailable',when,type(ex).__name__)
+           try:
+            original,kept=sample('study-book:default_character:21000000-0000-4000-8000-000000000002')
+            old,live=sample('study-chapter:default_character:21000000-0000-4000-8000-000000000002:21000000-0000-4000-8000-000000000004')
+            note('untouched-check',when,dict(indexed=any(r.get('id')=='21000000-0000-4000-8000-000000000002' for r in books['books']),live=not kept.get('deleted',False),version=kept['chapters'][0]['version']=='21000000-0000-4000-8000-000000000004',original=old['text']==live['text']=='旧章保留。🌱'))
+           except Exception as ex:note('untouched-check-unavailable',when,type(ex).__name__)
+           try:
+            assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
+            key=hashlib.sha256(b'study-room-removals:default_character').hexdigest()+'.json'
+            check=adb('shell','run-as',pkg,'ls','files/companion')
+            markers=[]
+            if key.encode() in check:
+             markers=json.loads(adb('exec-out','run-as',pkg,'cat','files/companion/'+key)).get('rows',[])
+            note('removal-check',when,[(v.get('kind'),v.get('id')) for v in markers if v.get('id') in ('d80f3b72f61ca61a50b6657b1d8e3a0467a562a56651446ca6d4f5cc0d636ac0','20000000-0000-4000-8000-000000000001')])
+           except Exception as ex:note('removal-check-unavailable',when,type(ex).__name__)
+          inspect_sample(sys.argv[1])
+          CHECK
+      - name: Prepare the same fourth-card route used for the previous signed Android build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/fold.py" <<'ACTIVITY'
+          """Disposable, offline Android UI route recorder. Never edits records, sends messages or approves a permission."""
+          import subprocess as sp, pathlib, re, json, xml.etree.ElementTree as et, time, sys
+          pkg='com.ai.assistance.operit.debug'
+          out=pathlib.Path('evidence')
+          def adb(*args):
+           return sp.check_output(['adb','-s','emulator-5586',*map(str,args)],timeout=24)
+          def locate(xml,labels,tab=False):
+           hits=[]
+           for n in et.fromstring(xml).iter('node'):
+            a=n.attrib
+            if a.get('package')!=pkg or a.get('enabled')!='true':continue
+            name=a.get('text') or a.get('content-desc')
+            if name not in labels:continue
+            x,y,r,b=map(int,re.findall(r'-?\d+',a['bounds']))
+            if not (0<=x<r<=720 and 20<y<b<=1270):continue
+            if tab and y<1000:continue
+            hits.append((name,(x+r)//2,(y+b)//2))
+           return hits[0] if len(hits)==1 else None
+          if len(sys.argv)>1:
+           x=pathlib.Path(sys.argv[1]).read_bytes()
+           for label in ('工具','私域','空间','生活','我的'):
+            assert locate(x,(label,),True),label
+           print('baseline labels verified')
+           raise SystemExit(0)
+          assert adb('emu','avd','name').decode().strip().splitlines()[0]=='isolated442'
+          assert adb('shell','getprop','ro.kernel.qemu').strip()==b'1'
+          assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'enabled'
+          def note(*args):
+           line=json.dumps(args,ensure_ascii=False)
+           print(line,flush=True)
+           with (out/'navigation.jsonl').open('a') as f:f.write(line+'\n')
+          def shot(name):
+           time.sleep(1.6)
+           remote='/data/local/tmp/qa-'+name+'.xml'
+           adb('shell','uiautomator','dump',remote)
+           xml=adb('exec-out','cat',remote)
+           if not any(node.get('package')==pkg for node in et.fromstring(xml).iter('node')):
+            raise RuntimeError('foreground no longer belongs to test package: '+name)
+           (out/(name+'.xml')).write_bytes(xml)
+           (out/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
+           note(name,[n.get('text','')[:25] for n in et.fromstring(xml).iter('node') if n.get('text')][:12])
+           return xml
+          xml=(out/'activity-start.xml').read_bytes()
+          def entries():
+           for node in et.fromstring(xml).iter('node'):
+            if node.get('package')!=pkg or node.get('enabled')!='true':continue
+            name=node.get('text') or node.get('content-desc') or ''
+            if not name:continue
+            x,t,r,b=map(int,re.findall(r'-?\d+',node.get('bounds')))
+            if x<r and t<b and 35<=t and b<1262:yield name,x,t,r,b
+          def center(item):return ((item[1]+item[3])//2,(item[2]+item[4])//2)
+          def find(label):
+           return [a for a in entries() if a[0].startswith(label)]
+          def tap(name,item):
+           global xml
+           note('tap',name,item[0][:25],center(item))
+           adb('shell','input','tap',*center(item));xml=shot(name)
+          def slide(name,dy):
+           global xml
+           note('slide',name,dy)
+           adb('shell','input','swipe',410,890,410,890-dy,585)
+           xml=shot(name)
+          for index in range(5):
+           if find('日程与活动'):break
+           slide('find-clock-'+str(index),353)
+          tap('clock',find('日程与活动')[0])
+          if not find('当天活动与随记'):xml=shot('clock-wait')
+          tap('today',find('当天活动与随记')[0])
+          label='合成活动第4张'
+          for index in range(10):
+           previews=find(label)
+           if previews:
+            preview=previews[0]
+            buttons=[button for button in find('展开当时的记录') if 0<=button[2]-preview[4]<120 and button[4]<1100]
+            if buttons and 215<preview[2]<894:break
+            if preview[2]<=215:
+             adb('shell','input','swipe',410,350,410,545,500);xml=shot('prepare-target-'+str(index));continue
+           slide('before-'+str(index),295)
+          else:raise ValueError('no middle activity')
+          note('target-preview',preview)
+          tap('expanded',buttons[0])
+          for index in range(16):
+           buttons=find('收起活动记录')
+           if buttons and buttons[0][2]>154 and buttons[0][4]<1110:break
+           slide('long-'+str(index),430 if not buttons else 180)
+          else:raise ValueError('missing end')
+          assert any('第4张最后一行' in v[0] for v in entries())
+          (out/'end.png').write_bytes(adb('exec-out','screencap','-p'))
+          note('last-line-present')
+          note('tap-collapse',center(buttons[0]))
+          adb('shell','input','tap',*center(buttons[0]))
+          time.sleep(0.55)
+          (out/'immediate.png').write_bytes(adb('exec-out','screencap','-p'))
+          xml=shot('collapsed')
+          note('after-no-reverse-scroll',find(label),find('合成活动第1张'),[(n[:7],t,b) for n,x,t,r,b in find('合成活动第')])
+          note('result','target visible' if find(label) else 'target NOT visible')
+          xml=shot('settled-card')
+          note('stayed-on-card',find(label),find('合成活动第1张'))
+          if len(find('回到顶部'))==1:
+           tap('explicit-top',find('回到顶部')[0])
+           note('top-result',find('合成活动第1张'))
+          if len(find('关闭详情'))==1:
+           tap('explicit-close',find('关闭详情')[0])
+           note('close-result',find('关闭详情'),find('日程与活动'))
+          ACTIVITY
+      - name: Open +442 synthetic records with the signed candidate and exercise year and deletion controls
+        if: success() && steps.verified.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sleep 4
+          test ! -e "upgrade"
+          mkdir -p upgrade/evidence
+          cp evidence/{build.json,digest.txt,cert.txt} upgrade/evidence/
+          cd upgrade
+          ln -s ../isolated.apk isolated.apk
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/upgrade-avatar"
+          mkdir -p "$ANDROID_AVD_HOME/isolated442.avd"
+          cp "$RUNNER_TEMP/vio-pristine.ini" "$ANDROID_AVD_HOME/isolated442.avd/config.ini"
+          printf '%s\n' 'avd.ini.encoding=UTF-8' "path=$ANDROID_AVD_HOME/isolated442.avd" 'target=android-35' > "$ANDROID_AVD_HOME/isolated442.ini"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_SERIAL=emulator-5586
+          test -c /dev/kvm
+          if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          test -r /dev/kvm && test -w /dev/kvm
+          emulator -accel-check
+          df -h "$RUNNER_TEMP"
+          adb start-server
+          emulator -avd isolated442 -port 5586 -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot -accel on -cores 2 -memory 3072 -camera-front none -camera-back none -no-metrics -dns-server 127.0.0.1 > /tmp/vio-avd.log 2>&1 &
+          pid=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          for pulse in {1..60}; do
+            kill -0 "$pid" || { tail -32 /tmp/vio-avd.log; exit 1; }
+            if adb get-state 2>/dev/null | grep -q '^device$'; then break; fi
+            sleep 2
+          done
+          timeout 12 adb wait-for-device || { tail -32 /tmp/vio-avd.log; exit 1; }
+          test "$(adb emu avd name | tr -d '\r'|head -1)" = isolated442
+          timeout 210 bash -c 'until [[ $(adb shell getprop sys.boot_completed) == 1 ]]; do sleep 3; done'
+          test "$(adb shell getprop ro.kernel.qemu)" = 1
+          adb shell 'cmd connectivity airplane-mode enable; svc wifi disable; svc data disable; settings put system screen_off_timeout 1800000; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; wm size 720x1280; wm density 320; wm dismiss-keyguard'
+          adb shell 'cmd connectivity airplane-mode; getprop ro.build.fingerprint; getprop ro.product.cpu.abilist; getprop ro.dalvik.vm.native.bridge; wm size; wm density; df -h /data' | tee evidence/imaging.txt
+          grep -qx enabled evidence/imaging.txt
+          grep -q arm64-v8a evidence/imaging.txt
+          pkg=com.ai.assistance.operit.debug
+          curl -fsSL --retry 2 --max-time 120 https://github.com/yuan69082-code/Operit/releases/download/shared-v1.12.2-pc.1+442/app-debug.apk -o official.apk
+          echo "7578cea21c18d5038b5d03b3ad976eecf9d0daaec46efeadfc7c8d7f69fee813  official.apk" | tee evidence/old-digest.txt | sha256sum --check
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs official.apk > evidence/old-cert.txt
+          grep -F '11aab8ecd6c292e507fe4d75c9f6ae7bb6da535262b91d8c9618af815c4992dc' evidence/old-cert.txt
+          timeout 180 adb install official.apk | tee evidence/old-install.txt
+          adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee evidence/old-identity.txt
+          grep -F 'versionCode=5300442' evidence/old-identity.txt
+          collect_qa_screen() {
+            name="$1"
+            adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' |tee "evidence/$name.focus"
+            adb exec-out screencap -p >"evidence/$name.png"
+            if timeout 20 adb shell uiautomator dump /data/local/tmp/"$name".xml; then
+              adb exec-out cat /data/local/tmp/"$name".xml >"evidence/$name.xml"
+              grep -oE 'text="[^"]{1,46}"' "evidence/$name.xml" |head -25 || true
+            fi
+            adb shell pidof "$pkg" || true
+            adb logcat -b crash -d | grep -E 'FATAL EXCEPTION|Caused by|operit.debug|java.lang.|UnsatisfiedLinkError|Fatal signal|#[0-9][0-9] pc|signal [0-9]+' | tail -24 | cut -c1-210 || true
+            adb logcat -b events -d | grep -E 'operit.debug' |grep -E 'wm_(finish|resume|restart|create|pause|task|destroy)|am_(crash|kill|proc_died|anr)' |tail -14 |cut -c1-188 || true
+            grep -Fq "mCurrentFocus=Window{" "evidence/$name.focus" && grep 'mCurrentFocus=' "evidence/$name.focus" | grep -Fq "$pkg/" && grep -Fq "package=\"$pkg\"" "evidence/$name.xml"
+          }
+          start_qa_app() {
+            timeout 90 adb shell am start -W -n "$pkg/com.ai.assistance.operit.ui.main.MainActivity" | tee "evidence/$1.start"
+            sleep 12
+          }
+          # On API 33+ a notification choice would otherwise obscure this no-grant UI test.
+          # Dismiss that specific system dialog only if it appears. No permissions are granted.
+          clear_notice() {
+            if adb shell dumpsys window | grep 'mCurrentFocus=' | grep -q 'permissioncontroller'; then
+              adb shell input keyevent KEYCODE_BACK
+              sleep 2
+            fi
+          }
+          test "$(adb shell cmd connectivity airplane-mode)" = enabled
+          python3 -m venv --without-pip "$RUNNER_TEMP/legacy-qa"
+          "$RUNNER_TEMP/legacy-qa/bin/python" -I -B - <<'LEGACY' | tee evidence/fixture.txt
+          from pathlib import Path
+          import hashlib,json
+          A='default_character'
+          B='synthetic_second_owner'
+          t=1798286400000
+          folder=Path('legacy_qa')
+          folder.mkdir()
+          def write(scope,row):
+           name=hashlib.sha256(scope.encode()).hexdigest()+'.json'
+           with (folder/name).open('xb') as f:f.write(json.dumps(row,ensure_ascii=False,separators=(',',':'),sort_keys=True).encode())
+          mail=json.loads('{"items":[{"creator":"ASSISTANT","at":2113646400000,"signature":"","kind":"letter","parts":[],"created_at":1798286400001,"self":false,"stationery":"cream","id":"10000000-0000-4000-8000-000000000441","secret":true,"body":"密封正文不可见","title":"密封信不可见"},{"opened_ASSISTANT":true,"creator":"USER","signature":"","kind":"letter","parts":[],"created_at":1798286400002,"self":false,"stationery":"cream","id":"10000000-0000-4000-8000-000000000442","secret":false,"body":"供测试删除的寄信正文。","title":"寄出的合成纸船"},{"creator":"ASSISTANT","signature":"","kind":"letter","parts":[],"created_at":1798286400003,"self":false,"stationery":"cream","opened_USER":true,"id":"10000000-0000-4000-8000-000000000443","secret":false,"body":"海鸥在灯塔下。","title":"收藏的合成海鸥"}]}')
+          assert len(mail['items'])==3 and mail['items'][0]['secret']
+          write('surprises:'+A,mail)
+          for owner,title,body in [(A,'风铃与旅途','三月份自由。🌱今年6月23号相识，11月2号再见。'),(B,'乙的蓝伞不应出现','乙的蓝伞不应出现。明年五月。')]:
+           row=dict(id='20000000-0000-4000-8000-000000000001',title=title,date='2026-12-26',author='user',preview=body)
+           write('diary:'+owner+':20000000-0000-4000-8000-000000000001',dict(row,owner=owner,text=body,version=1,created=t,updated=t,edited_by='user',source_chat='qa-offline'))
+           write('diary-index:'+owner,dict(items=[row]))
+          entry=dict(id='d80f3b72f61ca61a50b6657b1d8e3a0467a562a56651446ca6d4f5cc0d636ac0',owner=A,title='孤岛地图',url='https://example.invalid/qa-island',summary='只用本机概述，不打开外部资料。',source='manual',added=t,expires=t+30*86400000,state='queued',material='summary',note='')
+          write('reading-entry:'+A+':'+entry['id'],entry)
+          write('reading:'+A,dict(entries=[{k:v for k,v in entry.items() if k not in ('summary','note')}],sources=[]))
+          book='20000000-0000-4000-8000-000000000002'
+          chapter=dict(id='20000000-0000-4000-8000-000000000003',title='木桥边',version='20000000-0000-4000-8000-000000000004',author=A,published=True,history=[])
+          write('study-chapter:'+A+':'+book+':20000000-0000-4000-8000-000000000004',dict(chapter,text='合成纸船。',at=t,photos=[],fiction=True))
+          write('study-book:'+A+':'+book,dict(id=book,title='森林邮局',author=A,updated=t,section='writing',category='daily',source='',notes=[],events=[],unread=0,chapters=[chapter]))
+          kept='21000000-0000-4000-8000-000000000002'
+          ver='21000000-0000-4000-8000-000000000004'
+          part=dict(chapter,id='21000000-0000-4000-8000-000000000003',title='合成渡口',version=ver)
+          write('study-chapter:'+A+':'+kept+':'+ver,dict(part,text='旧章保留。🌱',at=t-1000,photos=[],fiction=True))
+          write('study-book:'+A+':'+kept,dict(id=kept,title='合成灯船',author=A,updated=t-1000,section='writing',category='daily',source='',notes=[],events=[],unread=0,chapters=[part]))
+          write('study-index:'+A,dict(books=[dict(id=book),dict(id=kept)]))
+          for f in sorted(folder.iterdir()):print(hashlib.sha256(f.read_bytes()).hexdigest(),f.name)
+
+          """Private offline test-only fixture for a fresh disposable AVD. No app or real records are read."""
+          from pathlib import Path
+          import sqlite3, json, time, hashlib
+          def seed(db):
+           assert not db.exists()
+           role='default_character'
+           scope='internal-state:'+role
+           now=int(time.time())//86400*86400000+43200000
+           rows=[]
+           for index in range(8,0,-1):
+            activity_id=f'qa-activity-0{index}'
+            title=f'合成活动第{index}张'
+            stamp=now-index*60000
+            common=dict(owner=role,source_chat='qa-offline',activity_id=activity_id,version=1,at=stamp,visibility='user_visible_private_domain')
+            head=dict(common,id=activity_id,parent='private',storage_kind='activity',trigger='offline',source='contact',status='quiet',message_count=0,finished_at=stamp+1000,has_note=True,note_preview=title+' · 纸船')
+            body=title+' · 纸船'
+            if index==4:
+             body+='\n'+'\n'.join(f'第{i}行 纸船经过石桥，朝芦苇荡漂去。' for i in range(1,31))+'\n第4张最后一行'
+            part=dict(common,id=activity_id+':note',parent=activity_id,storage_kind='activity_part',kind='note',content=dict(text=body,origin='explicit_model_display_note',reality='SUBJECT_EXPRESSION_NOT_EXECUTION_PROOF'))
+            for item in [head,part]:
+             rows.append((scope,item['storage_kind'],item['id'],item['parent'],json.dumps(item,ensure_ascii=False)))
+           con=sqlite3.connect(db)
+           with con:
+            con.execute('CREATE TABLE category_current (scope TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, parent TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,kind,id))')
+            con.executemany('INSERT INTO category_current VALUES (?,?,?,?,?)',rows)
+            assert con.execute('PRAGMA integrity_check').fetchone()==('ok',)
+            assert [r[0] for r in con.execute("SELECT id FROM category_current WHERE scope=? AND kind='activity' ORDER BY rowid DESC",(scope,))]==['qa-activity-0'+str(n) for n in range(1,9)]
+           con.close()
+           print('8 synthetic activities + 8 parts, target 4 UTC stamp',now-240000,'database SHA256',hashlib.sha256(db.read_bytes()).hexdigest())
+          if __name__=='__main__': seed(Path('synthetic.sqlite'))
+          LEGACY
+          adb shell run-as "$pkg" mkdir -p files/companion
+          mv synthetic.sqlite legacy_qa/internal-state-history.sqlite
+          for path in legacy_qa/*; do
+            name="${path##*/}"
+            [[ "$name" == internal-state-history.sqlite || "$name" =~ ^[0-9a-f]{64}[.]json$ ]]
+            adb shell -T run-as "$pkg" sh -c "'set -C && cat >files/companion/$name'" < "$path"
+            adb exec-out run-as "$pkg" cat "files/companion/$name" > check.bin
+            cmp "$path" check.bin
+          done
+
+          # Data only. Synthetic memory records made by the +442 six-entity ObjectBox model.
+          # New isolated QA app sandbox on the emulator. No overwrite, no database export.
+          test "$(adb shell getprop ro.kernel.qemu)" = 1
+          test "$(adb shell cmd connectivity airplane-mode)" = enabled
+          if [ "$(adb shell getconf PAGE_SIZE)" = 4096 ] && adb shell run-as "$pkg" test '!' -e 'files/objectbox_assistant_default_character'; then
+            cp "$RUNNER_TEMP/old-synthetic.mdb" old-synthetic.mdb
+            echo 'feac59da8d09ebbf72200dfc15795e319c37b6d93127b32616f109a47831ac88  old-synthetic.mdb' | sha256sum --check
+            adb shell run-as "$pkg" mkdir 'files/objectbox_assistant_default_character'
+            adb shell -T run-as "$pkg" sh -c "'set -C && cat >files/objectbox_assistant_default_character/data.mdb'" < old-synthetic.mdb
+            adb exec-out run-as "$pkg" cat files/objectbox_assistant_default_character/data.mdb | cmp old-synthetic.mdb -
+            echo 'feac59da8d09ebbf72200dfc15795e319c37b6d93127b32616f109a47831ac88  old-synthetic.mdb' >evidence/old-db-received.txt
+          else
+            echo 'Expected fresh 4096-byte-page target not available. No seed attempted.' >evidence/old-db-skipped.txt
+          fi
+          inspect_db() {
+            if test -f evidence/old-db-received.txt; then
+              test "$(adb shell getprop ro.kernel.qemu)" = 1
+              test "$(adb shell cmd connectivity airplane-mode)" = enabled
+              adb exec-out run-as "$pkg" cat files/objectbox_assistant_default_character/data.mdb | "$RUNNER_TEMP/legacy-qa/bin/python" -I -B -c 'import sys,hashlib; b=sys.stdin.buffer.read();print(len(b),hashlib.sha256(b).hexdigest(),"taskBinding",b"taskBinding" in b,"seed-markers",all(t.encode() in b for t in ["旧库纸鹤","旧标记","第三段"]))' > "evidence/$1-db-footprint.txt"
+            fi
+          }
+          adb logcat -c
+          adb shell wm dismiss-keyguard
+          start_qa_app old-launch
+          clear_notice
+          cold=OK
+          if ! collect_qa_screen old-launch; then
+            echo 'Cold launch lost focus; retaining diagnostic and checking reopen separately.'
+            cold=FOCUS_LOST
+            adb shell wm dismiss-keyguard
+            start_qa_app reopen
+            clear_notice
+            collect_qa_screen reopen || { echo 'Reopen failed'; exit 1; }
+          fi
+          # Disposable local profile for a returning test user. No accounts or OS permissions.
+          test "$(adb shell cmd connectivity airplane-mode)" = enabled
+          adb shell am force-stop "$pkg"
+          adb shell -T run-as "$pkg" sh <<'PROFILE'
+          set -eu
+          mkdir -p shared_prefs files/datastore
+          echo PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiIHN0YW5kYWxvbmU9InllcyIgPz48bWFwPjxzdHJpbmcgbmFtZT0iYWNjZXB0ZWRfYWdyZWVtZW50X3ZlcnNpb24iPjIwMjYtMDctMTU8L3N0cmluZz48L21hcD4= | base64 -d >shared_prefs/agreement_preferences.xml
+          echo CigKGnByZWZlcnJlZF9wZXJtaXNzaW9uX2xldmVsEgoqCFNUQU5EQVJE | base64 -d >files/datastore/android_permission_preferences.preferences_pb
+          PROFILE
+          start_qa_app old-returning
+          clear_notice
+          if ! collect_qa_screen old-returning; then
+            echo 'Returning synthetic profile lost focus'
+            exit 1
+          fi
+          test "$(adb emu avd name | tr -d '\r'|head -1)" = isolated442
+          test "$(adb shell getprop ro.kernel.qemu)" = 1
+          test "$(adb shell cmd connectivity airplane-mode)" = enabled
+          adb shell am force-stop "$pkg"
+          inspect_db old
+          adb shell dumpsys package "$pkg" |grep -E 'firstInstallTime|lastUpdateTime|userId=|appId=' >evidence/old-session.txt
+          # Same package, same signatory, genuinely higher code. Preserve data.
+          timeout 180 adb install -r isolated.apk | tee evidence/install.txt
+          grep -F Success evidence/install.txt
+          adb shell dumpsys package "$pkg" |grep -E 'firstInstallTime|lastUpdateTime|userId=|appId=' >evidence/session.txt
+          adb shell dumpsys package "$pkg" |grep -E 'versionCode=|versionName=|primaryCpuAbi=' |tee evidence/identity.txt
+          grep -F 'versionCode=5300447' evidence/identity.txt
+          adb logcat -c
+          start_qa_app second
+          clear_notice
+          collect_qa_screen second
+          grep -F 'com.ai.assistance.operit.ui.main.MainActivity' evidence/second.focus
+          if grep -qE 'CrashReportActivity|ExceptionInInitializerError' evidence/*.focus evidence/*.xml; then exit 1; fi
+          "$RUNNER_TEMP/legacy-qa/bin/python" -I -B "$RUNNER_TEMP/qa-year.py"
+          adb shell am force-stop "$pkg"
+          inspect_db updated
+          start_qa_app activity-start
+          clear_notice
+          collect_qa_screen activity-start
+          "$RUNNER_TEMP/legacy-qa/bin/python" -I -B "$RUNNER_TEMP/fold.py"
+          adb shell am force-stop "$pkg"
+          inspect_db reopened
+          "$RUNNER_TEMP/legacy-qa/bin/python" -I -B "$RUNNER_TEMP/inspect.py" main447
+          test "$(adb shell getprop ro.kernel.qemu)" = 1
+          test "$(adb shell cmd connectivity airplane-mode)" = enabled
+          echo 'fe9a095aef5d09b830a52b88ca75cc6cf24341951b894bde1fa13ffb37de486b  ../compat.apk'|sha256sum -c
+          sha256sum ../compat.apk >evidence/compat-digest.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs ../compat.apk >evidence/compat-cert.txt
+          grep -F '11aab8ecd6c292e507fe4d75c9f6ae7bb6da535262b91d8c9618af815c4992dc' evidence/compat-cert.txt
+          jq '{digest,name,id,workflow_run}' ../compat.json >evidence/compat-build.json
+          adb logcat -c
+          timeout 180 adb install -r ../compat.apk | tee evidence/compat-install.txt
+          grep -F Success evidence/compat-install.txt
+          adb shell dumpsys package "$pkg" |grep -E 'firstInstallTime|lastUpdateTime|userId=|appId=' >evidence/compat-session.txt
+          diff <(grep firstInstallTime= evidence/session.txt) <(grep firstInstallTime= evidence/compat-session.txt)
+          adb shell dumpsys package "$pkg"|grep -E 'versionCode=|versionName=|primaryCpuAbi=' >evidence/compat-identity.txt
+          grep -F 'versionCode=5300448' evidence/compat-identity.txt
+          for phase in compat compat-reopened;do
+            start_qa_app "$phase"
+            clear_notice
+            collect_qa_screen "$phase"
+            grep -F 'com.ai.assistance.operit.ui.main.MainActivity' "evidence/$phase.focus"
+            if grep -qE 'CrashReportActivity|ExceptionInInitializerError' evidence/*.focus evidence/*.xml; then exit 1; fi
+            adb shell am force-stop "$pkg"
+            inspect_db "$phase"
+            "$RUNNER_TEMP/legacy-qa/bin/python" -I -B "$RUNNER_TEMP/inspect.py" "$phase"
+          done
+      - name: Store isolated upgrade evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: android15-continuity-448
+          path: upgrade/evidence/
+          retention-days: 7
+
+      - name: Verify the specific summary returned without a reverse swipe, then compare synthetic state
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'CHECK'
+          from pathlib import Path
+          import json,xml.etree.ElementTree as et,re
+          d=Path('upgrade/evidence')
+          rows=list(map(json.loads,(d/'navigation.jsonl').read_text().splitlines()))
+          events=[r[0] for r in rows]
+          start=events.index('last-line-present')
+          assert events[start:start+4]==['last-line-present','tap-collapse','collapsed','after-no-reverse-scroll']
+          assert rows[start+4]==['result','target visible']
+          assert not rows[start+3][2]
+          def labels(page):
+           for item in et.parse(d/(page+'.xml')).iter('node'):
+            if item.get('package')!='com.ai.assistance.operit.debug':continue
+            x,t,r,b=map(int,re.findall(r'-?\d+',item.get('bounds')))
+            if 0<=x<r<=720 and 144<=t<b<=1128:
+             yield item.get('text',''),r-x,b-t,t,b
+          for page in ('collapsed','settled-card'):
+           visible=list(labels(page))
+           [card]=[v for v in visible if v[0]=='合成活动第4张 · 纸船']
+           [stamp]=[v for v in visible if v[0].endswith('11:56:00')]
+           assert card[1:3]==(310,48) and stamp[1:3]==(180,32) and stamp[4]<card[3],(page,card,stamp)
+           assert not any('第4张最后一行' in t or '合成活动第1张' in t or '收起活动记录' in t for t,*_ in visible)
+          assert any(t=='合成活动第1张 · 纸船' for t,*_ in labels('explicit-top'))
+          assert not any(n.get('text')=='关闭详情' for n in et.parse(d/'explicit-close.xml').iter('node'))
+          assert events.index('settled-card')<events.index('explicit-top')<events.index('explicit-close')
+          for when in ['main447','compat','compat-reopened']:
+           [record]=[r[2] for r in rows if r[:2]==['untouched-check',when]]
+           assert len(record)==4 and all(record.values()),record
+          CHECK
+  stopped-turn:
     if: github.repository == 'yuan69082-code/Operit' && github.ref == 'refs/heads/test/vio-442-device-qa'
     runs-on: ubuntu-24.04
     timeout-minutes: 16
@@ -18,10 +840,10 @@ jobs:
         run: |
           set -euo pipefail
           repo=yuan69082-code/Operit
-          gh api repos/$repo/actions/artifacts/18075693048 > artifact.json
-          jq -e '.digest=="sha256:445bf92e92533fa5d6517acf53e683962146c2c7d696e3fa673e9d0011a0cb1a" and .expired==false and .workflow_run.head_sha=="7dd0f1e25bcb7ddf4ea1e29169a046d22bbaf19b" and .workflow_run.id==52351548658 and .workflow_run.head_branch=="test/vio-442-six-qa" and .name=="operit-android-445"' artifact.json
-          gh api repos/$repo/actions/artifacts/18075693048/zip > run.zip
-          echo '445bf92e92533fa5d6517acf53e683962146c2c7d696e3fa673e9d0011a0cb1a  run.zip' | sha256sum -c
+          gh api repos/$repo/actions/artifacts/18082501095 > artifact.json
+          jq -e '.digest=="sha256:394f5bb517e6a9aee1aa94d8dced1187b800b83ccbd96b7c48ef055f5fa6890c" and .expired==false and .workflow_run.head_sha=="6cac2a2c123d79a83b96d4963df8eb899338b4c4" and .workflow_run.id==52365895960 and .workflow_run.head_branch=="test/vio-442-six-qa" and .name=="operit-android-447"' artifact.json
+          gh api repos/$repo/actions/artifacts/18082501095/zip > run.zip
+          echo '394f5bb517e6a9aee1aa94d8dced1187b800b83ccbd96b7c48ef055f5fa6890c  run.zip' | sha256sum -c
           unzip -Z1 run.zip |grep -E '^([A-Za-z0-9_-]+/)*app-debug[.]apk$' > apk.path
           test "$(wc -l < apk.path)" = 1
           unzip -p run.zip "$(cat apk.path)" > isolated.apk
@@ -36,7 +858,7 @@ jobs:
           test -w /dev/kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           sha256sum isolated.apk | tee evidence/digest.txt
-          echo "f23ca2ca3292aacc00b15b650d12313c98b45d49284f08a5e84946230ecfa88e  isolated.apk" | sha256sum --check
+          echo "eb621517adb563a2803e97b45d171ea52206617b931922e242ef95760ea115be  isolated.apk" | sha256sum --check
           jq '{digest, name, id, workflow_run}' artifact.json > evidence/build.json
           image='system-images;android-35;google_apis;x86_64'
           sdkmanager "$image" 'emulator' 'platform-tools' 'build-tools;35.0.0' > /tmp/vio-sdk.log
@@ -414,7 +1236,7 @@ jobs:
           pkg=com.ai.assistance.operit.debug
           timeout 180 adb install isolated.apk | tee evidence/install.txt
           adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee evidence/identity.txt
-          grep -F 'versionCode=5300445' evidence/identity.txt
+          grep -F 'versionCode=5300447' evidence/identity.txt
           collect_qa_screen() {
             name="$1"
             adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' |tee "evidence/$name.focus"
@@ -507,6 +1329,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-sqlite-445
+          name: android15-sqlite-447
           path: evidence/
           retention-days: 7
