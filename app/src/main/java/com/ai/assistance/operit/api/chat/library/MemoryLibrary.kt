@@ -1,5 +1,7 @@
 package com.ai.assistance.operit.api.chat.library
 
+import com.ai.assistance.operit.core.chronology.CalendarYears
+
 import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.util.ChatMarkupRegex
@@ -437,8 +439,15 @@ object MemoryLibrary {
             analysis.extractedEntities.forEach { entity -> nodes.add(MemoryChangePlan.Node(
                 entity.title, entity.content, entity.tags, entity.folderPath, alias = entity.aliasFor,
                 reason = "本次对话提取", evidence = entity.evidence)) }
-            val plan = MemoryChangePlan(nodes, analysis.links.map {
-                MemoryChangePlan.Link(it.sourceTitle, it.targetTitle, it.type, it.description, it.weight)
+            // Existing lookup titles and exact evidence keys must remain resolvable.
+            val names = nodes.associate { node -> node.title to
+                if (node.title in node.replaceTitles) node.title else CalendarYears.generatedNarrative(node.title) }
+            fun name(raw: String) = names[raw] ?: raw
+            val revised = nodes.map { node -> node.copy(title = name(node.title),
+                alias = node.alias?.let(::name), content = CalendarYears.generatedNarrative(node.content)) }
+            val plan = MemoryChangePlan(revised, analysis.links.map {
+                MemoryChangePlan.Link(name(it.sourceTitle), name(it.targetTitle), it.type,
+                    CalendarYears.generatedNarrative(it.description), it.weight)
             }, analysis.observedVersions, receipt)
             try {
                 requireLegacyRoute()
@@ -574,7 +583,7 @@ object MemoryLibrary {
                 profileDocument = profileDocument,
                 profileUpdateEnabled = profileUpdateEnabled,
                 memoryExtractionCustomRules = memoryExtractionCustomRules
-            ) + "\n" + MemoryExtractionGuard.instructions
+            ) + "\n" + MemoryExtractionGuard.instructions + "\n" + CalendarYears.INSTRUCTION
 
             val analysisMessage = buildAnalysisMessage(
                 context = context,

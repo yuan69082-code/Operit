@@ -124,7 +124,8 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
         val remoteText = remote?.toString()
         // A restored peer can replay a withdrawn envelope or a retired seal. Even when
         // the local snapshot is clean, its irreversible receipts still participate.
-        val irreversible = d == "private" && (key.startsWith("mail:") || key.startsWith("sealed:"))
+        val irreversible = d == "private" && (key.startsWith("mail:") || key.startsWith("sealed:")) ||
+            d == "study" && key.startsWith("book:")
         val cleanSnapshot = signature(expected) == head.hash
         val decision = if (!irreversible && cleanSnapshot) CompanionMerge.Result(remote, false)
             else source.merge(key, if (cleanSnapshot) local else ledger.ancestor(key, head), local, remote)
@@ -132,6 +133,10 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
         // Recheck the local snapshot under its native file/SQL/ObjectBox lock, after all downloads.
         val hasMailFiles = d == "private" && key.startsWith("mail:") &&
             requireNotNull(decoded).getJSONObject("media").length() > 0
+        // Recheck matching receipts after restoring an old local article or diary.
+        // A changed annotation switch must never shadow a peer's removal receipts.
+        if (key == "settings" && d == "study" && source is StudySource)
+            remote?.optJSONArray("room_removals_v1")?.let(source::receiveRemovals)
         if (decision.value?.toString() != expected || hasMailFiles || key.startsWith("book:") && d == "study")
             source.applyIncoming(key, expected, decision.value, decoded)
         ledger.received(d,key,revision,remoteText)

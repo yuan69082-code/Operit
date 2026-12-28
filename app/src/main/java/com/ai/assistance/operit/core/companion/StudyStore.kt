@@ -4,6 +4,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
+import com.ai.assistance.operit.core.chronology.CalendarYears
+import com.ai.assistance.operit.core.chronology.YearRevisionJournal
+import com.ai.assistance.operit.data.preferences.AssistantScope
 import androidx.core.app.NotificationCompat
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import kotlinx.coroutines.flow.update
@@ -27,7 +30,7 @@ class StudyStore(private val context: Context, val role: String) {
         check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null) { "批注提醒开关由用户设置" }
         check(wakePreferences.edit().putBoolean("study_annotation_auto:$role", enabled).commit())
         CompanionStore.studyChanges.incrementAndGet()
-        for (book in books()) store.update(bookKey(book.getString("id"))) { data ->
+        for (book in books()) updateBook(book.getString("id"), ignoreRemoved = true) { data ->
             StudyAnnotations.reminders(data).forEach { event ->
                 if (enabled && event.optString("state") in setOf("held", "deferred")) {
                     event.put("state", "pending").put("delivery", "individual").remove("retry_at")
@@ -40,7 +43,7 @@ class StudyStore(private val context: Context, val role: String) {
 
     fun remindAnnotations(id: String? = null) = synchronized(StudyStore::class.java) {
         check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null) { "仅用户可以释放暂存批注" }
-        for (book in if (id == null) books() else listOf(book(id))) store.update(bookKey(book.getString("id"))) { data ->
+        for (book in if (id == null) books() else listOf(book(id))) updateBook(book.getString("id"), ignoreRemoved = true) { data ->
             StudyAnnotations.reminders(data).forEach {
                 if (StudyAnnotations.needsRecovery(it)) requestRecovery(data, it)
                 else it.put("state", "pending").put("delivery", "batch").remove("retry_at")
@@ -51,7 +54,8 @@ class StudyStore(private val context: Context, val role: String) {
 
     fun viewedChapter(id: String, version: String) {
         val opened = chapter(id, version)
-        store.update(bookKey(id)) { data ->
+        updateBook(id) { data ->
+            check(!StudyRemoval.versionRemoved(data, version)) { "此章节已删除" }
             val seen = data.optJSONArray("user_viewed_versions") ?: JSONArray()
             if ((0 until seen.length()).none { seen.getString(it) == version }) seen.put(version)
             data.put("user_viewed_versions", seen)
@@ -62,7 +66,7 @@ class StudyStore(private val context: Context, val role: String) {
 
     fun acknowledgeNotes(id: String, ids: Set<String>) {
         if (ids.isEmpty()) return
-        store.update(bookKey(id)) { data ->
+        updateBook(id) { data ->
             val notes = data.getJSONArray("notes").objects()
             // Materialize the old book-wide flag before decrementing it, so unseen siblings
             // cannot accidentally become read when one comment is opened.
@@ -74,8 +78,103 @@ class StudyStore(private val context: Context, val role: String) {
         }
         changed()
     }
-    fun books(): List<JSONObject> = store.read(indexKey).optJSONArray("books").objects().map { book(it.getString("id")) }
-    fun book(id: String): JSONObject = store.read(bookKey(id)).also { check(it.has("id")) { "书目不存在或不属于当前助手" } }
+    private val receipts by lazy { StudyReceipts(context.noBackupFilesDir, role) }
+
+    // The raw index includes withdrawn manifests for sync. UI and tools only see live rows.
+    internal fun manifest(id: String): JSONObject = store.syncLocked(bookKey(id)) {
+        SubjectStateBoundary.authorize(role, AssistantScope.callerId())
+        val data = store.read(bookKey(id))
+        check(!data.has("id") || data.getString("id") == id)
+        receipts.project(data)
+    }
+
+    private fun JSONObject.replaceWith(other: JSONObject) {
+        if (other === this) return
+        keys().asSequence().toList().forEach { remove(it) }
+        other.keys().forEach { put(it, other.get(it)) }
+    }
+
+    private fun updateBook(id: String, ignoreRemoved: Boolean = false, edit: (JSONObject) -> Unit): JSONObject {
+        SubjectStateBoundary.authorize(role, AssistantScope.callerId())
+        return store.update(bookKey(id)) { data ->
+            check(data.optString("id") == id && id.isNotBlank()) { "书目不存在或不属于当前助手" }
+            data.replaceWith(receipts.project(data))
+            if (ignoreRemoved && data.optBoolean("deleted")) return@update
+            check(!data.optBoolean("deleted")) { "这本书已删除" }
+            edit(data)
+        }
+    }
+
+    internal fun mergeManifest(merged: JSONObject, vararg copies: JSONObject): JSONObject =
+        receipts.project(StudyRemoval.mergeBook(role, merged, *copies))
+
+    internal fun rememberManifest(row: JSONObject) = receipts.remember(row)
+
+    fun books(): List<JSONObject> = store.read(indexKey).optJSONArray("books").objects()
+        .map { manifest(it.getString("id")).also { row -> check(row.has("id")) { "书目索引与正文不符" } } }
+        .filterNot { it.optBoolean("deleted") }
+
+    fun book(id: String): JSONObject = manifest(id).also {
+        check(it.has("id")) { "书目不存在或不属于当前助手" }
+        check(!it.optBoolean("deleted")) { "这本书已删除" }
+    }
+
+    private fun edits(row: JSONObject): StudyEdits {
+        val id = row.getString("id")
+        return StudyEdits(role, row, { version -> store.read(chapterKey(id, version)) }) { body ->
+            store.update(chapterKey(id, body.getString("version"))) { sink ->
+                check(sink.length() == 0)
+                sink.replaceWith(body)
+            }
+        }
+    }
+
+    internal fun reviewFields() = books().flatMap { edits(it).fields() }
+
+    internal fun reviseYear(id: String, field: String, expected: YearRevisionJournal.Snapshot,
+                            replacement: String, mutation: String): String? {
+        check(AssistantScope.callerId() == null)
+        val token = store.syncLocked(bookKey(id)) {
+            val row = manifest(id)
+            if (!row.has("id") || row.optBoolean("deleted")) return@syncLocked null
+            val result = edits(row).revise(field, expected, replacement, mutation) ?: return@syncLocked null
+            store.update(bookKey(id)) { it.replaceWith(row) }
+            result
+        }
+        if (token != null) AssistantRoom.revision.update { it + 1 }
+        return token
+    }
+
+    internal fun changeContent(id: String, actor: String, expected: String, kind: String,
+                               target: String, version: String? = null): JSONObject {
+        val caller = AssistantScope.callerId()
+        require(if (actor == "user") caller == null else caller == role && actor == role) { "请用所属助手的私聊操作" }
+        val result = JSONObject().put("book", id).put("kind", kind).put("target", target)
+        val saved = updateBook(id) { row ->
+            if (kind == "restore") {
+                val revision = edits(row).restore(actor, target, requireNotNull(version), expected)
+                result.put("restored", true).put("version", revision).put("published", false)
+            } else {
+                val next = edits(row).remove(actor, kind, target, expected)
+                receipts.remember(next)
+                row.replaceWith(next)
+                result.put("deleted", true)
+            }
+        }
+        refreshDeletion(id, saved)
+        return result.put("revision", StudyRemoval.revision(saved))
+    }
+
+    private fun refreshDeletion(id: String, saved: JSONObject) {
+        changed(if (saved.optBoolean("deleted")) null else id)
+        if (saved.optBoolean("deleted") || saved.optInt("unread") == 0) {
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel("study:$role:$id", 1)
+        }
+    }
+
+    private fun dated(text: String, fiction: Boolean = false): String = CalendarYears.forSave(text,
+        CalendarYears.Context(if (fiction) CalendarYears.Source.FICTION else CalendarYears.Source.PROSE))
+
     internal fun authorNotes(id: String, action: String, data: JSONObject, offset: Int): JSONObject {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val desk = StudyAuthorNotes(role, book(id)) { version -> chapter(id, version) }
@@ -85,7 +184,10 @@ class StudyStore(private val context: Context, val role: String) {
         return when (action) {
             "author_note" -> {
                 lateinit var receipt: JSONObject
-                store.update(key) { receipt = desk.append(it, data, System.currentTimeMillis()) }
+                val entry = JSONObject(data.toString())
+                for (field in listOf("intent", "foreshadowing", "discarded", "reason", "next"))
+                    if (entry.opt(field) is String) entry.put(field, dated(entry.getString(field)))
+                store.update(key) { receipt = desk.append(it, entry, System.currentTimeMillis()) }
                 receipt
             }
             "author_notes" -> desk.history(store.read(key), data, offset)
@@ -94,36 +196,41 @@ class StudyStore(private val context: Context, val role: String) {
         }
     }
     fun create(title: String, section: String, category: String, author: String, source: String = ""): JSONObject {
-        require(title.isNotBlank() && title.length <= 200)
+        val savedTitle = if (author == "source") title else dated(title, section == "writing")
+        require(savedTitle.isNotBlank() && savedTitle.length <= 200)
         require(section in setOf("reading", "writing") && category in setOf("sex", "daily"))
         val id = UUID.randomUUID().toString()
-        val saved = store.update(bookKey(id)) { it.put("id", id).put("title", title).put("section", section).put("category", category)
+        val saved = store.update(bookKey(id)) { it.put("id", id).put("title", savedTitle).put("section", section).put("category", category)
             .put("author", author).put("source", source).put("chapters", JSONArray()).put("notes", JSONArray()).put("events", JSONArray()).put("updated", System.currentTimeMillis()) }
         store.update(indexKey) { val rows = it.optJSONArray("books") ?: JSONArray(); rows.put(JSONObject().put("id", id)); it.put("books", rows) }
         changed(id); return saved
     }
     fun chapter(book: String, version: String): JSONObject {
         val data = this.book(book)
+        check(!StudyRemoval.versionRemoved(data, version)) { "这版原稿所属的章节已删除" }
         check(data.getJSONArray("chapters").objects().any { c -> c.getString("version") == version || c.optJSONArray("history").let { h -> h != null && (0 until h.length()).any { h.getString(it) == version } } }) { "此章节版本不属于这本书" }
         return store.read(chapterKey(book, version)).also { check(it.has("text")) { "章节正文不存在" } }
     }
-    fun write(id: String, chapterId: String?, expected: String?, title: String, text: String, photos: JSONArray, author: String, publish: Boolean): JSONObject {
-        require(title.isNotBlank() && title.length <= 200 && text.length <= 50000 && (text.isNotBlank() || photos.length() > 0)) { "章节需有标题和内容，每章最多50000字，可继续加章" }
+    fun write(id: String, chapterId: String?, expected: String?, title: String, text: String, photos: JSONArray, author: String, publish: Boolean, fiction: Boolean = false): JSONObject {
+        val savedTitle = if (author == "source") title else dated(title, fiction)
+        val savedText = if (author == "source") text else dated(text, fiction)
+        require(savedTitle.isNotBlank() && savedTitle.length <= 200 && savedText.length <= 50000 && (savedText.isNotBlank() || photos.length() > 0)) { "章节需有标题和内容，每章最多50000字，可继续加章" }
         validatePhotos(photos)
         val chapter = chapterId ?: UUID.randomUUID().toString()
         val version = UUID.randomUUID().toString()
-        val record = JSONObject().put("id", chapter).put("version", version).put("title", title).put("text", text)
+        val record = JSONObject().put("id", chapter).put("version", version).put("title", savedTitle).put("text", savedText).put("fiction", fiction)
             .put("photos", photos).put("author", author).put("published", publish || author == "source").put("at", System.currentTimeMillis())
-        // Persist body first; an interrupted index update cannot point at a missing revision.
-        store.update(chapterKey(id, version)) { out -> record.keys().forEach { out.put(it, record.get(it)) } }
-        val result = store.update(bookKey(id)) { data ->
+        val result = updateBook(id) { data ->
             check(data.has("id")) { "书目不存在" }
             val rows = data.getJSONArray("chapters").objects().toMutableList()
             val old = rows.indexOfFirst { it.getString("id") == chapter }
             require(chapterId == null || old >= 0) { "章节不存在" }
             if (old >= 0) check(rows[old].getString("version") == expected) { "章节已被修改，请读取最新版再编辑" }
+            // Verify the live head before writing a body. A rejected edit of a deleted
+            // chapter must not leave an orphan. The index is still committed last.
+            store.update(chapterKey(id, version)) { out -> record.keys().forEach { out.put(it, record.get(it)) } }
             val history = if (old >= 0) rows[old].getJSONArray("history").put(rows[old].getString("version")) else JSONArray()
-            val brief = JSONObject().put("id", chapter).put("version", version).put("title", title).put("author", author).put("published", publish || author == "source").put("history", history)
+            val brief = JSONObject().put("id", chapter).put("version", version).put("title", savedTitle).put("author", author).put("published", publish || author == "source").put("history", history)
             if (old >= 0) rows[old] = brief else rows.add(brief)
             data.put("chapters", JSONArray(rows)).put("updated", System.currentTimeMillis())
             if (publish && author == "user") queue(data, StudyPolicy.event("用户写完并发布章节", version, null))
@@ -135,12 +242,14 @@ class StudyStore(private val context: Context, val role: String) {
     fun annotate(id: String, version: String?, start: Int, end: Int, quote: String, text: String, font: String, color: String,
                  lines: JSONArray, photos: JSONArray, author: String, operation: String, replyTo: String? = null): JSONObject = synchronized(StudyStore::class.java) {
         require(operation.isNotBlank() && operation.length <= 100)
-        require(text.length <= 10000 && (text.isNotBlank() || lines.length() > 0 || photos.length() > 0)) { "请写留言、放照片或画一笔" }
+        val savedText = dated(text)
+        require(savedText.length <= 10000 && (savedText.isNotBlank() || lines.length() > 0 || photos.length() > 0)) { "请写留言、放照片或画一笔" }
         StudyPolicy.style(font, color); StudyPolicy.drawing(lines); validatePhotos(photos)
         if (version != null) StudyPolicy.anchor(chapter(id, version).getString("text"), start, end, quote)
         var added = false
-        val saved = store.update(bookKey(id)) { data ->
-            check(data.has("id"))
+        val saved = updateBook(id) { data ->
+            check(!StudyRemoval.operationRemoved(data, author, operation)) { "此留言已删除，原操作不能重复提交" }
+            if (version != null) check(!StudyRemoval.versionRemoved(data, version)) { "此章节已删除" }
             val notes = data.getJSONArray("notes")
             if (replyTo != null) {
                 val parent = notes.objects().firstOrNull { it.getString("id") == replyTo } ?: error("被回复的批注不存在")
@@ -149,13 +258,13 @@ class StudyStore(private val context: Context, val role: String) {
             }
             notes.objects().firstOrNull { it.getString("operation") == operation && it.getString("author") == author }?.let { prior ->
                 check(prior.optString("version") == version.orEmpty() && prior.getInt("start") == start && prior.getInt("end") == end &&
-                    prior.getString("quote") == quote && prior.getString("text") == text && prior.getString("font") == font && prior.getString("color") == color &&
+                    prior.getString("quote") == quote && prior.getString("text") == savedText && prior.getString("font") == font && prior.getString("color") == color &&
                     prior.optString("reply_to") == replyTo.orEmpty() && InnerStructure.hash(prior.getJSONArray("lines")) == InnerStructure.hash(lines) &&
                     InnerStructure.hash(prior.getJSONArray("photos")) == InnerStructure.hash(photos)) { "同一书房操作ID的内容不一致，原回复保持不变" }
-                return@update
+                return@updateBook
             }
             val note = JSONObject().put("id", UUID.randomUUID().toString()).put("version", version).put("start", start).put("end", end)
-                .put("quote", quote).put("text", text).put("font", font).put("color", color).put("lines", lines).put("photos", photos)
+                .put("quote", quote).put("text", savedText).put("font", font).put("color", color).put("lines", lines).put("photos", photos)
                 .put("author", author).put("operation", operation).put("at", System.currentTimeMillis()).put("reply_to", replyTo)
             if (lines.length() > 0) note.put("drawing_image", renderDrawing(lines, color))
             note.put("user_seen", author == "user")
@@ -170,17 +279,18 @@ class StudyStore(private val context: Context, val role: String) {
     }
     fun userEvent(id: String, action: String, version: String? = null) {
         if (version != null) chapter(id, version)
-        store.update(bookKey(id)) { data ->
+        updateBook(id) { data ->
             check(data.has("id"))
-            if (action == "用户读完本章" && data.optString("user_read") == version) return@update
+            if (version != null) check(!StudyRemoval.versionRemoved(data, version)) { "此章节已删除" }
+            if (action == "用户读完本章" && data.optString("user_read") == version) return@updateBook
             if (action == "用户读完本章") data.put("user_read", version)
             queue(data, StudyPolicy.event(action, version, null))
         }; changed(id)
     }
     fun schedule(id: String, minutes: Int, purpose: String) {
-        store.update(bookKey(id)) { data ->
+        updateBook(id) { data ->
             check(data.has("id"))
-            val event = StudyPolicy.event("助手安排继续阅读或写作：$purpose", null, null)
+            val event = StudyPolicy.event("助手安排继续阅读或写作：${dated(purpose)}", null, null)
                 .put("at", System.currentTimeMillis() + minutes * 60000L)
             queue(data, event)
         }; changed(id)
@@ -191,7 +301,7 @@ class StudyStore(private val context: Context, val role: String) {
         require(!(offset in 1 until text.length && Character.isLowSurrogate(text[offset]) && Character.isHighSurrogate(text[offset - 1]))) { "offset 不能位于一个字符中间" }
         var end = minOf(offset + 6000, text.length)
         if (end < text.length && Character.isLowSurrogate(text[end]) && Character.isHighSurrogate(text[end - 1])) end--
-        store.update(bookKey(id)) { it.put("ai_read", JSONObject().put("version", version).put("offset", end).put("at", System.currentTimeMillis())) }
+        updateBook(id) { check(!StudyRemoval.versionRemoved(it, version)) { "此章节已删除" }; it.put("ai_read", JSONObject().put("version", version).put("offset", end).put("at", System.currentTimeMillis())) }
         changed(id)
         val annotations = book(id)
         SurpriseEvents.signal(context, role, SurpriseSide.ASSISTANT, "chapter", record.getString("title").trim())
@@ -204,12 +314,12 @@ class StudyStore(private val context: Context, val role: String) {
                         .put("drawing_image", note.optString("drawing_image"))
                 })).put("note_details", "完整留言、照片与手绘请用 notes 查询")
     }
-    fun acknowledge(id: String) { store.update(bookKey(id)) { data ->
+    fun acknowledge(id: String) { updateBook(id) { data ->
         data.getJSONArray("notes").objects().forEach { it.put("user_seen", true) }
         data.put("unread", 0)
     }; changed() }
     fun retry(id: String) {
-        store.update(bookKey(id)) { data ->
+        updateBook(id, ignoreRemoved = true) { data ->
             val answered = StudyAnnotations.answered(data)
             data.getJSONArray("events").objects().filter {
                 StudyAnnotations.needsRecovery(it) && it.optString("note") !in answered
@@ -239,7 +349,7 @@ class StudyStore(private val context: Context, val role: String) {
     }
     fun finish(id: String, eventIds: Set<String>, state: String, error: String = "") {
         require(state in setOf("handled", "failed", "unknown", "deferred"))
-        store.update(bookKey(id)) { data ->
+        updateBook(id, ignoreRemoved = true) { data ->
             val answered = StudyAnnotations.answered(data)
             data.getJSONArray("events").objects().filter { it.getString("id") in eventIds }.forEach { event ->
                 val saved = StudyAnnotations.isAnnotation(event) && event.getString("note") in answered
@@ -262,16 +372,16 @@ class StudyStore(private val context: Context, val role: String) {
     }
     fun claim(id: String, eventIds: Set<String>): Boolean = synchronized(StudyStore::class.java) {
         var claimed = false
-        store.update(bookKey(id)) { data ->
+        updateBook(id, ignoreRemoved = true) { data ->
             val events = data.getJSONArray("events").objects()
             val rows = events.filter { it.getString("id") in eventIds }
-            if (rows.size != eventIds.size || rows.any { !StudyAnnotations.deliverable(it, autoAnnotationReplies(), System.currentTimeMillis()) }) return@update
+            if (rows.size != eventIds.size || rows.any { !StudyAnnotations.deliverable(it, autoAnnotationReplies(), System.currentTimeMillis()) }) return@updateBook
             val reminders = rows.filter { it.has("recovery_of") && !StudyAnnotations.isAnnotation(it) }
             if (reminders.isNotEmpty()) {
                 val byId = events.associateBy { it.getString("id") }
                 val broken = reminders.filter { originalEvent(it, byId) == null }
                 broken.forEach { it.put("state", "failed").put("error", "无法核对原书房事件，未发送提醒。请先核对本书记录。") }
-                if (broken.isNotEmpty()) return@update
+                if (broken.isNotEmpty()) return@updateBook
             }
             // A reply can land between selection and claim (or in a later chat). Drop
             // answered targets and let the next selection build a fresh, exact prompt.
@@ -279,7 +389,7 @@ class StudyStore(private val context: Context, val role: String) {
                 val answered = StudyAnnotations.answered(data)
                 val done = rows.filter { it.optString("note") in answered }
                 done.forEach { it.put("state", "handled").put("error", "").remove("retry_at") }
-                if (done.isNotEmpty()) return@update
+                if (done.isNotEmpty()) return@updateBook
             }
             rows.forEach {
                 if (StudyAnnotations.isAnnotation(it)) it.put("attempt", it.optInt("attempt") + 1).remove("retry_at")
@@ -302,12 +412,20 @@ class StudyStore(private val context: Context, val role: String) {
         val notes = JSONArray(); val events = JSONArray()
         for (i in maxOf(0, recent.length() - 3) until recent.length()) {
             val id = recent.getString(i)
-            store.readArrayTail(bookKey(id), "notes", 3).objects().forEach { n ->
+            val snapshot = store.syncLocked(bookKey(id)) {
+                // Ordinary activity reads retain the bounded tail path. Only books with
+                // a deletion receipt need projection against a potentially old snapshot.
+                if (receipts.hasReceipt(id)) manifest(id)
+                else JSONObject().put("notes", store.readArrayTail(bookKey(id), "notes", 3))
+                    .put("events", store.readArrayTail(bookKey(id), "events", 3))
+            }
+            if (snapshot.optBoolean("deleted")) continue
+            snapshot.optJSONArray("notes").objects().takeLast(3).forEach { n ->
                 notes.put(JSONObject().put("book", id).put("reply_id", n.getString("id")).put("version", n.opt("version"))
                     .put("reply_to", n.opt("reply_to")).put("author", n.getString("author")).put("at", n.getLong("at"))
                     .put("text_excerpt", StudyAnnotations.excerpt(n.getString("text"))).put("saved", true))
             }
-            store.readArrayTail(bookKey(id), "events", 3).objects().forEach { e ->
+            snapshot.optJSONArray("events").objects().takeLast(3).forEach { e ->
                 events.put(JSONObject().put("book", id).put("event_id", e.getString("id")).put("state", e.getString("state"))
                     .put("error", e.optString("error")))
             }
@@ -378,7 +496,7 @@ class StudyStore(private val context: Context, val role: String) {
             if (books.objects().none { it.getString("id") == id })
                 data.put("books", books.put(JSONObject().put("id", id)))
         }
-        changed(id)
+        refreshDeletion(id, manifest(id))
     }
 
     private fun changed(bookId: String? = null) {

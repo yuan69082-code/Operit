@@ -1313,7 +1313,8 @@ object AIMessageManager {
                     context.getString(if (summaryConfig.aiReviewEnabled) R.string.conversation_summary_reviewed
                         else R.string.conversation_summary_saving)
                 )
-                val finalSummary = reviewedSummary
+                val finalSummary = com.ai.assistance.operit.core.chronology.CalendarYears
+                    .generatedNarrative(reviewedSummary)
                 // Some OpenAI-compatible gateways return a successful stream containing a
                 // refusal marker after partially generating text. Never commit that fragment.
                 check(!finalSummary.contains("<claude-gateway-notice>", ignoreCase = true) &&

@@ -308,6 +308,7 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
                     val ids = db.query("SELECT messageId FROM messages WHERE ${keySql(kind, "")}=? ORDER BY messageId", arrayOf(key)).use { c ->
                         buildList { while (c.moveToNext()) add(c.getLong(0)) }
                     }
+                    val retainSummary = com.ai.assistance.operit.core.chronology.SummaryYearSql(db).synced(old, payload)
                     // Update existing row IDs in place, including all sibling messages.
                     // A remote group shrinking is an explicit synchronized deletion, not deduplication.
                     rows.forEachIndexed { index, item ->
@@ -316,6 +317,7 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
                         else db.insert("messages", SQLiteDatabase.CONFLICT_ABORT, itemValues)
                     }
                     ids.drop(rows.size).forEach { db.delete("messages", "messageId=?", arrayOf(it)) }
+                    retainSummary?.invoke()
                 } else if (old != null) {
                     db.update(tables.getValue(kind), SQLiteDatabase.CONFLICT_ABORT, values, "${keySql(kind, "") }=?", arrayOf(key))
                 } else {

@@ -608,7 +608,12 @@ class MemoryViewModel(
      */
     fun updateChunkContent(chunkId: Long, newContent: String) {
         viewModelScope.launch {
-            repository.updateChunk(chunkId, newContent)
+            try {
+                repository.updateChunk(chunkId, newContent)
+            } catch (e: IllegalArgumentException) {
+                _uiState.update { it.copy(error = e.message) }
+                return@launch
+            }
             // 可选：更新后刷新当前文档的区块列表
             val memoryId = _uiState.value.selectedMemory?.id ?: return@launch
             val chunks = repository.getChunksForMemory(memoryId)

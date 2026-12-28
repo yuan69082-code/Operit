@@ -1,16 +1,26 @@
 package com.ai.assistance.operit.core.companion
 
+import com.ai.assistance.operit.core.chronology.CalendarYears
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal enum class SurpriseSide { USER, ASSISTANT }
+
+/** Host-generated envelope metadata. Never build the notice from a tool's private text. */
+internal data class SurpriseNotice(
+    val id: String, val stage: String, val label: String, val at: Long, val end: Long = 0L
+) {
+    val appointment get() = stage == "reserved"
+    val key get() = if (appointment) "$id-$at-$end" else "$id-$stage"
+}
 
 /** One role's private document. Every operation, including direct ID lookups, uses the same
  * viewer-specific envelope. Only explicitly projected fields can leave this class. */
 internal class SurpriseMailbox(
     private val data: JSONObject,
     private val side: SurpriseSide,
-    private val now: Long
+    private val now: Long,
+    private val role: String? = null
 ) {
     private val items get() = if (data.has("items")) data.getJSONArray("items") else JSONArray()
     private val newestFirst get() = (items.length() - 1 downTo 0).asSequence().map { Envelope(it) }
@@ -25,7 +35,8 @@ internal class SurpriseMailbox(
         val opened = row.optBoolean("opened_$side")
         val anyOpened = row.optBoolean("opened_USER") || row.optBoolean("opened_ASSISTANT")
         val due = now >= row.optLong("at") || anyOpened
-        val visible = own || when {
+        val disposition = if (kind == "letter" && role != null) LetterDisposition(role, row) else null
+        val visible = if (disposition != null) disposition.visible(side, now) else own || when {
             self || kind == "draft" -> false
             kind == "egg" -> row.has("fired_at")
             row.optBoolean("secret") -> due
@@ -44,7 +55,7 @@ internal class SurpriseMailbox(
         val canContribute get() = (kind == "question" && !own && parts.length() == 0) ||
             (kind == "capsule" && !due)
         val awaitingContribution get() = !own && canContribute && (0 until parts.length()).none { mine(it) }
-        val canCancel get() = own && !anyOpened && (0 until parts.length()).all { mine(it) }
+        val canCancel get() = own && !anyOpened && !LetterDisposition.isCollected(row) && (0 until parts.length()).all { mine(it) }
 
         fun mine(i: Int) = parts.getJSONObject(i).getString("by") == side.name
 
@@ -53,16 +64,23 @@ internal class SurpriseMailbox(
                 .put("state", state).put("created_at", row.getLong("created_at"))
                 .put("can_open", state == "ready").put("can_contribute", canContribute)
                 .put("can_cancel", canCancel)
+            disposition?.project(side, now, result)
             if (row.has("at")) result.put("at", row.getLong("at"))
             if (own && kind == "letter") result.put("secret", row.getBoolean("secret"))
             val showContent = opened || (own && !self)
-            if (showContent || kind == "question") result.put("title", row.getString("title"))
+            if (showContent || kind == "question") result.put("title", LetterYears.text(row, side, "title"))
             if (summary) return result
 
             if (showContent) {
                 for (field in contentFields) {
-                    if (row.has(field)) result.put(field, row.getString(field))
+                    if (row.has(field)) result.put(field, LetterYears.text(row, side, field))
                 }
+            }
+            // An existing reply stays readable. A withdrawn or discarded parent is never
+            // accessible through the reply, even if a stale client still knows its id.
+            if (result.has("reply_to") && !hasVisibleParent(result.getString("reply_to"))) {
+                result.remove("reply_to")
+                result.put("reply_unavailable", true)
             }
             if (kind == "capsule" || kind == "question") {
                 val shown = JSONArray()
@@ -80,9 +98,11 @@ internal class SurpriseMailbox(
         }
     }
 
+    private fun hasVisibleParent(id: String) = newestFirst.any { it.id == id && it.visible }
+
     private fun lookup(id: String): Envelope {
         require(id.isNotBlank()) { "请指定要操作的信件。" }
-        return newestFirst.firstOrNull { it.visible && it.id == id } ?: error("找不到这封信。")
+        return newestFirst.singleOrNull { it.id == id }?.takeIf { it.visible } ?: error("找不到这封信。")
     }
 
     fun execute(action: String, details: JSONObject, newId: String? = null): JSONObject {
@@ -96,6 +116,12 @@ internal class SurpriseMailbox(
         val item = lookup(details.optString("id"))
         when (action) {
             "get" -> return item.view()
+            "collect", "uncollect", "discard", "delete" -> {
+                val letter = checkNotNull(item.disposition) { "此操作仅适用于当前角色的信件。" }
+                val receipt = letter.apply(side, now, action, item.id, details.optString("expected_version"))
+                if (LetterDisposition.isDeleted(item.row)) LetterDisposition.retire(data, item.index)
+                return receipt
+            }
             "open" -> {
                 if (item.opened) return item.view()
                 check(item.state == "ready") { "现在还不能拆开。" }
@@ -112,11 +138,21 @@ internal class SurpriseMailbox(
                 for (name in draftFields) {
                     if (item.row.has(name)) fields.put(name, item.row.get(name))
                 }
+                // Do not strand an existing reply draft after removal of the original.
+                // Newly supplied references still pass the normal compose checks.
+                if (fields.has("reply_to") && !hasVisibleParent(fields.getString("reply_to"))) {
+                    fields.remove("reply_to")
+                }
                 details.keys().forEach { name -> fields.put(name, details.get(name)) }
                 if (action == "edit") fields.put("kind", "draft")
                 else require(fields.optString("kind") != "draft") { "请选择寄出方式。" }
                 val row = compose(fields, item.id, if (action == "edit") item.row.getLong("created_at") else null)
                 if (action == "send") {
+                    // Keep the public draft ID for existing replies. Offline sends of that
+                    // draft are separate deliveries, even at the same millisecond.
+                    row.put("delivery_id", java.util.UUID.randomUUID().toString())
+                    if (row.getString("kind") == "letter")
+                        row.put("draft_source", LetterDisposition.draftFingerprint(item.row))
                     items.remove(item.index)
                     items.put(row)
                     return Envelope(items.length() - 1).view()
@@ -137,7 +173,9 @@ internal class SurpriseMailbox(
     private fun compose(fields: JSONObject, id: String, created: Long?): JSONObject {
         val kind = fields.optString("kind")
         require(kind in kinds) { "请选择信件、胶囊、同题、彩蛋或草稿。" }
-        val title = fields.optString("title").trim()
+        val calendar = CalendarYears.Context(CalendarYears.Source.PROSE)
+        val rawTitle = fields.optString("title").trim()
+        val title = if (kind == "letter") CalendarYears.forSave(rawTitle, calendar) else rawTitle
         val signature = fields.optString("signature").trim()
         val paper = fields.optString("stationery", "cream")
         val at = fields.optLong("at")
@@ -171,7 +209,10 @@ internal class SurpriseMailbox(
     }
 
     private fun content(fields: JSONObject, kind: String): JSONObject {
-        val body = fields.optString("body")
+        // Sending an old draft is not evidence that its relative dates refer to today.
+        val original = fields.optString("body")
+        val body = if (kind == "letter") CalendarYears.forSave(original,
+            CalendarYears.Context(CalendarYears.Source.PROSE)) else original
         val media = fields.optString("media")
         require(body.length <= 12000) { "正文最多 12000 字。" }
         require(media.isEmpty() || uuid.matches(media)) { "附件编号无效。" }
@@ -193,6 +234,7 @@ internal class SurpriseMailbox(
             item.visible && when (folder) {
                 "pending" -> item.state == "ready" || item.awaitingContribution
                 "draft" -> item.kind == "draft"
+                "collected" -> !item.own && item.kind == "letter" && LetterDisposition.isCollected(item.row)
                 "inbox" -> !item.own || item.self
                 "sent" -> item.own && !item.self && item.kind != "draft"
                 else -> true
@@ -283,6 +325,7 @@ internal class SurpriseMailbox(
     internal fun hasFutureDelivery(): Boolean {
         require(side == SurpriseSide.ASSISTANT)
         return newestFirst.any { !it.senderOnly && (!it.self || it.own) && !it.opened &&
+            (it.kind != "letter" || !LetterDisposition.isDiscarded(it.row)) &&
             it.row.optLong("at") > now && it.kind != "draft" && (it.kind != "question" || it.parts.length() > 0) }
     }
 
@@ -308,6 +351,7 @@ internal class SurpriseMailbox(
         val allowed = when (action) {
             "list" -> listFields
             "get", "open", "cancel" -> setOf("id")
+            "collect", "uncollect", "discard", "delete" -> setOf("id", "expected_version")
             "contribute" -> setOf("id", "body", "media")
             "create" -> createFields
             "edit" -> draftFields + "id"
@@ -331,7 +375,7 @@ internal class SurpriseMailbox(
         val timedKinds = setOf("letter", "capsule", "question")
         val selfKinds = setOf("letter", "capsule")
         val stationery = setOf("cream", "mint", "rose")
-        val folders = setOf("all", "inbox", "sent", "draft", "pending")
+        val folders = setOf("all", "inbox", "sent", "draft", "pending", "collected")
         val listFields = setOf("folder", "offset", "limit")
         val draftFields = setOf("title", "body", "signature", "stationery", "media", "reply_to")
         val createFields = draftFields + setOf("kind", "at", "self", "secret", "trigger", "key")

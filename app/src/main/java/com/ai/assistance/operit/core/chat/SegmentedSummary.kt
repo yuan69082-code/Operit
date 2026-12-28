@@ -4,6 +4,7 @@ import com.ai.assistance.operit.api.chat.EnhancedAIService
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.core.config.SummaryFidelityPrompts
+import com.ai.assistance.operit.core.chronology.CalendarYears
 import com.ai.assistance.operit.data.model.ChatMessage
 import com.ai.assistance.operit.data.model.FunctionType
 import com.ai.assistance.operit.util.ChatMarkupRegex
@@ -21,7 +22,7 @@ internal object SegmentedSummary {
     const val HEADER = "【窗口段落】"
     const val END = "──段落完──"
     private const val KEEP_FULL = 12
-    private val fmt = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+    private val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
     private val rangeHeader = Regex("""^§\s*起#(\d+)\s*止#(\d+)(?:\s+续接=(@?\d+))?\s*[｜|]\s*(.*)$""")
     // Some models append the continuation index after the event title instead of
     // between the message numbers and the separator.
@@ -90,7 +91,7 @@ internal object SegmentedSummary {
         你在替这个窗口里的 AI 记分段笔记。${SummaryAddress.rule(userAddress)}这是软件内部步骤，不要继续聊天，不调用工具。
         把新消息按"一件事"切成段，每段格式严格如下（不加代码围栏，不写别的）：
         § 起#a 止#b｜已结束 或 悬着｜标题（20字内，直接说是什么事，比如"你和我文字做爱""改压缩方案"）
-        时间：MM月dd日 HH:mm 到 HH:mm（还没结束就写"MM月dd日 HH:mm 开始，悬着未结束"）
+        起止时间由软件根据编号写入，不另填时间栏。正文中的具体公历日期要按原文写明年份，无法确认时在日期后标注“（年份待核对）”。
         内容：只写事件精华，发生了什么、结果或未决点，通常80字以内，近期具体事实可到160字。保留谁在何时做了什么、具体对象、数量、结果及明确纠正；吃过什么、何时吃完等已说清的事实不能只剩“聊吃饭”。不相干的生活事实单独成段，不埋进另一件事的经过。不要复述对话来回或写详细分析；其余细节按索引回原文。
         值不值得回顾：值得/一般/不必，加半句理由，总共不超过25字。
         规则：
@@ -174,9 +175,15 @@ internal object SegmentedSummary {
                 if (previous != null) {
                     require(b != "0" && to >= previous.to) { "续接必须引用较新的实际进展" }
                 }
-                current = StringBuilder().appendLine("§ $cleanTitle").appendLine("索引：chat_id=$chatId from=$from to=$to")
-            } else if (current != null && line.isNotBlank() && !line.startsWith("索引：") && !line.startsWith("我的感受")) {
-                current!!.appendLine(line)
+                val title = "§ " + CalendarYears.generatedNarrative(cleanTitle)
+                val until = if (isOpen(title)) " 开始，悬着未结束" else " 到 " + time(to)
+                // Only the conversation interval comes from message ids. Narrated events
+                // can refer to another year, and verbatim feelings are added separately.
+                current = StringBuilder().appendLine(title).appendLine("索引：chat_id=$chatId from=$from to=$to")
+                    .appendLine("时间：" + time(from) + until)
+            } else if (current != null && line.isNotBlank() && !line.startsWith("索引：") && !line.startsWith("我的感受")
+                && !line.startsWith("时间：") && !line.startsWith("时间:")) {
+                current!!.appendLine(CalendarYears.generatedNarrative(line))
             }
         }
         current?.let { blocks += it.toString().trim() }

@@ -106,7 +106,8 @@ private fun drawingPoints(array: JSONArray): List<List<Offset>> = (0 until array
 
 @Composable
 internal fun StudyNote(note: JSONObject, name: String, reply: ((JSONObject) -> Unit)? = null,
-                       replyName: String? = null, unread: Boolean = false, seen: ((String) -> Unit)? = null) {
+                       replyName: String? = null, unread: Boolean = false, seen: ((String) -> Unit)? = null,
+                       remove: ((JSONObject) -> Unit)? = null) {
     val color = studyInk(note.getString("color"))
     val id = note.getString("id")
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -130,17 +131,24 @@ internal fun StudyNote(note: JSONObject, name: String, reply: ((JSONObject) -> U
         if (note.getString("text").isNotEmpty()) Text(note.getString("text"), color = color, fontFamily = studyFont(note.getString("font")), fontSize = 19.sp)
         if (note.getJSONArray("lines").length() > 0) StudyDrawing(drawingPoints(note.getJSONArray("lines")), color)
         StudyPhotos(note.getJSONArray("photos"))
-        if (reply != null) TextButton(onClick = { reply(note) }) { Text("回复这条留言") }
+        if (note.optBoolean("parent_deleted")) Text("原留言已删除", style = MaterialTheme.typography.labelSmall)
+        if (note.optBoolean("anchor_deleted")) Text("原章节已删除", style = MaterialTheme.typography.labelSmall)
+        Row {
+            if (reply != null && !note.optBoolean("anchor_deleted"))
+                TextButton(onClick = { reply(note) }) { Text("回复这条留言") }
+            if (remove != null) TextButton(onClick = { remove(note) }) { Text("删除这条留言") }
+        }
     }
 }
 
 @Composable
 internal fun StudyThread(thread: StudyAnnotations.Thread, name: String, reply: ((JSONObject) -> Unit)?,
-                         unread: (JSONObject) -> Boolean = { false }, seen: ((String) -> Unit)? = null) {
+                         unread: (JSONObject) -> Boolean = { false }, seen: ((String) -> Unit)? = null,
+                         remove: ((JSONObject) -> Unit)? = null) {
     val byId = thread.notes.associateBy { it.getString("id") }
     thread.notes.forEach { note -> key(note.getString("id")) {
         val parent = byId[note.optString("reply_to")]
-        StudyNote(note, name, reply, parent?.let { if (it.getString("author") == "user") "你" else name }, unread(note), seen)
+        StudyNote(note, name, reply, parent?.let { if (it.getString("author") == "user") "你" else name }, unread(note), seen, remove)
     } }
 }
 
@@ -148,7 +156,8 @@ internal fun StudyThread(thread: StudyAnnotations.Thread, name: String, reply: (
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun StudyAnnotatedText(body: String, version: String, notes: List<JSONObject>, size: Int, name: String, baseOffset: Int = 0, focusStart: Int? = null, focusEnd: Int? = null, reply: ((JSONObject) -> Unit)? = null,
-                               unread: (JSONObject) -> Boolean = { false }, seen: ((String) -> Unit)? = null, annotate: (Int, Int, String) -> Unit) {
+                               unread: (JSONObject) -> Boolean = { false }, seen: ((String) -> Unit)? = null,
+                               remove: ((JSONObject) -> Unit)? = null, annotate: (Int, Int, String) -> Unit) {
     val paragraphs = remember(body) { Regex("[^\\n]+(?:\\n|$)").findAll(body).toList() }
     paragraphs.forEach { paragraph -> key(version, paragraph.range.first) {
         val start = baseOffset + paragraph.range.first
@@ -184,7 +193,7 @@ internal fun StudyAnnotatedText(body: String, version: String, notes: List<JSONO
             annotate(start + from, start + end, text.substring(from, end))
         }) { Text("给选中文字划线留言") }
         StudyAnnotations.threads(active.filter { it.getInt("end") <= start + text.length }).forEach {
-            StudyThread(it, name, reply, unread, seen)
+            StudyThread(it, name, reply, unread, seen, remove)
         }
     } }
 }

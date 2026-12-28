@@ -1,5 +1,8 @@
 package com.ai.assistance.operit.core.memory
 
+import com.ai.assistance.operit.core.chronology.CalendarYears
+import com.ai.assistance.operit.core.chronology.MemoryYearText
+
 import android.content.Context
 import org.json.JSONObject
 
@@ -42,6 +45,8 @@ internal object DailyMemoryTool {
             .put("tags", details.opt("tags") ?: org.json.JSONArray()).put("layer", details.opt("layer") ?: 2)
             .put("importance", details.opt("importance") ?: 0.7).put("state", "active")
             .put("protected", details.opt("protected") ?: (kind in setOf("account", "commitment")))
+        for (key in listOf("title", "text")) if (details.has(key))
+            memory.put(key, CalendarYears.generatedNarrative(memory.getString(key)))
         val point = DailyMemoryContract.Point(evidence.getString("source"), evidence.getInt("start"), quote)
         return JSONObject().put("operation_id", "quote:" + point.id).put("memory", memory)
             .put("change", "development").put("reason", details.optString("reason", "对话中即时记录用户原话"))
@@ -180,6 +185,9 @@ internal object DailyMemoryTool {
                 val version = DailyMemoryContract.integer(details, "expected_version", 1, Int.MAX_VALUE.toLong()).toInt()
                 val reason = DailyMemoryContract.text(details, "reason", 800)
                 val payload = details.optJSONObject("payload") ?: throw DailyMemoryContract.Issue("payload", "请填 edit_draft 表中的草稿对象")
+                if (reason.startsWith(MemoryYearText.REASON + " year:"))
+                    throw DailyMemoryContract.Issue("reason", "该原因只用于用户的日期校对")
+                MemoryYearText.generated(payload)
                 val checked = store.amendDraft(actor, requiredId(), version, payload, reason, validateOnly = true)
                 if (checked.optBoolean("unchanged")) return checked
                 DailyMemoryCloud(context).draft(actor, "edit", requiredId(), details)
@@ -194,7 +202,16 @@ internal object DailyMemoryTool {
                 DailyMemoryPublisher(context).repairNextIndex(actor)
                 store.status(actor)
             }
-            "save" -> DailyMemoryPublisher(context).save(actor, if (details.has("quote")) quickSave(context, actor, chat, details) else details, chat)
+            "save" -> {
+                val input = if (details.has("quote")) quickSave(context, actor, chat, details) else {
+                    if (details.optString("operation_id").startsWith("year:"))
+                        throw DailyMemoryContract.Issue("operation_id", "请使用本次表格的操作号")
+                    val fresh = JSONObject(details.toString())
+                    fresh.optJSONObject("memory")?.let(MemoryYearText::generated)
+                    fresh
+                }
+                DailyMemoryPublisher(context).save(actor, input, chat)
+            }
             "get", "history" -> {
                 require(offset >= 0)
                 if (action == "get") return DailyMemoryIndex(context).detail(actor, requiredId(), offset).also {

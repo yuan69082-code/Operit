@@ -765,44 +765,30 @@ class MemoryDocumentsProvider : DocumentsProvider() {
     private fun applyWrittenContentToMemory(repo: MemoryRepository, uuid: String, writtenText: String) {
         runBlocking {
             val memory = repo.findMemoryByUuid(uuid) ?: return@runBlocking
-            try {
-                val json = JSONObject(writtenText)
-                val newTitle = json.optString("title", memory.title)
-                val requestedContent = json.optString("content", memory.content)
-                val newContentType = json.optString("contentType", memory.contentType)
-                val newSource = json.optString("source", memory.source)
-                val newCredibility = json.optDouble("credibility", memory.credibility.toDouble()).toFloat()
-                val newImportance = json.optDouble("importance", memory.importance.toDouble()).toFloat()
-
-                repo.updateMemory(
-                    memory = memory,
-                    newTitle = newTitle,
-                    newContent = if (memory.isDocumentNode) memory.content else requestedContent,
-                    newContentType = newContentType,
-                    newSource = newSource,
-                    newCredibility = newCredibility,
-                    newImportance = newImportance,
-                    // File content writes must not implicitly relocate the document.
-                    newFolderPath = memory.folderPath,
-                    newTags = null
-                )
-            } catch (e: Exception) {
+            // Only a parse failure denotes a plain-text write. A rejected JSON
+            // edit must never be retried with the whole envelope as note content.
+            val json = try {
+                JSONObject(writtenText)
+            } catch (e: org.json.JSONException) {
                 if (memory.isDocumentNode) {
                     AppLogger.w(TAG, "Ignoring non-JSON write for document memory uuid=$uuid", e)
                     return@runBlocking
                 }
-                repo.updateMemory(
-                    memory = memory,
-                    newTitle = memory.title,
-                    newContent = writtenText,
-                    newContentType = "text/plain",
-                    newSource = memory.source,
-                    newCredibility = memory.credibility,
-                    newImportance = memory.importance,
-                    newFolderPath = memory.folderPath,
-                    newTags = null
-                )
+                null
             }
+            repo.updateMemory(
+                memory = memory,
+                newTitle = json?.optString("title", memory.title) ?: memory.title,
+                newContent = if (memory.isDocumentNode) memory.content
+                    else json?.optString("content", memory.content) ?: writtenText,
+                newContentType = json?.optString("contentType", memory.contentType) ?: "text/plain",
+                newSource = json?.optString("source", memory.source) ?: memory.source,
+                newCredibility = json?.optDouble("credibility", memory.credibility.toDouble())?.toFloat() ?: memory.credibility,
+                newImportance = json?.optDouble("importance", memory.importance.toDouble())?.toFloat() ?: memory.importance,
+                // File content writes must not implicitly relocate the document.
+                newFolderPath = memory.folderPath,
+                newTags = null
+            )
         }
     }
 

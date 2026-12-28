@@ -1,5 +1,7 @@
 package com.ai.assistance.operit.core.memory
 
+import com.ai.assistance.operit.core.chronology.MemoryYearText
+
 import android.content.Context
 import android.database.Cursor
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -349,7 +351,13 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         }
         return null
     }
-    fun registerRecord(actor: String, uuid: String, version: Int, memory: JSONObject, sourceAt: Long, receipt: String, now: Long) {
+    fun registerRecord(actor: String, uuid: String, version: Int, memory: JSONObject, sourceAt: Long, receipt: String, now: Long, yearRevision: Boolean = false) {
+        if (yearRevision && version > 1 && record(actor, uuid) != null) {
+            // A date correction is not a new review, interaction or change of protection.
+            db.execSQL("UPDATE dm_record SET version=?,title=?,receipt=? WHERE actor=? AND uuid=?",
+                arrayOf<Any>(version, memory.getString("title"), receipt, actor, uuid))
+            return
+        }
         val day = effectiveDays(actor)
         val layer = memory.getInt("layer")
         val interval = when (layer) { 1 -> 3; 2 -> 14; else -> 60 }
@@ -390,6 +398,31 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         arrayOf<Any>(actor, row.getString("id"), row.getInt("version"), row.getJSONObject("payload").toString(),
             row.getString("state"), row.getString("result"), reason.take(800), System.currentTimeMillis()))
 
+
+    /** Exclude withdrawn, consumed or discarded drafts. The formal body comes from its
+     * acknowledged operation, never an older keyword or vector projection. */
+    internal fun yearPage(actor: String, pool: Boolean, after: String): List<JSONObject> {
+        val sql = if (pool) """SELECT id, version, payload FROM dm_draft
+            WHERE actor=? AND id>? AND state IN ('pending','deferred') ORDER BY id LIMIT 48"""
+        else """SELECT r.uuid AS id,r.version,o.request AS payload FROM dm_record r
+            JOIN dm_operation o ON r.actor=o.actor AND r.receipt=o.id AND o.state='saved'
+            WHERE r.actor=? AND r.uuid>? ORDER BY r.uuid LIMIT 48"""
+        return rows(sql, actor, after).onEach { it.put("payload", JSONObject(it.getString("payload"))) }
+    }
+
+    internal fun yearSource(actor: String, id: String) = one(
+        "SELECT day,chat,author,text,start FROM dm_source WHERE actor=? AND id=?", actor, id)
+
+    internal fun yearDraft(actor: String, id: String): JSONObject? = one(
+        "SELECT version,payload FROM dm_draft WHERE actor=? AND id=? AND state IN ('pending','deferred')", actor, id)
+        ?.apply { put("payload", JSONObject(getString("payload"))) }
+
+    // The history insert and draft update already share a transaction. A later real edit
+    // cannot make an interrupted revision claim a different version.
+    internal fun yearDraftCommitted(actor: String, id: String, expected: Int, reason: String) =
+        one("SELECT reason FROM dm_draft_history WHERE actor=? AND id=? AND version=?", actor, id, expected)
+            ?.getString("reason") == reason
+
     fun amendDraft(actor: String, id: String, expected: Int, payload: JSONObject, reason: String, validateOnly: Boolean = false): JSONObject = transaction {
         require(reason.isNotBlank() && reason.length <= 800)
         val old = draft(actor, id)
@@ -397,6 +430,11 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         val evidence = DailyMemoryContract.array(payload, "evidence", 1)
         val sources = (0 until evidence.length()).map { evidence.getJSONObject(it).getString("source") }.distinct().associateWith { source(actor, it) }
         val clean = DailyMemoryContract.draft(payload, sources)
+        val dateOnly = reason.startsWith(MemoryYearText.REASON + " ") &&
+            MemoryYearText.operation.matches(reason.removePrefix(MemoryYearText.REASON + " "))
+        if (dateOnly) require(MemoryYearText.sameEvidence(old.getJSONObject("payload"), clean, ::canonical)) {
+            "补年不能修改原始依据或草稿属性"
+        }
         if (old.getInt("version") == expected + 1 && canonical(clean) == canonical(old.getJSONObject("payload"))) return@transaction old
         require(old.getInt("version") == expected && old.getString("state") in setOf("pending", "deferred")) { "池条目已变化或已处理，先重读当前版本" }
         if (validateOnly && DailyMemoryReflection.samePublication(clean, old.getJSONObject("payload")))
@@ -405,7 +443,9 @@ internal class DailyMemoryStore(private val db: SupportSQLiteDatabase) {
         require((0 until original.length()).any { original.getJSONObject(it).getString("source") in sources }) { "修订须保留与原条目的来源联系；新事件单独保存" }
         if (validateOnly) return@transaction JSONObject().put("validated", true)
         snapshotDraft(actor, old, reason)
-        db.execSQL("UPDATE dm_draft SET payload=?,version=version+1,state='pending',result='',review_after=0 WHERE actor=? AND id=?",
+        if (dateOnly) db.execSQL("UPDATE dm_draft SET payload=?,version=version+1 WHERE actor=? AND id=?",
+            arrayOf<Any>(clean.toString(), actor, id))
+        else db.execSQL("UPDATE dm_draft SET payload=?,version=version+1,state='pending',result='',review_after=0 WHERE actor=? AND id=?",
             arrayOf<Any>(clean.toString(), actor, id))
         draft(actor, id)
     }

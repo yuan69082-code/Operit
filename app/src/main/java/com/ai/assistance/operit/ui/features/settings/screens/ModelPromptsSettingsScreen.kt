@@ -721,7 +721,7 @@ fun ModelPromptsSettingsScreen(
                 name = "${card.name}" + context.getString(R.string.card_copy_suffix),
                 isDefault = false
             )
-            val newCardId = characterCardManager.createCharacterCard(duplicatedCard)
+            val newCardId = characterCardManager.importCharacterCardText(duplicatedCard)
             characterCardManager.cloneBindingsFromCharacterCard(card.id, newCardId)
             activePromptManager.saveCustomChatTitleForPrompt(
                 ActivePrompt.CharacterCard(newCardId),

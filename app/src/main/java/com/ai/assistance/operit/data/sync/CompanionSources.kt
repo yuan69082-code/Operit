@@ -34,6 +34,8 @@ internal class StudySource(context: Context, private val role: String,
     override val domain = "study"
     private val store = CompanionStore(context)
     private val study = StudyStore(context, role)
+    private val removals = com.ai.assistance.operit.core.companion.RoomRemovals(context, role)
+    fun receiveRemovals(rows: org.json.JSONArray) = removals.receive(rows)
     private val idPattern = Regex("[a-f0-9-]{36}")
 
     private fun scope(key: String): String {
@@ -61,27 +63,40 @@ internal class StudySource(context: Context, private val role: String,
 
     override fun generation() = CompanionStore.studyChanges.get()
 
+    override fun merge(key: String, base: JSONObject?, local: JSONObject?, remote: JSONObject?): CompanionMerge.Result {
+        val decision = CompanionMerge.merge(key, base, local, remote)
+        if (!key.startsWith("book:")) return decision
+        val merged = requireNotNull(decision.value)
+        val live = study.mergeManifest(merged, *listOfNotNull(local, remote).toTypedArray())
+        return CompanionMerge.Result(live, decision.preserve)
+    }
+
     override fun keys(): List<String> = buildList {
         add("settings")
         val index = store.read("study-index:$role").optJSONArray("books") ?: return@buildList
         for (i in 0 until index.length()) {
             val id = index.getJSONObject(i).getString("id")
             // Bodies are committed before the corresponding manifest on both sides.
-            for (version in versions(study.book(id))) add("chapter:$id:$version")
+            for (version in versions(study.manifest(id))) add("chapter:$id:$version")
             add("book:$id")
         }
     }
 
     override fun read(key: String) = if (key == "settings") JSONObject().put("auto", study.autoAnnotationReplies()).apply {
             pair?.let { put("replicas_v1", it.flags) }
+            removals.export().let { if (it.length() != 0) put("room_removals_v1", it) }
         }
-        else store.read(scope(key)).takeIf { it.length() != 0 }
+        else if (key.startsWith("book:")) {
+            scope(key)
+            study.manifest(key.substringAfter(':')).takeIf { it.length() != 0 }
+        } else store.read(scope(key)).takeIf { it.length() != 0 }
 
     override suspend fun apply(key: String, expected: String?, row: JSONObject?) {
         requireNotNull(row)
         if (key == "settings") {
             pair?.observe(row.optInt("replicas_v1"))
             study.receiveAnnotationSetting(JSONObject(requireNotNull(expected)).getBoolean("auto"), row.getBoolean("auto"))
+            row.optJSONArray("room_removals_v1")?.let(removals::receive)
             return
         }
         val target = scope(key)
@@ -108,6 +123,7 @@ internal class StudySource(context: Context, private val role: String,
                     val original = JSONObject(old)
                     require(original.getString("id") == row.getString("id"))
                 }
+                if (book) study.rememberManifest(row)
                 store.update(target) { current -> current.replaceFields(row) }
             }
         }
@@ -264,6 +280,14 @@ internal class LegacySource(context: Context, val profile: String) : CompanionSo
     private val subscription = box.subscribe().onlyChanges().observer { changes.incrementAndGet() }
 
     override fun generation() = changes.get()
+    override fun merge(key: String, base: JSONObject?, local: JSONObject?, remote: JSONObject?): CompanionMerge.Result {
+        // The same ancestor was edited on both phones. A date-only patch must not
+        // overwrite a concurrent manual edit or resurrect a deleted note.
+        val years = com.ai.assistance.operit.core.chronology.MemoryYearText
+        if (years.isLatestCorrection(remote) && base?.toString() != local?.toString() &&
+            !years.isLatestCorrection(local)) return CompanionMerge.Result(local, false)
+        return CompanionMerge.merge(key, base, local, remote)
+    }
     override fun keys() = repository.replicaIds()
     override fun read(key: String) = repository.replicaRead(key)
     override suspend fun apply(key: String, expected: String?, row: JSONObject?) = repository.replicaApply(key, expected, row)

@@ -117,15 +117,23 @@ class MemorySpaceProfileDocumentRepository private constructor(private val conte
         return source.read(::allowed, { cards.memoryGeneration(source.actor) }, ::load)
     }
 
+    private fun yearFile(id: String) = com.ai.assistance.operit.core.chronology.ProfileYearFile(
+        context.filesDir, context.noBackupFilesDir, id)
+
+    internal suspend fun withYearFile(id: String, work: (com.ai.assistance.operit.core.chronology.ProfileYearFile) -> Unit) {
+        // Preview never starts legacy migrations or creates missing documents.
+        check(migrationPreferences.getInt(SCHEMA_VERSION_KEY, 0) >= CURRENT_SCHEMA_VERSION)
+        writeMutex.withLock { work(yearFile(id)) }
+    }
+
     suspend fun load(memorySpaceId: String): String {
         initialize()
         val file = documentFile(memorySpaceId)
-        if (!file.exists()) {
-            writeMutex.withLock {
-                if (!file.exists()) writeAtomically(file, "")
-            }
+        return writeMutex.withLock {
+            if (File(file.path + ".bak").exists()) AtomicFile(file).openRead().close()
+            if (!file.exists()) yearFile(memorySpaceId).save("")
+            checkNotNull(yearFile(memorySpaceId).snapshot()).text
         }
-        return file.readText(StandardCharsets.UTF_8)
     }
 
     suspend fun save(memorySpaceId: String, markdown: String) {
@@ -134,7 +142,9 @@ class MemorySpaceProfileDocumentRepository private constructor(private val conte
         }
         initialize()
         writeMutex.withLock {
-            writeAtomically(documentFile(memorySpaceId), markdown)
+            val file = yearFile(memorySpaceId)
+            val previous = file.snapshot()?.text.orEmpty()
+            file.save(com.ai.assistance.operit.core.chronology.CalendarYears.edited(previous, markdown))
         }
     }
 
@@ -153,7 +163,7 @@ class MemorySpaceProfileDocumentRepository private constructor(private val conte
     suspend fun delete(memorySpaceId: String) {
         initialize()
         writeMutex.withLock {
-            documentFile(memorySpaceId).delete()
+            yearFile(memorySpaceId).delete()
             profileDirectory(memorySpaceId).delete()
         }
     }
@@ -255,7 +265,7 @@ class MemorySpaceProfileDocumentRepository private constructor(private val conte
         val file = documentFile(memorySpaceId)
         if (!file.exists()) {
             writeMutex.withLock {
-                if (!file.exists()) writeAtomically(file, "")
+                if (!file.exists()) yearFile(memorySpaceId).save("")
             }
         }
     }

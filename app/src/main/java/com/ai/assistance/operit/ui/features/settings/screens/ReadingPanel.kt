@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ai.assistance.operit.core.companion.AssistantRoom
 import com.ai.assistance.operit.core.companion.ReadingRoom
+import com.ai.assistance.operit.core.companion.RoomRecordPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -49,16 +50,22 @@ internal fun ReadingPanel(
     val context = LocalContext.current
     val reading = remember(role) { ReadingRoom(context, role) }
     val room = remember(role) { AssistantRoom(context, role) }
-    var selected by remember { mutableStateOf<JSONObject?>(null) }
-    var diary by remember { mutableStateOf<JSONObject?>(null) }
-    var editingDiary by remember { mutableStateOf(false) }
+    var selected by remember(role) { mutableStateOf<JSONObject?>(null) }
+    var diary by remember(role) { mutableStateOf<JSONObject?>(null) }
+    var editingDiary by remember(role) { mutableStateOf(false) }
+    var removalNotice by remember(role) { mutableStateOf("") }
+    fun diaryRemoved() {
+        editingDiary = false
+        diary = null
+        removalNotice = "已删除这篇日记。"
+    }
     val filter = query.orEmpty().trim()
     val searching = query != null
     val section = if (searching) "搜索" else tab
     var menu by remember { mutableStateOf(false) }
-    var sourceId by remember { mutableStateOf<String?>(null) }
-    var title by remember { mutableStateOf("") }; var address by remember { mutableStateOf("") }
-    var kind by remember { mutableStateOf("rss") }; var hours by remember { mutableStateOf("24") }
+    var sourceId by remember(role) { mutableStateOf<String?>(null) }
+    var title by remember(role) { mutableStateOf("") }; var address by remember(role) { mutableStateOf("") }
+    var kind by remember(role) { mutableStateOf("rss") }; var hours by remember(role) { mutableStateOf("24") }
     var add by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     var queueOffset by rememberSaveable(role, filter) { mutableIntStateOf(0) }
@@ -104,7 +111,40 @@ internal fun ReadingPanel(
             loadError = failure.message?.takeIf(String::isNotBlank) ?: "暂时读不到这部分书房资料"
         } finally { loading = false }
     }
-    LaunchedEffect(role, section, filter, recordKey, recordRetry) {
+    LaunchedEffect(role, revision) {
+        try {
+            val currentEntry = selected
+            val currentSource = selectedSource
+            val currentDiary = diary
+            val sourceEdit = sourceId
+            val entry = currentEntry?.let { withContext(Dispatchers.IO) { reading.entryOrNull(it.getString("id")) } }
+            if (currentEntry != null && currentEntry === selected) {
+                selected = entry
+                if (entry == null) removalNotice = "这条阅读资料已删除。"
+            }
+            if (currentSource != null) {
+                val available = withContext(Dispatchers.IO) { reading.yearRecord("source", currentSource.getString("id")) }
+                if (currentSource === selectedSource) {
+                    selectedSource = available?.let(RoomRecordPolicy::publicRow)
+                    if (available == null) removalNotice = "这处来源已删除。"
+                }
+            }
+            if (sourceEdit != null && withContext(Dispatchers.IO) { reading.yearRecord("source", sourceEdit) } == null &&
+                sourceId == sourceEdit) {
+                sourceId = null
+                title = ""
+                address = ""
+            }
+            if (currentDiary != null) {
+                val available = withContext(Dispatchers.IO) { room.diaries().any { it.getString("id") == currentDiary.getString("id") } }
+                if (!available && currentDiary === diary) diaryRemoved()
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            removalNotice = "暂时无法确认当前记录，请刷新后重试。"
+        }
+    }
+    LaunchedEffect(role, section, filter, recordKey, recordRetry, revision) {
         val key = recordKey ?: return@LaunchedEffect
         try {
             val record = withContext(Dispatchers.IO) {
@@ -143,6 +183,7 @@ internal fun ReadingPanel(
         if (!searching) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("书架", "日记", "共读", "写作", "资料", "关注来源").forEach { label -> FilterChip(tab == label, { changeSection(label) }, label = { Text(label) }) }
         }
+        if (removalNotice.isNotBlank()) Text(removalNotice, Modifier.padding(horizontal = 18.dp))
         if (loading) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("正在读取…", modifier = Modifier.padding(horizontal = 18.dp))
@@ -173,7 +214,10 @@ internal fun ReadingPanel(
           "写作" -> StudyPanel(role, name, "writing", revision)
           "资料" -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { LibraryPanel(role, revision = revision) }
           "关注来源" -> if (result != null) Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-              ReadingSources(reading, chat, result.sources, sourceId, { sourceId = it }, title, { title = it }, address, { address = it }, kind, { kind = it }, hours, { hours = it }, work)
+              ReadingSources(reading, chat, result.sources, sourceId, { sourceId = it }, title, { title = it }, address, { address = it }, kind, { kind = it }, hours, { hours = it }, work) {
+                  removalNotice = "已删除关注来源，书架中的资料仍然保留。"
+                  sourceOffset = 0
+              }
               ReadingPager(result, "sources", loading) { sourceOffset = it }
           }
           else -> {
@@ -244,7 +288,19 @@ internal fun ReadingPanel(
                     }
                 } },
                 skip = { work { reading.skip(item.getString("id")); withContext(Dispatchers.Main) { selected = null } } })
+            if (item.optBoolean("source_unavailable")) Text("原关注来源已删除，这条资料仍然保留。")
             if (shelf?.archive == true) ReadingVersions(reading, item, "entry")
+            if (item.optString("user_note").isNotBlank()) ReadingDeleteButton(reading, item, "user_note", work) {
+                selected = null
+                removalNotice = "已删除我的批注，资料及助手随记仍然保留。"
+            }
+            ReadingDeleteButton(reading, item, "entry", work) {
+                selected = null
+                queueOffset = 0
+                historyOffset = 0
+                retainedOffset = 0
+                removalNotice = "已从书架删除这条资料。外部原文未变。"
+            }
         }
     } }
     selectedSource?.let { item ->
@@ -253,9 +309,15 @@ internal fun ReadingPanel(
             Text(if (item.optBoolean("enabled")) "正在关注 · 每 ${item.getInt("hours")} 小时检查" else "已暂停关注")
             item.optString("progress").takeIf(String::isNotBlank)?.let { BookParagraph(it, size) }
             ReadingVersions(reading, item, "source")
+            ReadingDeleteButton(reading, item, "source", work) {
+                selectedSource = null
+                sourceOffset = 0
+                removalNotice = "已删除关注来源。"
+            }
         }
     }
-    if (editingDiary) DiaryEditor(room, chat, diary, work, { editingDiary = false }, { saved -> diary = saved; editingDiary = false })
+    if (editingDiary) DiaryEditor(room, chat, diary, work, { editingDiary = false },
+        { saved -> diary = saved; editingDiary = false }, ::diaryRemoved)
     else diary?.let { item -> key(role, item.getString("id")) {
         val backLabel = if (searching) "返回搜索" else if (tab == "日记") "返回日记" else "返回书架"
         ReadingBookDialog(item.getString("title"), "${item.getString("date")} · ${if (item.getString("author") == "user") "你写下的记录" else name + "的日记"}", { diary = null }, backLabel = backLabel) { size ->
@@ -264,14 +326,36 @@ internal fun ReadingPanel(
             HorizontalDivider()
             Text("第${item.getLong("version")}版 · ${bookDate(item.getLong("updated"))}", style = MaterialTheme.typography.labelSmall)
             TextButton(onClick = { editingDiary = true }) { Text("编辑日记 / 查看旧稿") }
+            DeleteDiaryButton(room, item, work, ::diaryRemoved)
         }
     } }
 }
 
 @Composable
+private fun ReadingDeleteButton(reading: ReadingRoom, item: JSONObject, part: String,
+                                work: (suspend () -> Unit) -> Unit, done: () -> Unit) {
+    val id = item.getString("id")
+    val title = item.getString("title")
+    val (label, explanation) = when (part) {
+        "source" -> "删除来源" to "停止关注《$title》。已保存的资料和原网址不受影响。"
+        "user_note" -> "删除我的批注" to "移除《$title》上你的批注及其旧版查看入口。助手随记和资料仍会保留。"
+        else -> "删除阅读资料" to "从书架移除《$title》及关联随记和批注的查看入口。不会删除外部网页或文件。"
+    }
+    val identity = "$part:$id:" + item.optLong("_research_revision") + ":" + item.optLong("updated") +
+        ":" + item.optLong("noted_at") + ":" + item.optLong("fetched")
+    RoomDeleteButton(identity, label, explanation) {
+        work {
+            reading.delete(part, id, RoomRecordPolicy.proof(part, item), false)
+            withContext(Dispatchers.Main) { done() }
+        }
+    }
+}
+
+@Composable
 private fun ReadingSources(reading: ReadingRoom, chat: String, sources: List<JSONObject>, sourceId: String?, setId: (String?) -> Unit,
     title: String, setTitle: (String) -> Unit, address: String, setAddress: (String) -> Unit,
-    kind: String, setKind: (String) -> Unit, hours: String, setHours: (String) -> Unit, work: (suspend () -> Unit) -> Unit) {
+    kind: String, setKind: (String) -> Unit, hours: String, setHours: (String) -> Unit, work: (suspend () -> Unit) -> Unit,
+    removed: () -> Unit) {
         Text("RSS 与话题按设定间隔标为待检查，在已开启的探索轮次里查阅；不会每来一条消息就唤醒或通知你。也可以手动刷新 RSS。")
         if (sources.isEmpty()) Text("本页没有关注来源。")
         sources.forEach { item -> OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
@@ -281,6 +365,11 @@ private fun ReadingSources(reading: ReadingRoom, chat: String, sources: List<JSO
             item.optString("parent").takeIf { it.isNotBlank() }?.let { p -> sources.firstOrNull { it.getString("id") == p }?.let { Text("延伸自：${it.getString("title")}", style = MaterialTheme.typography.bodySmall) } }
             item.optString("progress").takeIf { it.isNotBlank() }?.let { Text("进度：$it", style = MaterialTheme.typography.bodySmall, maxLines = 6) }
             ReadingVersions(reading, item, "source")
+            if (item.optBoolean("parent_unavailable")) Text("原关注来源已删除。")
+            ReadingDeleteButton(reading, item, "source", work) {
+                if (sourceId == item.getString("id")) { setId(null); setTitle(""); setAddress("") }
+                removed()
+            }
             val following = item.optBoolean("enabled")
             RoomSwitch(if (following) "正在关注" else "已暂停关注", following) { enabled ->
                 work { reading.setSourceEnabled(item.getString("id"), enabled) }

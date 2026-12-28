@@ -193,6 +193,8 @@ class CharacterCardManager private constructor(private val context: Context) {
             preferences[nameKey] = DEFAULT_CHARACTER_NAME
             preferences[descriptionKey] = CharacterCardBilingualData.getDefaultDescription(context)
             preferences[characterSettingKey] = CharacterCardBilingualData.getDefaultCharacterSetting(context)
+            val settingVersion = longPreferencesKey("character_card_${id}_setting_version")
+            preferences[settingVersion] = Math.addExact(preferences[settingVersion] ?: 0L, 1L)
             preferences[openingStatementKey] = ""
             preferences[otherContentChatKey] = CharacterCardBilingualData.getDefaultOtherContentChat(context)
             preferences[otherContentVoiceKey] = CharacterCardBilingualData.getDefaultOtherContentVoice(context)
@@ -348,12 +350,48 @@ class CharacterCardManager private constructor(private val context: Context) {
             dataStore.edit { preferences ->
                 val key = stringPreferencesKey("character_card_${id}_memory_profile_id")
                 val before = preferences[key]
+                val setting = stringPreferencesKey("character_card_${id}_character_setting")
+                val version = longPreferencesKey("character_card_${id}_setting_version")
+                val prose = listOf("description", "opening_statement").associateWith { suffix ->
+                    preferences[stringPreferencesKey("character_card_${id}_$suffix")] to
+                        (preferences[longPreferencesKey("character_card_${id}_${suffix}_version")] ?: 0L)
+                }
+                val previous = preferences[setting]
+                val revision = preferences[version] ?: 0L
                 edit(preferences)
+                for ((suffix, original) in prose) {
+                    val field = stringPreferencesKey("character_card_${id}_$suffix")
+                    val keyVersion = longPreferencesKey("character_card_${id}_${suffix}_version")
+                    if (preferences[field] != original.first && (preferences[keyVersion] ?: 0L) == original.second)
+                        preferences[keyVersion] = Math.addExact(original.second, 1L)
+                }
+                if (preferences[setting] != previous && (preferences[version] ?: 0L) == revision) {
+                    preferences[version] = Math.addExact(revision, 1L)
+                }
                 if (preferences[key] != before) {
                     val generation = generationKey(id)
                     preferences[generation] = Math.addExact(preferences[generation] ?: 0L, 1L)
                 }
             }
+        }
+    }
+
+    internal fun yearReviews(id: String) = dataStore.data.map { preferences ->
+        memoryBindings(preferences)[id] to (preferences[generationKey(id)] ?: 0L)
+    }.distinctUntilChanged().map { (profile, generation) ->
+        if (profile.isNullOrBlank() || AssistantScope.isGroup(id)) null
+        else ProfileYearReview(id, profile, generation) { work ->
+            check(AssistantScope.callerId() == null) { "只允许用户在设置中核对年份。" }
+            val documents = MemorySpaceProfileDocumentRepository.getInstance(context)
+            editMemoryBinding(id) { preferences ->
+                require(memoryBindings(preferences)[id] == profile)
+                require((preferences[generationKey(id)] ?: 0L) == generation)
+                require(profile in userPreferencesManager.memorySpaceListFlow.first())
+                checkProfile(preferences, id, profile)
+                documents.withYearFile(profile) { file -> work(preferences, file) }
+            }
+        }.let { profiles ->
+            com.ai.assistance.operit.core.chronology.appYearReview(context, id, profile, generation, profiles)
         }
     }
 
@@ -561,8 +599,16 @@ class CharacterCardManager private constructor(private val context: Context) {
     suspend fun createCharacterCard(card: CharacterCard): String {
         // Target activation must not interleave with a theme snapshot save.
         return ActivePromptManager.getInstance(context).runThemeTransition {
-            createCharacterCardLocked(card)
+            val years = com.ai.assistance.operit.core.chronology.CalendarYears
+            createCharacterCardLocked(card.copy(characterSetting = years.edited("", card.characterSetting),
+                description = years.edited("", card.description), openingStatement = years.edited("", card.openingStatement)))
         }
+    }
+
+    // Typed historical imports and copies only. This is not a tool parameter.
+    internal suspend fun importCharacterCardText(card: CharacterCard): String {
+        require(AssistantScope.callerId() == null && !card.isDefault && card.id.isEmpty())
+        return ActivePromptManager.getInstance(context).runThemeTransition { createCharacterCardLocked(card) }
     }
 
     private suspend fun createCharacterCardLocked(card: CharacterCard): String {
@@ -762,9 +808,15 @@ class CharacterCardManager private constructor(private val context: Context) {
                 checkProfile(preferences, card.id, card.memoryProfileId)
             }
             preferences[stringPreferencesKey("character_card_${card.id}_name")] = card.name
-            preferences[stringPreferencesKey("character_card_${card.id}_description")] = card.description
-            preferences[stringPreferencesKey("character_card_${card.id}_character_setting")] = card.characterSetting
-            preferences[stringPreferencesKey("character_card_${card.id}_opening_statement")] = card.openingStatement // 新增
+            val descriptionKey = stringPreferencesKey("character_card_${card.id}_description")
+            preferences[descriptionKey] = com.ai.assistance.operit.core.chronology.CalendarYears
+                .edited(preferences[descriptionKey].orEmpty(), card.description)
+            val settingKey = stringPreferencesKey("character_card_${card.id}_character_setting")
+            preferences[settingKey] = com.ai.assistance.operit.core.chronology.CalendarYears
+                .edited(preferences[settingKey].orEmpty(), card.characterSetting)
+            val openingKey = stringPreferencesKey("character_card_${card.id}_opening_statement")
+            preferences[openingKey] = com.ai.assistance.operit.core.chronology.CalendarYears
+                .edited(preferences[openingKey].orEmpty(), card.openingStatement)
         preferences[stringPreferencesKey("character_card_${card.id}_other_content_chat")] = card.otherContentChat
         preferences[stringPreferencesKey("character_card_${card.id}_other_content_voice")] = card.otherContentVoice
             preferences[stringSetPreferencesKey("character_card_${card.id}_attached_tag_ids")] = card.attachedTagIds.toSet()
@@ -1332,7 +1384,10 @@ class CharacterCardManager private constructor(private val context: Context) {
                 characterCard.copy(attachedTagIds = (characterCard.attachedTagIds + it).distinct())
             } ?: characterCard
 
-            val id = createCharacterCard(finalCard)
+            // Imported character text remains an original until the user reviews it.
+            val id = ActivePromptManager.getInstance(context).runThemeTransition {
+                createCharacterCardLocked(finalCard)
+            }
             Result.success(id)
         } catch (e: JsonSyntaxException) {
             Result.failure(Exception(context.getString(R.string.charactercard_json_format_error, e.message ?: "")))

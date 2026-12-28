@@ -1,6 +1,8 @@
 package com.ai.assistance.operit.core.experience
 
 import android.content.Context
+import com.ai.assistance.operit.core.chronology.CalendarYears
+import com.ai.assistance.operit.core.chronology.MaterialEdits
 import com.ai.assistance.operit.core.chat.RuntimeContextSections
 import org.json.JSONArray
 import org.json.JSONObject
@@ -8,8 +10,48 @@ import org.json.JSONObject
 class RoleRules(context: Context) {
     private val prefs = context.getSharedPreferences("role_expression_rules", Context.MODE_PRIVATE)
     fun read(role: String): JSONObject = JSONObject(prefs.getString(role, "{}")!!)
-    fun save(role: String, value: JSONObject) {
+    internal fun importWorldbook(role: String, entries: JSONArray) = synchronized(lock) {
+        require(role.isNotBlank())
+        if (entries.length() > 0 && read(role).length() == 0)
+            commit(role, JSONObject().put("worldbook", JSONArray(entries.toString())), 0L)
+    }
+
+    fun save(role: String, value: JSONObject) = synchronized(lock) {
+        val old = read(role)
+        check(value.optLong("version") == old.optLong("version")) {
+            "角色规则已有新版本，请关闭并重新打开再编辑。原有修订已保留。"
+        }
+        val copy = JSONObject(value.toString())
+        for (kind in listOf("tone", "worldbook")) {
+            val existing = old.optJSONArray(kind)
+            val entries = copy.optJSONArray(kind) ?: continue
+            fun prose(list: JSONArray, i: Int) = if (kind == "tone") list.getString(i)
+                else list.getJSONObject(i).getString("text")
+            // Removing or reordering one rule must not revalidate the entire legacy list.
+            val oldText = if (existing == null) emptyList() else (0 until existing.length()).map { prose(existing, it) }
+            val remaining = oldText.toMutableList()
+            val changed = (0 until entries.length()).filterNot { remaining.remove(prose(entries, it)) }
+            for (i in changed) {
+                val before = oldText.getOrNull(i)?.takeIf { remaining.remove(it) }.orEmpty()
+                val text = CalendarYears.edited(before, prose(entries, i))
+                if (kind == "tone") entries.put(i, text) else entries.getJSONObject(i).put("text", text)
+            }
+        }
+        MaterialEdits.reset(copy)
+        copy.remove("_year_ops")
+        MaterialEdits.carryReceipts(old, copy)
+        commit(role, copy, old.optLong("version"))
+    }
+    internal fun yearEdit(role: String, edit: (JSONObject) -> String?): String? = synchronized(lock) {
+        val value = read(role)
+        val before = value.toString()
+        val receipt = edit(value) ?: return@synchronized null
+        if (value.toString() != before) commit(role, value, value.optLong("version"))
+        receipt
+    }
+    private fun commit(role: String, value: JSONObject, version: Long) {
         validate(value)
+        value.put("version", Math.addExact(version, 1L))
         check(prefs.edit().putString(role, value.toString()).commit()) { "角色规则保存失败" }
     }
     fun transform(role: String, text: String, direction: String): String = TextTransforms.apply(text, read(role).optJSONArray("transforms") ?: JSONArray(), direction)
@@ -20,6 +62,7 @@ class RoleRules(context: Context) {
         composeContextSections(read(role), history, input)
 
     companion object {
+        private val lock = Any()
         const val CONTEXT_MARKER = "[Operit:role-expression-context:v1]"
 
         internal fun composeContext(

@@ -1,5 +1,7 @@
 package com.ai.assistance.operit.core.memory
 
+import com.ai.assistance.operit.core.chronology.MemoryYearText
+
 import android.content.Context
 import com.ai.assistance.operit.data.repository.MemoryChangePlan
 import com.ai.assistance.operit.data.repository.MemoryHistory
@@ -168,7 +170,8 @@ internal class DailyMemoryPublisher(private val context: Context) {
                     folder = "daily/$kind", replaceTitles = target?.let { listOf(it.title) }.orEmpty(), reason = reason,
                     change = change, importance = weight.toFloat(), dailyProperties = properties,
                     dailyUuid = packet?.getString("uuid"), dailyVersion = packet?.getInt("version"), recordedAt = packet?.optLong("committed_at")?.takeIf { it > 0 })), emptyList(),
-                    target?.let { mapOf(it.uuid to MemoryHistory.version(it)) }.orEmpty(), receiptKey, boundedDailyIndex = true, replica = replica != null), null)
+                    target?.let { mapOf(it.uuid to MemoryHistory.version(it)) }.orEmpty(), receiptKey, boundedDailyIndex = true,
+                    replica = replica != null, yearRevision = MemoryYearText.yearPublication(request)), null)
             } else repository.finishExtractionIndexes(receiptKey)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
@@ -192,7 +195,7 @@ internal class DailyMemoryPublisher(private val context: Context) {
         store.transaction {
             if ((store.record(actor, row.uuid)?.getInt("version") ?: 0) <= version)
                 store.registerRecord(actor, row.uuid, version, JSONObject(memory.toString()).put("retention", row.properties.firstOrNull { it.key == "daily:retention" }?.value ?: "active"),
-                    row.properties.firstOrNull { it.key == "daily:source_at" }?.value?.toLong() ?: sources.values.minOf { it.getLong("at") }, op, receipt.getLong("committed_at"))
+                    row.properties.firstOrNull { it.key == "daily:source_at" }?.value?.toLong() ?: sources.values.minOf { it.getLong("at") }, op, receipt.getLong("committed_at"), MemoryYearText.yearPublication(request))
             store.finish(actor, op, row.uuid, version, points, result)
             if (!receipt.getBoolean("index_ready")) store.queueIndex(actor, op, receiptKey)
         }

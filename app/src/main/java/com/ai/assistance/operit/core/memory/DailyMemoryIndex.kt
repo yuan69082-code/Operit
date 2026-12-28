@@ -1,5 +1,7 @@
 package com.ai.assistance.operit.core.memory
 
+import com.ai.assistance.operit.core.chronology.MemoryYearText
+
 import android.content.Context
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.ai.assistance.operit.data.db.AppDatabase
@@ -116,7 +118,7 @@ internal class DailyMemoryIndex(private val db: SupportSQLiteDatabase) {
         val config=MemorySearchSettingsPreferences(context,store.profile(actor)).loadCloudEmbedding()
         if(!config.isReady()) return
         val model=fingerprint(config)
-        val pending=db.query("SELECT s.uuid,s.version FROM dm_search s JOIN dm_record r ON r.actor=s.actor AND r.uuid=s.uuid AND r.version=s.version LEFT JOIN dm_vector_job j ON j.actor=s.actor AND j.uuid=s.uuid WHERE s.actor=? AND (s.vector IS NULL OR s.model!=?) AND (j.uuid IS NULL OR j.version!=s.version OR j.model!=? OR (j.attempts<3 AND j.retry_at<=?)) ORDER BY s.uuid LIMIT 1",arrayOf<Any>(actor,model,model,System.currentTimeMillis())).use { if(it.moveToFirst()) it.getString(0) to it.getInt(1) else null } ?: return
+        val pending=db.query("SELECT s.uuid,s.version FROM dm_search s JOIN dm_record r ON r.actor=s.actor AND r.uuid=s.uuid AND r.version=s.version LEFT JOIN dm_vector_job j ON j.actor=s.actor AND j.uuid=s.uuid WHERE s.actor=? AND s.model!=? AND (s.vector IS NULL OR s.model!=?) AND (j.uuid IS NULL OR j.version!=s.version OR j.model!=? OR (j.attempts<3 AND j.retry_at<=?)) ORDER BY s.uuid LIMIT 1",arrayOf<Any>(actor,MemoryYearText.LOCAL_INDEX,model,model,System.currentTimeMillis())).use { if(it.moveToFirst()) it.getString(0) to it.getInt(1) else null } ?: return
         try {
             DailyMemoryResources.requireSpace(context)
             com.ai.assistance.operit.data.repository.MemoryRepository(context,store.profile(actor)).repairDailyEmbedding(actor,pending.first)

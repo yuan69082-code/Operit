@@ -16,6 +16,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ai.assistance.operit.core.companion.StudyImport
 import com.ai.assistance.operit.core.companion.StudyStore
+import com.ai.assistance.operit.core.companion.StudyRemoval
 import com.ai.assistance.operit.core.companion.StudyAnnotations
 import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.*
@@ -35,6 +36,7 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
     var starterShelf by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var receipt by remember(role, section) { mutableStateOf("") }
     var booksLoaded by remember(role) { mutableStateOf(false) }
     var shelfError by remember(role) { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -53,6 +55,10 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
         shelfError = null
         try {
             books = withContext(Dispatchers.IO) { store.books() }
+            if (selectedId != null && books.none { it.getString("id") == selectedId }) {
+                selectedId = null
+                receipt = "该书已从书架删除"
+            }
             booksLoaded = true
         }
         catch (cancelled: CancellationException) { throw cancelled }
@@ -63,6 +69,7 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         StudyReplyControls(store, books, busy, run)
+        if (receipt.isNotBlank()) Text(receipt, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.primary)
         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(category == "daily", { category = "daily" }, label = { Text("日常") })
             FilterChip(category == "sex", { category = "sex" }, label = { Text("Sex") })
@@ -116,7 +123,7 @@ internal fun StudyPanel(role: String, name: String, section: String, revision: L
         } }, confirmButton = { TextButton(enabled = !busy, onClick = { starterShelf = false }) { Text("关闭") } })
     val selected = books.firstOrNull { it.getString("id") == selectedId }
     if (selected != null) key(role, selected.getString("id")) {
-        StudyBook(store, selected, name, busy, error, run) { selectedId = null }
+        StudyBook(store, selected, name, busy, error, run, { receipt = "已删除本书及书内留言，外部原件不受影响" }) { selectedId = null }
     }
 }
 
@@ -209,9 +216,11 @@ internal fun studyBookBackTarget(screen: String, chapterParent: String): String?
     else -> null
 }
 
+private class StudyChange(val book: JSONObject, val kind: String, val target: String, val title: String, val explanation: String, val version: String? = null)
+
 @Composable
 private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: Boolean, error: String,
-                      run: (suspend () -> Unit) -> Unit, dismiss: () -> Unit) {
+                      run: (suspend () -> Unit) -> Unit, removed: () -> Unit, dismiss: () -> Unit) {
     val id = book.getString("id")
     val chapters = studyObjects(book.getJSONArray("chapters"))
     val notes = studyObjects(book.getJSONArray("notes"))
@@ -229,7 +238,7 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
     var jumpSequence by remember { mutableIntStateOf(0) }
     val brief = chapters.firstOrNull { it.getString("id") == chapterId }
     val currentVersion = brief?.getString("version")
-    val version = pinnedVersion ?: currentVersion
+    val version = (pinnedVersion ?: currentVersion)?.takeUnless { StudyRemoval.versionRemoved(book, it) }
     var chapterRetry by remember(id) { mutableIntStateOf(0) }
     var chapter by remember(id, version, chapterRetry) { mutableStateOf<JSONObject?>(null) }
     var loadingError by remember { mutableStateOf("") }
@@ -238,6 +247,12 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
     var editing by remember { mutableStateOf(false) }
     var newChapter by remember { mutableStateOf(false) }
     var annotation by remember { mutableStateOf<StudyAnchor?>(null) }
+    var pendingChange by remember(id) { mutableStateOf<StudyChange?>(null) }
+    var changeResult by remember(id) { mutableStateOf("") }
+    val removeNote: (JSONObject) -> Unit = { note ->
+        if (!busy) pendingChange = StudyChange(book, "note", note.getString("id"), "删除这条留言？",
+            "仅删除这条留言及其提醒，已有回复会保留。")
+    }
     val readScope = rememberCoroutineScope()
     val seen: (String) -> Unit = { noteId -> readScope.launch {
         try { withContext(Dispatchers.IO) { store.acknowledgeNotes(id, setOf(noteId)) } }
@@ -351,6 +366,7 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
         }) { size ->
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         if (loadingError.isNotBlank()) Text(loadingError, color = MaterialTheme.colorScheme.error)
+        if (changeResult.isNotBlank()) Text(changeResult, color = MaterialTheme.colorScheme.primary)
         if (screen == "chapter") chapterError?.let { message ->
             Text("原稿读取失败 · $message", color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { chapterRetry++ }) { Text("重新读取这版") }
@@ -384,6 +400,10 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                     }
                 }
                 if (chapters.isEmpty()) Text("还没有章节，可以开始写第一篇。")
+                TextButton(enabled = !busy, onClick = {
+                    pendingChange = StudyChange(book, "book", id, "删除整本《${book.getString("title")}》？",
+                        "将从当前书房删除 ${chapters.size} 章及各章旧稿、${notes.size} 条留言，并停止关联提醒。外部原件不受影响。")
+                }) { Text("删除整本", color = MaterialTheme.colorScheme.error) }
                 if (book.getString("section") == "writing") Button(enabled = !busy, onClick = { newChapter = true; editing = true }) { Text("写新章节／短篇") }
                 TextButton(enabled = !busy, onClick = { annotation = StudyAnchor(null) }) { Text("写读后感") }
                 TextButton(enabled = !busy, onClick = { run { store.userEvent(id, "用户邀请你继续共读或写作") } }) { Text("请 $name 来读／写") }
@@ -413,9 +433,10 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                     val note = threads.first().root
                     Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                         if (note.optString("quote").isNotBlank()) Text("原文：${note.getString("quote")}", style = MaterialTheme.typography.bodySmall)
-                        threads.forEach { thread -> StudyThread(thread, name, ::reply, { StudyAnnotations.unread(book, it) }, seen) }
-                        if (!note.isNull("version")) TextButton(onClick = { locate(note) }) { Text("回到原文这一段") }
-                        else Text("全书读后感", style = MaterialTheme.typography.labelSmall)
+                        threads.forEach { thread -> StudyThread(thread, name, ::reply, { StudyAnnotations.unread(book, it) }, seen, removeNote) }
+                        if (note.isNull("version")) Text("全书读后感", style = MaterialTheme.typography.labelSmall)
+                        else if (!note.optBoolean("anchor_deleted"))
+                            TextButton(onClick = { locate(note) }) { Text("回到原文这一段") }
                     } }
                 } }
             }
@@ -436,11 +457,22 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                     key(version, safePage, paged, jumpSequence) {
                         StudyAnnotatedText(if (paged) body.substring(span.start, span.end) else body, record.getString("version"), notes, size, name,
                             baseOffset = if (paged) span.start else 0, focusStart = target?.start, focusEnd = target?.end, reply = ::reply,
-                            unread = { StudyAnnotations.unread(book, it) }, seen = seen) { start, end, quote ->
+                            unread = { StudyAnnotations.unread(book, it) }, seen = seen, remove = removeNote) { start, end, quote ->
                             annotation = StudyAnchor(record.getString("version"), start, end, quote)
                         }
                     }
                     if (!paged || safePage == pages.lastIndex) StudyPhotos(record.getJSONArray("photos"))
+                    if (version == currentVersion) {
+                        TextButton(enabled = !busy, onClick = {
+                            pendingChange = StudyChange(book, "chapter", record.getString("id"), "删除《${record.getString("title")}》这一章？",
+                                "本章各版本将从书中移除，留言保留并标明原章节已删除。外部原件不受影响。")
+                        }) { Text("删除本章", color = MaterialTheme.colorScheme.error) }
+                    } else if (book.getString("section") == "writing") {
+                        TextButton(enabled = !busy, onClick = {
+                            pendingChange = StudyChange(book, "restore", record.getString("id"), "恢复这版旧稿？",
+                                "将此版复制为当前草稿，保留原版本与批注，不自动发布。", record.getString("version"))
+                        }) { Text("恢复为当前草稿") }
+                    }
                     Row {
                         TextButton(enabled = !busy, onClick = { run { store.userEvent(id, "用户读完本章", record.getString("version")) } }) { Text("读完，告诉他") }
                         if (book.getString("section") == "writing" && version == currentVersion) TextButton(enabled = !busy, onClick = { newChapter = false; editing = true }) { Text("编辑本章") }
@@ -449,6 +481,29 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
                 if (chapter == null && chapterError == null && loadingError.isEmpty()) CircularProgressIndicator()
             }
         }
+    }
+    pendingChange?.let { change ->
+        AlertDialog(onDismissRequest = { pendingChange = null }, title = { Text(change.title) },
+            text = { Text(change.explanation + " 已配对时更改会同步到另一台设备。") },
+            dismissButton = { TextButton(onClick = { pendingChange = null }) { Text("取消") } },
+            confirmButton = { Button(enabled = !busy, onClick = {
+                pendingChange = null
+                changeResult = ""
+                run {
+                    store.changeContent(id, "user", StudyRemoval.revision(change.book), change.kind, change.target, change.version)
+                    withContext(Dispatchers.Main) {
+                        when (change.kind) {
+                            "book" -> { removed(); dismiss() }
+                            "chapter" -> {
+                                screen = "contents"; chapterId = null; pinnedVersion = null; previousChapter = null
+                                target = null; changeResult = "已删除本章"
+                            }
+                            "restore" -> { pinnedVersion = null; target = null; page = 0; changeResult = "已恢复为当前草稿" }
+                            "note" -> changeResult = "已删除这条留言"
+                        }
+                    }
+                }
+            }) { Text(if (change.kind == "restore") "确认恢复" else "确认删除") } })
     }
     if (editing) StudyChapterEditor(store, id, if (newChapter) null else chapter, busy, error, run) { editing = false; pinnedVersion = null }
     annotation?.let { anchor -> key(anchor) {
@@ -461,12 +516,13 @@ private fun StudyChapterEditor(store: StudyStore, book: String, previous: JSONOb
                                 run: (suspend () -> Unit) -> Unit, dismiss: () -> Unit) {
     var title by rememberSaveable { mutableStateOf(previous?.getString("title").orEmpty()) }
     var text by rememberSaveable { mutableStateOf(previous?.getString("text").orEmpty()) }
+    var fiction by rememberSaveable { mutableStateOf(previous?.optBoolean("fiction", true) == true) }
     var photos by remember { mutableStateOf(previous?.getJSONArray("photos")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) run {
         val path = store.addPhoto(uri); withContext(Dispatchers.Main) { photos = photos + path }
     } }
     fun save(publish: Boolean) { run {
-        store.write(book, previous?.getString("id"), previous?.getString("version"), title, text, JSONArray(photos), "user", publish)
+        store.write(book, previous?.getString("id"), previous?.getString("version"), title, text, JSONArray(photos), "user", publish, fiction)
         withContext(Dispatchers.Main) { dismiss() }
     } }
     Dialog(onDismissRequest = { if (!busy) dismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -476,6 +532,10 @@ private fun StudyChapterEditor(store: StudyStore, book: String, previous: JSONOb
                 OutlinedTextField(title, { title = it }, enabled = !busy, label = { Text("标题") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(text, { text = it }, enabled = !busy, label = { Text("故事正文") }, minLines = 10, modifier = Modifier.fillMaxWidth())
                 Text("每章最多50000字，长篇可以继续加章。", style = MaterialTheme.typography.labelSmall)
+                Row {
+                    Checkbox(checked = fiction, onCheckedChange = { fiction = it }, enabled = !busy)
+                    Text("虚构时间，保留故事纪年。现实日期请写清年份。", style = MaterialTheme.typography.bodySmall)
+                }
                 TextButton(enabled = !busy && photos.size < 12, onClick = { picker.launch("image/*") }) { Text("放照片") }
                 StudyPhotos(JSONArray(photos))
                 if (photos.isNotEmpty()) TextButton(onClick = { photos = photos.dropLast(1) }, enabled = !busy) { Text("移除最后一张照片") }

@@ -14,9 +14,26 @@ internal object StudyTool {
         return when (action) {
             in StudyAuthorNotes.actions -> store.authorNotes(bookId(), action, data, offset)
             "activity" -> store.recentActivity()
+            "delete_book", "delete_chapter", "delete_note", "restore_chapter" -> {
+                ToolInputs.expect(data.opt("confirm") == true, "需先用 get 核对书目，确认后填写 details.confirm=true")
+                val kind = when (action) {
+                    "delete_book" -> "book"
+                    "delete_chapter" -> "chapter"
+                    "delete_note" -> "note"
+                    else -> "restore"
+                }
+                val target = when (kind) {
+                    "book" -> bookId()
+                    "note" -> ToolInputs.field(data, "note_id")
+                    else -> ToolInputs.field(data, "chapter")
+                }
+                store.changeContent(bookId(), role, ToolInputs.field(data, "expected_revision"), kind, target,
+                    if (kind == "restore") ToolInputs.field(data, "version") else null)
+            }
             "note" -> {
                 val book = store.book(bookId())
                 val noteId = ToolInputs.field(data, "note_id")
+                check(!StudyRemoval.noteRemoved(book, noteId)) { "这条批注或回复已删除" }
                 val note = book.getJSONArray("notes").objects().firstOrNull { it.getString("id") == noteId }
                     ?: error("此书目中不存在指定批注或回复")
                 val replies = book.getJSONArray("notes").objects().filter {
@@ -33,6 +50,7 @@ internal object StudyTool {
             "get" -> store.book(bookId()).let { book -> JSONObject().put("id", bookId()).put("title", book.getString("title"))
                 .put("section", book.getString("section")).put("category", book.getString("category")).put("source", book.getString("source"))
                 .put("chapters", page(book.getJSONArray("chapters").objects())).put("ai_read", book.optJSONObject("ai_read"))
+                .put("revision", StudyRemoval.revision(book)).put("author", book.getString("author"))
                 .put("auto_annotation_replies", store.autoAnnotationReplies()) }
             "create" -> store.create(data.getString("title"), data.getString("section"), data.getString("category"), role, data.optString("source"))
             "read" -> store.readForAI(bookId(), ToolInputs.field(data, "version"), offset)
@@ -50,7 +68,7 @@ internal object StudyTool {
                 val expected = if (target != null) ToolInputs.field(data, "expected_version") else null
                 val text = data.opt("text") as? String ?: throw ToolInputs.Invalid("details.text 须为正文字符串")
                 val saved = store.write(bookId(), target, expected,
-                    ToolInputs.field(data, "title"), text, data.optJSONArray("photos") ?: JSONArray(), role, true)
+                    ToolInputs.field(data, "title"), text, data.optJSONArray("photos") ?: JSONArray(), role, true, data.opt("fiction") == true)
                 val chapters = saved.getJSONArray("chapters").objects()
                 val chapter = if (target != null) chapters.first { it.getString("id") == target } else chapters.last()
                 JSONObject().put("saved", true).put("book", bookId()).put("chapter", chapter.getString("id")).put("version", chapter.getString("version"))

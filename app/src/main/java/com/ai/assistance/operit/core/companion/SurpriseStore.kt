@@ -29,7 +29,7 @@ internal class SurpriseStore(context: Context) {
     ): JSONObject {
         val scope = scope(role, side)
         if (action == "list" || action == "get") {
-            return SurpriseMailbox(store.read(scope), side, System.currentTimeMillis()).execute(action, details)
+            return SurpriseMailbox(store.read(scope), side, System.currentTimeMillis(), role).execute(action, details)
         }
         // Keep the role lock through cleanup. A concurrent edit cannot reattach an ID
         // between the last reference disappearing and its file being deleted.
@@ -38,10 +38,10 @@ internal class SurpriseStore(context: Context) {
             var discarded = emptySet<String>()
             store.update(scope) { data ->
                 val previous = when (action) {
-                    "cancel", "edit", "send" -> attachments(data)
+                    "cancel", "edit", "send", "delete" -> attachments(data)
                     else -> emptySet()
                 }
-                val box = SurpriseMailbox(data, side, System.currentTimeMillis())
+                val box = SurpriseMailbox(data, side, System.currentTimeMillis(), role)
                 receipt = box.execute(action, details, if (action == "create") UUID.randomUUID().toString() else null)
                 val media = details.optString("media")
                 if (media.isNotEmpty()) SurpriseMedia(store.context, role).file(media)
@@ -76,7 +76,7 @@ internal class SurpriseStore(context: Context) {
 
     fun hint(role: String, side: SurpriseSide): String {
         val data = store.read(scope(role, side))
-        return SurpriseMailbox(data, side, System.currentTimeMillis()).hint()
+        return SurpriseMailbox(data, side, System.currentTimeMillis(), role).hint()
     }
 
     fun signal(role: String, side: SurpriseSide, event: String, key: String = "") {
@@ -85,7 +85,7 @@ internal class SurpriseStore(context: Context) {
         // release, so an egg hidden after this event can't be caught by an earlier signal.
         store.syncLocked(scope) {
             val data = store.read(scope)
-            if (SurpriseMailbox(data, side, System.currentTimeMillis()).signal(event, key)) {
+            if (SurpriseMailbox(data, side, System.currentTimeMillis(), role).signal(event, key)) {
                 store.update(scope) { it.put("items", data.getJSONArray("items")) }
             }
         }

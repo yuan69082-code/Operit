@@ -149,7 +149,8 @@ private fun BookSpine(entry: JSONObject, index: Int, diary: Boolean, open: () ->
         Column(Modifier.fillMaxSize().padding(top = 20.dp, bottom = 18.dp, start = 8.dp, end = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(spineTitle, color = ink, fontFamily = FontFamily.Serif, fontSize = 17.sp, lineHeight = 20.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f), maxLines = 6)
-            Text(if (diary) entry.optString("date").takeLast(5).replace('-', '/') else "✧", color = ink.copy(alpha = .85f), fontSize = 10.sp)
+            Text(if (diary) entry.optString("date").replaceFirst("-", "\n").replace('-', '/') else "✧",
+                color = ink.copy(alpha = .85f), fontSize = 10.sp, lineHeight = 11.sp, textAlign = TextAlign.Center)
         }
     }
 }
@@ -212,7 +213,7 @@ internal fun ReadingArticle(item: JSONObject, name: String, textSize: Int, fetch
     // Same public-source DNS policy as article fetch; arbitrary inline non-web resources are never executed.
     val imageLoader = remember(context) { ImageLoader.Builder(context).okHttpClient(ReadingRoom.client).build() }
     DisposableEffect(imageLoader) { onDispose { imageLoader.shutdown() } }
-    var userNote by rememberSaveable(item.getString("id")) { mutableStateOf(item.optString("user_note")) }
+    var userNote by rememberSaveable(item.getString("id"), item.optString("user_note")) { mutableStateOf(item.optString("user_note")) }
     var annotate by rememberSaveable(item.getString("id")) { mutableStateOf(false) }
     var bodyExpanded by rememberSaveable(item.getString("id")) { mutableStateOf(true) }
     var noteExpanded by rememberSaveable(item.getString("id")) { mutableStateOf(true) }

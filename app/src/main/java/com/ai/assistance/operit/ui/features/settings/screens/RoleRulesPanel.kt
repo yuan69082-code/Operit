@@ -37,7 +37,7 @@ internal fun RoleRulesEntry(role: String) {
     var transformed by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     fun save(next: JSONObject) {
-        try { store.save(role, next); document = next; error = "" }
+        try { store.save(role, next); document = store.read(role); error = "" }
         catch (e: Exception) { AppLogger.e("RoleRules", "Cannot save rules", e); error = e.message.orEmpty() }
     }
     AlertDialog(onDismissRequest = { open = false }, title = { Text("角色表达与资料触发") }, text = {
