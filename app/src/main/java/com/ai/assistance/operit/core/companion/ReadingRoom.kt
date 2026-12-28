@@ -211,7 +211,7 @@ class ReadingRoom(private val context: Context, private val role: String) {
     }
 
     fun entry(id: String): JSONObject = checkNotNull(entryOrNull(id)) { "资料已删除或不属于当前助手。" }.also {
-        shownUserNote = id to RoomRecordPolicy.proof("user_note", it)
+        shownUserNote = id to RoomRecordPolicy.userNotePreview(it)
     }
     fun open(id: String, part: String, ai: Boolean): JSONObject = synchronized(lock) {
         require(part in setOf("summary", "body"))
@@ -234,7 +234,7 @@ class ReadingRoom(private val context: Context, private val role: String) {
         val preview = shownUserNote?.takeIf { !ai && it.first == id }?.second
         changeEntry(id) {
             if (ai) check(it.has("delivered_at")) { "先打开实际材料，再记录自己的随记" }
-            if (preview != null) check(preview == RoomRecordPolicy.proof("user_note", it)) {
+            if (preview != null) check(preview == RoomRecordPolicy.userNotePreview(it)) {
                 "批注已更改或删除，请重新打开资料后再保存。"
             }
             // User annotations are separate from the assistant's own reading reflection.
@@ -248,7 +248,7 @@ class ReadingRoom(private val context: Context, private val role: String) {
             if (usesArchive) it.put("updated_by", if (ai) role else "user")
         }.also { saved ->
             index(saved)
-            if (!ai) shownUserNote = id to RoomRecordPolicy.proof("user_note", saved)
+            if (!ai) shownUserNote = id to RoomRecordPolicy.userNotePreview(saved)
         }.let(RoomRecordPolicy::publicRow)
     }
     fun skip(id: String) = synchronized(lock) {

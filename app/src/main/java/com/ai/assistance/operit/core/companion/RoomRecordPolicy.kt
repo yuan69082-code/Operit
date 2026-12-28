@@ -34,10 +34,20 @@ internal object RoomRecordPolicy {
 
     private fun origin(part: String, row: JSONObject) = hash(kind(part), row.getString("id"), when (kind(part)) {
         "diary" -> row.getLong("created")
-        "entry" -> if (row.has("entry_instance")) JSONArray().put(row.getLong("added")).put(row.getString("entry_instance"))
-            else row.getLong("added")
+        "entry" -> {
+            // Pre-index imports may have no add time. Keep unknown distinct from a real epoch.
+            val added = if (row.isNull("added")) JSONObject.NULL else row.getLong("added")
+            if (row.has("entry_instance")) JSONArray().put(added).put(row.getString("entry_instance")) else added
+        }
         else -> 0L // sources have a generated UUID
     })
+
+    // Editor concurrency is local to the user's field. The shared noted_at also
+    // advances on an assistant reflection and remains part of legacy removal proofs.
+    fun userNotePreview(row: JSONObject) = hash(
+        origin("user_note", row), row.optString("user_note"), row.opt("user_note_at") ?: JSONObject.NULL,
+        row.optString("user_note_edit_id"), row.opt("_removed_user_note") ?: JSONObject.NULL
+    )
 
     private fun revision(part: String, row: JSONObject): Long = when (part) {
         "diary" -> row.getLong("version")
