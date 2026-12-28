@@ -24,6 +24,14 @@ class MemoryAutoSaveCandidateRepository(
     ): Long {
         binding.requireCurrent(appContext, profileId, chatId)
         val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(appContext)
+        if (binding.group != null && daily.legacyRetired(profileId)) {
+            // A group is never a private chat trigger. Explicit daily selections
+            // have their own verified source writer, automatic replies do not.
+            require(!MemoryAutoSaveCandidate.isSelectedUserMessageSource(sourceType)) {
+                "请在群聊里重新选择接收发言的助手。"
+            }
+            return 0L
+        }
         daily.routesChat(chatId)?.let { actor ->
             require(binding.actor == actor && binding.group == null) { MemoryTaskBinding.CHANGED }
             if (MemoryAutoSaveCandidate.isSelectedUserMessageSource(sourceType))
@@ -51,33 +59,48 @@ class MemoryAutoSaveCandidateRepository(
         binding: MemoryTaskBinding,
         chatId: String,
         triggerMessageTimestamps: List<Long>
-    ) {
+    ): Boolean {
         val normalizedTimestamps =
             triggerMessageTimestamps
                 .filter { it > 0L }
                 .distinct()
                 .sorted()
-        if (chatId.isBlank() || normalizedTimestamps.isEmpty()) return
-        normalizedTimestamps.forEach { timestamp ->
-            enqueue(
-                binding = binding,
-                chatId = chatId,
-                triggerMessageTimestamp = timestamp,
-                sourceType = MemoryAutoSaveCandidate.SOURCE_TYPE_SELECTED_USER_MESSAGE
-            )
+        require(chatId.isNotBlank() && normalizedTimestamps.isNotEmpty())
+        binding.requireCurrent(appContext, profileId, chatId)
+        val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(appContext)
+        val actor = daily.routesChat(chatId)
+        if (actor != null) {
+            require(binding.group == null && actor == binding.actor) { MemoryTaskBinding.CHANGED }
+            val capture = com.ai.assistance.operit.core.memory.DailyMemoryCapture(appContext)
+            val now = System.currentTimeMillis()
+            normalizedTimestamps.forEach { capture.select(actor, chatId, it, now) }
+            return true
         }
+        require(!daily.legacyRetired(profileId)) { "当前库不能接收旧队列，请重新选择整理去向。" }
+        val grant = binding.encode()
+        candidateBox.put(normalizedTimestamps.map { at ->
+            MemoryAutoSaveCandidate(chatId = chatId, triggerMessageTimestamp = at, taskBinding = grant,
+                sourceType = MemoryAutoSaveCandidate.SOURCE_TYPE_SELECTED_USER_MESSAGE)
+        })
+        return false
     }
 
     /** Unknown or stale grants stay recoverable in their original box. Do not
      * mix them into the extraction threshold or starve a newly authorized batch. */
     internal suspend fun eligible(candidates: List<MemoryAutoSaveCandidate>): List<MemoryAutoSaveCandidate> {
         val valid = mutableSetOf<Long>()
+        val retired = candidates.isNotEmpty() &&
+            com.ai.assistance.operit.core.memory.DailyMemoryStore(appContext).legacyRetired(profileId)
         for ((key, rows) in candidates.groupBy { it.chatId to it.taskBinding }) {
             val binding = MemoryTaskBinding.decode(key.second)
-            if (binding != null && binding.current(appContext, profileId, key.first)) {
+            if (!retired && binding != null && binding.current(appContext, profileId, key.first)) {
                 valid.addAll(rows.map { it.id })
             } else {
-                val reason = if (binding == null) MemoryTaskBinding.UNKNOWN else MemoryTaskBinding.CHANGED
+                val reason = when {
+                    binding == null -> MemoryTaskBinding.UNKNOWN
+                    retired && binding.group != null -> "此库已启用当日整理。旧候选保留，请在群聊里重新选择接收助手。"
+                    else -> MemoryTaskBinding.CHANGED
+                }
                 markFailed(rows.filterNot { it.status == MemoryAutoSaveCandidate.STATUS_FAILED && it.lastError == reason }
                     .map { it.id }, reason)
             }
@@ -111,6 +134,20 @@ class MemoryAutoSaveCandidateRepository(
 
     fun countPendingAndFailedCandidates(): Int {
         return getPendingAndFailedCandidates().size
+    }
+
+    /** The queue holds unfinished work, including a batch currently being sent.
+     * Consult the indexed chat, without making processing rows runnable again. */
+    internal fun selectedTimes(binding: MemoryTaskBinding): Set<Long> {
+        require(binding.profile == profileId)
+        return candidateBox.query(MemoryAutoSaveCandidate_.chatId.equal(
+            binding.chat, io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE
+        )).build().use { query ->
+            query.find().asSequence().filter {
+                it.chatId == binding.chat && MemoryAutoSaveCandidate.isSelectedUserMessageSource(it.sourceType) &&
+                    MemoryTaskBinding.decode(it.taskBinding) == binding
+            }.map { it.triggerMessageTimestamp }.toSet()
+        }
     }
 
     fun markProcessing(candidateIds: List<Long>) {

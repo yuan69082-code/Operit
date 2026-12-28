@@ -63,7 +63,7 @@ fun CharacterCardDialog(
     allTags: List<PromptTag>,
     userPreferencesManager: UserPreferencesManager,
     onDismiss: () -> Unit,
-    onSave: (CharacterCard) -> Unit,
+    onSave: (CharacterCard, CharacterCardManager.EditorMemoryChoice?) -> Unit,
     onAvatarChange: () -> Unit,
     onAvatarReset: () -> Unit
 ) {
@@ -90,6 +90,10 @@ fun CharacterCardDialog(
     }
     var fixedMemoryProfileId by remember(characterCard.id, characterCard.memoryProfileId) {
         mutableStateOf(characterCard.memoryProfileId ?: "")
+    }
+    var originalGeneration by remember(characterCard.id, characterCard.memoryProfileId) { mutableStateOf<Long?>(null) }
+    var memoryChoice by remember(characterCard.id, characterCard.memoryProfileId) {
+        mutableStateOf<CharacterCardManager.EditorMemoryChoice?>(null)
     }
     var toolAccessConfig by remember(characterCard.id) {
         mutableStateOf(characterCard.toolAccessConfig.normalized().copy(enabled = true))
@@ -139,6 +143,9 @@ fun CharacterCardDialog(
         .collectAsState(initial = null)
 
     LaunchedEffect(characterCard.id, characterCard.memoryProfileId) {
+        if (characterCard.id.isNotBlank()) {
+            originalGeneration = CharacterCardManager.getInstance(context).memoryGeneration(characterCard.id)
+        }
         configSummaries = modelConfigManager.getAllConfigSummaries()
         val claims = com.ai.assistance.operit.core.memory.MemorySpaceClaims.refresh(context)
         val profileIds = userPreferencesManager.memorySpaceListFlow.first().filter {
@@ -753,6 +760,9 @@ fun CharacterCardDialog(
                                 selectedProfileId = fixedMemoryProfileId,
                                 onSelect = { profileId ->
                                     fixedMemoryProfileId = profileId
+                                    memoryChoice = originalGeneration?.let { generation ->
+                                        CharacterCardManager.EditorMemoryChoice(characterCard.memoryProfileId, generation, profileId)
+                                    }
                                     showFixedMemoryProfilePickerDialog = false
                                 },
                                 onDismiss = { showFixedMemoryProfilePickerDialog = false }
@@ -950,7 +960,8 @@ fun CharacterCardDialog(
                                         null
                                     },
                                     toolAccessConfig = finalToolAccessConfig.copy(enabled = true)
-                                )
+                                ),
+                                memoryChoice
                             )
                         },
                         modifier = Modifier.weight(1f),

@@ -32,6 +32,7 @@ internal fun poolBackupState(state: String) = when (state) {
 
 internal fun poolAuthor(author: String) = when (author) {
     "user" -> "用户发言"
+    "group_user" -> "群聊中选取的用户发言"
     "ai", "assistant" -> "AI 回复"
     "legacy_record" -> "旧导入记录"
     "tool_result" -> "工具回执"

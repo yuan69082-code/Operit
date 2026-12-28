@@ -139,13 +139,17 @@ class MemoryAutoSaveScheduler(
             // Retain old candidates for the explicit migration audit, but never
             // let the retired automatic writer race the daily pool for this chat.
             // Filter per chat: an old shared profile can contain other assistants.
-            val allCandidates = repository.eligible(repository.getPendingAndFailedCandidates()
+            val eligible = repository.eligible(repository.getPendingAndFailedCandidates()
                 .filter { dailyStore.routesChat(it.chatId) == null })
-            if (allCandidates.size < MIN_TOTAL_CANDIDATES_TO_EXTRACT) {
+            // A selected row whose original was missing during a previous run
+            // was already part of a full batch. Let it finish when it reappears.
+            val allCandidates = if (eligible.size >= MIN_TOTAL_CANDIDATES_TO_EXTRACT) eligible
+                else eligible.filter { it.attemptCount > 0 && MemoryAutoSaveCandidate.isSelectedUserMessageSource(it.sourceType) }
+            if (allCandidates.isEmpty()) {
                 val nextRunAt = System.currentTimeMillis() + intervalMs
                 AppLogger.d(
                     TAG,
-                    "候选总条数不足，继续累计并重置下次执行时间: profileId=$profileId, totalCandidates=${allCandidates.size}, nextRunAt=$nextRunAt"
+                    "候选总条数不足，继续累计并重置下次执行时间: profileId=$profileId, totalCandidates=${eligible.size}, nextRunAt=$nextRunAt"
                 )
                 scheduleNextRun(profileId, nextRunAt)
                 continue
@@ -171,7 +175,13 @@ class MemoryAutoSaveScheduler(
                         compareBy<MemoryAutoSaveCandidate> { it.triggerMessageTimestamp }
                             .thenBy { it.createdAt.time }
                     )
-                val batchCandidates = orderedCandidates.take(MAX_CANDIDATES_PER_RUN_PER_CHAT)
+                // Keep the next run eligible. E.g. 21 selected originals become
+                // 16 + 5, instead of stranding one row below the normal threshold.
+                val remainder = orderedCandidates.size - MAX_CANDIDATES_PER_RUN_PER_CHAT
+                val batchSize = if (remainder in 1 until MIN_TOTAL_CANDIDATES_TO_EXTRACT &&
+                    orderedCandidates.any { MemoryAutoSaveCandidate.isSelectedUserMessageSource(it.sourceType) }
+                ) orderedCandidates.size - MIN_TOTAL_CANDIDATES_TO_EXTRACT else MAX_CANDIDATES_PER_RUN_PER_CHAT
+                val batchCandidates = orderedCandidates.take(batchSize)
                 val selectedUserCandidates =
                     batchCandidates.filter {
                         MemoryAutoSaveCandidate.isSelectedUserMessageSource(it.sourceType)
@@ -246,7 +256,7 @@ class MemoryAutoSaveScheduler(
             candidates.all {
                 MemoryAutoSaveCandidate.isSelectedUserMessageSource(it.sourceType)
             }
-        val candidateIds = candidates.map { it.id }
+        var candidateIds = candidates.map { it.id }
         repository.markProcessing(candidateIds)
 
         try {
@@ -256,17 +266,28 @@ class MemoryAutoSaveScheduler(
                 if (isSelectedUserBatch) {
                     val selectedMessages =
                         withContext(Dispatchers.IO) {
-                            candidates
-                                .mapNotNull { candidate ->
-                                    chatContentDao.getMessageByTimestamp(
-                                        chatId = chatId,
-                                        timestamp = candidate.triggerMessageTimestamp
-                                    )?.toChatMessage()
+                            candidates.map { candidate ->
+                                val row = chatContentDao.getMessageByTimestamp(
+                                    chatId = chatId,
+                                    timestamp = candidate.triggerMessageTimestamp
+                                )?.toChatMessage()
+                                val original = when {
+                                    row == null || row.sender != "user" -> null
+                                    row.selectedVariantIndex == 0 -> row
+                                    else -> chatContentDao.getVariantForMessage(chatId, row.timestamp, row.selectedVariantIndex)
+                                        ?.let { row.copy(content = it.content) }
                                 }
+                                candidate.id to original?.takeIf { it.content.isNotBlank() }
+                            }
                         }
-                    selectedMessages
-                        .filter { it.sender == "user" && it.content.isNotBlank() }
-                        .sortedBy { it.timestamp }
+                    binding.requireCurrent(context, profileId, chatId)
+                    val missing = selectedMessages.filter { it.second == null }.map { it.first }
+                    if (missing.isNotEmpty()) {
+                        repository.markFailed(missing, "未读到选中的用户原话，尚未提供给整理模型。")
+                        candidateIds = candidateIds - missing.toSet()
+                        if (candidateIds.isEmpty()) return
+                    }
+                    selectedMessages.mapNotNull { it.second }.sortedBy { it.timestamp }
                 } else {
                     val latestTriggerTimestamp = candidates.maxOf { it.triggerMessageTimestamp }
                     withContext(Dispatchers.IO) {
@@ -322,15 +343,22 @@ class MemoryAutoSaveScheduler(
                 return
             }
 
-            MemoryLibrary.saveMemoryNow(
-                context = context,
-                toolHandler = toolHandler,
-                conversationHistory = conversationHistory,
-                content = memoryContent,
-                aiService = memoryService,
-                profileIdOverride = profileId,
-                sourceWindow = com.ai.assistance.operit.data.repository.MemoryHistory.SourceWindow.capture(chatId, messages).copy(binding = binding)
-            )
+            val source = com.ai.assistance.operit.data.repository.MemoryHistory.SourceWindow
+                .capture(chatId, messages).copy(binding = binding)
+            if (isSelectedUserBatch) {
+                // A manual selection is already bounded by the per-chat batch.
+                // Every row being acknowledged must have a key in this analysis.
+                check(source.messages.size == candidateIds.size)
+                MemoryLibrary.saveMemoryWindowNow(
+                    context, toolHandler, conversationHistory, memoryContent, memoryService,
+                    profileIdOverride = profileId, analysisHistoryLimit = source.messages.size, sourceWindow = source
+                )
+            } else {
+                MemoryLibrary.saveMemoryNow(
+                    context, toolHandler, conversationHistory, memoryContent, memoryService,
+                    profileIdOverride = profileId, sourceWindow = source
+                )
+            }
             repository.deleteCandidates(candidateIds)
             AppLogger.d(
                 TAG,

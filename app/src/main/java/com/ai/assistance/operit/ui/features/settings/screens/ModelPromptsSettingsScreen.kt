@@ -602,15 +602,15 @@ fun ModelPromptsSettingsScreen(
     val allCharacterGroups by characterGroupCardManager.allCharacterGroupCardsFlow.collectAsState(initial = emptyList())
 
     // 保存角色卡
-    fun saveCharacterCard() {
-        editingCharacterCard?.let { card ->
-            val originalNameSnapshot = editingOriginalName
-            val isExistingCard = card.id.isNotEmpty()
-            val nameChanged = isExistingCard &&
-                    !originalNameSnapshot.isNullOrEmpty() &&
-                    originalNameSnapshot != card.name
+    fun saveCharacterCard(card: CharacterCard, memoryChoice: CharacterCardManager.EditorMemoryChoice?) {
+        val originalNameSnapshot = editingOriginalName
+        val isExistingCard = card.id.isNotEmpty()
+        val nameChanged = isExistingCard &&
+                !originalNameSnapshot.isNullOrEmpty() &&
+                originalNameSnapshot != card.name
 
-            scope.launch {
+        scope.launch {
+            try {
                 if (!isExistingCard) {
                     val newCardId = characterCardManager.createCharacterCard(card)
                     activePromptManager.setActivePrompt(ActivePrompt.CharacterCard(newCardId))
@@ -619,21 +619,28 @@ fun ModelPromptsSettingsScreen(
                         card.name.ifEmpty { null },
                     )
                 } else {
-                    characterCardManager.updateCharacterCard(card)
+                    characterCardManager.updateFromEditor(card, memoryChoice)
                     activePromptManager.saveCustomChatTitleForPrompt(
                         ActivePrompt.CharacterCard(card.id),
                         card.name.ifEmpty { null },
                     )
                 }
-                showAddCharacterCardDialog = false
-                showEditCharacterCardDialog = false
-                editingCharacterCard = null
-                editingOriginalName = null
-                showSaveSuccessMessage = true
-                refreshTrigger++
-                if (nameChanged) {
-                    showChatManagementPrompt = true
-                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                AppLogger.e("ModelPromptsSettings", "保存角色卡失败", failure)
+                val message = if (failure is IllegalArgumentException) failure.message else null
+                Toast.makeText(context, message ?: context.getString(R.string.save_failed), Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            showAddCharacterCardDialog = false
+            showEditCharacterCardDialog = false
+            editingCharacterCard = null
+            editingOriginalName = null
+            showSaveSuccessMessage = true
+            refreshTrigger++
+            if (nameChanged) {
+                showChatManagementPrompt = true
             }
         }
     }
@@ -1176,10 +1183,7 @@ fun ModelPromptsSettingsScreen(
                 showAddCharacterCardDialog = false
                 editingCharacterCard = null
             },
-            onSave = { card ->
-                editingCharacterCard = card
-                saveCharacterCard()
-            },
+            onSave = ::saveCharacterCard,
             onAvatarChange = {
                 avatarImagePicker.launch("image/*")
             },
@@ -1217,10 +1221,7 @@ fun ModelPromptsSettingsScreen(
                 editingCharacterCard = null
                 editingOriginalName = null
             },
-            onSave = { card ->
-                editingCharacterCard = card
-                saveCharacterCard()
-                                },
+            onSave = ::saveCharacterCard,
             onAvatarChange = {
                 avatarImagePicker.launch("image/*")
             },
