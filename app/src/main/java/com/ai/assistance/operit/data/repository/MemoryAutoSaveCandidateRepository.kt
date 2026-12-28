@@ -65,12 +65,12 @@ class MemoryAutoSaveCandidateRepository(
                 .filter { it > 0L }
                 .distinct()
                 .sorted()
-        require(chatId.isNotBlank() && normalizedTimestamps.isNotEmpty())
+        require(binding.group == null && chatId.isNotBlank() && normalizedTimestamps.isNotEmpty())
         binding.requireCurrent(appContext, profileId, chatId)
         val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(appContext)
         val actor = daily.routesChat(chatId)
         if (actor != null) {
-            require(binding.group == null && actor == binding.actor) { MemoryTaskBinding.CHANGED }
+            require(actor == binding.actor) { MemoryTaskBinding.CHANGED }
             val capture = com.ai.assistance.operit.core.memory.DailyMemoryCapture(appContext)
             val now = System.currentTimeMillis()
             normalizedTimestamps.forEach { capture.select(actor, chatId, it, now) }
@@ -91,8 +91,8 @@ class MemoryAutoSaveCandidateRepository(
         val valid = mutableSetOf<Long>()
         val retired = candidates.isNotEmpty() &&
             com.ai.assistance.operit.core.memory.DailyMemoryStore(appContext).legacyRetired(profileId)
-        for ((key, rows) in candidates.groupBy { it.chatId to it.taskBinding }) {
-            val binding = MemoryTaskBinding.decode(key.second)
+        for ((key, rows) in candidates.groupBy { it.chatId to MemoryTaskBinding.decode(it.taskBinding) }) {
+            val binding = key.second
             if (!retired && binding != null && binding.current(appContext, profileId, key.first)) {
                 valid.addAll(rows.map { it.id })
             } else {
@@ -136,18 +136,50 @@ class MemoryAutoSaveCandidateRepository(
         return getPendingAndFailedCandidates().size
     }
 
-    /** The queue holds unfinished work, including a batch currently being sent.
-     * Consult the indexed chat, without making processing rows runnable again. */
-    internal fun selectedTimes(binding: MemoryTaskBinding): Set<Long> {
-        require(binding.profile == profileId)
-        return candidateBox.query(MemoryAutoSaveCandidate_.chatId.equal(
-            binding.chat, io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE
-        )).build().use { query ->
-            query.find().asSequence().filter {
-                it.chatId == binding.chat && MemoryAutoSaveCandidate.isSelectedUserMessageSource(it.sourceType) &&
-                    MemoryTaskBinding.decode(it.taskBinding) == binding
-            }.map { it.triggerMessageTimestamp }.toSet()
+    /** Only a new explicit choice can change the version of a queued group
+     * message. Keep its retry eligibility when the rest of its batch is done. */
+    internal suspend fun enqueueGroupSelection(
+        binding: MemoryTaskBinding, originals: List<SelectedMemoryOriginal>
+    ): Int {
+        require(binding.group != null && originals.isNotEmpty())
+        binding.requireCurrent(appContext, profileId, binding.chat)
+        val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(appContext)
+        require(daily.routesChat(binding.chat) == null && !daily.legacyRetired(profileId)) { MemoryTaskBinding.CHANGED }
+        return store.callInTx {
+            val waiting = candidateBox.query(MemoryAutoSaveCandidate_.chatId.equal(
+                binding.chat, io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE
+            )).build().use { query ->
+                query.find().filter {
+                    it.chatId == binding.chat && MemoryAutoSaveCandidate.isSelectedUserMessageSource(it.sourceType) &&
+                        MemoryTaskBinding.decode(it.taskBinding) == binding
+                }.associateBy { it.triggerMessageTimestamp }
+            }
+            val changes = originals.distinctBy { it.at }.mapNotNull { original ->
+                val row = waiting[original.at]
+                if (row != null && SelectedMemoryOriginal.decode(row.taskBinding) == original) return@mapNotNull null
+                require(row?.status != MemoryAutoSaveCandidate.STATUS_PROCESSING) {
+                    "这条发言的上个版本正在整理。本次未提交，请稍后重新选择。"
+                }
+                val grant = original.encode(binding)
+                row?.copy(taskBinding = grant, updatedAt = Date(), status = MemoryAutoSaveCandidate.STATUS_PENDING,
+                    lastError = "") ?: MemoryAutoSaveCandidate(chatId = binding.chat,
+                    triggerMessageTimestamp = original.at, taskBinding = grant,
+                    sourceType = MemoryAutoSaveCandidate.SOURCE_TYPE_SELECTED_USER_MESSAGE)
+            }
+            if (changes.isNotEmpty()) candidateBox.put(changes)
+            changes.size
         }
+    }
+
+    // A poll may have read an older version just before an explicit reselection.
+    // Never let that stale poll process or dequeue the replacement.
+    internal fun claimGroupSelection(rows: List<MemoryAutoSaveCandidate>): Boolean = store.callInTx {
+        val current = rows.all { expected ->
+            val row = candidateBox.get(expected.id)
+            row != null && row.status != MemoryAutoSaveCandidate.STATUS_PROCESSING && row.taskBinding == expected.taskBinding
+        }
+        if (current) markProcessing(rows.map { it.id })
+        current
     }
 
     fun markProcessing(candidateIds: List<Long>) {

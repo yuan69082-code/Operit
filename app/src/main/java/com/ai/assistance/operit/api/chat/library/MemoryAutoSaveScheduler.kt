@@ -10,6 +10,7 @@ import com.ai.assistance.operit.data.preferences.MemorySearchSettingsPreferences
 import com.ai.assistance.operit.data.preferences.preferencesManager
 import com.ai.assistance.operit.data.repository.MemoryAutoSaveCandidateRepository
 import com.ai.assistance.operit.data.repository.MemoryTaskBinding
+import com.ai.assistance.operit.data.repository.SelectedMemoryOriginal
 import com.ai.assistance.operit.util.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -35,6 +36,9 @@ class MemoryAutoSaveScheduler(
         private const val MAX_MESSAGES_PER_BATCH = 48
         private const val MAX_CANDIDATES_PER_RUN_PER_CHAT = 20
         private const val MIN_TOTAL_CANDIDATES_TO_EXTRACT = 5
+        private const val MISSING_ORIGINAL = "未读到选中的用户原话，尚未提供给整理模型。"
+        private const val UNVERIFIED_GROUP_ORIGINAL =
+            "无法核对所选群聊原话或版本，已保留候选，未交给整理模型。如需使用当前内容，请重新选择这条发言。"
 
         @Volatile
         private var instance: MemoryAutoSaveScheduler? = null
@@ -172,7 +176,12 @@ class MemoryAutoSaveScheduler(
             for ((chatId, candidates) in groupedCandidates) {
                 val orderedCandidates =
                     candidates.sortedWith(
-                        compareBy<MemoryAutoSaveCandidate> { it.triggerMessageTimestamp }
+                        // A full batch of unavailable originals must not monopolize every poll.
+                        compareBy<MemoryAutoSaveCandidate> {
+                            if (it.status == MemoryAutoSaveCandidate.STATUS_FAILED &&
+                                (it.lastError == MISSING_ORIGINAL || it.lastError == UNVERIFIED_GROUP_ORIGINAL)
+                            ) it.attemptCount else 0
+                        }.thenBy { it.triggerMessageTimestamp }
                             .thenBy { it.createdAt.time }
                     )
                 // Keep the next run eligible. E.g. 21 selected originals become
@@ -257,33 +266,46 @@ class MemoryAutoSaveScheduler(
                 MemoryAutoSaveCandidate.isSelectedUserMessageSource(it.sourceType)
             }
         var candidateIds = candidates.map { it.id }
-        repository.markProcessing(candidateIds)
+        val grant = candidates.map { MemoryTaskBinding.decode(it.taskBinding) }.distinct().singleOrNull()
+        val groupSelection = isSelectedUserBatch && grant?.group != null
+        if (groupSelection) {
+            if (!repository.claimGroupSelection(candidates)) return
+        } else repository.markProcessing(candidateIds)
 
         try {
-            val binding = requireNotNull(MemoryTaskBinding.decode(candidates.map { it.taskBinding }.distinct().singleOrNull())) { MemoryTaskBinding.UNKNOWN }
+            val binding = requireNotNull(grant) { MemoryTaskBinding.UNKNOWN }
             binding.requireCurrent(context, profileId, chatId)
             val messages =
                 if (isSelectedUserBatch) {
                     val selectedMessages =
                         withContext(Dispatchers.IO) {
                             candidates.map { candidate ->
-                                val row = chatContentDao.getMessageByTimestamp(
+                                val entity = chatContentDao.getMessageByTimestamp(
                                     chatId = chatId,
                                     timestamp = candidate.triggerMessageTimestamp
-                                )?.toChatMessage()
+                                )
+                                val row = entity?.toChatMessage()
+                                // A later edit can reuse both timestamp and variant number.
+                                // Only the exact version chosen for this group member may be cited.
+                                val selected = if (groupSelection) SelectedMemoryOriginal.decode(candidate.taskBinding) else null
+                                val variant = if (groupSelection) selected?.variant else row?.selectedVariantIndex
                                 val original = when {
-                                    row == null || row.sender != "user" -> null
-                                    row.selectedVariantIndex == 0 -> row
-                                    else -> chatContentDao.getVariantForMessage(chatId, row.timestamp, row.selectedVariantIndex)
-                                        ?.let { row.copy(content = it.content) }
+                                    row == null || row.sender != "user" || variant == null -> null
+                                    variant == 0 -> row.copy(selectedVariantIndex = 0)
+                                    else -> chatContentDao.getVariantForMessage(chatId, row.timestamp, variant)
+                                        ?.let { row.copy(content = it.content, selectedVariantIndex = variant) }
                                 }
-                                candidate.id to original?.takeIf { it.content.isNotBlank() }
+                                candidate.id to original?.takeIf {
+                                    it.content.isNotBlank() && (!groupSelection ||
+                                        (entity != null && it.timestamp == candidate.triggerMessageTimestamp &&
+                                            selected?.matches(entity.messageId, chatId, it) == true))
+                                }
                             }
                         }
                     binding.requireCurrent(context, profileId, chatId)
                     val missing = selectedMessages.filter { it.second == null }.map { it.first }
                     if (missing.isNotEmpty()) {
-                        repository.markFailed(missing, "未读到选中的用户原话，尚未提供给整理模型。")
+                        repository.markFailed(missing, if (groupSelection) UNVERIFIED_GROUP_ORIGINAL else MISSING_ORIGINAL)
                         candidateIds = candidateIds - missing.toSet()
                         if (candidateIds.isEmpty()) return
                     }
