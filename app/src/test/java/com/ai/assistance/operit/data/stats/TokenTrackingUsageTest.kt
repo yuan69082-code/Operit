@@ -9,7 +9,10 @@ import com.ai.assistance.operit.api.chat.llmprovider.TokenTrackingAIService
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
+import com.ai.assistance.operit.core.experience.RequestEvidenceStore
 import com.ai.assistance.operit.data.collects.PricingCurrency
+import com.ai.assistance.operit.data.db.AppDatabase
+import com.ai.assistance.operit.data.preferences.ApiPreferences
 import com.ai.assistance.operit.data.model.ApiProviderType
 import com.ai.assistance.operit.data.model.TokenStatsModelEntity
 import java.time.ZoneId
@@ -21,7 +24,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
@@ -32,7 +37,31 @@ import org.robolectric.annotation.Config
 class TokenTrackingUsageTest {
     private val context: Context = RuntimeEnvironment.getApplication()
     private val turns = listOf(PromptTurn(PromptTurnKind.USER, "synthetic"))
-    private val repository = TokenUsageRepository.getInstance(context)
+    private lateinit var repository: TokenUsageRepository
+    private val previousAliases = ApiPreferences.toolPkgProviderAliasesProvider
+    private val previousProviders = ApiPreferences.configuredProviderIdsProvider
+
+    // Robolectric creates a new Application and database directory for each method.
+    // Keep the Room event and the separately stored receipt in the same sandbox.
+    private fun closeStores() {
+        AppDatabase.closeDatabase()
+        TokenUsageRepository::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        ApiPreferences::class.java.getDeclaredField("INSTANCE").apply { isAccessible = true }.set(null, null)
+    }
+
+    @Before fun setUp() {
+        closeStores()
+        // This synthetic profile has no plugins or configured provider aliases.
+        ApiPreferences.toolPkgProviderAliasesProvider = { emptyMap() }
+        ApiPreferences.configuredProviderIdsProvider = { emptyList() }
+        repository = TokenUsageRepository.getInstance(context)
+    }
+
+    @After fun tearDown() {
+        ApiPreferences.toolPkgProviderAliasesProvider = previousAliases
+        ApiPreferences.configuredProviderIdsProvider = previousProviders
+        closeStores()
+    }
 
     private fun client(body: String, mime: String) = OkHttpClient.Builder().addInterceptor { chain ->
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
@@ -62,6 +91,10 @@ class TokenTrackingUsageTest {
                 assertNull(event.totalInputTokens)
                 assertNull(event.cachedInputTokens)
                 assertNull(event.outputTokens)
+                val receipts = RequestEvidenceStore(context, RequestEvidenceStore.DIAGNOSTICS)
+                val key = UnsplitTotals.key(event)
+                assertEquals("Google receipt, stream=$stream", "1140", receipts.get(key))
+                assertEquals("Numeric receipt, stream=$stream", mapOf(key to 1140L), receipts.readNumbers(listOf(key)))
                 dao.upsertStatsModel(price)
             }
             val zone = ZoneId.systemDefault()
