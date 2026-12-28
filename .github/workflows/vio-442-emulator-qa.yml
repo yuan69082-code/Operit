@@ -285,12 +285,19 @@ jobs:
           def tap(label,xy):
            if not xy:raise RuntimeError('No unique control for '+label)
            note('tap',label,xy);adb('shell','input','tap',*xy)
+          def open_friend(page,which):
+           if '搜索好友或群聊' not in textset(page):return page
+           if '1 位好友 · 0 个群聊' not in textset(page) or 'System default character card configuration' not in textset(page):
+            raise RuntimeError('not the isolated default friend')
+           tap('default-contact',candidate(page,('Vio Life',)))
+           time.sleep(2)
+           return shot(which)
           def walk():
            pos=locate(xml,('聊天',),True)
            if not pos:raise RuntimeError('no chat tab')
            tap('chat',pos[1:])
            time.sleep(2)
-           page=shot('chat')
+           page=open_friend(shot('chat'),'private-chat')
            pos=candidate(page,field=True)
            if not pos:
             time.sleep(2)
@@ -328,7 +335,7 @@ jobs:
            again=locate(page,('聊天',),True)
            if again:tap('chat-after-reopen',again[1:])
            time.sleep(2)
-           page=shot('reloaded')
+           page=open_friend(shot('reloaded'),'reopened-chat')
            note('on-screen after restart',sum(t=='hello' for t in textset(page)))
            note('completed-synthetic-route')
           try:walk()
