@@ -120,6 +120,25 @@ class ResearchArchiveEntryPointsTest {
         }
     }
 
+    @Test fun editingAnArchivedSourcePreservesAPauseFromTheAssistantTool() {
+        val id = reading.saveSource(null, "原名", "topic", "public topic", 24, true).getString("id")
+        enable()
+        val editorSnapshot = reading.source(id)
+        assertTrue(editorSnapshot.getBoolean("enabled"))
+        val pause = JSONObject().put("title", "原名").put("kind", "topic").put("address", "public topic")
+            .put("hours", 24).put("enabled", false)
+        val receipt = call("companion_reading", "action" to "save_source", "id" to id, "details" to pause.toString())
+        assertFalse(receipt.getBoolean("enabled"))
+
+        val saved = reading.editSource(id, "新名", editorSnapshot.getString("kind"), editorSnapshot.getString("address"), 48)
+        assertFalse(saved.getBoolean("enabled"))
+        assertEquals("新名", saved.getString("title"))
+        assertEquals(48, saved.getInt("hours"))
+        val history = reading.versions(id, "source").getJSONArray("history").objects()
+        assertTrue(history.any { it.getJSONObject("record").optBoolean("enabled") })
+        assertFalse(reading.source(id).getBoolean("enabled"))
+    }
+
     @Test fun readingQueueAndNotesPreserveOldFilesAndIndependentAuthors() {
         val id = reading.add("最早线索", "https://example.com/first", "原始摘要").getString("id")
         repeat(205) { reading.add("线索$it", "https://example.com/$it", "原文$it") }

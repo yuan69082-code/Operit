@@ -419,6 +419,40 @@ class CompanionStore(context: Context) {
         return synchronized(lock(scope)) { history(scope).use { it.dreamArchivePage(offset) } }
     }
 
+    internal fun visibleActivityKeys(role: String, source: VisibleActivitySource, parent: String): List<VisibleActivityKey> {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) { history(scope).use { it.visibleActivityKeys(source, parent) } }
+    }
+
+    internal fun visibleActivityRows(role: String, keys: List<VisibleActivityKey>, parent: String): List<JSONObject> {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) {
+            history(scope).use { archive ->
+                keys.mapNotNull { key ->
+                    archive.categoryRow(key.kind, key.id)?.takeIf { row ->
+                        row.optString("parent") == parent && row.optString("owner", role) == role
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun dreamArchiveKeys(role: String): List<DreamArchiveKey> {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) { history(scope).use { it.dreamArchiveKeys() } }
+    }
+
+    internal fun dreamArchiveRows(role: String, keys: List<DreamArchiveKey>): List<JSONObject> {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) {
+            history(scope).use { archive -> keys.mapNotNull { archive.categoryRow(it.kind, it.id) } }
+        }
+    }
+
     internal fun memoryDependencyPage(role: String, uuid: String, offset: Int): List<JSONObject> {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val scope=SubjectStateBoundary.scope(role,"internal-state")

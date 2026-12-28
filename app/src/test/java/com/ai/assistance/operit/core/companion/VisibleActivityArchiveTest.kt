@@ -1,0 +1,91 @@
+package com.ai.assistance.operit.core.companion
+
+import android.app.Application
+import android.database.sqlite.SQLiteDatabase
+import com.ai.assistance.operit.ui.features.settings.screens.readAutonomyRecordBatch
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.File
+
+@RunWith(OperitStorageTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+class VisibleActivityArchiveTest {
+    @Test fun aWithdrawalRemainsAtItsOriginalOffsetInBothReadingViews() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val store = CompanionStore(context)
+        val archive = VisibleActivityArchive(context)
+        val role = "notes-withdrawal-test"
+        val ref = ActivityNotes.Ref(role, "synthetic-chat", "synthetic-activity")
+        fun create(kind: String, id: String, parent: String) =
+            JSONObject().put("storage_kind", kind).put("id", id).put("owner", role).put("parent", parent)
+        store.activityWrite(role, "activity", ref.id, "private") {
+            create("activity", ref.id, "private").put("note_preview", "合成段落")
+        }
+        repeat(9) { index ->
+            val id = "${ref.id}:$index"
+            store.activityWrite(role, "activity_part", id, ref.id) {
+                create("activity_part", id, ref.id).put("kind", "waking")
+            }
+            store.activityWrite(role, "waking_note", id, "private") { create("waking_note", id, "private") }
+        }
+        val parts = archive.open(role, VisibleActivitySource.PARTS, ref.id)
+        val waking = archive.open(role, VisibleActivitySource.WAKING_NOTES)
+        for (browse in listOf(parts, waking)) assertEquals(8, archive.page(browse, 0).getInt("next_offset"))
+
+        val before = VisibleActivityArchive.changes.value
+        ActivityNotes.withdraw(context, ref, "0")
+        assertTrue(VisibleActivityArchive.changes.value > before)
+        val currentHead = checkNotNull(store.activityRead(role, "activity", ref.id))
+        assertTrue(!currentHead.has("note_preview"))
+        for (browse in listOf(parts, waking)) {
+            val tail = archive.page(browse, 8).getJSONArray("items").getJSONObject(0)
+            assertEquals("${ref.id}:0", tail.getString("id"))
+            assertTrue(tail.getBoolean("withdrawn"))
+        }
+
+        val firstRevision = VisibleActivityArchive.changes.value
+        ActivityNotes.withdraw(context, ref, "1")
+        assertEquals(currentHead.getInt("version"), store.activityRead(role, "activity", ref.id)?.getInt("version"))
+        assertTrue(VisibleActivityArchive.changes.value > firstRevision)
+        for (browse in listOf(parts, waking)) {
+            val first = archive.page(browse, 0).getJSONArray("items")
+            assertEquals("${ref.id}:1", first.getJSONObject(7).getString("id"))
+            assertTrue(first.getJSONObject(7).getBoolean("withdrawn"))
+        }
+    }
+
+    @Test fun replacingTheOnlyMatchAfterReading32KeysDoesNotMakeTheDayEmpty() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val store = CompanionStore(context)
+        val archive = VisibleActivityArchive(context)
+        val role = "date-scan-test"
+        for (n in 0..32) store.activityWrite(role, "activity", "R$n", "private") {
+            JSONObject().put("id", "R$n").put("owner", role).put("parent", "private")
+                .put("storage_kind", "activity").put("version", 1).put("at", if (n == 0) 1500L else 3000L)
+        }
+        val browse = archive.open(role, VisibleActivitySource.NOTES)
+        val first = readAutonomyRecordBatch(1000L, 2000L, 0) { archive.page(browse, it) }
+        assertTrue(first.items.isEmpty())
+        assertEquals(32, first.nextOffset)
+
+        val replacement = checkNotNull(store.activityRead(role, "activity", "R0")).put("version", 2)
+        val file = File(context.filesDir, "companion/internal-state-history.sqlite")
+        SQLiteDatabase.openDatabase(file.path, null, 0).use { db ->
+            db.execSQL("INSERT OR REPLACE INTO category_current(scope,kind,id,parent,payload) VALUES(?,?,?,?,?)",
+                arrayOf(SubjectStateBoundary.scope(role, "internal-state"), "activity", "R0", "private", replacement.toString()))
+        }
+
+        val older = readAutonomyRecordBatch(1000L, 2000L, checkNotNull(first.nextOffset)) { archive.page(browse, it) }
+        assertNull(older.nextOffset)
+        assertEquals("R0", older.items.single().getString("id"))
+        assertEquals(2, older.items.single().getInt("version"))
+        assertEquals(1500L, older.items.single().getLong("at"))
+    }
+}

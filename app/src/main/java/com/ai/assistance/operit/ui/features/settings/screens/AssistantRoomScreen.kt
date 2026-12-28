@@ -5,6 +5,7 @@ import com.ai.assistance.operit.ui.theme.inspectRender
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -15,10 +16,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -26,6 +29,7 @@ import coil.compose.AsyncImage
 import com.ai.assistance.operit.core.companion.*
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.core.tasks.TaskBoard
+import com.ai.assistance.operit.ui.components.VioBottomActions
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -42,7 +46,14 @@ internal fun initialRoomTab(initialTab: String) = when (initialTab) {
     else -> initialTab
 }
 
-internal fun returnToRoom(startTab: String, tab: String) = tab == "书房" && startTab != "书房"
+internal fun returnToRoom(startTab: String, tab: String) =
+    (startTab == "房间" && tab != "房间") || (tab == "书房" && startTab != "书房")
+
+internal fun initialStudySection(shortcut: String): String = when (shortcut) {
+    "日记" -> "日记"
+    "资料库" -> "资料"
+    else -> "书架"
+}
 
 @Composable
 fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间", onDismiss: () -> Unit) {
@@ -50,34 +61,53 @@ fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间
     val room = remember(role) { AssistantRoom(context, role) }
     val scope = rememberCoroutineScope()
     val revision by AssistantRoom.revision.collectAsState()
-    var data by remember(role) { mutableStateOf(JSONObject()) }
+    var data by remember(role) { mutableStateOf<JSONObject?>(null) }
     var name by remember(role) { mutableStateOf("") }
     val startTab = initialRoomTab(initialTab)
-    var tab by remember(role, startTab) { mutableStateOf(startTab) }
-    var bookSection by remember(role) { mutableStateOf(if (initialTab == "资料库") "资料" else "书架") }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
+    var tab by rememberSaveable(role, initialTab) { mutableStateOf(startTab) }
+    var bookSection by rememberSaveable(role, initialTab) { mutableStateOf(initialStudySection(initialTab)) }
+    var bookSearch by rememberSaveable(role, initialTab) { mutableStateOf<String?>(null) }
+    val roomScroll = key(role) { rememberScrollState() }
+    val bookshelfScroll = key(role, bookSection) { rememberScrollState() }
+    val searchScroll = key(role, bookSearch != null) { rememberScrollState() }
+    var busy by remember(role) { mutableStateOf(false) }
+    var error by remember(role) { mutableStateOf("") }
+    var loadError by remember(role) { mutableStateOf<String?>(null) }
+    var retry by remember(role) { mutableIntStateOf(0) }
     var advanced by remember(role) { mutableStateOf(initialTab == "外观") }
-    LaunchedEffect(role, revision) { try {
-        data = withContext(Dispatchers.IO) { room.read() }
-        name = CharacterCardManager.getInstance(context).getCharacterCard(role).name
-    } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) { error = failure.message.orEmpty() } }
+    LaunchedEffect(role, revision, retry) {
+        loadError = null
+        try {
+            name = CharacterCardManager.getInstance(context).getCharacterCard(role).name
+            data = withContext(Dispatchers.IO) { room.read() }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { loadError = failure.message?.takeIf(String::isNotBlank) ?: "房间资料暂时读不到" }
+    }
     fun work(action: suspend () -> Unit) {
         if (busy) return
         busy = true
-        scope.launch { try { error = ""; withContext(Dispatchers.IO) { action() }; data = room.read() }
+        scope.launch { try { error = ""; data = withContext(Dispatchers.IO) { action(); room.read() } }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { error = failure.message.orEmpty() }
+            catch (failure: Exception) { error = failure.message?.takeIf(String::isNotBlank) ?: "这次操作未能完成" }
             finally { busy = false } }
     }
     fun back() {
-        if (returnToRoom(startTab, tab)) tab = "房间" else onDismiss()
+        if (busy) return
+        when {
+            tab == "书房" && bookSearch != null -> bookSearch = null
+            returnToRoom(startTab, tab) -> tab = "房间"
+            else -> onDismiss()
+        }
     }
     Dialog(onDismissRequest = { back() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = if (tab == "书房") 0.dp else 16.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    SpaceHeader(name, { back() }, onDismiss, enabled = !busy)
+                    val title = when {
+                        tab == "书房" || name.isBlank() -> tab
+                        else -> "$name · $tab"
+                    }
+                    SpaceHeader(title, { back() }, onDismiss, enabled = !busy)
                 }
                 if (tab != "书房") Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     roomTabs.forEach { label ->
@@ -85,20 +115,32 @@ fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间
                     }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                 HorizontalDivider()
                 key(role, tab) {
-                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = if (tab == "书房") 0.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val scroll = when (tab) {
+                        "房间" -> roomScroll
+                        "书房" -> if (bookSearch == null) bookshelfScroll else searchScroll
+                        else -> rememberScrollState()
+                    }
+                    Column(Modifier.weight(1f).verticalScroll(scroll).padding(vertical = if (tab == "书房") 0.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val roomData = data
+                        if (tab in setOf("房间", "布置")) {
+                            loadError?.let { failure ->
+                                Text("房间资料读取失败 · $failure", color = MaterialTheme.colorScheme.error)
+                                TextButton(onClick = { retry++ }) { Text("重新读取房间") }
+                            }
+                            if (roomData == null && loadError == null) Text("正在读取房间…")
+                        }
                         when (tab) {
-                            "房间" -> RoomHome(room, data, chat, revision, {
+                            "房间" -> if (roomData != null) RoomHome(room, roomData, revision, {
                                 when (it) {
                                     "外观" -> advanced = true
-                                    "阅读角", "日记" -> { bookSection = "书架"; tab = "书房" }
-                                    "资料库" -> { bookSection = "资料"; tab = "书房" }
+                                    "阅读角", "日记", "资料库" -> { bookSection = initialStudySection(it); tab = "书房" }
                                     else -> tab = it
                                 }
                             }, { work(it) })
-                            "书房" -> ReadingPanel(role, chat, name, revision, bookSection, { work(it) })
+                            "书房" -> ReadingPanel(role, chat, name, revision, bookSection, { bookSection = it },
+                                bookSearch, { bookSearch = it }, { work(it) })
                             "情侣游戏屋" -> key(chat) { GameHousePanel(role, chat, name) }
                             "储物柜", "通知中心" -> CompanionPlayPanel(role, tab)
                             "布置" -> {
@@ -106,10 +148,11 @@ fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间
                                 PersonaWizardEntry()
                                 CollectionEntry(role, onDismiss)
                                 ExperienceDataEntry()
-                                RoomOptions(room, data, { work(it) })
+                                if (roomData != null) RoomOptions(room, roomData, { work(it) })
                             }
                         }
                     }
+                    if (tab == "房间" || tab == "书房") RoomPageBackToTop(scroll)
                 }
             }
         }
@@ -121,23 +164,29 @@ fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间
 }
 
 @Composable
-private fun RoomHome(room: AssistantRoom, data: JSONObject, chat: String, revision: Long, navigate: (String) -> Unit, work: (suspend () -> Unit) -> Unit) {
+internal fun RoomPageBackToTop(scroll: ScrollState) {
+    val scope = rememberCoroutineScope()
+    val threshold = with(LocalDensity.current) { 160.dp.roundToPx() }
+    val showAction by remember(scroll, threshold) { derivedStateOf { scroll.value >= threshold } }
+    VioBottomActions(visible = showAction, onGoUp = { scope.launch { scroll.scrollTo(0) } })
+}
+
+@Composable
+private fun RoomHome(room: AssistantRoom, data: JSONObject, revision: Long, navigate: (String) -> Unit, work: (suspend () -> Unit) -> Unit) {
     val context = LocalContext.current
     var arranging by remember { mutableStateOf(false) }
     var showTasks by remember { mutableStateOf(false) }
-    var entries by remember { mutableStateOf(emptyList<JSONObject>()) }
-    var tasks by remember { mutableStateOf(emptyList<JSONObject>()) }
-    var diaries by remember { mutableStateOf(emptyList<JSONObject>()) }
-    var reading by remember { mutableStateOf(emptyList<JSONObject>()) }
-    var readingTotal by remember { mutableLongStateOf(0) }
-    LaunchedEffect(revision) { withContext(Dispatchers.IO) {
-        entries = CompanionStore(context).entries("role:${room.role}")
-        tasks = TaskBoard(context, "role:${room.role}", false).openPreview()
-        diaries = room.diaries()
-        val page = ReadingRoom(context, room.role).entryPage("queue")
-        reading = page.getJSONArray("items").let { rows -> (0 until rows.length()).map { rows.getJSONObject(it) } }
-        readingTotal = page.getLong("total")
-    } }
+    var retry by remember { mutableIntStateOf(0) }
+    var entries by remember(room.role, retry) { mutableStateOf<Result<List<JSONObject>>?>(null) }
+    var tasks by remember(room.role, retry) { mutableStateOf<Result<List<JSONObject>>?>(null) }
+    var diaries by remember(room.role, retry) { mutableStateOf<Result<List<JSONObject>>?>(null) }
+    var reading by remember(room.role, retry) { mutableStateOf<Result<JSONObject>?>(null) }
+    LaunchedEffect(room.role, revision, retry) {
+        entries = readRoomPreview { CompanionStore(context).entries("role:${room.role}") }
+        tasks = readRoomPreview { TaskBoard(context, "role:${room.role}", false).openPreview() }
+        diaries = readRoomPreview { room.diaries() }
+        reading = readRoomPreview { ReadingRoom(context, room.role).entryPage("queue") }
+    }
     Card(shape = RoundedCornerShape(24.dp)) {
         Box(Modifier.fillMaxWidth().height(200.dp).background(MaterialTheme.colorScheme.primaryContainer)) {
             if (data.optString("cover").isNotBlank()) AsyncImage(data.optString("cover"), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -166,30 +215,47 @@ private fun RoomHome(room: AssistantRoom, data: JSONObject, chat: String, revisi
                 TextButton(onClick = { adjust { it.getJSONObject(index).put("size", item.getInt("size") % 3 + 1) } }) { Text(listOf("小", "中", "大")[item.getInt("size") - 1]) }
             }
         }
-        if (item.getBoolean("visible")) OutlinedCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().heightIn(min = 90.dp, max = (120 + item.getInt("size") * 70).dp).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (item.getBoolean("visible")) key(id) { OutlinedCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(RoomPolicy.widgets.getValue(id), style = MaterialTheme.typography.titleMedium)
                 val count = item.getInt("size") * 2
+                Column(Modifier.fillMaxWidth().heightIn(max = (70 * item.getInt("size")).dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    when (id) {
+                        "diary" -> RoomPreview(diaries, { retry++ }) { rows ->
+                            if (rows.isEmpty()) Text("还没有日记。想写的时候再留下。")
+                            rows.take(count).forEach { Text("${it.optString("date")} · ${it.optString("title")}", maxLines = 2) }
+                        }
+                        "todo" -> RoomPreview(tasks, { retry++ }) { rows ->
+                            if (rows.isEmpty()) Text("暂时没有未完成的打算")
+                            rows.take(count).forEach { Text(it.optString("title"), maxLines = 2) }
+                        }
+                        "reading" -> RoomPreview(reading, { retry++ }) { page ->
+                            Text("${page.getLong("total")} 条待读")
+                            jsonRows(page.getJSONArray("items")).take(count).forEach { Text(it.optString("title"), maxLines = 2) }
+                        }
+                        "collection" -> RoomPreview(entries, { retry++ }) { rows ->
+                            if (rows.isEmpty()) Text("收藏的资料会在这里出现")
+                            rows.sortedByDescending { it.optLong("updated") }.take(count).forEach { Text(it.optString("title"), maxLines = 2) }
+                        }
+                        "dates" -> {
+                            val dates = jsonRows(data.optJSONArray("dates"))
+                            if (dates.isEmpty()) Text("可以在「布置」里留下值得记住的日期")
+                            dates.forEach { date ->
+                                val days = ChronoUnit.DAYS.between(LocalDate.parse(date.getString("date")), LocalDate.now())
+                                Text("${date.getString("title")} · ${date.getString("date")} · ${if (days >= 0) "已经${days}天" else "还有${-days}天"}")
+                            }
+                        }
+                    }
+                }
                 when (id) {
-                    "diary" -> { if (diaries.isEmpty()) Text("还没有日记。想写的时候再留下。")
-                        diaries.take(count).forEach { Text("${it.optString("date")} · ${it.optString("title")}") }
-                        FilledTonalButton(onClick = { navigate("日记") }) { Icon(Icons.Default.EditNote, null); Spacer(Modifier.width(6.dp)); Text("在书房打开") } }
-                    "todo" -> { if (tasks.isEmpty()) Text("暂时没有未完成的打算")
-                        tasks.take(count).forEach { Text(it.optString("title")) }
-                        FilledTonalButton(onClick = { showTasks = true }) { Icon(Icons.Default.Checklist, null); Spacer(Modifier.width(6.dp)); Text("打开私人打算") } }
-                    "reading" -> { Text("$readingTotal 条待读")
-                        reading.take(count).forEach { Text(it.optString("title"), maxLines = 2) }
-                        FilledTonalButton(onClick = { navigate("阅读角") }) { Icon(Icons.Default.MenuBook, null); Spacer(Modifier.width(6.dp)); Text("打开书房") } }
-                    "collection" -> { if (entries.isEmpty()) Text("收藏的资料会在这里出现")
-                        entries.sortedByDescending { it.optLong("updated") }.take(count).forEach { entry -> Text(entry.optString("title"), maxLines = 2) }
-                        FilledTonalButton(onClick = { navigate("资料库") }) { Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(6.dp)); Text("在书房查看资料") } }
-                    "dates" -> { val dates = data.optJSONArray("dates")
-                        if (dates == null || dates.length() == 0) Text("可以在「布置」里留下值得记住的日期")
-                        else for (i in 0 until dates.length()) { val date = dates.getJSONObject(i); val days = ChronoUnit.DAYS.between(LocalDate.parse(date.getString("date")), LocalDate.now())
-                            Text("${date.getString("title")} · ${date.getString("date")} · ${if (days >= 0) "已经${days}天" else "还有${-days}天"}") } }
+                    "diary" -> FilledTonalButton(onClick = { navigate("日记") }) { Text("在书房打开日记") }
+                    "todo" -> FilledTonalButton(onClick = { showTasks = true }) { Text("打开私人打算") }
+                    "reading" -> FilledTonalButton(onClick = { navigate("阅读角") }) { Text("打开书架") }
+                    "collection" -> FilledTonalButton(onClick = { navigate("资料库") }) { Text("在书房查看资料") }
                 }
             }
-        }
+        } }
     }
     if (showTasks) Dialog(onDismissRequest = { showTasks = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
@@ -200,6 +266,24 @@ private fun RoomHome(room: AssistantRoom, data: JSONObject, chat: String, revisi
                 }
             }
         }
+    }
+}
+
+private suspend fun <T> readRoomPreview(read: () -> T): Result<T> =
+    try { Result.success(withContext(Dispatchers.IO) { read() }) }
+    catch (cancelled: CancellationException) { throw cancelled }
+    catch (failure: Exception) { Result.failure(failure) }
+
+@Composable
+private fun <T> RoomPreview(result: Result<T>?, retry: () -> Unit, content: @Composable (T) -> Unit) {
+    when {
+        result == null -> Text("正在读取…")
+        result.isFailure -> {
+            val detail = result.exceptionOrNull()?.message?.takeIf(String::isNotBlank)
+            Text(listOfNotNull("这里暂时读不到", detail).joinToString(" · "), color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = retry) { Text("重试读取") }
+        }
+        else -> content(result.getOrThrow())
     }
 }
 

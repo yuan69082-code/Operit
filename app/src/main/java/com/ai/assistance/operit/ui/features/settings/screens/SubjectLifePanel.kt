@@ -7,6 +7,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.ai.assistance.operit.core.companion.*
@@ -66,75 +70,84 @@ internal fun SubjectLifePanel(role: String, compact: Boolean = false) {
     val visibleFailure = lastFailure?.takeUnless {
         failureReadError.isNotBlank() || it.getInt("version") == acknowledgedVersion
     }
-    if (compact) {
-        TextButton(onClick = { statusOpen = true }, contentPadding = PaddingValues(0.dp)) {
-            Text("· $currentStatus" + if (visibleFailure != null) " · 上次活动未完成" else "",
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (statusError.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
-        }
-        if (statusOpen) AutonomySheet("当前状态", onClose = { statusOpen = false }) { SubjectLifePanel(role) }
-        return
-    }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(currentStatus, style = MaterialTheme.typography.titleMedium,
-                color = if (statusError.isBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error)
-            if (failureReadError.isNotBlank()) Text(failureReadError, color = MaterialTheme.colorScheme.error)
-            visibleFailure?.let { failure ->
-                val at = java.time.Instant.ofEpochMilli(failure.getLong("at")).atZone(java.time.ZoneId.systemDefault())
-                    .format(java.time.format.DateTimeFormatter.ofPattern("M月d日 HH:mm"))
-                Text("上次活动记录 · $at", style = MaterialTheme.typography.labelLarge)
-                Text(failure.optString("summary"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (failure.optString("error").isNotBlank()) Text("原因：${failure.getString("error").take(400)}")
-                Text("这是上次活动的失败记录，当前状态显示在上方；原安排和进度仍保留。", style = MaterialTheme.typography.bodySmall)
-                TextButton(enabled = !acknowledging, onClick = {
-                    val version = failure.getInt("version")
-                    acknowledgeError = ""
-                    acknowledging = true
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) { SubjectLife.clearFailure(context, role, version) }
-                            acknowledgedVersion = version
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (problem: Exception) {
-                            acknowledgeError = problem.message?.takeIf { it.isNotBlank() } ?: "暂未能收起这条记录。"
-                        } finally { acknowledging = false }
-                    }
-                }) { Text(if (acknowledging) "正在收起…" else "已了解，收起此记录") }
-            }
-            if (acknowledgeError.isNotBlank()) Text(acknowledgeError, color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = { detail = !detail }) { Text(if (detail) "收起" else "查看安排与待发送消息") }
-            if (detail) {
-                rest?.takeIf { statusError.isBlank() }?.let { row ->
-                    Text(row.optString("meaning"))
-                    if (row.optLong("until") > 0) Text("预计结束：" + java.time.Instant.ofEpochMilli(row.getLong("until")).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime())
-                    Text("打扰安排：" + when (row.optString("interruption")) { "judge" -> "指定来源到达后由他判断"; "wake" -> "按已选来源续接"; else -> "先暂存，醒后取用" })
-                    if (row.optString("state") == "resting") {
-                        TextButton(enabled = !requestingWake, onClick = {
-                            wakeError = ""
-                            wakeSaved = false
-                            requestingWake = true
-                            scope.launch {
-                                try {
-                                    withContext(Dispatchers.IO) {
-                                        SubjectLife(context).requestWake(role, requireNotNull(AssistantWindowRouter.chat(context, role)) { "请先为这位助手打开私聊。" })
-                                    }
-                                    wakeSaved = true
-                                } catch (cancelled: CancellationException) { throw cancelled }
-                                catch (failure: Exception) {
-                                    val reason = failure.message?.takeIf { it.isNotBlank() }
-                                    wakeError = if (reason == null) "唤醒请求未确认保存。" else "唤醒请求未确认保存。$reason"
-                                } finally { requestingWake = false }
-                            }
-                        }) { Text(if (requestingWake) "正在保存请求…" else "请求醒来或续接") }
-                    }
+    val renderDetails: @Composable () -> Unit = {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(currentStatus, style = MaterialTheme.typography.titleMedium,
+                    color = if (statusError.isBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error)
+                if (failureReadError.isNotBlank()) Text(failureReadError, color = MaterialTheme.colorScheme.error)
+                visibleFailure?.let { failure ->
+                    val at = java.time.Instant.ofEpochMilli(failure.getLong("at")).atZone(java.time.ZoneId.systemDefault())
+                        .format(java.time.format.DateTimeFormatter.ofPattern("M月d日 HH:mm"))
+                    Text("上次活动记录 · $at", style = MaterialTheme.typography.labelLarge)
+                    Text(failure.optString("summary"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (failure.optString("error").isNotBlank()) Text("原因：${failure.getString("error").take(400)}")
+                    Text("这是上次活动的失败记录，当前状态显示在上方；原安排和进度仍保留。", style = MaterialTheme.typography.bodySmall)
+                    TextButton(enabled = !acknowledging, onClick = {
+                        val version = failure.getInt("version")
+                        acknowledgeError = ""
+                        acknowledging = true
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { SubjectLife.clearFailure(context, role, version) }
+                                acknowledgedVersion = version
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (problem: Exception) {
+                                acknowledgeError = problem.message?.takeIf { it.isNotBlank() } ?: "暂未能收起这条记录。"
+                            } finally { acknowledging = false }
+                        }
+                    }) { Text(if (acknowledging) "正在收起…" else "已了解，收起此记录") }
                 }
-                if (wakeSaved) Text("唤醒请求已保存，等待处理。是否醒来仍由他决定。")
-                if (wakeError.isNotBlank()) Text(wakeError, color = MaterialTheme.colorScheme.error)
+                if (acknowledgeError.isNotBlank()) Text(acknowledgeError, color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { detail = !detail }) { Text(if (detail) "收起" else "查看安排与待发送消息") }
+                if (detail) {
+                    rest?.takeIf { statusError.isBlank() }?.let { row ->
+                        Text(row.optString("meaning"))
+                        if (row.optLong("until") > 0) Text("预计结束：" + java.time.Instant.ofEpochMilli(row.getLong("until")).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime())
+                        Text("打扰安排：" + when (row.optString("interruption")) { "judge" -> "指定来源到达后由他判断"; "wake" -> "按已选来源续接"; else -> "先暂存，醒后取用" })
+                        if (row.optString("state") == "resting") {
+                            TextButton(enabled = !requestingWake, onClick = {
+                                wakeError = ""
+                                wakeSaved = false
+                                requestingWake = true
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            SubjectLife(context).requestWake(role, requireNotNull(AssistantWindowRouter.chat(context, role)) { "请先为这位助手打开私聊。" })
+                                        }
+                                        wakeSaved = true
+                                    } catch (cancelled: CancellationException) { throw cancelled }
+                                    catch (failure: Exception) {
+                                        val reason = failure.message?.takeIf { it.isNotBlank() }
+                                        wakeError = if (reason == null) "唤醒请求未确认保存。" else "唤醒请求未确认保存。$reason"
+                                    } finally { requestingWake = false }
+                                }
+                            }) { Text(if (requestingWake) "正在保存请求…" else "请求醒来或续接") }
+                        }
+                    }
+                    if (wakeSaved) Text("唤醒请求已保存，等待处理。是否醒来仍由他决定。")
+                    if (wakeError.isNotBlank()) Text(wakeError, color = MaterialTheme.colorScheme.error)
+                }
+                SubjectInboxPanel(role, detail)
             }
-            SubjectInboxPanel(role, detail)
         }
     }
+    if (compact) {
+        OutlinedCard(onClick = { statusOpen = true }, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(currentStatus, style = MaterialTheme.typography.titleMedium,
+                    color = if (statusError.isBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error)
+                visibleFailure?.let { failure ->
+                    Text("上次活动未完成 · ${failure.optString("summary")}", maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text("查看状态、安排与待发送消息", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        if (statusOpen) AutonomySheet("当前状态", onClose = { statusOpen = false }) { renderDetails() }
+    } else renderDetails()
+
 }
 
 private const val SUBJECT_INBOX_PAGE_SIZE = 8
@@ -168,8 +181,9 @@ private fun SubjectInboxPanel(role: String, expanded: Boolean) {
 
     HorizontalDivider()
     Text("待发送消息", style = MaterialTheme.typography.titleSmall)
-    if (retryResult.isNotBlank()) Text(retryResult)
-    if (retryError.isNotBlank()) Text(retryError, color = MaterialTheme.colorScheme.error)
+    if (retryResult.isNotBlank()) Text(retryResult, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    if (retryError.isNotBlank()) Text(retryError, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        color = MaterialTheme.colorScheme.error)
     val rows = page
     subjectInboxPageMessage(rows, offset, readError)?.let { message ->
         Text(message, color = if (readError.isBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error)
@@ -184,7 +198,8 @@ private fun SubjectInboxPanel(role: String, expanded: Boolean) {
         key(role, id) {
             var showOriginal by remember { mutableStateOf(false) }
             Text(subjectInboxStatus(status))
-            Text(if (showOriginal) row.getString("text") else row.getString("text").take(240))
+            Text(row.getString("text"), maxLines = if (showOriginal) Int.MAX_VALUE else 3,
+                overflow = TextOverflow.Ellipsis)
             if (status == "failed" && row.optString("dispatch_error").isNotBlank())
                 Text("未发送原因：${row.getString("dispatch_error")}。原文仍保留，请核对原会话。")
             TextButton(onClick = { showOriginal = !showOriginal }) { Text(if (showOriginal) "收起原文" else "查看原文") }

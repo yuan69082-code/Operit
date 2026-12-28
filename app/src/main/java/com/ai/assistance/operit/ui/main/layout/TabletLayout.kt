@@ -4,21 +4,35 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import com.ai.assistance.operit.ui.common.NavItem
 import com.ai.assistance.operit.ui.main.NavigationTransitionSource
@@ -73,6 +87,7 @@ fun TabletLayout(
         val sidebarContentFadeDurationMillis = 160
         var isSidebarWidthExpanded by remember { mutableStateOf(isTabletSidebarExpanded) }
         var isSidebarContentExpanded by remember { mutableStateOf(isTabletSidebarExpanded) }
+        var privateOpen by rememberSaveable { mutableStateOf(false) }
 
         LaunchedEffect(isTabletSidebarExpanded) {
                 if (isTabletSidebarExpanded) {
@@ -135,36 +150,47 @@ fun TabletLayout(
                                 if (drawerAppearance.waterGlassEnabled) Color.Transparent
                                 else drawerAppearance.containerColor
                 ) {
-                        Crossfade(
-                                targetState = isSidebarContentExpanded,
-                                animationSpec = tween(durationMillis = sidebarContentFadeDurationMillis),
-                                label = "sidebarContent"
-                        ) { isContentExpanded ->
-                                if (isContentExpanded) {
-                                        DrawerContent(
-                                                navItems = navItems,
-                                                pluginEntries = pluginSidebarEntries,
-                                                selectedItem = selectedItem,
-                                                selectedRouteId = selectedRouteId,
-                                                isNetworkAvailable = isNetworkAvailable,
-                                                networkType = networkType,
-                                                appearance = drawerAppearance,
-                                                scope = scope,
-                                                drawerState = drawerState,
-                                                onScreenSelected = onDrawerItemSelected,
-                                                onNavigationEntrySelected = onNavigationEntrySelected
-                                        )
+                        Column {
+                                if (isSidebarContentExpanded) {
+                                    TextButton(onClick = { privateOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                                        Text("私域")
+                                    }
                                 } else {
-                                        CollapsedDrawerContent(
-                                                navItems = navItems,
-                                                pluginEntries = pluginSidebarEntries,
-                                                selectedItem = selectedItem,
-                                                selectedRouteId = selectedRouteId,
-                                                isNetworkAvailable = isNetworkAvailable,
-                                                appearance = drawerAppearance,
-                                                onScreenSelected = onDrawerItemSelected,
-                                                onNavigationEntrySelected = onNavigationEntrySelected
-                                        )
+                                    IconButton(onClick = { privateOpen = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                                        Icon(Icons.Default.Lock, contentDescription = "私域")
+                                    }
+                                }
+                                Crossfade(
+                                        targetState = isSidebarContentExpanded,
+                                        animationSpec = tween(durationMillis = sidebarContentFadeDurationMillis),
+                                        label = "sidebarContent"
+                                ) { isContentExpanded ->
+                                        if (isContentExpanded) {
+                                                DrawerContent(
+                                                        navItems = navItems,
+                                                        pluginEntries = pluginSidebarEntries,
+                                                        selectedItem = selectedItem,
+                                                        selectedRouteId = selectedRouteId,
+                                                        isNetworkAvailable = isNetworkAvailable,
+                                                        networkType = networkType,
+                                                        appearance = drawerAppearance,
+                                                        scope = scope,
+                                                        drawerState = drawerState,
+                                                        onScreenSelected = onDrawerItemSelected,
+                                                        onNavigationEntrySelected = onNavigationEntrySelected
+                                                )
+                                        } else {
+                                                CollapsedDrawerContent(
+                                                        navItems = navItems,
+                                                        pluginEntries = pluginSidebarEntries,
+                                                        selectedItem = selectedItem,
+                                                        selectedRouteId = selectedRouteId,
+                                                        isNetworkAvailable = isNetworkAvailable,
+                                                        appearance = drawerAppearance,
+                                                        onScreenSelected = onDrawerItemSelected,
+                                                        onNavigationEntrySelected = onNavigationEntrySelected
+                                                )
+                                        }
                                 }
                         }
                 }
@@ -204,6 +230,23 @@ fun TabletLayout(
                                 titleContent = topBarTitleContent,
                                 aliveScreenKeys = aliveScreenKeys
                         )
+                }
+        }
+        if (privateOpen) {
+                Dialog(onDismissRequest = { privateOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                        Surface(Modifier.safeDrawingPadding().widthIn(max = 720.dp).fillMaxSize()) {
+                                Column {
+                                        TextButton(onClick = { privateOpen = false }, modifier = Modifier.align(Alignment.End)) {
+                                                Text("关闭私域")
+                                        }
+                                        Box(Modifier.weight(1f)) {
+                                                PrivatePage {
+                                                        privateOpen = false
+                                                        onScreenChange(Screen.FunctionalConfig)
+                                                }
+                                        }
+                                }
+                        }
                 }
         }
 }

@@ -1,0 +1,4 @@
+<resources>
+    <string name="shell_executor_result_no_output">This result has no output.</string>
+    <string name="shell_executor_collapse_result">Collapse this result</string>
+</resources>

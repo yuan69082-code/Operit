@@ -4,6 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StudyReaderPolicyTest {
+    @Test fun excerptRetainsAnEmojiAtTheLastCharacter() {
+        val boundary = "字".repeat(799) + "🌱"
+        assertEquals(boundary, StudyReaderPolicy.excerpt(boundary + "后续", 800))
+        assertEquals("简短原文", StudyReaderPolicy.excerpt("简短原文", 800))
+    }
     @Test fun paginationPreservesTextAndUnicodeAndAbsoluteAnchorOffsets() {
         val text = "开头\n" + "文😀字\n".repeat(1000) + "结尾"
         val pages = StudyReaderPolicy.pages(text, 37)

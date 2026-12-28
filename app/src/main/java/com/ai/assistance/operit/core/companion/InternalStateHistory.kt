@@ -7,6 +7,8 @@ import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import com.google.gson.stream.JsonWriter
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
@@ -866,6 +868,62 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             arrayOf(scope, offset.toString()))
     }
 
+    fun visibleActivityKeys(source: VisibleActivitySource, parent: String): List<VisibleActivityKey> {
+        if (!file.exists()) return emptyList()
+        val kind = when (source) {
+            VisibleActivitySource.NOTES -> "kind='activity'"
+            VisibleActivitySource.PARTS -> "kind='activity_part'"
+            VisibleActivitySource.WAKING_NOTES -> "kind='waking_note'"
+            VisibleActivitySource.RUN_LOG -> "kind IN ('runtime_run','peer_run')"
+        }
+        return db().rawQuery("SELECT kind,id FROM category_current WHERE scope=? AND parent=? AND $kind ORDER BY rowid DESC",
+            arrayOf(scope, parent)).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(VisibleActivityKey(cursor.getString(0), cursor.getString(1)))
+            }
+        }
+    }
+
+    fun dreamArchiveKeys(): List<DreamArchiveKey> {
+        if (!file.exists()) return emptyList()
+        return db().rawQuery(DREAM_ARCHIVE_KEYS_QUERY, arrayOf(scope)).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val kind = cursor.getString(0)
+                    val id = cursor.getString(1)
+                    // Normal entries place the timestamp before the body. Read the full old
+                    // entry only when its field order put the timestamp beyond the prefix.
+                    val at = dreamArchiveTimestamp(cursor.getString(2)) ?: categoryRow(kind, id)?.optLong("at") ?: 0
+                    add(DreamArchiveKey(kind, id, at))
+                }
+            }.sortedByDescending { it.at }
+        }
+    }
+
+    private fun dreamArchiveTimestamp(prefix: String): Long? {
+        try {
+            JsonReader(prefix.reader()).use { reader ->
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    if (reader.nextName() == "at") {
+                        val at = reader.nextLong()
+                        // Require a complete token boundary before trusting a shortened payload.
+                        reader.peek()
+                        return at
+                    }
+                    reader.skipValue()
+                }
+            }
+        } catch (_: java.io.IOException) {
+            // The prefix can end inside a value.
+        } catch (_: NumberFormatException) {
+            // Consistent with JSONObject.optLong on legacy input.
+        } catch (_: IllegalStateException) {
+            // Old exports can encode incomplete timestamp fields.
+        }
+        return null
+    }
+
     fun strongDreamEpisode(start: Long, now: Long): JSONObject? {
         if (!file.exists()) return null
         db().rawQuery("SELECT payload FROM history WHERE scope=? AND kind='category_versions' AND lookup LIKE 'episode:%' ORDER BY rowid DESC",
@@ -1066,6 +1124,9 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         // Only an in-process optimization. After restart, compare the full inventory to
         // acknowledged hashes. Frequent reads and memory-feed transactions add no work.
         private val changeLog = java.util.ArrayDeque<Triple<Long,String,String>>()
+        private val activityChanges = MutableStateFlow(0L)
+        val visibleActivityChanges = activityChanges.asStateFlow()
+        private val visibleActivityKinds = setOf("activity", "activity_part", "waking_note")
         private var epoch = 0L
         private const val MAX_CHANGES = 4096
         private const val SCHEMA_VERSION = 3
@@ -1103,6 +1164,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
                     }
                 }
                 RoomLifeChanges.committed(scope, pendingRevisions)
+                if (pendingRevisions.any { it.substringBefore(':') in visibleActivityKinds }) activityChanges.value = epoch
                 pendingRevisions.clear()
             }
         }

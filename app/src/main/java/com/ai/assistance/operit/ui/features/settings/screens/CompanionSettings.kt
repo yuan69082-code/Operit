@@ -45,8 +45,10 @@ internal fun CompanionSettingsDialog(
     var role by remember { mutableStateOf<String?>(null) }
     var roomTab by remember { mutableStateOf<String?>(null) }
     var chat by remember(role) { mutableStateOf<String?>(null) }
+    var ledgerOpen by remember(role, chat) { mutableStateOf(false) }
     var roleName by remember(role) { mutableStateOf("") }
     var overviewRevision by remember { mutableIntStateOf(0) }
+    val overviewScroll = key(role) { rememberScrollState() }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         try {
@@ -76,13 +78,14 @@ internal fun CompanionSettingsDialog(
                 if (page in setOf(AssistantSpacePage.PLANS, AssistantSpacePage.ENGINE)) {
                     Text(roleName, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 }
-                key(role, page, overviewRevision) {
-                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+                key(role, page) {
+                    val scroll = if (page == AssistantSpacePage.OVERVIEW) overviewScroll else rememberScrollState()
+                    Column(Modifier.weight(1f).verticalScroll(scroll).padding(vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         val selected = role
                         when (page) {
-                            AssistantSpacePage.OVERVIEW -> AssistantSpaceOverview(selected,
-                                navigate = { page = it }, room = { roomTab = it })
+                            AssistantSpacePage.OVERVIEW -> AssistantSpaceOverview(selected, overviewRevision, chat,
+                                navigate = { page = it }, room = { roomTab = it }, openLedger = { ledgerOpen = true })
                             AssistantSpacePage.PHONE -> PhoneAwarenessPanel()
                             AssistantSpacePage.SOFTWARE -> SoftwareAwarenessPanel()
                             AssistantSpacePage.ENGINE -> if (selected == null) {
@@ -109,15 +112,24 @@ internal fun CompanionSettingsDialog(
     if (selectedRole != null && selectedTab != null) {
         AssistantRoomDialog(selectedRole, chat.orEmpty(), selectedTab) { roomTab = null; overviewRevision++ }
     }
+    val selectedChat = chat
+    if (ledgerOpen && selectedRole != null && !selectedChat.isNullOrBlank()) {
+        TownLedger(selectedRole, selectedChat) { ledgerOpen = false }
+    }
 }
 
 @Composable
-private fun AssistantSpaceOverview(role: String?, navigate: (AssistantSpacePage) -> Unit, room: (String) -> Unit) {
+private fun AssistantSpaceOverview(
+    role: String?, revision: Int, chat: String?, navigate: (AssistantSpacePage) -> Unit,
+    room: (String) -> Unit, openLedger: () -> Unit,
+) {
     val context = LocalContext.current
     val store = remember { CompanionStore(context) }
     var counts by remember(role) { mutableStateOf<List<Int>?>(null) }
     var error by remember(role) { mutableStateOf("") }
-    LaunchedEffect(role) {
+    var retry by remember(role) { mutableIntStateOf(0) }
+    LaunchedEffect(role, revision, retry) {
+        error = ""
         if (role != null) try {
             counts = withContext(Dispatchers.IO) { listOf(
                 AssistantRoom(context, role).diaries().size,
@@ -126,7 +138,10 @@ private fun AssistantSpaceOverview(role: String?, navigate: (AssistantSpacePage)
                 TaskBoard(context, "role:$role", false).countOpen().toInt()
             ) }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = "概览读取失败：${failure.message}" }
+        catch (failure: Exception) {
+            counts = null
+            error = listOfNotNull("概览统计暂时读不到", failure.message?.takeIf(String::isNotBlank)).joinToString(" · ")
+        }
     }
     SpaceSectionTitle("留下来的生活", "按助手分别保存，打开卡片继续查看。")
     SpaceLinkCard("房间", "日记、纪念日和房间布置", Icons.Default.Home,
@@ -135,8 +150,16 @@ private fun AssistantSpaceOverview(role: String?, navigate: (AssistantSpacePage)
         counts?.let { "${it[1]} 条待读 · ${it[2]} 份资料" }, enabled = role != null, onClick = { room("书房") })
     SpaceLinkCard("私人打算", "想继续的事、进展和下一步", Icons.Default.Checklist,
         counts?.let { "${it[3]} 件进行中的事" }, enabled = role != null, onClick = { navigate(AssistantSpacePage.PLANS) })
+    if (role != null) {
+        SpaceLinkCard("主动联系记录",
+            if (chat.isNullOrBlank()) "这位助手还没有绑定聊天窗口" else "查看这位助手在绑定窗口留下的主动联系记录",
+            Icons.Default.ChatBubbleOutline, enabled = !chat.isNullOrBlank(), onClick = openLedger)
+    }
     if (role == null) Text("选择助手后，可打开房间、书房与私人打算。", style = MaterialTheme.typography.bodySmall)
-    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+    if (error.isNotBlank()) {
+        Text(error, color = MaterialTheme.colorScheme.error)
+        TextButton(onClick = { retry++ }) { Text("重新读取概览") }
+    }
     SpaceSectionTitle("感知权限", "每项能力单独选择观察助手与授权范围。")
     SpaceLinkCard("手机感知", "解锁、应用停留与已授权的内容", Icons.Default.PhoneAndroid,
         onClick = { navigate(AssistantSpacePage.PHONE) })
