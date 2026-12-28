@@ -13,6 +13,7 @@ import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
 import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.data.model.ExecuteNode
 import com.ai.assistance.operit.data.model.Workflow
+import com.ai.assistance.operit.data.preferences.initAndroidPermissionPreferences
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +36,8 @@ class WorkflowNodePackagePreviewTest {
     @Test(timeout = 120_000)
     fun cancellingAfterSchemaLoadPreservesPackageChoicesAndExplicitActivationStillWorks() {
         val context = compose.activity
+        // This fixture uses a plain Application. NodeDialog registers real tools.
+        initAndroidPermissionPreferences(context.applicationContext)
         val packageName = "workflow_preview_fixture"
         val action = "$packageName:inspect"
         val description = "Fixture tool from the matching state"
