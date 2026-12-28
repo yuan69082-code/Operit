@@ -218,6 +218,7 @@ class MessageProcessingDelegate(
 
     private data class ActiveStreamingTurn(
         val message: ChatMessage,
+        val roleCardId: String?,
         val segmentedMessages: MutableList<ChatMessage>? = null,
     )
 
@@ -516,7 +517,8 @@ class MessageProcessingDelegate(
                 completedAt = completedAt,
             )
         val messages = getRuntimeChatHistory(chatId)
-        withContext(Dispatchers.Main) {
+        // Cancellation can come from a different service job or another window.
+        withContext(Dispatchers.Main + com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(activeTurn.roleCardId)) {
             snapshot?.let { stats ->
                 val matchingUserMessage =
                     messages.lastOrNull { message ->
@@ -1551,6 +1553,7 @@ class MessageProcessingDelegate(
                     chatRuntime.activeStreamingTurn =
                         ActiveStreamingTurn(
                             message = aiMessage,
+                            roleCardId = effectiveRoleCardId,
                             segmentedMessages =
                                 if (isWaifuModeEnabled) waifuEmittedMessages else null,
                         )
@@ -1631,7 +1634,9 @@ class MessageProcessingDelegate(
                 // 启动一个独立的协程来收集流内容并持续更新数据库
                 val streamCollectionResult = CompletableDeferred<Throwable?>()
                 val streamCollectionJob =
-                    coroutineScope.launch(Dispatchers.IO) {
+                    // This collector is a sibling of the sending job. Carry the
+                    // turn's identity across the independent service launch.
+                    coroutineScope.launch(Dispatchers.IO + com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(effectiveRoleCardId)) {
                         try {
                             val readerFailure = collectResponseReaders {
                             var hasLoggedFirstChunk = false

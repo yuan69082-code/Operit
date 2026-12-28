@@ -67,8 +67,14 @@ class ChatHistoryDelegate(
                 if (_currentChatId.value != chatId) return@withLock true
                 // Selection may still be loading an older DB snapshot. Apply after it finishes.
                 if (!allowAddMessage.get()) return@withLock false
-                upsertCurrentChatMessageInMemory(message)
-                refreshCurrentChatDisplayFlags(chatId)
+                if (message.persistedMessageId != null) {
+                    // An edit may arrive out of order or outside this page. Re-read
+                    // the peer's own window instead of appending a historical row.
+                    reloadCurrentChatDisplayHistory(chatId)
+                } else {
+                    upsertCurrentChatMessageInMemory(message)
+                    refreshCurrentChatDisplayFlags(chatId)
+                }
                 true
             }
             if (finished) return@display
@@ -1028,49 +1034,38 @@ class ChatHistoryDelegate(
 
     /** 删除单条消息 */
     fun deleteMessage(index: Int) {
-        coroutineScope.launch {
-            runCurrentChatDestructiveHistoryMutation("删除消息时当前会话已变化，放弃操作") { chatId ->
-                val currentMessages = _chatHistory.value.toMutableList()
-                if (index < 0 || index >= currentMessages.size) {
-                    return@runCurrentChatDestructiveHistoryMutation false
-                }
-
-                val messageToDelete = currentMessages[index]
-                chatHistoryManager.deleteMessage(chatId, messageToDelete.timestamp)
-                reloadCurrentChatDisplayHistory(chatId)
-                true
-            }
-        }
+        val chat = _currentChatId.value ?: return
+        val message = _chatHistory.value.getOrNull(index) ?: return
+        deleteMessageByTimestamp(chat, message.timestamp, message.persistedMessageId)
     }
 
-    fun deleteMessageByTimestamp(chatId: String, timestamp: Long) {
+    fun deleteMessageByTimestamp(chatId: String, timestamp: Long, messageId: Long? = null) {
         coroutineScope.launch {
             runDestructiveHistoryMutation(chatId) {
-                chatHistoryManager.deleteMessage(chatId, timestamp)
+                val removed = chatHistoryManager.deleteMessage(chatId, timestamp, messageId)
 
                 if (_currentChatId.value == chatId) {
                     reloadCurrentChatDisplayHistory(chatId)
                 }
-                true
+                removed
             }
         }
     }
 
-    suspend fun deleteMessagesByTimestamps(chatId: String, timestamps: List<Long>) {
-        if (timestamps.isEmpty()) {
-            return
-        }
-
+    suspend fun deleteSelectedMessages(chatId: String, messages: List<ChatMessage>): Boolean {
+        if (messages.isEmpty()) return false
+        var count = 0
         runDestructiveHistoryMutation(chatId) {
-            timestamps.distinct().forEach { timestamp ->
-                chatHistoryManager.deleteMessage(chatId, timestamp)
+            for (message in messages) {
+                if (chatHistoryManager.deleteMessage(chatId, message.timestamp, message.persistedMessageId)) count++
             }
 
             if (_currentChatId.value == chatId) {
                 reloadCurrentChatDisplayHistory(chatId)
             }
-            true
+            count > 0
         }
+        return count == messages.size
     }
 
     fun setMessageFavorite(timestamp: Long, isFavorite: Boolean) {
@@ -1319,7 +1314,10 @@ class ChatHistoryDelegate(
      */
     private fun upsertCurrentChatMessageInMemory(message: ChatMessage): Boolean {
         val currentMessages = _chatHistory.value
-        val existingIndex = currentMessages.indexOfFirst { it.timestamp == message.timestamp }
+        val existingIndex = currentMessages.indexOfFirst {
+            it.timestamp == message.timestamp &&
+                (message.persistedMessageId == null || it.persistedMessageId == message.persistedMessageId)
+        }
 
         if (existingIndex >= 0) {
             if (message.contentStream == null || currentMessages[existingIndex].contentStream == null) {
@@ -1354,6 +1352,15 @@ class ChatHistoryDelegate(
         return false
     }
 
+    suspend fun editMessage(chatId: String, original: ChatMessage, edited: ChatMessage) {
+        historyUpdateMutex.withLock {
+            val saved = chatHistoryManager.editMessage(chatId, original, edited)
+            if (_currentChatId.value == chatId) reloadCurrentChatDisplayHistory(chatId)
+            // Keep the peer display current without manufacturing a new turn.
+            onMessagePersisted?.invoke(chatId, saved)
+        }
+    }
+
     suspend fun addMessageToChat(message: ChatMessage, chatIdOverride: String? = null) {
         historyUpdateMutex.withLock {
             val targetChatId = chatIdOverride ?: _currentChatId.value ?: return@withLock
@@ -1374,18 +1381,23 @@ class ChatHistoryDelegate(
             val visibleNew = updateDisplay && !updated &&
                 !currentChatWindow.hasPersistedNewerHistoryNow() &&
                 _chatHistory.value.any { it.timestamp == message.timestamp }
-            var userRecipient: String? = null
-            if (visibleNew) {
-                chatHistoryManager.addMessage(targetChatId, message) { userRecipient = it }
+            var committedOwner: String? = null
+            // A returning window can still be empty while Room already holds
+            // the first chunk. Keep one row for every revision and completion.
+            val streamed = (message.sender == "ai" || message.sender == "assistant") &&
+                (message.contentStream != null || message.completedAt > 0)
+            if (visibleNew && !streamed) {
+                chatHistoryManager.addMessage(targetChatId, message) { committedOwner = it }
             } else {
-                chatHistoryManager.updateMessage(targetChatId, message) { userRecipient = it }
+                chatHistoryManager.updateMessage(targetChatId, message) { committedOwner = it }
             }
             ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
             if (visibleNew) refreshCurrentChatDisplayFlags(targetChatId)
-            // Editing an old input is not a new event for the current assignee.
-            if (message.sender != "user" || userRecipient != null) {
+            // Only a fresh row or the verified end of a live turn reports an
+            // event. Never infer an author from the window that happens to be open.
+            committedOwner?.let { owner ->
                 com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(
-                    context, targetChatId, message, expectedRole = userRecipient)
+                    context, targetChatId, message, expectedRole = owner)
             }
             onMessagePersisted?.invoke(targetChatId, message)
         }
