@@ -135,4 +135,43 @@ class StateJournalSubmissionTest {
         assertEquals("withdrawn", receipt.getString("candidate_state"))
         assertEquals(0L, EstablishedContent.status(document, Long.MAX_VALUE).getLong("submitted"))
     }
+
+    @Test fun switchingBackToADeclarationReusesItsLiveAndWithdrawnReceipts() {
+        val row = JSONObject().put("id", target).put("description", "先听完整的话")
+        val legacy = JSONObject().put("record", row).put("raw", JSONObject.NULL)
+            .put("label", "").put("previous", "")
+        fun id(input: JSONObject) = InnerStructure.hash("A:form:" + InnerStructure.hash(input))
+        val originalId = id(legacy)
+        val hidden = journalFormSource("已有确定内容", row, "[周五] 先别安排", "只在另一模式输入的说明")
+        assertNull(hidden.original)
+        assertNull(hidden.label)
+        assertEquals(originalId, id(hidden.identity(row, "")))
+        assertNotEquals(originalId, id(hidden.identity(row, "edited-version")))
+        val prior = envelope(originalId)
+        prior.getJSONObject("value").put("origin", EstablishedContent.ORIGIN).put("record", row)
+        heads["inner_pending" to originalId] = prior
+        EstablishedContent.open(document, "A", System.currentTimeMillis())
+        fun replay(again: String? = null) = EstablishedContent.resolve(document, "A",
+            id(hidden.identity(row, "")), digest, target, again)
+        assertEquals("pending", replay().receipt?.getString("candidate_state"))
+        prior.put("closed", true).put("parent", "closed")
+        transition(originalId, "discarded")
+        val withdrawn = requireNotNull(replay().receipt)
+        assertEquals("withdrawn", withdrawn.getString("candidate_state"))
+        assertFalse(withdrawn.getBoolean("saved"))
+        assertEquals(InnerStructure.hash("A:renew:$originalId"), replay(originalId).id)
+    }
+
+    @Test fun attachedEvidenceAndNewChangesKeepTheirOriginalIdentities() {
+        val row = JSONObject().put("id", target).put("description", "蓝伞")
+        fun legacy(raw: String, label: String) = InnerStructure.hash(JSONObject().put("record", row)
+            .put("raw", raw).put("label", label).put("previous", "revision"))
+        fun id(source: CandidateFormSource) = InnerStructure.hash(source.identity(row, "revision"))
+        val attached = journalFormSource("附原文与来源", row, "[周五] 先别安排", "合成原信")
+        assertEquals(legacy("[周五] 先别安排", "合成原信"), id(attached))
+        assertNotEquals(id(attached), id(journalFormSource("附原文与来源", row, "[周五] 先别安排", "另一原信")))
+        val change = journalFormSource("提出新的变化", row, "隐藏原文", "隐藏出处")
+        assertEquals(legacy(row.toString(), "用户在私域提出的完整内容或修订"), id(change))
+        assertEquals(change, journalFormSource("提出新的变化", row, "", ""))
+    }
 }

@@ -327,6 +327,22 @@ internal fun privateValue(raw: String): String = mapOf("user" to "用户", "like
     "considering" to "在考虑", "chosen" to "已决定", "deferred" to "暂缓", "ended" to "已结束", "sink" to "先沉着", "now" to "准备表达", "drop" to "主动放下",
     "completed" to "实际完成", "failed" to "失败", "cancelled" to "取消", "unknown" to "结果未知", "started" to "已发起", "true" to "是", "false" to "否")[raw] ?: raw
 
+/** The same visible source drives both the form ID and the submitted evidence. */
+internal data class CandidateFormSource(val original: String?, val label: String?) {
+    fun identity(row: JSONObject, previous: String): JSONObject =
+        JSONObject().put("record", row).put("raw", original ?: JSONObject.NULL)
+            // Existing declaration receipts used an empty string for the absent label.
+            .put("label", label.orEmpty()).put("previous", previous)
+}
+
+internal fun journalFormSource(mode: String, row: JSONObject, original: String, source: String): CandidateFormSource =
+    when (mode) {
+        "已有确定内容" -> CandidateFormSource(null, null)
+        "附原文与来源" -> CandidateFormSource(original, source)
+        "提出新的变化" -> CandidateFormSource(row.toString(), "用户在私域提出的完整内容或修订")
+        else -> error("请选择候选来源")
+    }
+
 internal fun journalImportSummary(total: Long, counts: Map<String, Long>): String {
     val names = mapOf("new" to "新增", "pending" to "已有候选", "withdrawn" to "已撤下",
         "adopted" to "曾采用", "replaced" to "已替换", "closed" to "已结束", "changed" to "待核对")
