@@ -43,6 +43,7 @@ import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.DirectoryListingData
 import com.ai.assistance.operit.core.tools.FileContentData
 import com.ai.assistance.operit.data.preferences.ApiPreferences
+import com.ai.assistance.operit.core.tools.defaultTool.standard.LinuxFileSystemTools
 import com.ai.assistance.operit.data.model.ToolParameter
 import com.ai.assistance.operit.util.AppLogger
 import java.io.File
@@ -87,6 +88,7 @@ fun FileBrowser(
     val safBookmarks by apiPreferences.safBookmarksFlow.collectAsState(initial = emptyList())
     var currentPath by remember { mutableStateOf(initialPath) }
     var currentEnvironment by remember { mutableStateOf(environment) }
+    var currentLinuxSource by remember { mutableStateOf<String?>(null) }
     var fileList by remember { mutableStateOf<List<DirectoryEntry>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
@@ -189,7 +191,10 @@ fun FileBrowser(
         isLoading = true
         coroutineScope.launch {
             try {
-                val tool = WorkspaceFileLocation(path, targetEnvironment).tool("list_files")
+                val linuxSource = if (targetEnvironment.equals("linux", ignoreCase = true)) {
+                    withContext(Dispatchers.IO) { LinuxFileSystemTools(context).workspaceSource() }
+                } else null
+                val tool = WorkspaceFileLocation(path, targetEnvironment, linuxSource).tool("list_files")
                 AppLogger.d("WorkspaceFileBrowser", "execute list_files path=$path env=$targetEnvironment")
                 val result = withContext(Dispatchers.IO) { toolHandler.executeTool(tool) }
                 AppLogger.d("WorkspaceFileBrowser", "result list_files success=${result.success} error=${result.error}")
@@ -207,6 +212,8 @@ fun FileBrowser(
                             }
                     currentPath = path
                     currentEnvironment = targetEnvironment
+                    currentLinuxSource = linuxSource
+                    contextMenuExpandedFor = null
                 } else {
                     // 加载失败，不改变任何状态，用户停留在当前页面
                 }
@@ -306,7 +313,7 @@ fun FileBrowser(
     fun createNewFile(fileName: String, isDirectory: Boolean) {
         if (isLoading) return
         val parent = currentPath
-        val location = WorkspaceFileLocation(joinPath(parent, fileName), currentEnvironment)
+        val location = WorkspaceFileLocation(joinPath(parent, fileName), currentEnvironment, currentLinuxSource)
         val tool = if (isDirectory) location.tool("make_directory") else location.createFile()
         isLoading = true
         createError = null
@@ -332,25 +339,35 @@ fun FileBrowser(
     }
 
     fun deleteFile(filePath: String) {
-        val location = WorkspaceFileLocation(filePath, currentEnvironment)
+        if (isLoading) return
+        val parent = currentPath
+        val location = WorkspaceFileLocation(filePath, currentEnvironment, currentLinuxSource)
+        isLoading = true
         coroutineScope.launch {
-            isLoading = true
             try {
                 val tool = location.tool("delete_file", ToolParameter("recursive", "true"))
-                AppLogger.d("WorkspaceFileBrowser", "execute delete_file path=$filePath env=$currentEnvironment")
-                toolHandler.executeTool(tool)
-                loadDirectory(currentPath) // 刷新目录
+                val result = withContext(Dispatchers.IO) { toolHandler.executeTool(tool) }
+                if (!result.success) {
+                    android.widget.Toast.makeText(context, result.error?.takeIf { it.isNotBlank() }
+                        ?: context.getString(R.string.file_manager_operation_failed), android.widget.Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
-                // 处理错误
+                android.widget.Toast.makeText(context, e.localizedMessage
+                    ?: context.getString(R.string.file_manager_operation_failed), android.widget.Toast.LENGTH_LONG).show()
+                return@launch
             } finally {
                 isLoading = false
             }
+            loadDirectory(parent, location.environment)
         }
     }
 
     fun openFile(filePath: String) {
         if (isLoading) return
-        val location = WorkspaceFileLocation(filePath, currentEnvironment)
+        val location = WorkspaceFileLocation(filePath, currentEnvironment, currentLinuxSource)
         isLoading = true
         coroutineScope.launch {
             try {
@@ -364,7 +381,8 @@ fun FileBrowser(
                             content = "",
                             lastModified = lastModified,
                             mimeType = mimeType,
-                            environment = location.environment
+                            environment = location.environment,
+                            linuxSource = location.linuxSource
                         )
                     )
                     return@launch
@@ -383,7 +401,8 @@ fun FileBrowser(
                         content = content,
                         lastModified = lastModified,
                         mimeType = mimeType,
-                        environment = location.environment
+                        environment = location.environment,
+                        linuxSource = location.linuxSource
                     )
                     onFileOpen?.invoke(openFileInfo)
                 } else {

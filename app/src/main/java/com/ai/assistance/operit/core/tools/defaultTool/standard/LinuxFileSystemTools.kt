@@ -47,6 +47,17 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
     // 动态获取文件系统（支持SSH切换）
     private val fs get() = getLinuxFileSystem()
 
+    internal fun workspaceSource(): String = LinuxWorkspaceSource.key(fs)
+
+    private fun workspaceProvider(tool: AITool): FileSystemProvider {
+        val provider = fs
+        val expected = tool.parameters.firstOrNull { it.name == ToolInputs.WORKSPACE_LINUX_SOURCE }?.value
+        check(expected == null || expected == LinuxWorkspaceSource.key(provider)) {
+            "Linux 连接已更换。请切回原连接，或复制草稿后重新打开目标文件。"
+        }
+        return provider
+    }
+
     /** 列出Linux目录中的文件 */
     override suspend fun listFiles(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
@@ -63,7 +74,8 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
         }
 
         return try {
-            if (!fs.exists(path)) {
+            val provider = workspaceProvider(tool)
+            if (!provider.exists(path)) {
                 return ToolResult(
                     toolName = tool.name,
                     success = false,
@@ -72,7 +84,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
-            if (!fs.isDirectory(path)) {
+            if (!provider.isDirectory(path)) {
                 return ToolResult(
                     toolName = tool.name,
                     success = false,
@@ -81,7 +93,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
-            val fileInfoList = fs.listDirectory(path)
+            val fileInfoList = provider.listDirectory(path)
             if (fileInfoList == null) {
                 return ToolResult(
                     toolName = tool.name,
@@ -120,10 +132,10 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
         }
     }
 
-    private suspend fun readDocument(tool: AITool, path: String): ToolResult? {
+    private suspend fun readDocument(tool: AITool, path: String, provider: FileSystemProvider = fs): ToolResult? {
         val format = path.substringAfterLast('.', "").lowercase().takeIf { it in DocumentFileReader.formats }
         if (format == null) {
-            val sample = fs.readFileSample(path, 512) ?: throw java.io.IOException("File sample unavailable: $path")
+            val sample = provider.readFileSample(path, 512) ?: throw java.io.IOException("File sample unavailable: $path")
             if (!DocumentFileReader.hasDocumentHeader(sample)) {
                 if (!FileUtils.isTextLike(sample))
                     return DocumentFileReader.unsupported(tool, "linux", path)
@@ -131,7 +143,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
             }
         }
         return DocumentAccess.staged(context, tool, path, "linux", format) { temp ->
-            val bytes = fs.readFileBytes(path) ?: throw java.io.IOException()
+            val bytes = provider.readFileBytes(path) ?: throw java.io.IOException()
             temp.writeBytes(bytes)
         }
     }
@@ -152,7 +164,8 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
         }
 
         try {
-            if (!fs.exists(path)) {
+            val provider = workspaceProvider(tool)
+            if (!provider.exists(path)) {
                 return ToolResult(
                     toolName = tool.name,
                     success = false,
@@ -161,7 +174,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
-            if (!fs.isFile(path)) {
+            if (!provider.isFile(path)) {
                 return ToolResult(
                     toolName = tool.name,
                     success = false,
@@ -170,7 +183,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
-            readDocument(tool, path)?.let { return it }
+            readDocument(tool, path, provider)?.let { return it }
             DocumentFileReader.nonPdfPageError(tool, path, "linux")?.let { return it }
             val fileExt = path.substringAfterLast('.', "").lowercase()
             
@@ -186,12 +199,11 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
             }
 
             if (tool.parameters.any { it.name == "text_only" && it.value.toBoolean() }) {
-                val provider = fs
                 val size = provider.getFileSize(path)
                 val bytes = provider.readFileBytes(path) ?: throw java.io.IOException("Failed to read file: $path")
                 return DocumentFileReader.editableText(tool, path, "linux", bytes, size)
             }
-            val content = fs.readFile(path)
+            val content = provider.readFile(path)
             if (content == null) {
                 return ToolResult(
                     toolName = tool.name,
@@ -201,7 +213,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
-            val fileSize = fs.getFileSize(path)
+            val fileSize = provider.getFileSize(path)
             return ToolResult(
                 toolName = tool.name,
                 success = true,
@@ -242,7 +254,8 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
         }
 
         return try {
-            if (!fs.exists(path)) {
+            val provider = workspaceProvider(tool)
+            if (!provider.exists(path)) {
                 return ToolResult(
                     toolName = tool.name,
                     success = false,
@@ -251,7 +264,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
-            if (!fs.isFile(path)) {
+            if (!provider.isFile(path)) {
                 return ToolResult(
                     toolName = tool.name,
                     success = false,
@@ -260,7 +273,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
-            val bytes = fs.readFileBytes(path)
+            val bytes = provider.readFileBytes(path)
             if (bytes == null) {
                 return ToolResult(
                     toolName = tool.name,
@@ -271,7 +284,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
             }
 
             val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-            val size = fs.getFileSize(path)
+            val size = provider.getFileSize(path)
 
             ToolResult(
                 toolName = tool.name,
@@ -495,7 +508,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
         }
 
         return try {
-            val provider = fs
+            val provider = workspaceProvider(tool)
             if (createOnly) return createLinuxFile(tool, provider, path, content)
             val result = provider.writeFile(path, content, append)
 
@@ -695,7 +708,8 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
         }
 
         return try {
-            if (!fs.exists(path)) {
+            val provider = workspaceProvider(tool)
+            if (!provider.exists(path)) {
                 return ToolResult(
                     toolName = tool.name,
                     success = false,
@@ -710,7 +724,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 )
             }
 
-            val result = fs.delete(path, recursive)
+            val result = provider.delete(path, recursive)
 
             if (!result.success) {
                 return ToolResult(
@@ -941,7 +955,8 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
         }
 
         return try {
-            val result = fs.createDirectory(path, createParents)
+            val provider = workspaceProvider(tool)
+            val result = provider.createDirectory(path, createParents)
 
             if (!result.success) {
                 return ToolResult(
@@ -1299,5 +1314,17 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
             result = StringResultData(""),
             error = "File sharing is not supported in Linux environment"
         )
+    }
+}
+
+/** The current local and SSH providers use reference equality. Keep only weak,
+ * process-local markers so a replacement session cannot inherit an old tab. */
+internal object LinuxWorkspaceSource {
+    private val keys = java.util.WeakHashMap<FileSystemProvider, String>()
+    private var sequence = 0L
+
+    @Synchronized fun key(provider: FileSystemProvider): String = keys.getOrPut(provider) {
+        val kind = if (provider is LocalFileSystemProvider) "Linux" else "SSH"
+        "$kind ${++sequence}"
     }
 }

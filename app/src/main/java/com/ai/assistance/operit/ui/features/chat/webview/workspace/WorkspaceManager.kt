@@ -526,7 +526,7 @@ fun WorkspaceManager(
                         openFiles.forEachIndexed { index, fileInfo ->
                             VSCodeTab(
                                     title = if (openFiles.any { it.path == fileInfo.path && it.location != fileInfo.location })
-                                        "${fileInfo.name} (${fileInfo.location.environment ?: "Android"})" else fileInfo.name,
+                                        "${fileInfo.name} (${fileInfo.linuxSource ?: fileInfo.location.environment ?: "Android"})" else fileInfo.name,
                                     icon = getFileIcon(fileInfo.name), // 使用统一的 getFileIcon
                                     isActive = currentFileIndex == index,
                                     isUnsaved = fileInfo.location in tabs.dirty,

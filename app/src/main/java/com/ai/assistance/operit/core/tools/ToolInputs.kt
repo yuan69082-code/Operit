@@ -6,6 +6,9 @@ import com.ai.assistance.operit.data.model.ToolResult
 /** Only use at an input boundary, before the requested operation can have taken effect.
  * Never infer this from exception text, a package payload or a failed write. */
 internal object ToolInputs {
+    // An in-process consistency check from the editor. Never a routing key or an authorization.
+    const val WORKSPACE_LINUX_SOURCE = "__operit_workspace_linux_source"
+
     class Invalid(message: String) : IllegalArgumentException(message)
 
     fun rejected(tool: AITool, error: String) =

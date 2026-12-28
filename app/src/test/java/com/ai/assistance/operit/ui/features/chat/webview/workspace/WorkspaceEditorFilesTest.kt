@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.ui.features.chat.webview.workspace
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolResult
@@ -126,5 +127,19 @@ class WorkspaceEditorFilesTest {
         assertEquals(file.location, explicit.location)
         assertFalse(file.writeEditedText().parameters.any { it.name == "environment" })
         assertEquals("android", explicit.writeEditedText().parameters.single { it.name == "environment" }.value)
+    }
+
+    @Test fun sameLinuxPathOnDifferentSessionsKeepsDistinctDraftsAndRoutes() {
+        val first = OpenFileInfo("/same.txt", "A", 0, environment = "linux", linuxSource = "SSH 1")
+        val second = first.copy(content = "B", linuxSource = "SSH 2")
+        val tabs = WorkspaceEditorTabs().open(first).open(second).edit(first.location, "A-draft")
+        assertEquals(listOf("A-draft", "B"), tabs.files.map { it.content })
+        assertEquals(setOf(first.location), tabs.dirty)
+        assertNotEquals(first.location.cacheId(), second.location.cacheId())
+        for (request in listOf(first.location.readText(), first.location.tool("read_file_binary"),
+            first.location.createFile(), tabs.files.first().writeEditedText())) {
+            assertEquals("SSH 1", request.parameters.single { it.name == ToolInputs.WORKSPACE_LINUX_SOURCE }.value)
+        }
+        assertFalse(a.readText().parameters.any { it.name == ToolInputs.WORKSPACE_LINUX_SOURCE })
     }
 }
