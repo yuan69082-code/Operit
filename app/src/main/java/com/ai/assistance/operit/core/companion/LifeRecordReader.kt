@@ -45,10 +45,13 @@ internal class LifeRecordReader(private val context: Context) {
                 "study_note", "study_reply" -> ref.study(StudyStore(context, role).book(ref.container))
                 "memory" -> memory(ref)
                 "activity_part" -> {
+                    suspend fun ownsSource() = ref.sourceChat == chat ||
+                        AssistantWindowRouter.ownsPrivate(context, role, ref.sourceChat)
+                    if (!ownsSource()) return@withContext null
                     val store = CompanionStore(context)
                     val activity = store.activityRead(role, "activity", ref.container) ?: return@withContext null
                     val part = store.activityRead(role, "activity_part", ref.id) ?: return@withContext null
-                    ref.activity(part, activity)
+                    ref.activity(part, activity)?.takeIf { ownsSource() }
                 }
                 else -> null
             }

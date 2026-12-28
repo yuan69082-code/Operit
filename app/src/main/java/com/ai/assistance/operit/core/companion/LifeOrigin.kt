@@ -9,7 +9,7 @@ internal data class LifeOrigin private constructor(
     val owner: String, val kind: String, val id: String, val version: Long,
     val chat: String, val container: String, val variant: Int, val start: Int,
     private val count: Int, private val digest: String, private val author: String,
-    val sourceAt: Long
+    val sourceAt: Long, val sourceChat: String
 ) {
     companion object {
         private fun JSONObject.text(key: String) = (opt(key) as? String)?.takeIf { it.isNotBlank() }
@@ -42,7 +42,12 @@ internal data class LifeOrigin private constructor(
                     "get_memory_by_title" -> route.put("store", InnerStructure.hash(loc.text("profile") ?: return))
                     else -> return
                 }
-                "activity_part" -> route.put("activity_id", loc.text("activity_id") ?: return)
+                "activity_part" -> {
+                    // The citation can be made in another private window of the same assistant.
+                    // Keep the viewer and the actual activity's source as separate coordinates.
+                    route.put("activity_id", loc.text("activity_id") ?: return)
+                    if (source.has("source_chat")) route.put("source_chat", source.text("source_chat") ?: return)
+                }
                 else -> return
             }
             pointer.put("route", route)
@@ -78,6 +83,10 @@ internal data class LifeOrigin private constructor(
             val version = pointer.number("version")?.takeIf { it > 0 } ?: return null
             val route = pointer.optJSONObject("route") ?: return null
             val chat = route.text("chat") ?: return null
+            // Legacy links without a source can only match their own window. Do not
+            // search other windows or infer a source from the selected assistant.
+            val sourceChat = if (kind == "activity_part" && route.has("source_chat"))
+                route.text("source_chat") ?: return null else chat
             val sourceAt = pointer.number("source_at") ?: 0
             val container = when (kind) {
                 "event" -> chat.takeIf { version == 1L && sourceAt > 0 && route.text("digest")?.length == 64 &&
@@ -97,12 +106,12 @@ internal data class LifeOrigin private constructor(
                     route.text("author") == null || (route.index("count") ?: 0) !in 1..1200)) return null
             if (kind == "message" && (route.index("start") == null || route.index("variant") == null)) return null
             return LifeOrigin(role, kind, id, version, chat, container, route.optInt("variant"), route.optInt("start"),
-                route.optInt("count"), route.optString("digest"), route.optString("author"), sourceAt)
+                route.optInt("count"), route.optString("digest"), route.optString("author"), sourceAt, sourceChat)
         }
     }
 
     private fun row(at: Long, text: String, label: String): JSONObject = PrivateStateView.project(JSONObject()
-        .put("id", id).put("version", version).put("owner", owner).put("source_chat", chat).put("parent", "private")
+        .put("id", id).put("version", version).put("owner", owner).put("source_chat", sourceChat).put("parent", "private")
         .put("storage_kind", kind).put("at", at)
         .put("content", JSONObject().put("text", text).put("notice", label)))
 
@@ -143,7 +152,7 @@ internal data class LifeOrigin private constructor(
         if (kind != "activity_part" || parent.text("id") != container || parent.text("parent") != "private" ||
             part.text("id") != id || part.text("parent") != container || part.text("activity_id") != container ||
             part.number("version") != version || part.text("storage_kind") != "activity_part" ||
-            listOf(part, parent).any { it.text("owner") != owner || it.text("source_chat") != chat || it.optBoolean("withdrawn") }) return null
+            listOf(part, parent).any { it.text("owner") != owner || it.text("source_chat") != sourceChat || it.optBoolean("withdrawn") }) return null
         val content = part.optJSONObject("content") ?: return null
         val label = when (part.text("kind")) {
             "waking" -> "醒后随记。关联的是醒来时收到的梦境材料，不表示现实中发生过。"
