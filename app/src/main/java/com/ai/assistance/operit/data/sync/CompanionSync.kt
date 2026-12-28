@@ -127,7 +127,9 @@ internal class CompanionSync(private val context: Context, saved: JSONObject, pr
         val irreversible = d == "private" && (key.startsWith("mail:") || key.startsWith("sealed:")) ||
             d == "study" && key.startsWith("book:")
         val cleanSnapshot = signature(expected) == head.hash
-        val decision = if (!irreversible && cleanSnapshot) CompanionMerge.Result(remote, false)
+        // A larger transport revision can carry a restored, older text even on a clean device.
+        val decision = (if (d == "legacy") LegacyYearMerge.decide(key, local, remote, head.hash, head.revision) else null)
+            ?: if (!irreversible && cleanSnapshot) CompanionMerge.Result(remote, false)
             else source.merge(key, if (cleanSnapshot) local else ledger.ancestor(key, head), local, remote)
         if (decision.preserve) ledger.preserve(d,key,expected)
         // Recheck the local snapshot under its native file/SQL/ObjectBox lock, after all downloads.

@@ -66,9 +66,10 @@ internal class StudySource(context: Context, private val role: String,
     override fun merge(key: String, base: JSONObject?, local: JSONObject?, remote: JSONObject?): CompanionMerge.Result {
         val decision = CompanionMerge.merge(key, base, local, remote)
         if (!key.startsWith("book:")) return decision
-        val merged = requireNotNull(decision.value)
+        val retained = StudyContinuity.preserve(decision, local, remote)
+        val merged = requireNotNull(retained.value)
         val live = study.mergeManifest(merged, *listOfNotNull(local, remote).toTypedArray())
-        return CompanionMerge.Result(live, decision.preserve)
+        return CompanionMerge.Result(live, retained.preserve)
     }
 
     override fun keys(): List<String> = buildList {
@@ -121,7 +122,9 @@ internal class StudySource(context: Context, private val role: String,
                 // The ledger preserves any differing local copy before replacing this file.
                 if (!book && old != null) {
                     val original = JSONObject(old)
-                    require(original.getString("id") == row.getString("id"))
+                    require(original.getString("id") == row.getString("id") &&
+                        original.getString("text") == row.getString("text") &&
+                        original.optString("title") == row.optString("title")) { "章节原件不同，请核对版本" }
                 }
                 if (book) study.rememberManifest(row)
                 store.update(target) { current -> current.replaceFields(row) }
