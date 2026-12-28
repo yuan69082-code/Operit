@@ -1,4 +1,4 @@
-name: Isolated Android 11 startup QA
+name: Isolated Android 15 startup QA
 on:
   push:
     branches: [test/vio-442-device-qa]
@@ -21,17 +21,17 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           curl -fsSL --retry 2 --max-time 120 https://github.com/yuan69082-code/Operit/releases/download/shared-v1.12.2-pc.1+442/app-debug.apk -o baseline.apk
           echo "7578cea21c18d5038b5d03b3ad976eecf9d0daaec46efeadfc7c8d7f69fee813  baseline.apk" | tee evidence/digest.txt | sha256sum --check
-          image='system-images;android-30;google_apis;x86_64'
+          image='system-images;android-35;google_apis;x86_64'
           sdkmanager "$image" 'emulator' 'platform-tools' 'build-tools;35.0.0' > /tmp/vio-sdk.log
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs baseline.apk > evidence/cert.txt
           grep -F '11aab8ecd6c292e507fe4d75c9f6ae7bb6da535262b91d8c9618af815c4992dc' evidence/cert.txt
           export ANDROID_AVD_HOME="$RUNNER_TEMP/vio-test-avd"
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           mkdir -p "$ANDROID_AVD_HOME/isolated442.avd"
-          printf '%s\n' 'avd.ini.encoding=UTF-8' "path=$ANDROID_AVD_HOME/isolated442.avd" 'target=android-30' > "$ANDROID_AVD_HOME/isolated442.ini"
+          printf '%s\n' 'avd.ini.encoding=UTF-8' "path=$ANDROID_AVD_HOME/isolated442.avd" 'target=android-35' > "$ANDROID_AVD_HOME/isolated442.ini"
           cat > "$ANDROID_AVD_HOME/isolated442.avd/config.ini" <<'AVD'
           AvdId=isolated442
-          avd.ini.displayname=Vio baseline synthetic API 30
+          avd.ini.displayname=Vio baseline synthetic API 35
           avd.ini.encoding=UTF-8
           abi.type=x86_64
           hw.cpu.arch=x86_64
@@ -50,7 +50,7 @@ jobs:
           hw.camera.back=none
           hw.camera.front=none
           hw.gps=no
-          image.sysdir.1=system-images/android-30/google_apis/x86_64/
+          image.sysdir.1=system-images/android-35/google_apis/x86_64/
           tag.id=google_apis
           tag.display=Google APIs
           showDeviceFrame=no
@@ -91,7 +91,7 @@ jobs:
               grep -oE 'text="[^"]{1,46}"' "evidence/$name.xml" |head -25 || true
             fi
             adb shell pidof "$pkg" || true
-            adb logcat -b crash -d | grep -E 'FATAL EXCEPTION|Caused by|operit.debug|java.lang.|UnsatisfiedLinkError|Fatal signal' | tail -24 | cut -c1-210 || true
+            adb logcat -b crash -d | grep -E 'FATAL EXCEPTION|Caused by|operit.debug|java.lang.|UnsatisfiedLinkError|Fatal signal|#[0-9][0-9] pc|signal [0-9]+' | tail -24 | cut -c1-210 || true
             adb logcat -b events -d | grep -E 'operit.debug' |grep -E 'wm_(finish|resume|restart|create|pause|task|destroy)|am_(crash|kill|proc_died|anr)' |tail -14 |cut -c1-188 || true
             grep -Fq "mCurrentFocus=Window{" "evidence/$name.focus" && grep 'mCurrentFocus=' "evidence/$name.focus" | grep -Fq "$pkg/" && grep -Fq "package=\"$pkg\"" "evidence/$name.xml"
           }
@@ -99,15 +99,25 @@ jobs:
             timeout 90 adb shell am start -W -n "$pkg/com.ai.assistance.operit.ui.main.MainActivity" | tee "evidence/$1.start"
             sleep 12
           }
+          # On API 33+ a notification choice would otherwise obscure this no-grant UI test.
+          # Dismiss that specific system dialog only if it appears. No permissions are granted.
+          clear_notice() {
+            if adb shell dumpsys window | grep 'mCurrentFocus=' | grep -q 'permissioncontroller'; then
+              adb shell input keyevent KEYCODE_BACK
+              sleep 2
+            fi
+          }
           adb logcat -c
           adb shell wm dismiss-keyguard
           start_qa_app launch
+          clear_notice
           cold=OK
           if ! collect_qa_screen launch; then
             echo 'Cold launch lost focus; retaining diagnostic and checking reopen separately.'
             cold=FOCUS_LOST
             adb shell wm dismiss-keyguard
             start_qa_app reopen
+            clear_notice
             collect_qa_screen reopen || { echo 'Reopen failed'; exit 1; }
           fi
           # Disposable local profile for a returning test user. No accounts or OS permissions.
@@ -120,17 +130,24 @@ jobs:
           echo CigKGnByZWZlcnJlZF9wZXJtaXNzaW9uX2xldmVsEgoqCFNUQU5EQVJE | base64 -d >files/datastore/android_permission_preferences.preferences_pb
           PROFILE
           start_qa_app returning
+          clear_notice
           if ! collect_qa_screen returning; then
             echo 'Returning synthetic profile lost focus'
             exit 1
           fi
           sleep 12
           collect_qa_screen stable
+          # Exercise the actual open/close path once more on the same returning profile.
+          adb shell input keyevent KEYCODE_HOME
+          sleep 1
+          start_qa_app second
+          clear_notice
+          collect_qa_screen second
           test "$cold" = OK
       - name: Store synthetic QA evidence only
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android11-synthetic-launch
+          name: android15-synthetic-launch
           path: evidence/
           retention-days: 7
