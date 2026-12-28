@@ -763,6 +763,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
         chatId: String,
         messageToPersist: ChatMessage,
         liveInput: Boolean = false,
+        recordClock: Boolean = true,
         onInserted: ((Long) -> Unit)? = null,
     ): ChatMessage {
         val nextOrderIndex = (messageDao.getMaxOrderIndex(chatId) ?: -1) + 1
@@ -774,28 +775,35 @@ class ChatHistoryManager private constructor(private val context: Context) {
             )
         // Only a new visible user row is an answer. Neither the selected UI
         // window nor a historical insertion determines the recipient.
-        val recipient = if (liveInput && messageToPersist.sender == "user" && !messageToPersist.isVariantPreview &&
+        val caller = com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
+        val user = messageToPersist.sender == "user"
+        val assistant = messageToPersist.sender == "ai" || messageToPersist.sender == "assistant"
+        val role = if (liveInput && (user || (assistant && caller != null)) && !messageToPersist.isVariantPreview &&
             messageToPersist.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL) {
-            val caller = com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
             chatDao.getChatById(chatId)?.takeIf {
                 it.characterGroupId.isNullOrBlank() && (caller == null || caller == it.characterCardId)
             }?.characterCardId?.takeUnless { it.isBlank() || it.startsWith("group:") || it.startsWith("unassigned:") }
         } else null
         var recorded = false
-        val rowId = if (recipient == null) messageDao.insertMessage(messageEntity) else database.withTransaction {
+        val rowId = if (role == null) messageDao.insertMessage(messageEntity) else database.withTransaction {
             val inserted = messageDao.insertMessage(messageEntity)
             val current = chatDao.getChatById(chatId)
-            if (current?.characterCardId == recipient && current.characterGroupId.isNullOrBlank()) {
-                ContactLedger.recordInsert(database.openHelper.writableDatabase, recipient, chatId, messageToPersist.timestamp, null)
-                recorded = true
+            if (current?.characterCardId == role && current.characterGroupId.isNullOrBlank()) {
+                val db = database.openHelper.writableDatabase
+                if (user) {
+                    ContactLedger.recordInsert(db, role, chatId, messageToPersist.timestamp, null)
+                    recorded = true
+                } else {
+                    ContactLedger.recordAuthor(db, role, chatId, inserted, messageToPersist.timestamp)
+                }
             }
             inserted
         }
-        if (recorded) ContactLedger.committed(context, requireNotNull(recipient), chatId)
+        if (recorded) ContactLedger.committed(context, requireNotNull(role), chatId)
         onInserted?.invoke(rowId)
 
         chatDao.getChatById(chatId)?.let { chat ->
-            if (chat.characterCardId != null && chat.characterGroupId.isNullOrBlank() &&
+            if (recordClock && chat.characterCardId != null && chat.characterGroupId.isNullOrBlank() &&
                 messageToPersist.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL) {
                 val clock = com.ai.assistance.operit.core.companion.SubjectInteractionClock(context)
                 if (messageToPersist.sender == "user") {
@@ -1061,7 +1069,9 @@ class ChatHistoryManager private constructor(private val context: Context) {
                         "主动消息保存期间私聊归属已改变"
                     }
                     if (saved.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL) {
-                        ContactLedger.recordInsert(database.openHelper.writableDatabase, role, chatId, saved.timestamp, saved.content)
+                        val db = database.openHelper.writableDatabase
+                        ContactLedger.recordAuthor(db, role, chatId, id, saved.timestamp)
+                        ContactLedger.recordInsert(db, role, chatId, saved.timestamp, saved.content)
                     }
                     chatDao.updateChatMetadata(chatId, metadata.title, System.currentTimeMillis(), metadata.inputTokens, metadata.outputTokens, metadata.currentWindowSize)
                     WakeMessageReceipt(saved, true)
@@ -1429,33 +1439,12 @@ class ChatHistoryManager private constructor(private val context: Context) {
                             )
                         }
                     }
-                } else if (message.sender == "user") {
-                    // The delegate also upserts new input in a background or partially loaded chat.
-                    persistMessageLocked(chatId, message, liveInput = true) { id ->
+                } else {
+                    // Match addMessage for new user input, without counting streaming
+                    // assistant upserts as completed exchanges.
+                    persistMessageLocked(chatId, message, liveInput = true, recordClock = message.sender == "user") { id ->
                         rowId = id
                         activity?.insertedMessage(id, message)
-                    }
-                } else {
-                    // 如果找不到现有消息，则插入新消息（避免在同一互斥锁下递归调用 addMessage）
-                    val nextOrderIndex = (messageDao.getMaxOrderIndex(chatId) ?: -1) + 1
-                    val messageEntity = MessageEntity.fromChatMessage(
-                        chatId = chatId,
-                        message = message,
-                        orderIndex = nextOrderIndex,
-                    )
-                    rowId = messageDao.insertMessage(messageEntity).also { activity?.insertedMessage(it, message) }
-
-                    // 更新聊天元数据
-                    val chat = chatDao.getChatById(chatId)
-                    if (chat != null) {
-                        chatDao.updateChatMetadata(
-                            chatId = chatId,
-                            title = chat.title,
-                            timestamp = System.currentTimeMillis(),
-                            inputTokens = chat.inputTokens,
-                            outputTokens = chat.outputTokens,
-                            currentWindowSize = chat.currentWindowSize
-                        )
                     }
                 }
             } catch (e: Exception) {

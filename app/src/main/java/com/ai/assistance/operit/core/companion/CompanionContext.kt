@@ -145,7 +145,7 @@ object CompanionContext {
                 if (internalEnabled && wakeId == null) {
                     instructions.append("若有title_index_only，仅取得旧日回声标题，正文尚未读取。按locator.from使用companion_library/companion_reading/companion_diary get查原文，不将标题当全文或亲历。\n")
                 }
-                instructions.append("[近期实际活动]来自已保存记录。saved不代表用户已读，空回复不能否定其后已保存的补答。节选不完整，companion_room message用details.message_id和offset按页查聊天原文，不据此猜测新的经历。companion_study activity可查近期书房事实，note用id=书目ID、details.note_id=留言ID读原文，notes可追溯批注线程。reply_id是留言ID，有reply_to才是回复，按author区分作者。\n")
+                instructions.append("[近期实际活动]来自已保存记录。author=unknown 表示原作者未核实，转交前的发言保留原有署名。saved不代表用户已读，空回复不能否定其后已保存的补答。节选不完整，companion_room message用details.message_id和offset按页查聊天原文，不据此猜测新的经历。companion_study activity可查近期书房事实，note用id=书目ID、details.note_id=留言ID读原文，notes可追溯批注线程。reply_id是留言ID，有reply_to才是回复，按author区分作者。\n")
                 val activity = JSONObject()
                     .put("chat", org.json.JSONArray((when {
                         !seekHistory -> emptyList()
@@ -154,7 +154,8 @@ object CompanionContext {
                     }).map { row ->
                         JSONObject().put("chat_id", row.chatId).put("message_id", row.messageId).put("timestamp", row.timestamp)
                             .apply { if (internalEnabled) put("start", row.sourceStart).put("variant", row.variantIndex) }
-                            .put("author", if (row.sender == "user") "user" else roleId).put("excerpt", row.content.substringBefore("<attachment"))
+                            .put("author", ContactLedger.savedAuthor(context, roleId, row.chatId, row.messageId, row.timestamp, row.sender))
+                            .put("excerpt", row.content.substringBefore("<attachment"))
                             .put("state", if (row.completedAt > 0) "reply_saved" else "persisted_message")
                     })).put("study", StudyStore(context, roleId).recentActivity())
                 if (!internalEnabled) state.append("\n[近期实际活动]\n").append(activity).append("\n")
@@ -170,6 +171,7 @@ object CompanionContext {
                             .put("excerpt", true).put("not_new_occurrence", true)
                             .put("status", "retrieved").put("save_state", row.getString("state"))
                             .put("locator", JSONObject().put("tool", "companion_room message")
+                                .put("assistant_message", row.getString("author") != "user")
                                 .put("start", row.getInt("start")).put("variant", row.getInt("variant"))
                                 .put("chat_id", row.getString("chat_id")).put("message_id", row.get("message_id"))))
                     }

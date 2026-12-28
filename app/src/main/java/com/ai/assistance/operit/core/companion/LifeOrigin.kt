@@ -28,6 +28,7 @@ internal data class LifeOrigin private constructor(
                     val author = source.text("author") ?: return
                     if (pointer.getString("kind") == "message") {
                         if (source.text("type") != "saved_chat_excerpt" || loc.text("chat_id") != chat) return
+                        if (loc.opt("assistant_message") == true && author != "user") route.put("assistant_message", true)
                         route.put("variant", loc.index("variant") ?: return).put("start", loc.index("start") ?: return)
                     } else {
                         if (source.text("type") != "saved_" + pointer.getString("kind")) return
@@ -94,7 +95,8 @@ internal data class LifeOrigin private constructor(
                 // persistWakeMessage reserves a negative primary key for an explicit contact.
                 "message" -> chat.takeIf {
                     id.toLongOrNull()?.takeIf { key -> key > 0L ||
-                        (key < 0L && key != Long.MIN_VALUE && route.text("author") == role) }?.toString() == id
+                        (key < 0L && key != Long.MIN_VALUE && route.text("author") != "user" &&
+                            (route.text("author") == role || route.opt("assistant_message") == true)) }?.toString() == id
                 } ?: return null
                 "study_note", "study_reply" -> route.text("book") ?: return null
                 "activity_part" -> route.text("activity_id")?.takeIf { id.startsWith("$it:") } ?: return null
@@ -118,11 +120,20 @@ internal data class LifeOrigin private constructor(
     fun message(actualChat: String, actualId: Long, at: Long, selected: Int, offset: Int,
                 sender: String, fragment: String): JSONObject? {
         if (kind != "message" || actualChat != chat || actualId.toString() != id || selected != variant ||
-            offset != start || at != version || sender != author || fragment.codePointCount(0, fragment.length) < count) return null
+            offset != start || at != version || fragment.codePointCount(0, fragment.length) < count) return null
+        // Legacy excerpts copied the current owner into the author field. The
+        // quoted span can still be checked, but that field cannot prove authorship.
+        if (sender != author && !(sender == "unknown" && author == owner && author != "user")) return null
         val quoted = fragment.substring(0, fragment.offsetByCodePoints(0, count))
         if (InnerStructure.hash(quoted) != digest) return null
         // A variant can share the same prefix or have been edited after it. Only the cited span is verified.
-        return row(at, quoted, "来自原对话中核对过的片段，未引用的部分不在这里显示。")
+        val source = when (sender) {
+            "unknown" -> "原作者未核实。"
+            "user", owner -> ""
+            else -> "这段话由原会话中的另一位助手发出。"
+        }
+        return row(at, quoted, source + "来自原对话中核对过的片段，未引用的部分不在这里显示。")
+            .also { it.getJSONObject("content").put("author", sender) }
     }
 
     fun input(spokenAtTime: Sequence<String>): JSONObject? {

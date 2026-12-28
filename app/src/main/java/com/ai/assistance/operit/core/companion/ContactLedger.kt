@@ -19,6 +19,33 @@ internal object ContactLedger {
     private fun owns(data: JSONObject, role: String, chat: String) =
         data.opt("owner") == role && data.opt("source_chat") == chat
 
+    // The current assignee can read visible history, but is not necessarily
+    // its author. Only a host-confirmed sender at insertion supplies that fact.
+    fun recordAuthor(db: SupportSQLiteDatabase, author: String, chat: String, id: Long, at: Long) {
+        check(db.inTransaction())
+        SubjectStateBoundary.authorize(author, AssistantScope.callerId())
+        db.execSQL("CREATE TABLE IF NOT EXISTS local_message_authors (" +
+            "message INTEGER PRIMARY KEY REFERENCES messages(messageId) ON DELETE CASCADE, " +
+            "chat TEXT NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL)")
+        db.execSQL("INSERT INTO local_message_authors(message,chat,at,author) VALUES(?,?,?,?)",
+            arrayOf<Any>(id, chat, at, author))
+    }
+
+    /** Use only on rows returned by the caller's existing private history query. */
+    fun savedAuthor(context: Context, role: String, chat: String, id: Long, at: Long, sender: String): String {
+        SubjectStateBoundary.authorize(role, AssistantScope.callerId())
+        if (sender == "user") return "user"
+        if (sender != "ai" && sender != "assistant") return "unknown"
+        val db = AppDatabase.getDatabase(context).openHelper.writableDatabase
+        if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_message_authors'").use { it.moveToFirst() })
+            return "unknown"
+        return db.query("SELECT a.author FROM local_message_authors a JOIN chats c ON c.id=a.chat " +
+            "JOIN messages m ON m.messageId=a.message AND m.chatId=a.chat AND m.timestamp=a.at " +
+            "WHERE a.message=? AND a.chat=? AND a.at=? AND c.characterCardId=? AND COALESCE(c.characterGroupId,'')='' " +
+            "AND m.sender=? AND m.displayMode='NORMAL' AND m.selectedVariantIndex=0",
+            arrayOf<Any>(id, chat, at, role, sender)).use { if (it.moveToFirst()) it.getString(0) else "unknown" }
+    }
+
     /**
      * The message and its count change commit together. A user input carries no
      * text. Only the public preview already used in the ledger is retained while
