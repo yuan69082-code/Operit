@@ -44,10 +44,39 @@ internal class DailyPoolReader(private val db: SupportSQLiteDatabase, private va
 
     fun today(): String = LocalDate.now(zone).toString()
 
-    fun drafts(day: String?, state: String, offset: Int) = page(
-        """SELECT id,day,state,payload,result,version,review_after,batch FROM dm_draft
-            WHERE actor=? AND (?='' OR day=?) AND (?='' OR state=?)
-            ORDER BY day DESC,id""", offset, actor, day.orEmpty(), day.orEmpty(), state, state)
+    private data class DraftSlice(val ids: List<String>, val lastDay: String, val more: Boolean)
+
+    /** The date and id of a draft are fixed. Changes to earlier rows must not move the next page. */
+    inner class DraftPages(day: String?, state: String) {
+        private val query = """SELECT id,day,state,payload,result,version,review_after,batch FROM dm_draft
+            WHERE actor=? AND (?='' OR day=?) AND (?='' OR state=?)"""
+        private val args = arrayOf(actor, day.orEmpty(), day.orEmpty(), state, state)
+        private val pages = mutableListOf<DraftSlice>()
+
+        @Synchronized
+        fun read(offset: Int): PoolRows {
+            val index = offset / POOL_PAGE
+            require(offset >= 0 && offset % POOL_PAGE == 0 && index <= pages.size)
+            // Keep only identities. Re-read live versions and recheck the filter on the way back.
+            if (index < pages.size) {
+                val slice = pages[index]
+                val marks = slice.ids.joinToString { "?" }
+                val items = rows("$query AND id IN ($marks) ORDER BY day DESC,id", *args, *slice.ids.toTypedArray())
+                return PoolRows(items, slice.more)
+            }
+            val last = pages.lastOrNull()
+            val order = "ORDER BY day DESC,id LIMIT ?"
+            val items = if (last == null) rows("$query $order", *args, POOL_PAGE + 1)
+            else rows("$query AND (day<? OR (day=? AND id>?)) $order",
+                *args, last.lastDay, last.lastDay, last.ids.last(), POOL_PAGE + 1)
+            val page = items.take(POOL_PAGE)
+            val more = items.size > POOL_PAGE
+            if (page.isNotEmpty()) {
+                pages.add(DraftSlice(page.map { it.getString("id") }, page.last().getString("day"), more))
+            }
+            return PoolRows(page, more)
+        }
+    }
 
     fun effectiveDays() = rows("SELECT count(*) AS days FROM dm_interaction WHERE actor=?", actor)
         .single().getInt("days")
