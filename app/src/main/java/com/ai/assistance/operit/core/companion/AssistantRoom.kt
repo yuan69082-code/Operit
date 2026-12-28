@@ -1,12 +1,13 @@
 package com.ai.assistance.operit.core.companion
 
-import com.ai.assistance.operit.core.chat.RuntimeContextSections
 import android.content.Context
+import com.ai.assistance.operit.core.chat.RuntimeContextSections
 import com.ai.assistance.operit.data.model.ActivePrompt
 import com.ai.assistance.operit.data.preferences.ActivePromptManager
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.data.preferences.ThemePreferenceValues
 import com.ai.assistance.operit.data.preferences.UserPreferencesManager
+import com.ai.assistance.operit.util.takeCodePoints
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -106,7 +107,8 @@ class AssistantRoom(private val context: Context, val role: String) {
         store.update("diary:$role:$entryId") { target -> entry.keys().forEach { target.put(it, entry.get(it)) } }
         store.update("diary-index:$role") { data ->
             val items = data.optJSONArray("items").objects().filter { it.getString("id") != entryId }.toMutableList()
-            items.add(JSONObject().put("id", entryId).put("date", date).put("title", title).put("author", entry.getString("author")).put("preview", text.take(200)))
+            items.add(JSONObject().put("id", entryId).put("date", date).put("title", title)
+                .put("author", entry.getString("author")).put("preview", text.takeCodePoints(200)))
             data.put("items", JSONArray(items))
         }
         revision.update { it + 1 }; entry

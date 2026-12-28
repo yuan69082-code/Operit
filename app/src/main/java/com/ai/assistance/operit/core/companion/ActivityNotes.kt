@@ -4,6 +4,7 @@ import android.content.Context
 import com.ai.assistance.operit.data.model.ChatMessage
 import com.ai.assistance.operit.data.model.ChatMessageDisplayMode
 import com.ai.assistance.operit.data.model.ToolResult
+import com.ai.assistance.operit.util.takeCodePoints
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -123,7 +124,7 @@ internal object ActivityNotes {
             val store = CompanionStore(context)
             store.activityWrite(ref.role, "activity", ref.id, "private") { old ->
                 requireNotNull(old).apply {
-                    put("note_preview", text.take(240))
+                    put("note_preview", text.takeCodePoints(240))
                     put("has_note", true)
                 }
             }

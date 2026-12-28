@@ -152,7 +152,7 @@ fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间
                             }
                         }
                     }
-                    if (tab == "房间" || tab == "书房") RoomPageBackToTop(scroll)
+                    if (tab == "房间" || tab == "书房" || tab == "布置") RoomPageBackToTop(scroll)
                 }
             }
         }
@@ -164,11 +164,13 @@ fun AssistantRoomDialog(role: String, chat: String, initialTab: String = "房间
 }
 
 @Composable
-internal fun RoomPageBackToTop(scroll: ScrollState) {
+internal fun RoomPageBackToTop(scroll: ScrollState, inlineLabel: String? = null) {
     val scope = rememberCoroutineScope()
     val threshold = with(LocalDensity.current) { 160.dp.roundToPx() }
     val showAction by remember(scroll, threshold) { derivedStateOf { scroll.value >= threshold } }
-    VioBottomActions(visible = showAction, onGoUp = { scope.launch { scroll.scrollTo(0) } })
+    val goUp: () -> Unit = { scope.launch { scroll.scrollTo(0) } }
+    if (inlineLabel == null) VioBottomActions(visible = showAction, onGoUp = goUp)
+    else if (showAction) TextButton(onClick = goUp) { Text(inlineLabel) }
 }
 
 @Composable
@@ -219,7 +221,8 @@ private fun RoomHome(room: AssistantRoom, data: JSONObject, revision: Long, navi
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(RoomPolicy.widgets.getValue(id), style = MaterialTheme.typography.titleMedium)
                 val count = item.getInt("size") * 2
-                Column(Modifier.fillMaxWidth().heightIn(max = (70 * item.getInt("size")).dp).verticalScroll(rememberScrollState()),
+                val previewScroll = rememberScrollState()
+                Column(Modifier.fillMaxWidth().heightIn(max = (70 * item.getInt("size")).dp).verticalScroll(previewScroll),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     when (id) {
                         "diary" -> RoomPreview(diaries, { retry++ }) { rows ->
@@ -253,6 +256,7 @@ private fun RoomHome(room: AssistantRoom, data: JSONObject, revision: Long, navi
                     "todo" -> FilledTonalButton(onClick = { showTasks = true }) { Text("打开私人打算") }
                     "reading" -> FilledTonalButton(onClick = { navigate("阅读角") }) { Text("打开书架") }
                     "collection" -> FilledTonalButton(onClick = { navigate("资料库") }) { Text("在书房查看资料") }
+                    "dates" -> RoomPageBackToTop(previewScroll, inlineLabel = "回到纪念日顶部")
                 }
             }
         } }
@@ -260,10 +264,12 @@ private fun RoomHome(room: AssistantRoom, data: JSONObject, revision: Long, navi
     if (showTasks) Dialog(onDismissRequest = { showTasks = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
+                val tasksScroll = rememberScrollState()
                 SpaceHeader("私人打算", { showTasks = false })
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f).verticalScroll(tasksScroll), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     CompanionTodoPanel(CompanionStore(context), "role:${room.role}")
                 }
+                RoomPageBackToTop(tasksScroll)
             }
         }
     }

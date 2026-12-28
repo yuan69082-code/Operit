@@ -40,6 +40,16 @@ class AssistantDiaryTest {
         assertThrows(IllegalStateException::class.java) { runBlocking { a.saveDiary(id, "2026-10-14", "旧稿覆盖", "不应保存", "source-chat", false, 1) } }
         assertEquals(2L, a.diary(id).getLong("version"))
     }
+    @Test fun publishedDiaryPreviewKeepsTheFullCharacterAtItsBoundary(): Unit = runBlocking {
+        val room = AssistantRoom(context(), "preview-room")
+        val preview = "字".repeat(199) + "🌱"
+        val fullText = preview + "日记的剩余正文"
+        val entry = room.saveDiary(null, "2026-10-14", "预览边界", fullText, "source-chat", false, null)
+
+        assertEquals(preview, room.diaries().single().getString("preview"))
+        assertEquals(fullText, room.diary(entry.getString("id")).getString("text"))
+    }
+
     @Test fun revokingDiaryGrantPreventsFurtherAssistantWrites() = runBlocking {
         val context = context(); val a = AssistantRoom(context, "a"); val store = CompanionStore(context)
         store.update("room:a") { it.put("ai_diary", true) }

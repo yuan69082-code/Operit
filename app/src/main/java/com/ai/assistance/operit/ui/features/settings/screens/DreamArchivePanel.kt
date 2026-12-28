@@ -471,7 +471,9 @@ private fun DreamArchiveDetail(
                         }
                     }, label = { Text("梦醒随记") })
                 }
-                val listState = key(showWakingNotes, segmentOffset) { rememberLazyListState() }
+                val sceneListState = key(segmentOffset) { rememberLazyListState() }
+                val wakingListState = rememberLazyListState()
+                val listState = if (showWakingNotes) wakingListState else sceneListState
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
                     verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
                     if (showWakingNotes) {
@@ -556,9 +558,12 @@ private fun DreamArchiveDetail(
                 HorizontalDivider()
                 if (adjacentError.isNotBlank()) Text(adjacentError, color = MaterialTheme.colorScheme.error)
                 if (openingAdjacent) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(enabled = canClose && hasPrevious, onClick = onPrevious) { Text("‹ 上一篇") }
                     TextButton(enabled = canClose && hasNext, onClick = onNext) { Text("下一篇 ›") }
+                    TextButton(enabled = listState.canScrollBackward,
+                        onClick = { scope.launch { listState.animateScrollToItem(0) } }) { Text("回到顶部") }
+                    TextButton(enabled = canClose, onClick = onClose) { Text("返回档案") }
                 }
             }
         }
