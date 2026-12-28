@@ -29,7 +29,10 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.shadows.ShadowParcelFileDescriptor
 
 @RunWith(OperitStorageTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -82,9 +85,7 @@ class SafTransferReceiptTest {
             if ('w' in mode) outputs.add(id)
             if (id in opaqueReads && mode == "r") {
                 val prefix = File(dir, "$id-prefix").apply { writeBytes(bytes.getValue(id).readBytes().copyOf(3)) }
-                return object : ParcelFileDescriptor(ParcelFileDescriptor.open(prefix, ParcelFileDescriptor.MODE_READ_ONLY)) {
-                    override fun getStatSize() = -1L
-                }
+                return ParcelFileDescriptor.open(prefix, ParcelFileDescriptor.MODE_READ_ONLY)
             }
             return ParcelFileDescriptor.open(bytes.getValue(id), ParcelFileDescriptor.parseMode(mode))
         }
@@ -274,6 +275,17 @@ class SafTransferReceiptTest {
         assertEquals(listOf("F"), provider.deletes)
     }
 
+    // ContentResolver wraps the provider's descriptor. Robolectric 4.14.1 reads the
+    // backing file length on that wrapper, even for a pipe. Model non-seekable
+    // streams at the consumer boundary for this test only. The other test above
+    // still exercises a regular file with a verifiable descriptor.
+    @Implements(ParcelFileDescriptor::class)
+    class PipeDescriptor : ShadowParcelFileDescriptor() {
+        @Implementation
+        override fun getStatSize(): Long = -1L
+    }
+
+    @Config(shadows = [PipeDescriptor::class])
     @Test fun opaqueEarlyEofPreventsSingleAndWholeDirectoryMovesBeforeAnyMutation() = runBlocking {
         val original = "fixture-15-byte".toByteArray()
         val previous = "previous".toByteArray()
@@ -284,9 +296,14 @@ class SafTransferReceiptTest {
             provider.file("B", "U", "out.txt", previous)
             provider.reportedSizes["F"] = null
             provider.opaqueReads.add("F")
+            val resolver = RuntimeEnvironment.getApplication().contentResolver
+            val source = Uri.parse(doc("T", "F"))
+            assertEquals(-1L, requireNotNull(resolver.openFileDescriptor(source, "r")).use { it.statSize })
+            assertArrayEquals(original.copyOf(3), requireNotNull(resolver.openInputStream(source)).use { it.readBytes() })
             val result = fs.moveFile(action("move_file", "source" to doc("T", if (directory) "C" else "F"),
                 "destination" to doc("U", if (directory) "U" else "B")))
-            assertFalse(result.success)
+            assertFalse("directory=$directory, result=$result", result.success)
+            assertTrue(result.error, result.error.orEmpty().contains("keep.txt"))
             assertEquals(false, (result.result as com.ai.assistance.operit.core.tools.FileOperationData).changed)
             assertTrue(provider.deletes.isEmpty())
             assertTrue(provider.outputs.isEmpty())
