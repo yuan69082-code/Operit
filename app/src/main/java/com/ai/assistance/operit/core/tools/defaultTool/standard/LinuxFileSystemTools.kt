@@ -18,13 +18,21 @@ import com.ai.assistance.operit.core.tools.ToolExecutionLimits
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolParameter
 import com.ai.assistance.operit.data.model.ToolResult
+import com.ai.assistance.operit.terminal.provider.filesystem.FileSystemProvider
+import com.ai.assistance.operit.terminal.provider.filesystem.LocalFileSystemProvider
+import com.ai.assistance.operit.terminal.provider.filesystem.PRootMountMapping
 import com.ai.assistance.operit.util.FileUtils
+import com.ai.assistance.operit.util.PathMapper
 import com.ai.assistance.operit.core.tools.defaultTool.PathValidator
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import java.io.File
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -467,6 +475,7 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
         val content = tool.parameters.find { it.name == "content" }?.value
             ?: return ToolInputs.missingWriteContent(tool, "content")
         val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
+        val createOnly = ToolInputs.createOnly(tool) ?: return ToolInputs.invalidCreateOnly(tool)
         PathValidator.validateLinuxPath(path, tool.name)?.let { return it }
 
         if (path.isBlank()) {
@@ -486,7 +495,9 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
         }
 
         return try {
-            val result = fs.writeFile(path, content, append)
+            val provider = fs
+            if (createOnly) return createLinuxFile(tool, provider, path, content)
+            val result = provider.writeFile(path, content, append)
 
             if (!result.success) {
                 return ToolResult(
@@ -516,6 +527,8 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 ),
                 error = ""
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error writing to file", e)
             val errorMessage = "Error writing to file: ${e.message}"
@@ -532,6 +545,56 @@ class LinuxFileSystemTools(context: Context) : StandardFileSystemTools(context) 
                 ),
                 error = errorMessage
             )
+        }
+    }
+
+    private suspend fun createLinuxFile(
+        tool: AITool, provider: FileSystemProvider, path: String, content: String
+    ): ToolResult = withContext(Dispatchers.IO) {
+        var created = false
+        fun receipt(success: Boolean, message: String) = ToolResult(
+            toolName = tool.name,
+            success = success,
+            result = FileOperationData(
+                operation = "create", env = "linux", path = path, successful = success, details = message,
+                destination = if (created) path else null, changed = created
+            ),
+            error = if (success) null else message,
+            executionStatus = if (created && !success) "partial" else null
+        )
+        if (provider !is LocalFileSystemProvider) {
+            return@withContext receipt(false, "当前远程文件系统接口不支持排他新建，未写入：$path")
+        }
+        try {
+            val guestPath = when {
+                path == "~" -> "/root"
+                path.startsWith("~/") -> "/root/" + path.substring(2)
+                else -> path
+            }
+            val ubuntuRoot = File(PathMapper.mapLinuxPath(context, "/"))
+            fun mapPath(chroot: Boolean) = PRootMountMapping.mapLinuxPathToHostPath(
+                guestPath, ubuntuRoot, context.filesDir.absolutePath,
+                context.applicationInfo.dataDir, context.packageName, chroot
+            )
+            // The provider caches its private chroot setting. Only open paths with an unambiguous mount.
+            val hostPath = mapPath(false)
+            if (hostPath != mapPath(true)) {
+                return@withContext receipt(false, "无法确认当前终端对该路径的挂载位置，未新建：$path")
+            }
+            val target = File(hostPath).toPath()
+            target.parent?.let { Files.createDirectories(it) }
+            Files.newOutputStream(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { output ->
+                created = true
+                output.write(content.toByteArray(Charsets.UTF_8))
+            }
+            receipt(true, "已新建文件：$path")
+        } catch (_: FileAlreadyExistsException) {
+            receipt(false, "新建失败，文件或上级路径已被占用：$path")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            val message = if (created) "已新建文件，但内容写入未确认完成" else "新建文件失败"
+            receipt(false, "$message：$path (${e.message})")
         }
     }
 
