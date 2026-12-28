@@ -3459,7 +3459,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun createFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val newContent = tool.parameters.find { it.name == "new" }?.value ?: ""
+        val newContent = tool.parameters.find { it.name == "new" }?.value
+            ?: return ToolInputs.missingWriteContent(tool, "new")
 
         val applyResult = applyFile(
             AITool(
@@ -3520,6 +3521,17 @@ open class StandardFileSystemTools(protected val context: Context) {
         } catch (failure: Exception) {
             AppLogger.e(TAG, "File written, unable to generate preview", failure)
             null
+        }
+        // A dispatched operation may have changed the target. Preserve its receipt
+        // through apply_file and the create_file/edit_file aliases.
+        fun writeFailure(result: ToolResult, operation: String, message: String): ToolResult {
+            val receipt = result.result as? FileOperationData
+            return result.copy(
+                toolName = tool.name,
+                result = FileOperationData(operation = operation, env = receipt?.env ?: environment.orEmpty().ifBlank { "android" },
+                    path = path, successful = false, details = message, destination = receipt?.destination, changed = receipt?.changed),
+                error = message
+            )
         }
         ToolProgressBus.update(tool.name, 0f, "Preparing...")
         try {
@@ -3612,8 +3624,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                     return@flow
                 }
 
-                val newContent = newParam ?: ""
-                if (newContent.isBlank()) {
+                val newContent = newParam
+                if (newContent == null) {
                     emit(
                         ToolResult(
                             toolName = tool.name,
@@ -3644,6 +3656,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                                 listOf(
                                     ToolParameter("path", path),
                                     ToolParameter("content", newContent),
+                                    ToolParameter("create_only", "true"),
                                     ToolParameter("environment", environment ?: "")
                                 )
                         )
@@ -3672,28 +3685,14 @@ open class StandardFileSystemTools(protected val context: Context) {
                         )
                     )
                 } else {
-                    emit(
-                        ToolResult(
-                            toolName = tool.name,
-                            success = false,
-                            result =
-                                FileOperationData(
-                                    operation = "create",
-                                    env = environment.orEmpty().trim().ifBlank { "android" },
-                                    path = path,
-                                    successful = false,
-                                    details = "Failed to create new file: ${writeResult.error}"
-                                ),
-                            error = "Failed to create new file: ${writeResult.error}"
-                        )
-                    )
+                    emit(writeFailure(writeResult, "create", "Failed to create new file: ${writeResult.error}"))
                 }
                 return@flow
             }
 
             if (operationType == "create") {
                 val errorMsg =
-                    "If you need to rewrite a whole existing file: do NOT use apply_file to overwrite it. Instead, call delete_file first, then write_file."
+                    "The file already exists. Read it and use apply_file with type=replace and matching old/new text, or create a different file. Keep the original until the new content is verified."
                 emit(
                     ToolResult(
                         toolName = tool.name,
@@ -3745,7 +3744,11 @@ open class StandardFileSystemTools(protected val context: Context) {
                 return@flow
             }
 
-            val originalContent = (readResult.result as? FileContentData)?.content ?: ""
+            val originalContent = (readResult.result as? FileContentData)?.content
+            if (originalContent == null) {
+                emit(ToolResult(tool.name, false, StringResultData(""), "No editable file content returned. No write attempted."))
+                return@flow
+            }
 
             val editOperations =
                 when (operationType) {
@@ -3878,22 +3881,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 )
 
             if (!writeResult.success) {
-                emit(
-                    ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result =
-                        FileOperationData(
-                            operation = "apply",
-                            env = environment.orEmpty().trim().ifBlank { "android" },
-                            path = path,
-                            successful = false,
-                            details =
-                            "Failed to write merged content: ${writeResult.error}"
-                        ),
-                        error = "Failed to write merged content: ${writeResult.error}"
-                    )
-                )
+                emit(writeFailure(writeResult, "apply", "Failed to write merged content: ${writeResult.error}"))
                 return@flow
             }
 
