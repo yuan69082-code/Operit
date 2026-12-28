@@ -932,7 +932,7 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         val changed = mutableListOf<Memory>()
         val removed = mutableListOf<Memory>()
-        store.runInTx {
+        val commit = Runnable {
             if (!extractionApplied(plan.receipt)) {
                 // A concurrent tool edit, delete or same-name insert invalidates the whole plan.
                 for ((title, old) in targets) {
@@ -1044,6 +1044,10 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
                         .mapNotNull { it.embedding?.vector?.size }.distinct())).toString()))
             }
         }
+        // Embedding preparation may suspend. Revalidate immediately at commit,
+        // excluding a concurrent grant change only during the local transaction.
+        if (source?.binding == null) store.runInTx(commit)
+        else source.commitBound(context, profileId) { store.runInTx(commit) }
         finishExtractionIndexes(plan.receipt)
         changed
     }

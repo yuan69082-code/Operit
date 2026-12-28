@@ -15,7 +15,9 @@ data class MemoryAutoSaveCandidate(
     var status: String = STATUS_PENDING,
     var attemptCount: Int = 0,
     var lastError: String = "",
-    var sourceType: String = SOURCE_TYPE_REPLY_FINALIZED_AUTO
+    var sourceType: String = SOURCE_TYPE_REPLY_FINALIZED_AUTO,
+    // Null on earlier builds. Never infer the initiating role from today’s owner.
+    var taskBinding: String? = null
 ) {
     companion object {
         const val STATUS_PENDING = "pending"

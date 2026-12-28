@@ -114,6 +114,7 @@ import com.ai.assistance.operit.data.preferences.CharacterCardToolAccessResolver
 import com.ai.assistance.operit.data.preferences.UserPreferencesManager
 import com.ai.assistance.operit.data.preferences.preferencesManager
 import com.ai.assistance.operit.data.repository.MemoryAutoSaveCandidateRepository
+import com.ai.assistance.operit.data.repository.MemoryTaskBinding
 import com.ai.assistance.operit.core.config.SystemToolPrompts
 import com.ai.assistance.operit.data.model.ToolPrompt
 import com.ai.assistance.operit.data.model.ToolParameterSchema
@@ -479,6 +480,7 @@ class EnhancedAIService private constructor(private val context: Context) {
         var failureFeedback: com.ai.assistance.operit.util.FailureFeedback.Batch? = null,
         val activity: ActivityNotes.Ref? = null,
         val memoryFence: String? = null,
+        val memoryBinding: MemoryTaskBinding? = null,
         var activityRound: Int = 0,
         var pendingStateReport: JSONObject? = null,
         var currentResponseHasStateReport: Boolean = false,
@@ -1192,6 +1194,18 @@ class EnhancedAIService private constructor(private val context: Context) {
                         promptFunctionType == PromptFunctionType.CHAT && proxySenderName.isNullOrBlank() &&
                         roleCardId != null && chatId != null) InboxHandoff.Boundary(roleCardId, chatId) else null,
                     memoryFence = com.ai.assistance.operit.core.memory.DailyMemoryCloud.capture(roleCardId),
+                    // Keep the initiating speaker and grant across streaming and tool turns.
+                    memoryBinding = if (enableMemoryAutoUpdate && !isSubTask && !roleCardId.isNullOrBlank() && !chatId.isNullOrBlank()) {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                MemoryTaskBinding.capture(context, roleCardId, chatId, memorySpaceIdOverride)
+                            }
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (failure: Exception) {
+                            AppLogger.w(TAG, "无法核对本次自动记忆的原始归属，聊天继续", failure)
+                            null
+                        }
+                    } else null,
                     executionId = nextExecutionContextId.incrementAndGet(),
                     publishesInputState = !isSubTask,
                     conversationHistory = chatHistory.toMutableList(),
@@ -2665,14 +2679,13 @@ class EnhancedAIService private constructor(private val context: Context) {
         if (enableMemoryAutoUpdate && !isSubTask && content.isNotBlank()) {
             runCatching {
                 val currentChatId = chatId?.takeIf { it.isNotBlank() }
-                val profileId =
-                    memorySpaceIdOverride?.takeIf { it.isNotBlank() }
-                        ?: preferencesManager.activeMemorySpaceIdFlow.first()
                 if (currentChatId.isNullOrBlank()) {
                     AppLogger.w(TAG, "自动保存长期记忆入队跳过：chatId为空")
                 } else {
-                    MemoryAutoSaveCandidateRepository(this@EnhancedAIService.context, profileId)
+                    val binding = requireNotNull(context.memoryBinding) { MemoryTaskBinding.CHANGED }
+                    MemoryAutoSaveCandidateRepository(this@EnhancedAIService.context, binding.profile)
                         .enqueue(
+                            binding = binding,
                             chatId = currentChatId,
                             triggerMessageTimestamp = System.currentTimeMillis()
                         )

@@ -226,16 +226,16 @@ private fun InnerCandidateForm(role: String, previous: JSONObject?, adopted: Boo
                 // Editing text must not silently reactivate an explicitly retired
                 // understanding. Its status is part of the full candidate version.
                 if (old != null) row.put("status", old.getString("status"))
-                val raw = when (sourceMode) { "已有确定内容" -> null; "提出新的变化" -> row.toString(); else -> original }
-                val label = if (sourceMode == "提出新的变化") "用户在私域提出的完整内容或修订" else source
+                val evidence = journalFormSource(sourceMode, row, original, source)
                 val previousHash = if (adopted) null else previous?.getString("candidate_hash")
-                val digest = InnerStructure.hash(JSONObject().put("record", row).put("raw", raw ?: JSONObject.NULL)
-                    .put("label", label).put("previous", if (adopted) InnerStructure.hash(previous) else previousHash.orEmpty()))
+                val digest = InnerStructure.hash(evidence.identity(row,
+                    if (adopted) InnerStructure.hash(previous) else previousHash.orEmpty()))
                 val chat = withContext(Dispatchers.IO) {
                     journalWindowForRead(selected, AssistantWindowRouter.chat(context, role))
                 }
                 if (retry != null) check(retry.first == digest) { "内容已改变，请按新内容提交。" }
-                val receipt = InternalStateStore(context).submitEstablishedContent(role, chat, "form:$digest", row, raw, label.takeIf { raw != null },
+                val receipt = InternalStateStore(context).submitEstablishedContent(role, chat, "form:$digest", row,
+                    evidence.original, evidence.label,
                     replaces = if (adopted) null else previous?.getString("id"), previousHash = previousHash,
                     expectedTargetVersion = if (adopted) previous?.getInt("version") else previous?.optInt("expected_version"),
                     proposeAgainAfter = retry?.second?.getString("candidate_id"))

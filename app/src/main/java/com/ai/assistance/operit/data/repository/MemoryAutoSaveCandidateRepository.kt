@@ -10,19 +10,22 @@ import java.util.Date
 
 class MemoryAutoSaveCandidateRepository(
     context: Context,
-    profileId: String
+    private val profileId: String
 ) {
     private val appContext = context.applicationContext
     private val store by lazy { ObjectBoxManager.get(appContext, profileId) }
     private val candidateBox: Box<MemoryAutoSaveCandidate> by lazy { store.boxFor() }
 
-    fun enqueue(
+    internal suspend fun enqueue(
+        binding: MemoryTaskBinding,
         chatId: String,
         triggerMessageTimestamp: Long,
         sourceType: String = MemoryAutoSaveCandidate.SOURCE_TYPE_REPLY_FINALIZED_AUTO
     ): Long {
+        binding.requireCurrent(appContext, profileId, chatId)
         val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(appContext)
         daily.routesChat(chatId)?.let { actor ->
+            require(binding.actor == actor && binding.group == null) { MemoryTaskBinding.CHANGED }
             if (MemoryAutoSaveCandidate.isSelectedUserMessageSource(sourceType))
                 com.ai.assistance.operit.core.memory.DailyMemoryCapture(appContext)
                     .select(actor, chatId, triggerMessageTimestamp, System.currentTimeMillis())
@@ -38,12 +41,14 @@ class MemoryAutoSaveCandidateRepository(
                 createdAt = now,
                 updatedAt = now,
                 status = MemoryAutoSaveCandidate.STATUS_PENDING,
+                taskBinding = binding.encode(),
                 sourceType = sourceType
             )
         return candidateBox.put(candidate)
     }
 
-    fun enqueueSelectedUserMessages(
+    internal suspend fun enqueueSelectedUserMessages(
+        binding: MemoryTaskBinding,
         chatId: String,
         triggerMessageTimestamps: List<Long>
     ) {
@@ -55,11 +60,29 @@ class MemoryAutoSaveCandidateRepository(
         if (chatId.isBlank() || normalizedTimestamps.isEmpty()) return
         normalizedTimestamps.forEach { timestamp ->
             enqueue(
+                binding = binding,
                 chatId = chatId,
                 triggerMessageTimestamp = timestamp,
                 sourceType = MemoryAutoSaveCandidate.SOURCE_TYPE_SELECTED_USER_MESSAGE
             )
         }
+    }
+
+    /** Unknown or stale grants stay recoverable in their original box. Do not
+     * mix them into the extraction threshold or starve a newly authorized batch. */
+    internal suspend fun eligible(candidates: List<MemoryAutoSaveCandidate>): List<MemoryAutoSaveCandidate> {
+        val valid = mutableSetOf<Long>()
+        for ((key, rows) in candidates.groupBy { it.chatId to it.taskBinding }) {
+            val binding = MemoryTaskBinding.decode(key.second)
+            if (binding != null && binding.current(appContext, profileId, key.first)) {
+                valid.addAll(rows.map { it.id })
+            } else {
+                val reason = if (binding == null) MemoryTaskBinding.UNKNOWN else MemoryTaskBinding.CHANGED
+                markFailed(rows.filterNot { it.status == MemoryAutoSaveCandidate.STATUS_FAILED && it.lastError == reason }
+                    .map { it.id }, reason)
+            }
+        }
+        return candidates.filter { it.id in valid }
     }
 
     fun getPendingAndFailedCandidates(): List<MemoryAutoSaveCandidate> {

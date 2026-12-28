@@ -109,7 +109,7 @@ internal fun DailyPoolBrowser(actor: String) = PoolAccess(actor) { reader ->
                 else -> mapOf("batch" to "收集批次", "review" to "每日整理")
             }
             PoolNote(when (tab) {
-                "draft" -> "按原文所属日期，从近到远。草稿由 AI 整理，展开可核对来源与处理结果。"
+                "draft" -> "按原文日期从近到远。刷新可查看新加入的草稿。展开可核对 AI 整理的内容、来源与处理结果。"
                 "thread" -> "按下次核对日排列。到期只表示可以再看，不代表事情已解决。"
                 else -> "查看未完成的收集或整理。查阅不会触发重试。"
             })
@@ -125,8 +125,11 @@ internal fun DailyPoolBrowser(actor: String) = PoolAccess(actor) { reader ->
             val section = tab
             key(date, filter, refresh) {
                 when (section) {
-                    "draft" -> PoolPages({ reader.drafts(date, filter, it) }, "当前条件下没有草稿。",
-                        { poolDraft(it, reader.zone) }) { PoolDraft(actor, reader, it) }
+                    "draft" -> {
+                        val drafts = remember(reader) { reader.DraftPages(date, filter) }
+                        PoolPages(drafts::read, "本页没有符合条件的草稿。",
+                            { poolDraft(it, reader.zone) }) { PoolDraft(actor, reader, it) }
+                    }
                     "thread" -> PoolPages({ reader.threads(date, filter, it) }, "当前条件下没有未结事项。",
                         ::poolThread) { PoolThread(actor, reader, it) }
                     else -> PoolPages({ reader.failures(date, filter, it) }, "当前条件下没有收集或整理异常。",
