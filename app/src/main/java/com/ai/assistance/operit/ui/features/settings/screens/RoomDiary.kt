@@ -6,12 +6,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ai.assistance.operit.core.companion.AssistantRoom
-import com.ai.assistance.operit.core.companion.CompanionStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -21,7 +19,6 @@ import java.util.Date
 
 @Composable
 internal fun RoomDiary(room: AssistantRoom, chat: String, revision: Long, work: (suspend () -> Unit) -> Unit) {
-    val context = LocalContext.current
     var entries by remember { mutableStateOf(emptyList<JSONObject>()) }
     var filter by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<JSONObject?>(null) }
@@ -56,7 +53,6 @@ internal fun RoomDiary(room: AssistantRoom, chat: String, revision: Long, work: 
 
 @Composable
 internal fun DiaryEditor(room: AssistantRoom, chat: String, selected: JSONObject?, work: (suspend () -> Unit) -> Unit, dismiss: () -> Unit, onSaved: (JSONObject) -> Unit) {
-    val context = LocalContext.current
     key(room.role, selected?.optString("id")) {
         var date by remember { mutableStateOf(selected?.getString("date") ?: LocalDate.now().toString()) }
         var title by remember { mutableStateOf(selected?.getString("title").orEmpty()) }
@@ -74,7 +70,8 @@ internal fun DiaryEditor(room: AssistantRoom, chat: String, selected: JSONObject
                         OutlinedTextField(version, { version = it }, label = { Text("回看旧稿版本（1–${entry.getLong("version") - 1}）") })
                         TextButton(onClick = { work {
                             val number = version.toLong(); require(number in 1 until entry.getLong("version")) { "请输入已有版本号" }
-                            old = CompanionStore(context).read("diary:${room.role}:${entry.getString("id")}:v$number")
+                            val previous = room.diaryVersion(entry.getString("id"), number)
+                            withContext(Dispatchers.Main) { old = previous }
                         } }) { Text("查看原稿") }
                     }
                 }

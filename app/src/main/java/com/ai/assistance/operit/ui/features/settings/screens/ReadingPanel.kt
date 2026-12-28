@@ -39,7 +39,7 @@ internal fun ReadingPanel(role: String, chat: String, name: String, revision: Lo
     var filter by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    var sourceId by remember { mutableStateOf<String?>(null) }
+    var editingSource by remember(role) { mutableStateOf<JSONObject?>(null) }
     var title by remember { mutableStateOf("") }; var address by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf("rss") }; var hours by remember { mutableStateOf("24") }
     var add by remember { mutableStateOf(false) }
@@ -103,7 +103,7 @@ internal fun ReadingPanel(role: String, chat: String, name: String, revision: Lo
           "写作" -> StudyPanel(role, name, "writing", revision)
           "资料" -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { LibraryPanel(role, revision = revision) }
           "关注来源" -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-              ReadingSources(reading, chat, sources, sourceId, { sourceId = it }, title, { title = it }, address, { address = it }, kind, { kind = it }, hours, { hours = it }, work)
+              ReadingSources(reading, chat, sources, editingSource, { editingSource = it }, title, { title = it }, address, { address = it }, kind, { kind = it }, hours, { hours = it }, work)
               if (archive) ReadingPager(pages["sources"], sourceOffset) { sourceOffset = it }
           }
           else -> {
@@ -168,7 +168,7 @@ internal fun ReadingPanel(role: String, chat: String, name: String, revision: Lo
 }
 
 @Composable
-private fun ReadingSources(reading: ReadingRoom, chat: String, sources: List<JSONObject>, sourceId: String?, setId: (String?) -> Unit,
+private fun ReadingSources(reading: ReadingRoom, chat: String, sources: List<JSONObject>, editingSource: JSONObject?, edit: (JSONObject?) -> Unit,
     title: String, setTitle: (String) -> Unit, address: String, setAddress: (String) -> Unit,
     kind: String, setKind: (String) -> Unit, hours: String, setHours: (String) -> Unit, work: (suspend () -> Unit) -> Unit) {
         Text("RSS 与话题按设定间隔标为待检查，在已开启的探索轮次里查阅；不会每来一条消息就唤醒或通知你。也可以手动刷新 RSS。")
@@ -179,19 +179,19 @@ private fun ReadingSources(reading: ReadingRoom, chat: String, sources: List<JSO
             item.optString("parent").takeIf { it.isNotBlank() }?.let { p -> sources.firstOrNull { it.getString("id") == p }?.let { Text("延伸自：${it.getString("title")}", style = MaterialTheme.typography.bodySmall) } }
             item.optString("progress").takeIf { it.isNotBlank() }?.let { Text("进度：$it", style = MaterialTheme.typography.bodySmall, maxLines = 6) }
             ReadingVersions(reading, item.getString("id"), "source")
-            RoomSwitch("关注", item.optBoolean("enabled")) { enabled -> work { reading.saveSource(item.getString("id"), item.getString("title"), item.getString("kind"), item.getString("address"), item.getInt("hours"), enabled) } }
+            RoomSwitch("关注", item.optBoolean("enabled")) { enabled -> work { reading.setSourceEnabled(item.getString("id"), enabled) } }
             Row {
                 if (item.getString("kind") == "rss") TextButton(enabled = item.optBoolean("enabled"), onClick = { work { reading.refresh(item.getString("id"), false, chat) } }) { Text("现在刷新") }
-                TextButton(onClick = { setId(item.getString("id")); setTitle(item.getString("title")); setAddress(item.getString("address")); setKind(item.getString("kind")); setHours(item.getInt("hours").toString()) }) { Text("编辑") }
+                TextButton(onClick = { edit(JSONObject(item.toString())); setTitle(item.getString("title")); setAddress(item.getString("address")); setKind(item.getString("kind")); setHours(item.getInt("hours").toString()) }) { Text("编辑") }
             }
         } } }
         HorizontalDivider()
-        Text(if (sourceId == null) "添加一处来源" else "修改来源")
+        Text(if (editingSource == null) "添加一处来源" else "修改来源")
         Row { FilterChip(kind == "rss", { setKind("rss") }, label = { Text("RSS / Atom") }); FilterChip(kind == "topic", { setKind("topic") }, label = { Text("持续关注的话题") }) }
         OutlinedTextField(title, setTitle, label = { Text("名称") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(address, setAddress, label = { Text(if (kind == "rss") "订阅地址" else "公开搜索词，不填写私聊原文") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(hours, setHours, label = { Text("检查间隔，1–168小时") })
-        Button(onClick = { work { reading.saveSource(sourceId, title, kind, address, hours.toInt(), true); withContext(Dispatchers.Main) { setId(null); setTitle(""); setAddress("") } } }) { Text("保存关注") }
+        Button(onClick = { work { reading.saveSource(editingSource?.getString("id"), title, kind, address, hours.toInt(), true, expected = editingSource); withContext(Dispatchers.Main) { edit(null); setTitle(""); setAddress("") } } }) { Text("保存关注") }
 
 }
 

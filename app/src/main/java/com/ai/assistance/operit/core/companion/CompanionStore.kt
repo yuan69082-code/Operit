@@ -67,6 +67,13 @@ class CompanionStore(context: Context) {
             if (moved) write(scope, data)
             data
         } else JSONObject(source.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() })
+        if (scope.startsWith("surprises:")) {
+            val role = scope.substringAfter(':')
+            if (LetterReceipts(context.noBackupFilesDir, role).reconcile(data)) {
+                persist(scope, data, notifyState = false)
+                SurpriseNotices.mailboxChanged(context, role, data)
+            }
+        }
         if (owner != null && SubjectStateBoundary.adopt(data, owner, scope.substringBefore(':'))) {
             // Immutable pre-adoption checkpoint. AtomicFile recovery and the same scope lock
             // make a crash between archive commit, checkpoint and adoption safely repeatable.
@@ -234,6 +241,12 @@ class CompanionStore(context: Context) {
 
     private fun persist(scope: String, data: JSONObject, notifyState: Boolean) {
         val target = file(scope)
+        if (scope.startsWith("surprises:")) {
+            LetterReceipts(context.noBackupFilesDir, scope.substringAfter(':')).reconcile(data) {
+                if (!target.baseFile.exists() && !File(target.baseFile.path + ".bak").exists()) JSONObject()
+                else JSONObject(target.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() })
+            }
+        }
         val out = target.startWrite()
         try {
             InternalStateHistory.write(data, out.writer(Charsets.UTF_8).buffered())

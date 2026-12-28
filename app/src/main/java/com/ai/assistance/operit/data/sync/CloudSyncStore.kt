@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.ai.assistance.operit.core.chronology.CalendarYears
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -202,7 +203,7 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
                 archive(kind, key, op.get("payload"))
                 if (unchanged) {
                     affected = apply(remote)
-                    db.execSQL("DELETE FROM cloud_sync_dirty WHERE kind=? AND key=?", arrayOf(kind, key))
+                    if (!blocked(kind, key)) db.execSQL("DELETE FROM cloud_sync_dirty WHERE kind=? AND key=?", arrayOf(kind, key))
                 } else conflict(kind, key, remote)
             }
             "conflict", "parent_missing" -> conflict(kind, key, remote)
@@ -244,7 +245,7 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
             db.execSQL("INSERT OR REPLACE INTO cloud_sync_dirty VALUES(?,?,?,'edit')", arrayOf(kind, key, (generation(kind, key) ?: 0L) + 1L))
             emptySet()
         } else {
-            val changed = apply(remote)
+            val changed = apply(remote, acceptYearRemoval = true)
             db.execSQL("DELETE FROM cloud_sync_dirty WHERE kind=? AND key=?", arrayOf(kind, key))
             changed
         }
@@ -257,7 +258,41 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
         db.execSQL("INSERT OR REPLACE INTO cloud_sync_versions VALUES(?,?,?)", arrayOf(remote.getString("kind"), remote.getString("key"), remote.getLong("revision")))
     }
 
-    private fun apply(remote: JSONObject): Set<String> {
+    private class SummaryChange(val removesYear: Boolean, val restoreSource: (() -> Unit)? = null)
+
+    /** Only the same single, non-variant summary and an exact calendar-only
+     * replacement can carry a source marker through dm_summary_changed. */
+    private fun summaryChange(old: JSONObject?, next: JSONObject?): SummaryChange? {
+        if (old == null || next == null || old.optString("sender") != "summary" ||
+            old.has("duplicates") || next.has("duplicates") || old.optString("displayMode") != "NORMAL" ||
+            old.optInt("selectedVariantIndex", -1) != 0) return null
+        if (old.length() != next.length() || old.keys().asSequence().any {
+                it != "content" && (!next.has(it) || old.opt(it)?.toString() != next.opt(it)?.toString())
+            }) return null
+        val before = old.opt("content") as? String ?: return null
+        val after = next.opt("content") as? String ?: return null
+        if (before == after) return null
+        val removal = CalendarYears.addition(after, before)
+        if (!removal && !CalendarYears.addition(before, after)) return null
+        val chat = old.getString("chatId")
+        val at = old.getLong("timestamp")
+        val owned = db.query("""SELECT 1 FROM chats c JOIN cloud_sync_state s ON c.characterCardId=s.role
+            WHERE s.id=1 AND c.id=? AND c.characterGroupId IS NULL""", arrayOf<Any>(chat)).use { it.moveToFirst() }
+        require(owned) { "Summary belongs to another chat owner" }
+        if (db.query("SELECT 1 FROM message_variants WHERE chatId=? AND messageTimestamp=?",
+                arrayOf<Any>(chat, at)).use { it.moveToFirst() }) return null
+        val hasMarkers = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dm_summary'").use { it.moveToFirst() }
+        if (!hasMarkers) return SummaryChange(removal)
+        val start = db.query("SELECT source_start FROM dm_summary WHERE chat=? AND at=? AND digest=?",
+            arrayOf<Any>(chat, at, signature(before))).use { if (it.moveToFirst()) it.getLong(0) else null }
+            ?: return SummaryChange(removal)
+        return SummaryChange(removal) {
+            db.execSQL("INSERT OR REPLACE INTO dm_summary(chat,at,source_start,digest) VALUES(?,?,?,?)",
+                arrayOf<Any>(chat, at, start, signature(after)))
+        }
+    }
+
+    private fun apply(remote: JSONObject, acceptYearRemoval: Boolean = false): Set<String> {
         val kind = remote.getString("kind"); val key = remote.getString("key")
         val old = local(kind, key)
         val payload = if (remote.isNull("payload")) null else remote.getJSONObject("payload")
@@ -269,6 +304,13 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
                 else -> error("Unsupported record")
             }
             require(key == expected) { "Record identity mismatch" }
+        }
+        val year = if (kind == "message") summaryChange(old, payload) else null
+        if (year?.removesYear == true && !acceptYearRemoval) {
+            // The old wire format cannot distinguish an undo from a restored
+            // stale replica. Keep both versions for the existing conflict picker.
+            conflict(kind, key, remote)
+            return emptySet()
         }
         val chatId = if (kind == "chat") key else (payload ?: old)?.getString("chatId")
         db.execSQL("UPDATE cloud_sync_state SET applying=1 WHERE id=1")
@@ -316,6 +358,7 @@ internal class CloudSyncStore(private val db: SupportSQLiteDatabase) {
                         else db.insert("messages", SQLiteDatabase.CONFLICT_ABORT, itemValues)
                     }
                     ids.drop(rows.size).forEach { db.delete("messages", "messageId=?", arrayOf(it)) }
+                    year?.restoreSource?.invoke()
                 } else if (old != null) {
                     db.update(tables.getValue(kind), SQLiteDatabase.CONFLICT_ABORT, values, "${keySql(kind, "") }=?", arrayOf(key))
                 } else {

@@ -2,6 +2,7 @@ package com.ai.assistance.operit.data.sync
 
 import android.content.Context
 import com.ai.assistance.operit.core.companion.CompanionStore
+import com.ai.assistance.operit.core.companion.LetterDisposition
 import com.ai.assistance.operit.core.companion.SubjectStateBoundary
 import com.ai.assistance.operit.core.companion.SurpriseMedia
 import com.ai.assistance.operit.data.preferences.AssistantScope
@@ -55,12 +56,20 @@ internal class PrivateReplica(
     }
 
     private fun index(data: JSONObject): Map<String, JSONObject> = buildMap {
-        for (row in data.rows("items")) put(row.getString("id"), row)
+        for (row in data.rows("items")) {
+            LetterDisposition.validate(row)
+            require(put(row.getString("id"), row) == null) { "信件编号重复。" }
+        }
         data.optJSONArray("withdrawn")?.let { withdrawn ->
             for (i in 0 until withdrawn.length()) {
                 val id = withdrawn.getString(i)
                 put(id, JSONObject().put("id", id).put("withdrawn", true))
             }
+        }
+        for (row in data.rows("deleted_letters")) {
+            require(LetterDisposition.isDeleted(row))
+            LetterDisposition.validate(row)
+            put(row.getString("id"), row)
         }
     }
 
@@ -104,15 +113,38 @@ internal class PrivateReplica(
     private fun applyLetter(id: String, expected: String?, incoming: JSONObject) = store.syncLocked(box) {
         require(incoming.getString("id") == id)
         var discarded = emptySet<String>()
-        store.update(box) { data ->
+        val committed = store.update(box) { data ->
             val before = index(data)
             val old = before[id]
             check(old?.toString() == expected) { "companion_changed_locally" }
             val letters = before.toMutableMap()
-            val row = JSONObject(incoming.toString())
-            // A genuine concurrent draft edit survives privately. It is never sent for the author.
-            (row.remove("_recover") as? JSONObject)?.let { draft ->
-                val copy = UUID.nameUUIDFromBytes(("draft:" + draft.toString()).toByteArray()).toString()
+            var row = JSONObject(incoming.toString())
+            val recovery = row.remove("_recover") as? JSONObject
+            LetterDisposition.validate(row)
+            if (recovery != null && recovery.optString("kind") != "draft") {
+                require(recovery.getString("id") == id && !recovery.has("_recover") &&
+                    LetterDisposition.distinctDeliveries(row, recovery))
+                LetterDisposition.validate(recovery)
+                // A later deletion may arrive under the pre-split ID. Keep an existing
+                // fork at its own address instead of creating another live copy.
+                val previousFork = letters[LetterReplicaMerge.forkId(id, row)]
+                val alreadySplit = previousFork != null && (!previousFork.has("kind") ||
+                    !LetterDisposition.distinctDeliveries(previousFork, row))
+                val fork = if (alreadySplit) row else recovery
+                if (alreadySplit) row = recovery
+                LetterReplicaMerge.installFork(letters, id, fork)
+                for (ref in letters.getValue(LetterReplicaMerge.forkId(id, fork)).attachments()) media.file(ref)
+            } else if (recovery == null && old?.optString("kind") == "letter" &&
+                LetterDisposition.isDeleted(row) && !LetterDisposition.distinctDeliveries(old, row)) {
+                // Direct application of an old tombstone must see a concurrent local
+                // collection while we still have the complete envelope and attachment.
+                row = checkNotNull(LetterDisposition.merge(old, row))
+            } else recovery?.let { draft ->
+                // A genuine concurrent draft edit survives privately. It is never sent for the author.
+                require(draft.getString("id") == id && draft.getString("kind") == "draft" &&
+                    !draft.optBoolean("withdrawn") && !draft.has("_recover"))
+                val copy = UUID.nameUUIDFromBytes(("draft:" + LetterDisposition.draftFingerprint(draft)).toByteArray()).toString()
+                require(copy != id)
                 if (copy !in letters) {
                     for (ref in draft.attachments()) media.file(ref)
                     letters[copy] = draft.put("id", copy)
@@ -122,11 +154,20 @@ internal class PrivateReplica(
             letters[id] = row
             val (removed, active) = letters.values.partition { it.optBoolean("withdrawn") }
             data.put("items", JSONArray(active.sortedBy { it.getLong("created_at") }))
-            data.put("withdrawn", JSONArray(removed.map { it.getString("id") }))
-            if (old != null) discarded = old.attachments() - active.flatMap { it.attachments() }.toSet()
+            val (deleted, cancelled) = removed.partition { LetterDisposition.isDeleted(it) }
+            data.put("withdrawn", JSONArray(cancelled.map { it.getString("id") }))
+            if (deleted.isNotEmpty()) data.put("deleted_letters", JSONArray(deleted))
+            else data.remove("deleted_letters")
+            // A replay can retire a fork instead of the row at the original ID.
+            val previous = if (recovery == null) old?.attachments().orEmpty()
+                else before.values.flatMap { it.attachments() }.toSet()
+            discarded = previous - active.flatMap { it.attachments() }.toSet()
         }
         // Only after a successful commit and only for files with no remaining reference.
-        for (ref in discarded) media.discard(ref)
+        if (discarded.isNotEmpty()) {
+            val retained = committed.rows("items").flatMap { it.attachments() }.toSet()
+            for (ref in discarded - retained) media.discard(ref)
+        }
     }
 
     private fun JSONObject.attachments(): Set<String> = buildSet {
@@ -168,6 +209,7 @@ internal class PrivateReplica(
         val letter = row.getJSONObject("letter")
         require(letter.getString("id") == id && !letter.has("_recover"))
         val files = row.getJSONObject("media")
+        LetterDisposition.validate(letter)
         val refs = letter.attachments()
         require(files.length() == refs.size && refs.all(files::has))
         return letter
@@ -211,14 +253,13 @@ internal class PrivateReplica(
                     // A matching envelope may still need to repair a missing file.
                     // Avoid rewriting its document or generating another notification.
                     if (row.toString() != expected) applyLetter(id, expected, row)
-                } catch (error: Throwable) {
-                    // A post-commit notification may itself be cancelled. Check the
-                    // durable mailbox before removing even a freshly installed file.
+                } finally {
+                    // A fork already removed on this phone can win even after a
+                    // download. Only the durable mailbox decides file retention.
                     if (installed.isNotEmpty()) {
                         val retained = store.read(box).rows("items").flatMap { it.attachments() }.toSet()
                         for (ref in installed) if (ref !in retained) media.discard(ref)
                     }
-                    throw error
                 }
             }
         } finally { for (tmp in pending.values) tmp.delete() }
@@ -252,43 +293,8 @@ internal class PrivateReplica(
             return CompanionMerge.merge(key, base, local, remote)
         }
 
-        if (local.optBoolean("withdrawn") || remote.optBoolean("withdrawn")) {
-            val live = if (local.optBoolean("withdrawn")) remote else local
-            val gone = if (local.optBoolean("withdrawn")) local else remote
-            // Match the mailbox's canCancel rule even for simultaneous offline actions.
-            val committed = live.optBoolean("opened_USER") || live.optBoolean("opened_ASSISTANT") ||
-                live.rows("parts").any { it.getString("by") != live.getString("creator") }
-            return CompanionMerge.Result(if (committed) live else gone, false)
-        }
-        if (!sameExcept(local, remote, setOf("opened_USER", "opened_ASSISTANT", "fired_at", "parts", "notify_receipts"))) {
-            if (local.toString() == base?.toString() && local.getString("kind") == "draft")
-                return CompanionMerge.Result(remote, false)
-            if (remote.toString() == base?.toString() && remote.getString("kind") == "draft")
-                return CompanionMerge.Result(local, false)
-            // Never attach an opening receipt or contribution to a different payload.
-            val (winner, other) = if (remote.getString("kind") == "draft" && local.getString("kind") != "draft")
-                local to remote else remote to local
-            val result = JSONObject(winner.toString())
-            if (other.getString("kind") == "draft") result.put("_recover", other)
-            return CompanionMerge.Result(result, true)
-        }
-        val merged = JSONObject(remote.toString())
-        for (field in listOf("opened_USER", "opened_ASSISTANT")) if (local.optBoolean(field)) merged.put(field, true)
-        val receipts = sortedSetOf<String>()
-        for (letter in listOf(local, remote)) letter.optJSONArray("notify_receipts")?.let { ids ->
-            for (i in 0 until ids.length()) receipts.add(ids.getString(i))
-        }
-        if (receipts.isNotEmpty()) merged.put("notify_receipts", JSONArray(receipts.toList()))
-        if (local.has("fired_at")) merged.put("fired_at", minOf(local.getLong("fired_at"), remote.optLong("fired_at", Long.MAX_VALUE)))
-        // Legacy contributions formed an immutable ordered prefix. New ones have
-        // independent ids so two identical, intentional contributions are not lost.
-        val parts = linkedMapOf<String, JSONObject>()
-        for (letter in listOf(remote, local)) letter.rows("parts").forEachIndexed { i, part ->
-            val partId = part.optString("part_id", "$i-" + signature(part.toString()))
-            parts[partId] = part
-        }
-        merged.put("parts", JSONArray(parts.values.toList()))
-        return CompanionMerge.Result(merged, false)
+        val decision = LetterReplicaMerge.merge(key.substringAfter(':'), base, local, remote)
+        return CompanionMerge.Result(decision.value, decision.preserve)
     }
 
     private fun sameExcept(a: JSONObject, b: JSONObject, skip: Set<String>) =

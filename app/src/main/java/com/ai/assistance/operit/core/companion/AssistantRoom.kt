@@ -62,10 +62,54 @@ class AssistantRoom(private val context: Context, val role: String) {
         revision.update { it + 1 }
     }
 
-    fun diaries(): List<JSONObject> = store.read("diary-index:$role").optJSONArray("items").objects().sortedByDescending { it.optString("date") }
-    fun diary(id: String): JSONObject {
-        SubjectContracts.expect(diaries().any { it.getString("id") == id }, "id", "DIARY_NOT_FOUND", "日记不属于当前助手或不存在，请先核对列表")
-        return store.read("diary:$role:$id")
+    private val removals by lazy { RoomRemovals(context, role) }
+    fun diaries(): List<JSONObject> = removals.locked {
+        store.read("diary-index:$role").optJSONArray("items").objects().sortedByDescending { it.optString("date") }
+    }
+
+    private fun currentDiary(id: String): JSONObject {
+        SubjectContracts.expect(diaries().count { it.getString("id") == id } == 1, "id", "DIARY_NOT_FOUND", "日记已删除或不属于当前助手，请核对列表")
+        val row = store.read("diary:$role:$id")
+        check(!row.optBoolean("_room_deleted") && row.optString("id") == id && row.optString("owner") == role) {
+            "日记已删除或归属不符。"
+        }
+        return row
+    }
+
+    fun diary(id: String): JSONObject = removals.locked { RoomRecordPolicy.publicRow(currentDiary(id)) }
+
+    fun diaryVersion(id: String, version: Long): JSONObject = removals.locked {
+        val current = currentDiary(id)
+        require(version in 1..current.getLong("version")) { "没有这个版本。" }
+        val row = if (version == current.getLong("version")) current else store.read("diary:$role:$id:v$version")
+        check(row.optString("id") == id && row.optString("owner") == role && row.optLong("version") == version) { "旧稿不存在。" }
+        RoomRecordPolicy.publicRow(row)
+    }
+
+    private fun indexDiary(entry: JSONObject) {
+        val id = entry.getString("id")
+        store.update("diary-index:$role") { data ->
+            val items = data.optJSONArray("items").objects().filter { it.getString("id") != id }.toMutableList()
+            items.add(JSONObject().put("id", id).put("date", entry.getString("date")).put("title", entry.getString("title"))
+                .put("author", entry.getString("author")).put("version", entry.getLong("version"))
+                .put("preview", entry.getString("text").let { text ->
+                    text.substring(0, text.offsetByCodePoints(0, minOf(200, text.codePointCount(0, text.length))))
+                }))
+            data.put("items", JSONArray(items))
+        }
+        revision.update { it + 1 }
+    }
+
+    private fun writeDiary(old: JSONObject?, entry: JSONObject) {
+        val id = entry.getString("id")
+        RoomRecordPolicy.advance(entry, "diary", old)
+        if (old != null) store.update("diary:$role:$id:v${old.getLong("version")}") { prior ->
+            val archived = RoomRecordPolicy.archiveCopy(old)
+            if (prior.length() == 0) archived.keys().forEach { prior.put(it, archived.get(it)) }
+            else check(prior.toString() == archived.toString()) { "旧稿已变化，原文已保留。" }
+        }
+        store.update("diary:$role:$id") { target -> entry.keys().forEach { target.put(it, entry.get(it)) } }
+        indexDiary(entry)
     }
 
     internal class DiaryWriteDenied(reason: String) : IllegalStateException(reason)
@@ -73,32 +117,28 @@ class AssistantRoom(private val context: Context, val role: String) {
     internal class StaleDiaryVersion : IllegalStateException("日记已更新，请重新打开后再编辑")
 
     suspend fun saveDiary(id: String?, date: String, title: String, text: String, chat: String, ai: Boolean, expected: Long?): JSONObject = mutex.withLock {
-        if (ai && !read().optBoolean("ai_diary", false)) throw DiaryWriteDenied("用户尚未开启助手自主写日记")
-        try {
-            LocalDate.parse(date)
-        } catch (_: java.time.format.DateTimeParseException) {
-            throw InternalStateReportIssue("input", "date", "DATE_FORMAT", "日记日期格式为 YYYY-MM-DD")
+        removals.locked {
+            if (ai && !read().optBoolean("ai_diary", false)) throw DiaryWriteDenied("用户尚未开启助手自主写日记")
+            try {
+                LocalDate.parse(date)
+            } catch (_: java.time.format.DateTimeParseException) {
+                throw InternalStateReportIssue("input", "date", "DATE_FORMAT", "日记日期格式为 YYYY-MM-DD")
+            }
+            SubjectContracts.expect(title.length in 1..160, "title", "TEXT_LENGTH", "日记标题须为1–160字")
+            SubjectContracts.expect(text.length in 1..12000, "text", "TEXT_LENGTH", "日记正文须为1–12000字")
+            val entryId = id ?: UUID.randomUUID().toString()
+            val old = if (id == null) null else currentDiary(id)
+            if (old != null && expected != old.optLong("version")) throw StaleDiaryVersion()
+            if (ai && old != null && old.optString("author") != role) throw DiaryWriteDenied("不能将用户写下的记录改作自己的日记")
+            val now = System.currentTimeMillis()
+            val entry = JSONObject().put("id", entryId).put("owner", role).put("author", old?.getString("author") ?: if (ai) role else "user")
+                .put("date", date).put("title", title).put("text", text).put("created", old?.getLong("created") ?: now)
+                .put("updated", now).put("edited_by", if (ai) role else "user").put("source_chat", old?.getString("source_chat") ?: chat)
+                .put("version", (old?.optLong("version") ?: 0L) + 1L)
+            RoomRecordPolicy.edited(entry, "title", "text")
+            writeDiary(old, entry)
+            RoomRecordPolicy.publicRow(entry)
         }
-        SubjectContracts.expect(title.length in 1..160, "title", "TEXT_LENGTH", "日记标题须为1–160字")
-        SubjectContracts.expect(text.length in 1..12000, "text", "TEXT_LENGTH", "日记正文须为1–12000字")
-        val entryId = id ?: UUID.randomUUID().toString()
-        val old = if (id == null) null else diary(id)
-        if (old != null && expected != old.optLong("version")) throw StaleDiaryVersion()
-        if (ai && old != null && old.optString("author") != role) throw DiaryWriteDenied("不能将用户写下的记录改作自己的日记")
-        val now = System.currentTimeMillis()
-        val entry = JSONObject().put("id", entryId).put("owner", role).put("author", old?.getString("author") ?: if (ai) role else "user")
-            .put("date", date).put("title", title).put("text", text).put("created", old?.getLong("created") ?: now)
-            .put("updated", now).put("edited_by", if (ai) role else "user").put("source_chat", old?.getString("source_chat") ?: chat)
-            .put("version", (old?.optLong("version") ?: 0L) + 1L)
-        // Each revision remains separately addressable; a user edit never impersonates the original author.
-        if (old != null) store.update("diary:$role:$entryId:v${old.getLong("version")}") { target -> old.keys().forEach { target.put(it, old.get(it)) } }
-        store.update("diary:$role:$entryId") { target -> entry.keys().forEach { target.put(it, entry.get(it)) } }
-        store.update("diary-index:$role") { data ->
-            val items = data.optJSONArray("items").objects().filter { it.getString("id") != entryId }.toMutableList()
-            items.add(JSONObject().put("id", entryId).put("date", date).put("title", title).put("author", entry.getString("author")).put("preview", text.take(200)))
-            data.put("items", JSONArray(items))
-        }
-        revision.update { it + 1 }; entry
     }
 
     suspend fun aliases(): JSONObject {
@@ -176,4 +216,3 @@ object RoomTheme {
             i.keys().asSequence().associateWith { i.getInt(it) }, f.keys().asSequence().associateWith { f.getDouble(it).toFloat() })
     }
 }
-

@@ -329,6 +329,9 @@ private fun StudyBook(store: StudyStore, book: JSONObject, name: String, busy: B
 @Composable
 private fun StudyChapterEditor(store: StudyStore, book: String, previous: JSONObject?, busy: Boolean, error: String,
                                 run: (suspend () -> Unit) -> Unit, dismiss: () -> Unit) {
+    // The editor must confirm the version actually opened, even after a replica refresh.
+    val openedId by rememberSaveable(store.role, book) { mutableStateOf(previous?.getString("id")) }
+    val openedVersion by rememberSaveable(store.role, book) { mutableStateOf(previous?.getString("version")) }
     var title by rememberSaveable { mutableStateOf(previous?.getString("title").orEmpty()) }
     var text by rememberSaveable { mutableStateOf(previous?.getString("text").orEmpty()) }
     var photos by remember { mutableStateOf(previous?.getJSONArray("photos")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()) }
@@ -336,7 +339,7 @@ private fun StudyChapterEditor(store: StudyStore, book: String, previous: JSONOb
         val path = store.addPhoto(uri); withContext(Dispatchers.Main) { photos = photos + path }
     } }
     fun save(publish: Boolean) { run {
-        store.write(book, previous?.getString("id"), previous?.getString("version"), title, text, JSONArray(photos), "user", publish)
+        store.write(book, openedId, openedVersion, title, text, JSONArray(photos), "user", publish)
         withContext(Dispatchers.Main) { dismiss() }
     } }
     Dialog(onDismissRequest = { if (!busy) dismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {

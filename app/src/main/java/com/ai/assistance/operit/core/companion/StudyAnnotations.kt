@@ -5,6 +5,9 @@ import org.json.JSONObject
 
 /** Saved annotation identity is shared by delivery, replies and per-note reading markers. */
 internal object StudyAnnotations {
+    fun excerpt(text: String): String = if (text.length <= 800) text else
+        text.substring(0, text.offsetByCodePoints(0, minOf(800, text.codePointCount(0, text.length))))
+
     fun rows(array: JSONArray?): List<JSONObject> = if (array == null) emptyList() else
         (0 until array.length()).map { array.getJSONObject(it) }
 

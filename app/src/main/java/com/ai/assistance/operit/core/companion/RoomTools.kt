@@ -289,7 +289,7 @@ object RoomTools {
                                 if (version == null || version == current.getLong("version")) current
                                 else {
                                     ToolInputs.expect(version in 1 until current.getLong("version"), "version 超出日记已有版本，请先用 get 省略 version 查当前版本")
-                                    CompanionStore(context).read("diary:$actor:${required("id")}:v$version").also { check(it.has("id")) { "旧稿不存在" } }
+                                    room.diaryVersion(required("id"), version)
                                 }
                             }
                             "save" -> room.saveDiary(arg("id"), required("date"), required("title"), required("text"), chat, true, arg("expected_version")?.let { ToolInputs.long("expected_version", it) })
@@ -320,7 +320,7 @@ object RoomTools {
                                     val extra = arg("details")?.let { ToolInputs.json(it) } ?: JSONObject()
                                     reading.add(required("title"), required("url"), required("text"),
                                         if (extra.optBoolean("forum")) ReadingRoom.FORUM else "manual",
-                                        if (extra.has("days")) extra.getInt("days") else null)
+                                        if (extra.has("days")) extra.getInt("days") else null, ai = true)
                                 }
                                 "get" -> reading.open(required("id"), arg("part") ?: "summary", true)
                                 "fetch" -> reading.fetch(required("id"), true, chat)

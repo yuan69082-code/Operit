@@ -34,6 +34,8 @@ internal class StudySource(context: Context, private val role: String,
     override val domain = "study"
     private val store = CompanionStore(context)
     private val study = StudyStore(context, role)
+    private val removals = com.ai.assistance.operit.core.companion.RoomRemovals(context, role)
+    fun receiveRemovals(rows: org.json.JSONArray) = removals.receive(rows)
     private val idPattern = Regex("[a-f0-9-]{36}")
 
     private fun scope(key: String): String {
@@ -61,27 +63,41 @@ internal class StudySource(context: Context, private val role: String,
 
     override fun generation() = CompanionStore.studyChanges.get()
 
+    override fun merge(key: String, base: JSONObject?, local: JSONObject?, remote: JSONObject?): CompanionMerge.Result {
+        val decision = CompanionMerge.merge(key, base, local, remote)
+        if (!key.startsWith("book:")) return decision
+        val retained = StudyContinuity.preserve(decision, local, remote)
+        val merged = requireNotNull(retained.value)
+        val live = study.mergeManifest(merged, *listOfNotNull(local, remote).toTypedArray())
+        return CompanionMerge.Result(live, retained.preserve)
+    }
+
     override fun keys(): List<String> = buildList {
         add("settings")
         val index = store.read("study-index:$role").optJSONArray("books") ?: return@buildList
         for (i in 0 until index.length()) {
             val id = index.getJSONObject(i).getString("id")
             // Bodies are committed before the corresponding manifest on both sides.
-            for (version in versions(study.book(id))) add("chapter:$id:$version")
+            for (version in versions(study.manifest(id))) add("chapter:$id:$version")
             add("book:$id")
         }
     }
 
     override fun read(key: String) = if (key == "settings") JSONObject().put("auto", study.autoAnnotationReplies()).apply {
             pair?.let { put("replicas_v1", it.flags) }
+            removals.export().let { if (it.length() != 0) put("room_removals_v1", it) }
         }
-        else store.read(scope(key)).takeIf { it.length() != 0 }
+        else if (key.startsWith("book:")) {
+            scope(key)
+            study.manifest(key.substringAfter(':')).takeIf { it.length() != 0 }
+        } else store.read(scope(key)).takeIf { it.length() != 0 }
 
     override suspend fun apply(key: String, expected: String?, row: JSONObject?) {
         requireNotNull(row)
         if (key == "settings") {
             pair?.observe(row.optInt("replicas_v1"))
             study.receiveAnnotationSetting(JSONObject(requireNotNull(expected)).getBoolean("auto"), row.getBoolean("auto"))
+            row.optJSONArray("room_removals_v1")?.let(removals::receive)
             return
         }
         val target = scope(key)
@@ -106,8 +122,11 @@ internal class StudySource(context: Context, private val role: String,
                 // The ledger preserves any differing local copy before replacing this file.
                 if (!book && old != null) {
                     val original = JSONObject(old)
-                    require(original.getString("id") == row.getString("id"))
+                    require(original.getString("id") == row.getString("id") &&
+                        original.getString("text") == row.getString("text") &&
+                        original.optString("title") == row.optString("title")) { "章节原件不同，请核对版本" }
                 }
+                if (book) study.rememberManifest(row)
                 store.update(target) { current -> current.replaceFields(row) }
             }
         }
@@ -279,7 +298,9 @@ internal class LegacySource(context: Context, val profile: String) : CompanionSo
             if (profile.isBlank() || profile == "default" || profile.startsWith("daily_")) return null
             if (retired == null && card.memoryProfileBindingMode !=
                 com.ai.assistance.operit.data.model.CharacterCardMemoryProfileBindingMode.FIXED_PROFILE) return null
-            if (cards.any { it.id != role && it.memoryProfileId == profile }) return null
+            val claims = com.ai.assistance.operit.core.memory.MemorySpaceClaims.refresh(context)
+            if (!claims.allows(role, profile)) return null
+            if (retired == null && manager.memoryBindings()[role] != profile) return null
             return profile
         }
     }

@@ -211,19 +211,29 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             .use { it.moveToFirst() }
     }
 
+    internal fun researchDeleted(kind: String, id: String): Boolean {
+        if (!file.exists() || kind !in setOf("source", "entry")) return false
+        return db().rawQuery("SELECT 1 FROM research_current WHERE scope=? AND kind=? AND id=? AND state='room_deleted'",
+            arrayOf(scope, kind, id)).use { it.moveToFirst() }
+    }
+
     internal fun researchRow(kind: String, id: String): JSONObject? {
         if (!file.exists()) return null
-        return db().rawQuery("SELECT payload FROM research_current WHERE scope=? AND kind=? AND id=?", arrayOf(scope, kind, id))
+        return db().rawQuery("SELECT payload FROM research_current WHERE scope=? AND kind=? AND id=? AND state!='room_deleted'", arrayOf(scope, kind, id))
             .use { if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
     }
 
     /** Current record, immutable version and newly written notes commit together. No history in the head. */
     internal fun researchWrite(kind: String, record: JSONObject, imported: Boolean = false, commitNow: Boolean = true): JSONObject {
         require(kind in setOf("task", "source", "entry", "meta"))
+        val id = record.getString("id")
+        if (researchDeleted(kind, id)) {
+            check(imported) { "原资料已删除，不能用旧版本重新写入。" }
+            return JSONObject().put("id", id).put("_room_deleted", true)
+        }
         val db = db()
         if (!writing) { db.beginTransaction(); writing = true }
         val row = JSONObject(record.toString())
-        val id = row.getString("id")
         val old = researchRow(kind, id)
         val notes = row.optJSONArray("history") ?: JSONArray()
         row.remove("history"); row.remove("_incremental_history")
@@ -235,12 +245,13 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         }
         val revision = (old?.optLong("_research_revision") ?: 0) + 1
         row.put("_research_revision", revision)
+        val archived = if (kind == "entry" || kind == "source") RoomRecordPolicy.archiveCopy(row) else row
         put("research_versions", JSONObject().put("id", "$kind:$id").put("revision", revision)
-            .put("record", row).put("recorded_at", System.currentTimeMillis()).put("legacy_import", imported))
-        val brief = JSONObject(row.toString())
+            .put("record", archived).put("recorded_at", System.currentTimeMillis()).put("legacy_import", imported))
+        val brief = if (kind == "entry" || kind == "source") RoomRecordPolicy.publicRow(row) else JSONObject(row.toString())
         if (kind == "entry") listOf("body", "page_blocks", "summary", "note", "user_note", "receipts").forEach { brief.remove(it) }
         val dispatch = row.optJSONObject("dispatch")
-        val state = when (kind) {
+        val state = if (kind in setOf("source", "entry") && row.optBoolean("_room_deleted")) "room_deleted" else when (kind) {
             "task" -> if (dispatch?.optString("state") == "running") "running" else if (row.optString("status") in com.ai.assistance.operit.core.tasks.TaskRecords.inactiveStatuses) "inactive" else dispatch?.optString("state").orEmpty()
             "source" -> if (row.optBoolean("enabled")) "enabled" else "disabled"
             else -> row.optString("state")
@@ -261,7 +272,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     internal fun researchPage(kind: String, offset: Int, limit: Int = 20, filter: String = "", stage: String = "",
         assignee: String = "*", category: String = "", query: String = "", state: String = "", due: Long? = null, displayOrder: Boolean = false): JSONObject {
         require(offset >= 0 && limit in 1..21)
-        val clauses = mutableListOf("scope=?", "kind=?")
+        val clauses = mutableListOf("scope=?", "kind=?", "state!='room_deleted'")
         val args = mutableListOf(scope, kind)
         fun match(column: String, value: String) { clauses.add("$column=?"); args.add(value) }
         if (filter == "all") clauses.add("tab!='archived'") else if (filter.isNotBlank()) match("tab", filter)
@@ -291,7 +302,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     /** All retained tasks/reading, including completed and archived records. No recency/priority cutoff. */
     internal fun dreamResearchPage(kind: String, query: String, from: Long, until: Long, offset: Int, limit: Int): JSONObject {
         require(kind in setOf("task", "entry") && offset >= 0 && limit in 1..12)
-        val where = "scope=? AND kind=? AND updated>=? AND updated<? AND (?='' OR instr(lower(payload),lower(?))>0)"
+        val where = "scope=? AND kind=? AND state!='room_deleted' AND updated>=? AND updated<? AND (?='' OR instr(lower(payload),lower(?))>0)"
         val args = arrayOf(scope, kind, from.toString(), until.toString(), query, query)
         val total = db().rawQuery("SELECT COUNT(*) FROM research_current WHERE $where", args).use { it.moveToFirst(); it.getLong(0) }
         val rows = db().rawQuery("SELECT id,brief FROM research_current WHERE $where ORDER BY updated DESC,id LIMIT ? OFFSET ?",
