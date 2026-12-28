@@ -281,8 +281,13 @@ class SafTransferReceiptTest {
     // still exercises a regular file with a verifiable descriptor.
     @Implements(ParcelFileDescriptor::class)
     class PipeDescriptor : ShadowParcelFileDescriptor() {
-        @Implementation
-        override fun getStatSize(): Long = -1L
+        companion object {
+            // The resolver's inner descriptor may use the base shadow. A static
+            // mapping avoids casting that receiver to PipeDescriptor.
+            @JvmStatic
+            @Implementation(methodName = "getStatSize")
+            fun unknownSize(): Long = -1L
+        }
     }
 
     @Config(shadows = [PipeDescriptor::class])
