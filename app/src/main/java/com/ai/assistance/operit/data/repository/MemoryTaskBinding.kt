@@ -42,7 +42,7 @@ data class MemoryTaskBinding internal constructor(
     }
 
     companion object {
-        internal const val CHANGED = "聊天或记忆库归属已变化，原候选保留。请在所属聊天重新选择需要记下的消息。"
+        internal const val CHANGED = "聊天或记忆库归属已变化。"
         internal const val UNKNOWN = "旧候选缺少入队时的归属，原记录保留。请在所属聊天重新选择需要记下的消息。"
 
         internal suspend fun capture(context: Context, actor: String, chat: String, target: String?): MemoryTaskBinding? {

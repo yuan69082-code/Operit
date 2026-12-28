@@ -385,8 +385,10 @@ object MemoryLibrary {
                 return@withLock
             }
 
-            val query = processedHistory.lastOrNull { it.first == "user" }?.second ?: ""
+            val userWindow = sourceWindow?.messages?.let { rows -> rows.isNotEmpty() && rows.all { it.role == "user" } } == true
+            val query = processedHistory.lastOrNull { it.first == "user" && (!userWindow || it.second.isNotBlank()) }?.second ?: ""
             if (query.isEmpty()) {
+                require(!userWindow) { "选中的发言没有可整理的用户正文，尚未送入分析。" }
                 AppLogger.w(TAG, "未找到用户查询消息，跳过保存")
                 return@withLock
             }
@@ -457,7 +459,7 @@ object MemoryLibrary {
                     } catch (error: Exception) {
                         AppLogger.e(TAG, "记忆图谱已提交，但独立资料文档未更新", error)
                         sourceWindow?.let { source -> com.ai.assistance.operit.core.experience.RequestDiagnostics.append(
-                            context, source.chatId, "memory_profile_writeback", "status=failed; reason=" + error.message) }
+                            context, source.chatId, "memory_profile_writeback", "status=failed; graph=committed; reason=" + error.message) }
                     }
                 }
             } catch (e: CancellationException) {
