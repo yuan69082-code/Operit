@@ -42,4 +42,4 @@ java -cp "tests.jar:before.jar:$dir/lib.jar:$j/*" org.junit.runner.JUnitCore com
 
 ## 边界
 
-运行环境为 Kotlin/JVM。基线使用只读 providers/final4/lib.jar，修复版优先加载本地编译的 ClaudeProvider，两组均编译真实 EndpointCompleter。Android Context、密钥和日志沿用已有桩，仅在临时测试副本中替换对应 mock。没有联网、真实模型、设备、真实用户记录、Gradle 或实际工具执行。此次观察的是兼容层在成功边界才输出的 XML。未覆盖已逐字输出的原生 Claude 工具块撤回、格式损坏的非 JSON 错误、已过 [DONE] 的内容或其他 choice，也不推断后台账单。TokenTrackingAIService 的上层计量验收由主控独立负责。
+运行环境为 Kotlin/JVM。基线使用只读 providers/final4/lib.jar，修复版优先加载本地编译的 ClaudeProvider，两组均编译真实 EndpointCompleter。Android Context、密钥和日志沿用已有桩，仅在临时测试副本中替换对应 mock。没有联网、真实模型、设备、真实用户记录、Gradle 或实际工具执行。此次观察的是兼容层在成功边界才输出的 XML。未覆盖已逐字输出的原生 Claude 工具块撤回、格式损坏的非 JSON 错误、已过 [DONE] 的内容或其他 choice，也不推断后台账单。TokenTrackingAIService 的上层计量回放见[第 16 项](16-usage.md)。
