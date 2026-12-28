@@ -1,5 +1,8 @@
 package com.ai.assistance.operit.core.tools.defaultTool.debugger
 
+import com.ai.assistance.operit.core.tools.ToolInputs
+import com.ai.assistance.operit.core.tools.defaultTool.standard.DocumentAccess
+import com.ai.assistance.operit.core.tools.defaultTool.standard.DocumentFileReader
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -395,10 +398,35 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         }
     }
 
-    /**
-     * Reads the full content of a file as a new tool, handling different file types.
-     * This function does not enforce a size limit.
-     */
+    private suspend fun readDocument(tool: AITool, path: String): ToolResult? {
+        val file = File(path)
+        val extension = readExtension(file)
+        val format = extension.takeIf { DocumentFileReader.supports(it) }
+        if (file.canRead()) {
+            if (format != null) return DocumentAccess.read(context, tool, file, path, "android", format)
+            if (!isSpecialFileType(extension) && !FileUtils.isTextLike(file))
+                return DocumentFileReader.unsupported(tool, "android", path)
+            return null
+        }
+        if (format == null) {
+            if (isSpecialFileType(extension)) return null
+            val header = AndroidShellExecutor.executeShellCommand("head -c 512 ${shQuote(path)} | base64")
+            if (!header.success) throw java.io.IOException("File sample unavailable: $path")
+            val sample = android.util.Base64.decode(header.stdout, android.util.Base64.DEFAULT)
+            if (!DocumentFileReader.hasDocumentHeader(sample)) {
+                if (!FileUtils.isTextLike(sample))
+                    return DocumentFileReader.unsupported(tool, "android", path)
+                return null
+            }
+        }
+        return DocumentAccess.staged(context, tool, path, "android", format) { temp ->
+            // The authorized shell can read the source, but cannot write into the app's private cache.
+            val result = AndroidShellExecutor.executeShellCommand("base64 < ${shQuote(path)}")
+            if (!result.success || result.exitCode != 0) throw java.io.IOException()
+            temp.writeBytes(android.util.Base64.decode(result.stdout, android.util.Base64.DEFAULT))
+        }
+    }
+
     override suspend fun readFileFull(tool: AITool): ToolResult {
         val environment = tool.parameters.find { it.name == "environment" }?.value
         if (environment == "linux") {
@@ -427,10 +455,11 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         }
         
         try {
+            readDocument(tool, path)?.let { return it }
             // First check if the file exists using shell command
             val existsResult =
                     AndroidShellExecutor.executeShellCommand(
-                            "test -f '$path' && echo 'exists' || echo 'not exists'"
+                            "test -f ${shQuote(path)} && echo 'exists' || echo 'not exists'"
                     )
             if (existsResult.stdout.trim() != "exists") {
                 return ToolResult(
@@ -444,47 +473,15 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             // Check file extension
             val fileExt = path.substringAfterLast('.', "").lowercase()
 
-            // Handle special file types by calling the parent's handler
-            val specialReadResult = super.handleSpecialFileRead(tool, path, fileExt)
-            if (specialReadResult != null) {
-                // If the parent handled it, return its result.
-                // But if it failed, we might want to fall back to shell `cat` for some types.
-                 if (specialReadResult.success) {
-                    return specialReadResult
-                }
-                 // Optional: Could add fallback logic here if superclass fails for some reason
-            }
-
-            // Check if file is text-like by reading first few bytes (if text_only is enabled)
-            if (textOnly) {
-                // First, get a sample of the file
-                val sampleResult = AndroidShellExecutor.executeShellCommand("head -c 512 '$path'")
-                if (!sampleResult.success) {
-                    return ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Failed to sample file: ${sampleResult.stderr}"
-                    )
-                }
-
-                // Analyze the sample bytes
-                val sampleBytes = sampleResult.stdout.toByteArray()
-                if (!FileUtils.isTextLike(sampleBytes)) {
-                    return ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Skipped non-text file: $path"
-                    )
-                }
-            }
+            if (textOnly && isSpecialFileType(fileExt))
+                return DocumentFileReader.unsupported(tool, "android", path)
+            super.handleSpecialFileRead(tool, path, fileExt)?.let { return it }
 
             // For text-like files, use shell `cat` to read full content
-            val result = AndroidShellExecutor.executeShellCommand("cat '$path'")
+            val result = AndroidShellExecutor.executeShellCommand("cat ${shQuote(path)}")
             if (result.success) {
                 val sizeResult =
-                    AndroidShellExecutor.executeShellCommand("stat -c %s '$path'")
+                    AndroidShellExecutor.executeShellCommand("stat -c %s ${shQuote(path)}")
                 val size =
                         sizeResult.stdout.trim().toLongOrNull()
                                 ?: result.stdout.length.toLong()
@@ -509,6 +506,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                 )
             }
 
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file", e)
             return ToolResult(
@@ -548,6 +547,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         }
 
         try {
+            readDocument(tool, path)?.let { return it }
             val fileExt = path.substringAfterLast('.', "").lowercase()
 
             // For special types, full read then truncate text is the only way.
@@ -577,7 +577,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
 
             // For text-based files, read only the beginning.
             // Check if file is text-like by analyzing a sample
-            val sampleResult = AndroidShellExecutor.executeShellCommand("head -c 512 '$path'")
+            val sampleResult = AndroidShellExecutor.executeShellCommand("head -c 512 ${shQuote(path)}")
             if (sampleResult.success) {
                 val sampleBytes = sampleResult.stdout.toByteArray()
                 if (!FileUtils.isTextLike(sampleBytes)) {
@@ -585,17 +585,17 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
-                        error = "File does not appear to be a text file. Use readFileFull tool for special file types."
+                        error = "[$path] 未识别为文本或支持的文档。请核对文件类型。"
                     )
                 }
             }
 
             // Check file size to see if truncation is needed
-            val sizeResult = AndroidShellExecutor.executeShellCommand("stat -c %s '$path'")
+            val sizeResult = AndroidShellExecutor.executeShellCommand("stat -c %s ${shQuote(path)}")
             val size = sizeResult.stdout.trim().toLongOrNull() ?: 0
             val truncated = size > ToolExecutionLimits.MAX_FILE_READ_BYTES
 
-            val readCommand = "head -c ${ToolExecutionLimits.MAX_FILE_READ_BYTES} '$path'"
+            val readCommand = "head -c ${ToolExecutionLimits.MAX_FILE_READ_BYTES} ${shQuote(path)}"
             val readResult = AndroidShellExecutor.executeShellCommand(readCommand)
 
             if (!readResult.success) {
@@ -624,6 +624,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                             ),
                     error = ""
             )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file", e)
             return ToolResult(
@@ -651,8 +653,6 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         if (isOperitInternalPath(path)) {
             return super.readFilePart(tool)
         }
-        val startLineParam = tool.parameters.find { it.name == "start_line" }?.value?.toIntOrNull() ?: 1
-        val endLineParam = tool.parameters.find { it.name == "end_line" }?.value?.toIntOrNull()
 
         if (path.isBlank()) {
             return ToolResult(
@@ -665,6 +665,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         }
 
         return try {
+            readDocument(tool, path)?.let { return it }
             // 0. 特殊文件类型检查
             // 如果是Word/PDF/图片等特殊文件，使用父类（StandardFileSystemTools）的逻辑处理
             // 因为Shell命令(cat/sed)无法正确解析这些二进制格式
@@ -676,7 +677,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             // 1. Check if file exists
             val existsResult =
                     AndroidShellExecutor.executeShellCommand(
-                            "test -f '$path' && echo 'exists' || echo 'not exists'"
+                            "test -f ${shQuote(path)} && echo 'exists' || echo 'not exists'"
                     )
             if (existsResult.stdout.trim() != "exists") {
                 return ToolResult(
@@ -688,8 +689,8 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             }
 
             // 2. Get total number of lines
-            val wcResult = AndroidShellExecutor.executeShellCommand("cat '$path' | wc -l")
-            if (!wcResult.success) {
+            val wcResult = AndroidShellExecutor.executeShellCommand("sed -n '$=' ${shQuote(path)}")
+            if (!wcResult.success || wcResult.exitCode != 0) {
                 return ToolResult(
                         toolName = tool.name,
                         success = false,
@@ -698,73 +699,14 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                 )
             }
 
-            val totalLines = wcResult.stdout.trim().split(" ")[0].toIntOrNull() ?: 0
-
-            // 3. 计算实际的行号范围（行号从1开始）
-            val startLine = maxOf(1, startLineParam).coerceIn(1, maxOf(1, totalLines))
-            val endLine =
-                (endLineParam
-                        ?: (startLine + ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1))
-                    .coerceIn(startLine, maxOf(1, totalLines))
-
-            if (totalLines == 0 || startLine > endLine) {
-                return ToolResult(
-                        toolName = tool.name,
-                        success = true,
-                        result =
-                                FilePartContentData(
-                                        path = path,
-                                        content = "",
-                                        partIndex = 0, // 保留兼容性，但不再使用
-                                        totalParts = 1, // 保留兼容性，但不再使用
-                                        startLine = startLine - 1, // 转为0-based
-                                        endLine = endLine,
-                                        totalLines = totalLines
-                                ),
-                        error = ""
-                )
+            val totalLines = wcResult.stdout.trim().ifEmpty { "0" }.toInt()
+            DocumentFileReader.textPart(tool, path, "android", totalLines) { first, last ->
+                val result = AndroidShellExecutor.executeShellCommand("sed -n '${first},${last}p' ${shQuote(path)}")
+                if (!result.success || result.exitCode != 0) throw java.io.IOException("无法读取指定行。")
+                result.stdout
             }
-
-            // 4. Extract the specific part using sed
-            val sedCommand = "sed -n '${startLine},${endLine}p' '$path'"
-            val partResult = AndroidShellExecutor.executeShellCommand(sedCommand)
-
-            if (!partResult.success) {
-                return ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Failed to read file part: ${partResult.stderr}"
-                )
-            }
-
-            val maxFileSizeBytes = ToolExecutionLimits.MAX_FILE_READ_BYTES
-            var content = partResult.stdout
-            val isTruncated = content.length > maxFileSizeBytes
-            if (isTruncated) {
-                content = content.substring(0, maxFileSizeBytes)
-            }
-
-            var contentWithLineNumbers = addLineNumbers(content, startLine, totalLines)
-            if (isTruncated) {
-                contentWithLineNumbers += "\n\n... (file content truncated) ..."
-            }
-
-            ToolResult(
-                    toolName = tool.name,
-                    success = true,
-                    result =
-                            FilePartContentData(
-                                    path = path,
-                                    content = contentWithLineNumbers.trimEnd(),
-                                    partIndex = 0, // 保留兼容性，但不再使用
-                                    totalParts = 1, // 保留兼容性，但不再使用
-                                    startLine = startLine - 1, // To 0-indexed for response
-                                    endLine = endLine,
-                                    totalLines = totalLines
-                            ),
-                    error = ""
-            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file part", e)
             return ToolResult(
@@ -860,8 +802,9 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             return super.writeFile(tool)
         }
         PathValidator.validateAndroidPath(path, tool.name)?.let { return it }
-        val content = tool.parameters.find { it.name == "content" }?.value ?: ""
-        val append = tool.parameters.find { it.name == "append" }?.value?.toBoolean() ?: false
+        val content = tool.parameters.find { it.name == "content" }?.value
+            ?: return ToolInputs.missingWriteContent(tool, "content")
+        val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
         
         // 如果是Operit内部存储路径，使用super的高权限方法
         if (isOperitInternalPath(path)) {
@@ -1403,7 +1346,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
         val dstEnv = destEnvironment ?: environment ?: "android"
         
         // 如果是 Linux 环境或跨环境操作，委托给父类处理
-        if (srcEnv.lowercase() == "linux" || dstEnv.lowercase() == "linux") {
+        if (!srcEnv.equals("android", true) || !dstEnv.equals("android", true)) {
             return super.copyFile(tool)
         }
         
@@ -2050,7 +1993,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
     /** Zip files or directories */
     override suspend fun zipFiles(tool: AITool): ToolResult {
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        if (environment == "linux") {
+        if (!environment.isNullOrBlank() && !environment.equals("android", true)) {
             return super.zipFiles(tool)
         }
         val sourcePath = tool.parameters.find { it.name == "source" }?.value ?: ""
@@ -2112,6 +2055,23 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                     )
             val isDirectory = isDirResult.stdout.trim() == "true"
 
+            val source = File(archiveSourcePath).toPath().normalize()
+            val output = File(zipPath).toPath().normalize()
+            if (source == output || (isDirectory && output.startsWith(source))) {
+                return ToolInputs.rejected(tool, "Choose a ZIP destination outside the source.")
+            }
+            // The shell may see links that this process cannot resolve under scoped storage.
+            val src = shQuote(archiveSourcePath)
+            val dst = shQuote(zipPath)
+            val identity = AndroidShellExecutor.executeShellCommand(
+                "if [ -e $dst ]; then stat -Lc '%d:%i' $src $dst; else echo new; fi"
+            )
+            val ids = identity.stdout.trim().lines()
+            if (!identity.success || (ids != listOf("new") && (ids.size != 2 || ids[0] == ids[1]))) {
+                return ToolResult(tool.name, false, StringResultData(""),
+                    error = "Could not confirm a ZIP destination different from the source.")
+            }
+
             // Create parent directory for zip file if needed
             val zipDir = File(zipPath).parent
             if (zipDir != null) {
@@ -2129,8 +2089,9 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
             // better
             // permissions
             val tempDir = context.getExternalFilesDir(null) ?: context.cacheDir
-            val tempSourceFile = File(tempDir, "temp_source_${System.currentTimeMillis()}")
-            val tempZipFile = File(tempDir, "temp_zip_${System.currentTimeMillis()}.zip")
+            val token = java.util.UUID.randomUUID()
+            val tempSourceFile = File(tempDir, "temp_source_$token")
+            val tempZipFile = File(tempDir, "temp_zip_$token.zip")
 
             try {
                 // Make sure the temp directory exists
@@ -2141,6 +2102,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                     // to the zip
                     val listResult =
                             AndroidShellExecutor.executeShellCommand("find ${shQuote(archiveSourcePath)} -type f")
+                    if (!listResult.success) throw java.io.IOException("Cannot enumerate ZIP source: ${listResult.stderr}")
                     val fileList = listResult.stdout.trim().split("\n").filter { it.isNotEmpty() }
 
                     // Create ZIP output stream
@@ -2170,8 +2132,7 @@ open class DebuggerFileSystemTools(context: Context) : AccessibilityFileSystemTo
                                             "cat ${shQuote(filePath)} > ${shQuote(tempSourceFile.absolutePath)}"
                                     )
                             if (!pullResult.success) {
-                                continue // Skip this file if we
-                                // can't pull it
+                                throw java.io.IOException("Cannot read ZIP entry: $filePath")
                             }
 
                             // Add the file to the ZIP

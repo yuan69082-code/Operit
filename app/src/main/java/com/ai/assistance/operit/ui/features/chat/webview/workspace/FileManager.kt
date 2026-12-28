@@ -387,7 +387,10 @@ fun FileBrowser(
                     return@launch
                 }
 
-                val tool = AITool("read_file_full", withEnvParams(listOf(ToolParameter("path", filePath))))
+                // The editor saves as plain text. Never offer extracted document text for overwrite.
+                val tool = AITool("read_file_full", withEnvParams(listOf(
+                    ToolParameter("path", filePath), ToolParameter("text_only", "true")
+                )))
                 AppLogger.d("WorkspaceFileBrowser", "execute read_file_full path=$filePath env=$currentEnvironment")
                 val result = toolHandler.executeTool(tool)
                 AppLogger.d("WorkspaceFileBrowser", "result read_file_full success=${result.success} error=${result.error}")
@@ -401,9 +404,17 @@ fun FileBrowser(
                         mimeType = mimeType
                     )
                     onFileOpen?.invoke(openFileInfo)
+                } else {
+                    android.widget.Toast.makeText(context, result.error?.takeIf { it.isNotBlank() }
+                        ?: context.getString(R.string.cannot_open_file, File(filePath).name),
+                        android.widget.Toast.LENGTH_LONG).show()
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
-                // 处理错误
+                AppLogger.e("WorkspaceFileBrowser", "Failed to open workspace file", e)
+                android.widget.Toast.makeText(context, context.getString(R.string.cannot_open_file, File(filePath).name),
+                    android.widget.Toast.LENGTH_LONG).show()
             } finally {
                 isLoading = false
             }

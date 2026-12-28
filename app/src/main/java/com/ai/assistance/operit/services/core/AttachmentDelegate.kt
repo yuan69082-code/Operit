@@ -11,6 +11,7 @@ import com.ai.assistance.operit.util.OperitPaths
 import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.DirectoryListingData
 import com.ai.assistance.operit.core.tools.FileContentData
+import com.ai.assistance.operit.core.tools.defaultTool.standard.DocumentFileReader
 import com.ai.assistance.operit.core.tools.FileExistsData
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.AttachmentInfo
@@ -384,13 +385,14 @@ class AttachmentDelegate(private val context: Context, private val toolHandler: 
             packageManager.enablePackage(packageName)
         }
 
-        val packageContent = packageManager.usePackage(packageName)
-        if (isPackageAttachmentError(packageName, packageContent)) {
-            AppLogger.w(TAG, "添加包附件失败: $packageName, reason=$packageContent")
+        val activation = packageManager.executeUsePackageTool("use_package", packageName)
+        if (!activation.success) {
+            AppLogger.w(TAG, "添加包附件失败: $packageName, reason=${activation.error}")
             _toastEvent.emit(context.getString(R.string.attachment_package_failed, packageName))
             return
         }
 
+        val packageContent = activation.result.toString()
         val attachmentInfo =
             AttachmentInfo(
                 filePath = packageAttachmentPath(packageName),
@@ -439,7 +441,7 @@ class AttachmentDelegate(private val context: Context, private val toolHandler: 
                     fullPath = fullPath,
                     relativePath = normalizedRelativePath,
                     workspaceEnv = workspaceEnv,
-                )
+                ) ?: return@withContext
             }
 
         val attachmentInfo =
@@ -522,11 +524,12 @@ class AttachmentDelegate(private val context: Context, private val toolHandler: 
         fullPath: String,
         relativePath: String,
         workspaceEnv: String?,
-    ): String {
+    ): String? {
+        val document = fullPath.substringAfterLast('.', "").lowercase() in DocumentFileReader.formats
         val parameters =
             buildList {
                 add(ToolParameter("path", fullPath))
-                add(ToolParameter("text_only", "true"))
+                if (!document) add(ToolParameter("text_only", "true"))
                 if (!workspaceEnv.isNullOrBlank()) {
                     add(ToolParameter("environment", workspaceEnv))
                 }
@@ -534,14 +537,22 @@ class AttachmentDelegate(private val context: Context, private val toolHandler: 
         val result =
             toolHandler.executeTool(
                 AITool(
-                    name = "read_file_full",
+                    name = if (document) "read_file" else "read_file_full",
                     parameters = parameters,
                 ),
             )
-        val content = (result.result as? FileContentData)?.content.orEmpty()
+        val content = (result.result as? FileContentData)?.content
+        if (!result.success || content == null) {
+            _toastEvent.emit(result.error?.takeIf { it.isNotBlank() } ?: context.getString(R.string.file_read_error, relativePath))
+            return null
+        }
         return buildString {
             appendLine("Selected workspace file: $relativePath")
             appendLine("This file was referenced via @ mention.")
+            if (document) {
+                appendLine("Source: $fullPath")
+                appendLine("Environment: ${workspaceEnv?.takeIf { it.isNotBlank() } ?: "android"}")
+            }
             appendLine()
             appendLine("File content:")
             append(content)
@@ -587,21 +598,6 @@ class AttachmentDelegate(private val context: Context, private val toolHandler: 
                     }
             }
         }
-    }
-
-    private fun isPackageAttachmentError(packageName: String, packageContent: String): Boolean {
-        if (packageContent.isBlank()) {
-            return true
-        }
-        return packageContent.startsWith("Package not found: ") ||
-            packageContent.startsWith("Failed to load package data for: ") ||
-            packageContent.startsWith("Missing required environment variables for package ") ||
-            packageContent.startsWith("ToolPkg container '") ||
-            packageContent.contains(" is inactive.") ||
-            packageContent.startsWith("MCP server '") ||
-            packageContent.startsWith("Cannot connect to MCP server") ||
-            packageContent.startsWith("Cannot get MCP server configuration") ||
-            packageContent == "Skill '$packageName' is set to not show to AI"
     }
 
     /** Removes an attachment by its file path */

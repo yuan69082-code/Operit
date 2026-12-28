@@ -14,6 +14,7 @@ import { FFmpegVideoCodec, FFmpegAudioCodec, FFmpegResolution, FFmpegBitrate } f
  * Execution environment for file operations
  */
 export type FileEnvironment = "android" | "linux";
+export type FileReadEnvironment = FileEnvironment | `repo:${string}`;
 
 export type ApplyFileType = "replace" | "delete" | "create";
 
@@ -36,9 +37,12 @@ export namespace Files {
 
     interface ReadFileOptions {
         path: string;
-        environment?: FileEnvironment;
+        environment?: FileReadEnvironment;
         intent?: string;
         direct_image?: boolean;
+        /** Request a bounded PDF preview. Page numbers are one-based and inclusive. */
+        start_page?: number;
+        end_page?: number;
     }
 
     function read(options: ReadFileOptions): Promise<FileContentData>;
@@ -47,10 +51,24 @@ export namespace Files {
      * Read file content by line range
      * @param path - Path to file
      * @param startLine - Starting line number (1-indexed, default 1)
-     * @param endLine - Ending line number (1-indexed, inclusive, optional, default startLine + 99)
-     * @param environment - Execution environment ("android" or "linux"), default "android"
+     * @param endLine - Ending line number (1-indexed, inclusive, optional, default startLine + 199)
+     * @param environment - Execution environment (default "android")
      */
-    function readPart(path: string, startLine?: number, endLine?: number, environment?: FileEnvironment): Promise<FilePartContentData>;
+    function readPart(path: string, startLine?: number, endLine?: number, environment?: FileReadEnvironment): Promise<FilePartContentData>;
+
+    interface ReadPartOptions {
+        path: string;
+        environment?: FileReadEnvironment;
+        /** Page range for PDF only. Keep it unchanged when continuing. */
+        start_page?: number;
+        end_page?: number;
+        start_line?: number;
+        end_line?: number;
+        /** One-based UTF-16 offset on the first line. Use the receipt's continuation value. */
+        start_column?: number;
+    }
+
+    function readPart(options: ReadPartOptions): Promise<FilePartContentData>;
 
     /**
      * Write content to file

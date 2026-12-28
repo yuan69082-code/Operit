@@ -211,12 +211,8 @@ class SkillManager private constructor(private val context: Context) {
 
     fun getSkillSystemPrompt(skillName: String): String? {
         val skill = getAvailableSkills()[skillName] ?: return null
-        val content = try {
-            skill.skillFile.readText()
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Failed to read skill content: ${skill.skillFile.absolutePath}", e)
-            ""
-        }
+        // A catalogue without the promised instructions is not a successful activation.
+        val content = skill.skillFile.readText()
 
         val sb = StringBuilder()
         sb.appendLine("Using package (Skill): ${skill.name}")

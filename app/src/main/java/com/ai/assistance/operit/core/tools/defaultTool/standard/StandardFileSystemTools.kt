@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.core.tools.defaultTool.standard
 
+import com.ai.assistance.operit.core.tools.ToolInputs
 import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.api.chat.EnhancedAIService
@@ -50,6 +51,7 @@ import com.ai.assistance.operit.util.HttpMultiPartDownloader
 import com.ai.assistance.operit.util.FFmpegUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -75,12 +77,6 @@ import com.ai.assistance.operit.terminal.utils.SSHFileConnectionManager
 import com.ai.assistance.operit.core.tools.defaultTool.PathValidator
 import com.ai.assistance.operit.util.LocaleUtils
 import com.ai.assistance.operit.util.ripgrep.NativeRipgrep
-import org.apache.poi.openxml4j.exceptions.InvalidFormatException
-import org.apache.poi.openxml4j.exceptions.NotOfficeXmlFileException
-import org.apache.poi.openxml4j.opc.OPCPackage
-import org.apache.poi.openxml4j.opc.PackageAccess
-import org.apache.poi.poifs.filesystem.FileMagic
-import org.apache.poi.xwpf.usermodel.XWPFRelation
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -93,8 +89,6 @@ open class StandardFileSystemTools(protected val context: Context) {
         protected const val TAG = "FileSystemTools"
         // 特殊文件类型扩展名列表（需要特殊处理提取文本的文件类型）
         protected val SPECIAL_FILE_EXTENSIONS = listOf(
-            "doc", "docx",      // Word documents
-            "pdf",              // PDF documents
             "jpg", "jpeg",      // Image files
             "png", "gif", "bmp",
             "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus",
@@ -824,28 +818,14 @@ open class StandardFileSystemTools(protected val context: Context) {
 
     /** 判断是否为需要特殊处理的文件类型 */
     protected fun isSpecialFileType(fileExtension: String): Boolean {
-        return fileExtension.lowercase() in SPECIAL_FILE_EXTENSIONS
+        return DocumentFileReader.supports(fileExtension.lowercase()) || fileExtension.lowercase() in SPECIAL_FILE_EXTENSIONS
     }
 
-    private fun readExtension(file: File): String {
-        val ext = file.extension.lowercase()
-        // 云同步用摘要作为文件名。只在该目录内核验 Word 主文档，不能仅凭 ZIP 文件头判断。
-        if (ext.isNotEmpty() || !file.name.matches(Regex("[a-f0-9]{64}")) ||
-            file.canonicalFile.parentFile != File(context.filesDir, "cloud_sync_assets").canonicalFile ||
-            file.length() < 4 || FileMagic.valueOf(file) != FileMagic.OOXML
-        ) return ext
-
-        return try {
-            OPCPackage.open(file, PackageAccess.READ).use { pkg ->
-                val word = XWPFRelation.DOCUMENT
-                val isDocx = pkg.getPartsByRelationshipType(word.relation).any { it.contentType == word.contentType }
-                if (isDocx) "docx" else ext
-            }
-        } catch (_: NotOfficeXmlFileException) {
-            ext
-        } catch (_: InvalidFormatException) {
-            ext
-        }
+    protected fun readExtension(file: File): String {
+        val extension = file.extension.lowercase()
+        // Synced assets and some attachment providers supply a digest or a name with no suffix.
+        if (isSpecialFileType(extension) || !file.isFile || !file.canRead()) return extension
+        return DocumentFileReader.detect(file) ?: extension
     }
 
     /** 统计文件总行数 */
@@ -986,115 +966,8 @@ open class StandardFileSystemTools(protected val context: Context) {
         path: String,
         fileExt: String
     ): ToolResult? {
+        if (DocumentFileReader.supports(fileExt)) return DocumentAccess.read(context, tool, File(path), path, "android", fileExt)
         return when (fileExt) {
-            "doc", "docx" -> {
-                AppLogger.d(
-                    TAG,
-                    "Detected Word document, attempting to extract text"
-                )
-                val tempFilePath =
-                    "${path}_converted_${System.currentTimeMillis()}.txt"
-                try {
-                    val sourceFile = File(path)
-                    val tempFile = File(tempFilePath)
-                    val success = com.ai.assistance.operit.util.DocumentConversionUtil
-                        .extractTextFromWord(sourceFile, tempFile, fileExt)
-
-                    if (success && tempFile.exists()) {
-                        AppLogger.d(
-                            TAG,
-                            "Successfully extracted text from Word document"
-                        )
-                        val content = tempFile.readText()
-                        tempFile.delete() // Clean up
-                        ToolResult(
-                            toolName = tool.name,
-                            success = true,
-                            result =
-                            FileContentData(
-                                path = path,
-                                content = content,
-                                size = content.length.toLong(),
-                            ),
-                            error = ""
-                        )
-                    } else {
-                        AppLogger.w(
-                            TAG,
-                            "Word text extraction failed, returning error"
-                        )
-                        ToolResult(
-                            toolName = tool.name,
-                            success = false,
-                            result = StringResultData(""),
-                            error = "Failed to extract text from Word document"
-                        )
-                    }
-                } catch (e: Exception) {
-                    AppLogger.e(TAG, "Error during Word document text extraction", e)
-                    ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Error extracting text from Word document: ${e.message}"
-                    )
-                }
-            }
-
-            "pdf" -> {
-                AppLogger.d(
-                    TAG,
-                    "Detected PDF document, attempting to extract text"
-                )
-                val tempFilePath =
-                    "${path}_converted_${System.currentTimeMillis()}.txt"
-                try {
-                    val sourceFile = File(path)
-                    val tempFile = File(tempFilePath)
-                    val success = com.ai.assistance.operit.util.DocumentConversionUtil
-                        .extractTextFromPdf(context, sourceFile, tempFile)
-
-                    if (success && tempFile.exists()) {
-                        AppLogger.d(
-                            TAG,
-                            "Successfully extracted text from PDF document"
-                        )
-                        val content = tempFile.readText()
-                        tempFile.delete() // Clean up
-                        ToolResult(
-                            toolName = tool.name,
-                            success = true,
-                            result =
-                            FileContentData(
-                                path = path,
-                                content = content,
-                                size = content.length.toLong(),
-                            ),
-                            error = ""
-                        )
-                    } else {
-                        AppLogger.w(
-                            TAG,
-                            "PDF text extraction failed, returning error"
-                        )
-                        ToolResult(
-                            toolName = tool.name,
-                            success = false,
-                            result = StringResultData(""),
-                            error = "Failed to extract text from PDF document"
-                        )
-                    }
-                } catch (e: Exception) {
-                    AppLogger.e(TAG, "Error during PDF document text extraction", e)
-                    ToolResult(
-                        toolName = tool.name,
-                        success = false,
-                        result = StringResultData(""),
-                        error = "Error extracting text from PDF document: ${e.message}"
-                    )
-                }
-            }
-
             "jpg", "jpeg", "png", "gif", "bmp" -> {
                 // 获取可选的intent参数和direct_image参数
                 val intent = tool.parameters.find { it.name == "intent" }?.value
@@ -1522,6 +1395,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                     error = "File does not appear to be a text file. Use specialized tools for binary files."
                 )
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file (full)", e)
             return ToolResult(
@@ -1636,7 +1511,10 @@ open class StandardFileSystemTools(protected val context: Context) {
 
             val fileExt = readExtension(file)
 
-            // For special types, full read then truncate text is the only way.
+            if (DocumentFileReader.supports(fileExt))
+                return DocumentAccess.read(context, tool, file, path, "android", fileExt)
+
+            // Media tools already provide the recognised content.
             if (isSpecialFileType(fileExt)) {
                 val fullResult = readFileFull(tool)
                 if (!fullResult.success) return fullResult
@@ -1673,34 +1551,27 @@ open class StandardFileSystemTools(protected val context: Context) {
                     success = false,
                     result = StringResultData(""),
                     error =
-                    "File does not appear to be a text file. Use readFileFull tool for special file types."
+                    "[$path] 未识别为文本或受支持的文档。请核对原文件格式。"
                 )
             }
 
-            val content =
-                file.bufferedReader().use {
-                    val buffer = CharArray(maxFileSizeBytes)
-                    val charsRead = it.read(buffer, 0, maxFileSizeBytes)
-                    if (charsRead > 0) String(buffer, 0, charsRead) else ""
+            val buffer = CharArray(maxFileSizeBytes + 1)
+            var size = 0
+            file.bufferedReader().use { reader ->
+                while (size < buffer.size) {
+                    val count = reader.read(buffer, size, buffer.size - size)
+                    if (count <= 0) break
+                    size += count
                 }
-
-            val truncated = file.length() > maxFileSizeBytes
-            var finalContent = addLineNumbers(content)
-            if (truncated) {
-                finalContent += "\n\n... (file content truncated) ..."
             }
-
-            return ToolResult(
-                toolName = tool.name,
-                success = true,
-                result =
-                FileContentData(
-                    path = path,
-                    content = finalContent,
-                    size = finalContent.length.toLong()
-                ),
-                error = ""
-            )
+            val truncated = size > maxFileSizeBytes
+            if (truncated) {
+                size = maxFileSizeBytes
+                if (buffer[size - 1].isHighSurrogate()) size--
+            }
+            return DocumentFileReader.textPreview(tool, path, "android", String(buffer, 0, size), truncated)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error reading file", e)
             return ToolResult(
@@ -1716,8 +1587,6 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun readFilePart(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val startLineParam = tool.parameters.find { it.name == "start_line" }?.value?.toIntOrNull() ?: 1
-        val endLineParam = tool.parameters.find { it.name == "end_line" }?.value?.toIntOrNull()
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -1742,7 +1611,6 @@ open class StandardFileSystemTools(protected val context: Context) {
         return withContext(Dispatchers.IO) {
             try {
                 val file = File(path)
-                val maxFileSizeBytes = ToolExecutionLimits.MAX_FILE_READ_BYTES
 
                 if (!file.exists() || !file.isFile) {
                     return@withContext ToolResult(
@@ -1759,6 +1627,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                 val totalLines: Int
 
                 val fileExt = readExtension(file)
+                if (DocumentFileReader.supports(fileExt))
+                    return@withContext DocumentAccess.read(context, tool, file, path, "android", fileExt)
                 if (isSpecialFileType(fileExt)) {
                     val specialResult = handleSpecialFileRead(tool, path, fileExt)
                     if (specialResult != null && !specialResult.success) return@withContext specialResult
@@ -1773,58 +1643,17 @@ open class StandardFileSystemTools(protected val context: Context) {
                         totalLines = 0
                     }
                 } else {
+                    if (!FileUtils.isTextLike(file)) return@withContext DocumentFileReader.unsupported(tool, "android", path)
                     inMemoryLines = null
                     totalLines = countFileLines(file)
                 }
 
-                // 2. 计算实际的行号范围（行号从1开始，转换为0-based索引）
-                val startLine = maxOf(1, startLineParam).coerceIn(1, maxOf(1, totalLines))
-                val endLine =
-                    (endLineParam
-                            ?: (startLine + ToolExecutionLimits.DEFAULT_FILE_READ_PART_LINES - 1))
-                        .coerceIn(startLine, maxOf(1, totalLines))
-                
-                // 转换为0-based索引
-                val startIndex = startLine - 1
-                val endIndex = endLine // endLine 本身就是最后一行的1-based行号，转成exclusive的end需要不减1
-
-                // 3. 获取分段内容
-                val partContent = if (inMemoryLines != null) {
-                    // 内存模式：直接切片
-                    if (totalLines > 0 && startIndex < totalLines) {
-                        inMemoryLines.subList(startIndex, minOf(endIndex, totalLines)).joinToString("\n")
-                    } else ""
-                } else {
-                    // 磁盘流模式：读取指定行
-                    if (totalLines > 0) readLinesFromFile(file, startIndex, endIndex) else ""
+                DocumentFileReader.textPart(tool, path, "android", totalLines) { first, last ->
+                    if (inMemoryLines != null) inMemoryLines.subList(first - 1, last).joinToString("\n")
+                    else readLinesFromFile(file, first - 1, last)
                 }
-
-                // 4. 封装返回结果
-                var truncatedPartContent = partContent
-                val isTruncated = truncatedPartContent.length > maxFileSizeBytes
-                if (isTruncated) {
-                    truncatedPartContent = truncatedPartContent.substring(0, maxFileSizeBytes)
-                }
-
-                var contentWithLineNumbers = addLineNumbers(truncatedPartContent, startIndex, totalLines)
-                if (isTruncated) {
-                    contentWithLineNumbers += "\n\n... (file content truncated) ..."
-                }
-
-                ToolResult(
-                    toolName = tool.name,
-                    success = true,
-                    result = FilePartContentData(
-                        path = path,
-                        content = contentWithLineNumbers,
-                        partIndex = 0, // 保留兼容性，但不再使用
-                        totalParts = 1, // 保留兼容性，但不再使用
-                        startLine = startIndex,
-                        endLine = minOf(endIndex, totalLines),
-                        totalLines = totalLines
-                    ),
-                    error = ""
-                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Error reading file part", e)
                 return@withContext ToolResult(
@@ -1841,9 +1670,9 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun writeFile(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val content = tool.parameters.find { it.name == "content" }?.value ?: ""
-        val append =
-            tool.parameters.find { it.name == "append" }?.value?.toBoolean() ?: false
+        val content = tool.parameters.find { it.name == "content" }?.value
+            ?: return ToolInputs.missingWriteContent(tool, "content")
+        val append = ToolInputs.append(tool) ?: return ToolInputs.invalidAppend(tool)
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -1981,7 +1810,8 @@ open class StandardFileSystemTools(protected val context: Context) {
     open suspend fun writeFileBinary(tool: AITool): ToolResult {
         val path = tool.parameters.find { it.name == "path" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
-        val base64Content = tool.parameters.find { it.name == "base64Content" }?.value ?: ""
+        val base64Content = tool.parameters.find { it.name == "base64Content" }?.value
+            ?: return ToolInputs.missingWriteContent(tool, "base64Content")
 
         // 如果是Linux环境，委托给LinuxFileSystemTools
         if (isLinuxEnvironment(environment)) {
@@ -2008,6 +1838,7 @@ open class StandardFileSystemTools(protected val context: Context) {
             )
         }
 
+        val decodedBytes = ToolInputs.decodeBinary(base64Content) ?: return ToolInputs.invalidBinary(tool)
         return try {
             val file = File(path)
 
@@ -2022,9 +1853,6 @@ open class StandardFileSystemTools(protected val context: Context) {
                 }
             }
 
-            // Decode base64 and write bytes
-            val decodedBytes =
-                android.util.Base64.decode(base64Content, android.util.Base64.DEFAULT)
             file.writeBytes(decodedBytes)
 
             // Verify write was successful
@@ -2471,301 +2299,67 @@ open class StandardFileSystemTools(protected val context: Context) {
         destEnvironment: String,
         recursive: Boolean
     ): ToolResult {
-        // 目标路径保持原样，让 Linux 文件系统提供者处理 ~ 的展开
-        val finalDestPath = destPath
-
+        val fromLinux = isLinuxEnvironment(sourceEnvironment)
+        var started = false
+        var files = 0L
+        var bytes = 0L
         return try {
-            AppLogger.d(
-                TAG,
-                "Cross-environment copy: $sourceEnvironment:$sourcePath -> $destEnvironment:$finalDestPath"
-            )
-
-            // 1. 检查源文件是否存在
-            val sourceExists = if (isLinuxEnvironment(sourceEnvironment)) {
-                getLinuxFileSystem().exists(sourcePath)
-            } else {
-                File(sourcePath).exists()
-            }
-
-            if (!sourceExists) {
-                return ToolResult(
-                    toolName = toolName,
-                    success = false,
-                    result = FileOperationData(
-                        operation = "copy",
-                        path = sourcePath,
-                        successful = false,
-                        details = "Failed to read source file"
-                    ),
-                    error = "Failed to read source file"
-                )
-            }
-
-            // 2. 检查是否是目录
-            val isDirectory = if (isLinuxEnvironment(sourceEnvironment)) {
-                getLinuxFileSystem().isDirectory(sourcePath)
-            } else {
-                File(sourcePath).isDirectory
-            }
-
-            if (isDirectory) {
-                if (!recursive) {
-                    return ToolResult(
-                        toolName = toolName,
-                        success = false,
-                        result = FileOperationData(
-                            operation = "copy",
-                            path = sourcePath,
-                            successful = false,
-                            details = "Cannot copy directory without recursive flag"
-                        ),
-                        error = "Cannot copy directory without recursive flag"
-                    )
-                }
-
-                // 目录复制：递归复制所有文件
-                return copyDirectoryCrossEnvironment(
-                    toolName,
-                    sourcePath,
-                    finalDestPath,
-                    sourceEnvironment,
-                    destEnvironment
-                )
-            }
-
-            // 3. 获取文件大小
-            val fileSize = if (isLinuxEnvironment(sourceEnvironment)) {
-                getLinuxFileSystem().getFileSize(sourcePath)
-            } else {
-                File(sourcePath).length()
-            }
-
-            // 4. 统一分块传输（10MB 缓冲）
-            val BUFFER_SIZE = 10 * 1024 * 1024
-            var totalBytes = 0L
-
-            if (isLinuxEnvironment(sourceEnvironment)) {
-                // 从 Linux 读取并写入
-                val content = getLinuxFileSystem().readFile(sourcePath) ?: return ToolResult(
-                    toolName = toolName,
-                    success = false,
-                    result = FileOperationData(
-                        operation = "copy",
-                        path = sourcePath,
-                        successful = false,
-                        details = "Failed to read source file"
-                    ),
-                    error = "Failed to read source file"
-                )
-                val bytes = content.toByteArray(Charsets.UTF_8)
-
-                if (isLinuxEnvironment(destEnvironment)) {
-                    val result = getLinuxFileSystem().writeFileBytes(finalDestPath, bytes)
-                    if (!result.success) {
-                        return ToolResult(
-                            toolName = toolName,
-                            success = false,
-                            result = FileOperationData(
-                                operation = "copy",
-                                path = sourcePath,
-                                successful = false,
-                                details = result.message
-                            ),
-                            error = result.message
-                        )
+            // A connection change must not redirect the next child to another server.
+            val provider = getLinuxFileSystem()
+            suspend fun copyEntry(src: String, dst: String) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val local = File(if (fromLinux) dst else src)
+                val directory = if (fromLinux) provider.isDirectory(src) else local.isDirectory
+                if (directory) {
+                    if (!recursive) throw IOException("Cannot copy directory without recursive flag")
+                    val names = (if (fromLinux) provider.listDirectory(src)?.map { it.name }
+                        else local.list()?.toList()) ?: throw IOException("Could not list source directory: $src")
+                    if (names.any { it.isEmpty() || it == "." || it == ".." || '/' in it }) {
+                        throw IOException("Invalid entry in source directory: $src")
                     }
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    started = true
+                    if (fromLinux) {
+                        if (!local.mkdirs() && !local.isDirectory) throw IOException("Cannot create $dst")
+                    } else {
+                        val result = provider.createDirectory(dst, createParents = true)
+                        if (!result.success) throw IOException(result.message)
+                    }
+                    for (name in names) {
+                        copyEntry("${src.trimEnd('/')}/$name", "${dst.trimEnd('/')}/$name")
+                    }
+                    return
+                }
+                // The two provider APIs accept bytes. Do not decode arbitrary data as UTF-8
+                // or open the destination until the source is completely available.
+                val size = if (fromLinux) provider.getFileSize(src) else local.length()
+                val data = if (fromLinux) {
+                    provider.readFileBytes(src) ?: throw IOException("Could not read source: $src")
+                } else local.readBytes()
+                if (size > 0 && data.size.toLong() != size) throw IOException("Source size changed: $src")
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                started = true
+                if (fromLinux) {
+                    local.parentFile?.mkdirs()
+                    local.writeBytes(data)
                 } else {
-                    File(finalDestPath).apply { parentFile?.mkdirs() }.writeBytes(bytes)
+                    val result = provider.writeFileBytes(dst, data)
+                    if (!result.success) throw IOException(result.message)
                 }
-                totalBytes = bytes.size.toLong()
-            } else {
-                // 从 Android 读取并写入
-                val sourceFile = File(sourcePath)
-                sourceFile.inputStream().use { input ->
-                    val buffer = ByteArray(BUFFER_SIZE)
-                    val outputStream = if (isLinuxEnvironment(destEnvironment)) {
-                        java.io.ByteArrayOutputStream()
-                    } else {
-                        File(finalDestPath).apply { parentFile?.mkdirs() }.outputStream()
-                    }
-
-                    outputStream.use { output ->
-                        var bytesRead: Int
-                        while (input.read(buffer).also { bytesRead = it } != -1) {
-                            output.write(buffer, 0, bytesRead)
-                            totalBytes += bytesRead
-                        }
-                    }
-
-                    if (isLinuxEnvironment(destEnvironment)) {
-                        val bytes = (outputStream as java.io.ByteArrayOutputStream).toByteArray()
-                        val result = getLinuxFileSystem().writeFileBytes(finalDestPath, bytes)
-                        if (!result.success) {
-                            return ToolResult(
-                                toolName = toolName,
-                                success = false,
-                                result = FileOperationData(
-                                    operation = "copy",
-                                    path = sourcePath,
-                                    successful = false,
-                                    details = result.message
-                                ),
-                                error = result.message
-                            )
-                        }
-                    }
-                }
+                files++
+                bytes += data.size
             }
-
-            // 5. 验证成功
-            AppLogger.d(TAG, "Successfully copied file cross-environment: $totalBytes bytes")
-            return ToolResult(
-                toolName = toolName,
-                success = true,
-                result = FileOperationData(
-                    operation = "copy",
-                    path = sourcePath,
-                    successful = true,
-                    details = "Successfully copied file from $sourceEnvironment:$sourcePath to $destEnvironment:$finalDestPath ($totalBytes bytes)"
-                ),
-                error = ""
-            )
+            copyEntry(sourcePath, destPath)
+            val details = "Copied $sourceEnvironment:$sourcePath to $destEnvironment:$destPath ($files files, $bytes bytes)"
+            ToolResult(toolName, true, FileOperationData(operation = "copy", path = sourcePath,
+                successful = true, details = details, destination = destPath), error = "")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            AppLogger.e(TAG, "Error copying file cross-environment", e)
-            return ToolResult(
-                toolName = toolName,
-                success = false,
-                result = FileOperationData(
-                    operation = "copy",
-                    path = sourcePath,
-                    successful = false,
-                    details = "Error copying file cross-environment: ${e.message}"
-                ),
-                error = "Error copying file cross-environment: ${e.message}"
-            )
-        }
-    }
-
-    /**
-     * 跨环境递归复制目录
-     */
-    private suspend fun copyDirectoryCrossEnvironment(
-        toolName: String,
-        sourcePath: String,
-        destPath: String,
-        sourceEnvironment: String,
-        destEnvironment: String
-    ): ToolResult {
-        // 目标路径保持原样，让 Linux 文件系统提供者处理 ~ 的展开
-        val finalDestPath = destPath
-
-        return try {
-            AppLogger.d(
-                TAG,
-                "Cross-environment directory copy: $sourceEnvironment:$sourcePath -> $destEnvironment:$finalDestPath"
-            )
-
-            // 1. 创建目标目录
-            if (isLinuxEnvironment(destEnvironment)) {
-                val result = getLinuxFileSystem().createDirectory(finalDestPath, createParents = true)
-                if (!result.success) {
-                    return ToolResult(
-                        toolName = toolName,
-                        success = false,
-                        result = FileOperationData(
-                            operation = "copy",
-                            path = sourcePath,
-                            successful = false,
-                            details = "Failed to create destination directory: ${result.message}"
-                        ),
-                        error = "Failed to create destination directory: ${result.message}"
-                    )
-                }
-            } else {
-                val destDir = File(finalDestPath)
-                if (!destDir.exists()) {
-                    destDir.mkdirs()
-                }
-            }
-
-            // 2. 列出源目录内容
-            val entries = if (isLinuxEnvironment(sourceEnvironment)) {
-                getLinuxFileSystem().listDirectory(sourcePath)?.map { fileInfo ->
-                    Pair(fileInfo.name, fileInfo.isDirectory)
-                } ?: emptyList()
-            } else {
-                File(sourcePath).listFiles()?.map { file ->
-                    Pair(file.name, file.isDirectory)
-                } ?: emptyList()
-            }
-
-            // 3. 递归复制每个条目
-            var copiedFiles = 0
-            var copiedDirs = 0
-            for ((name, isDir) in entries) {
-                val srcFullPath =
-                    if (sourcePath.endsWith("/")) "$sourcePath$name" else "$sourcePath/$name"
-                val dstFullPath =
-                    if (finalDestPath.endsWith("/")) "$finalDestPath$name" else "$finalDestPath/$name"
-
-                if (isDir) {
-                    val result = copyDirectoryCrossEnvironment(
-                        toolName,
-                        srcFullPath,
-                        dstFullPath,
-                        sourceEnvironment,
-                        destEnvironment
-                    )
-                    if (result.success) {
-                        copiedDirs++
-                    } else {
-                        AppLogger.w(TAG, "Failed to copy directory: $srcFullPath")
-                    }
-                } else {
-                    val result = copyFileCrossEnvironment(
-                        toolName,
-                        srcFullPath,
-                        dstFullPath,
-                        sourceEnvironment,
-                        destEnvironment,
-                        recursive = false
-                    )
-                    if (result.success) {
-                        copiedFiles++
-                    } else {
-                        AppLogger.w(TAG, "Failed to copy file: $srcFullPath")
-                    }
-                }
-            }
-
-            AppLogger.d(
-                TAG,
-                "Successfully copied directory: $copiedFiles files, $copiedDirs subdirectories"
-            )
-            return ToolResult(
-                toolName = toolName,
-                success = true,
-                result = FileOperationData(
-                    operation = "copy",
-                    path = sourcePath,
-                    successful = true,
-                    details = "Successfully copied directory from $sourceEnvironment:$sourcePath to $destEnvironment:$finalDestPath ($copiedFiles files, $copiedDirs subdirectories)"
-                ),
-                error = ""
-            )
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Error copying directory cross-environment", e)
-            return ToolResult(
-                toolName = toolName,
-                success = false,
-                result = FileOperationData(
-                    operation = "copy",
-                    path = sourcePath,
-                    successful = false,
-                    details = "Error copying directory cross-environment: ${e.message}"
-                ),
-                error = "Error copying directory cross-environment: ${e.message}"
-            )
+            val status = if (started) "Destination may be incomplete. Check it before retrying." else "Destination untouched."
+            val error = "Cross-environment copy failed: ${e.message}. $status"
+            ToolResult(toolName, false, FileOperationData(operation = "copy", path = sourcePath,
+                successful = false, details = error, destination = destPath), error = error)
         }
     }
 
@@ -2797,29 +2391,26 @@ open class StandardFileSystemTools(protected val context: Context) {
         }
 
         // 确定源和目标环境
-        val srcEnv = sourceEnvironment ?: environment ?: "android"
-        val dstEnv = destEnvironment ?: environment ?: "android"
-
-        if ((isSafEnvironment(srcEnv) || isSafEnvironment(dstEnv)) &&
-            (isLinuxEnvironment(srcEnv) || isLinuxEnvironment(dstEnv))) {
-            return ToolResult(
-                toolName = tool.name,
-                success = false,
-                result = FileOperationData(
-                    operation = "copy",
-                    path = sourcePath,
-                    successful = false,
-                    details = "Repository environment cannot be used with linux environment"
-                ),
-                error = "Repository environment cannot be used with linux environment"
-            )
+        val srcEnv = (sourceEnvironment ?: environment).orEmpty().ifBlank { "android" }
+        val dstEnv = (destEnvironment ?: environment).orEmpty().ifBlank { "android" }
+        if (listOf(srcEnv, dstEnv).any { !it.equals("android", true) && !isLinuxEnvironment(it) && !isSafEnvironment(it) }) {
+            return ToolInputs.rejected(tool, "Unknown copy environment. Use android, linux or repo:<id>.")
         }
 
-        // 检查是否是跨环境复制
-        val isCrossEnvironment = srcEnv.lowercase() != dstEnv.lowercase()
-
-        // 如果是跨环境复制，使用特殊处理
-        if (isCrossEnvironment) {
+        val usesSaf = isSafEnvironment(srcEnv) || isSafEnvironment(dstEnv) ||
+            sourcePath.startsWith("content://", true) || destPath.startsWith("content://", true)
+        if (usesSaf) {
+            if (isLinuxEnvironment(srcEnv) || isLinuxEnvironment(dstEnv)) {
+                return ToolInputs.rejected(tool, "Repository environment cannot be used with linux environment")
+            }
+            return safTools.copyFile(tool)
+        }
+        if (isLinuxEnvironment(srcEnv) != isLinuxEnvironment(dstEnv)) {
+            for ((env, path, field) in listOf(Triple(srcEnv, sourcePath, "source"), Triple(dstEnv, destPath, "destination"))) {
+                val invalid = if (isLinuxEnvironment(env)) PathValidator.validateLinuxPath(path, tool.name, field)
+                    else PathValidator.validateAndroidPath(path, tool.name, field)
+                if (invalid != null) return invalid
+            }
             return copyFileCrossEnvironment(
                 toolName = tool.name,
                 sourcePath = sourcePath,
@@ -2844,9 +2435,6 @@ open class StandardFileSystemTools(protected val context: Context) {
             )
         }
 
-        if (isSafEnvironment(srcEnv) || isSafEnvironment(dstEnv) || isSafEnvironment(environment)) {
-            return safTools.copyFile(tool)
-        }
         PathValidator.validateAndroidPath(sourcePath, tool.name, "source")?.let { return it }
         PathValidator.validateAndroidPath(destPath, tool.name, "destination")?.let { return it }
 
@@ -3551,6 +3139,9 @@ open class StandardFileSystemTools(protected val context: Context) {
         val sourcePath = tool.parameters.find { it.name == "source" }?.value ?: ""
         val zipPath = tool.parameters.find { it.name == "destination" }?.value ?: ""
         val environment = tool.parameters.find { it.name == "environment" }?.value
+        if (!environment.isNullOrBlank() && !environment.equals("android", true) && !isLinuxEnvironment(environment)) {
+            return ToolInputs.rejected(tool, "zip_files supports android or linux. No archive was written.")
+        }
         val includeRootDirectoryParameter = tool.parameters.find { it.name == "include_root_directory" }
         val includeRootDirectory =
             if (includeRootDirectoryParameter == null) {
@@ -3595,64 +3186,57 @@ open class StandardFileSystemTools(protected val context: Context) {
                 )
             }
 
-            // Create parent directory for zip file if needed
-            val zipDir = destZipFile.parentFile
-            if (zipDir != null && !zipDir.exists()) {
-                zipDir.mkdirs()
+            if (sameFile(sourceFile, destZipFile)) {
+                return ToolInputs.rejected(tool, "Choose a ZIP destination different from the source.")
             }
-
-            // Initialize buffer for file operations
-            val buffer = ByteArray(1024)
-
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(destZipFile))).use { zos ->
-                if (sourceFile.isDirectory) {
-                    // Keep legacy behavior by default, but allow callers to zip only directory contents.
-                    if (includeRootDirectory) {
-                        addDirectoryToZip(sourceFile, sourceFile.name, zos)
+            if (sourceFile.isDirectory && insideSourceDirectory(destZipFile, sourceFile.canonicalFile.toPath())) {
+                return nestedDestination(tool, "zip", sourcePath)
+            }
+            // A destination may be a hard link to an input. Publish a closed archive
+            // only after all entries succeeded, never stream into the old inode.
+            val target = destZipFile.canonicalFile
+            val parent = requireNotNull(target.parentFile)
+            if (!parent.mkdirs() && !parent.isDirectory) throw IOException("Cannot create ZIP directory")
+            val staged = File.createTempFile(".operit-zip-", ".tmp", parent)
+            try {
+                val buffer = ByteArray(1024)
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(staged))).use { zos ->
+                    if (sourceFile.isDirectory) {
+                        // Keep legacy behavior by default, but allow callers to zip only directory contents.
+                        if (includeRootDirectory) {
+                            addDirectoryToZip(sourceFile, sourceFile.name, zos)
+                        } else {
+                            addDirectoryContentsToZip(sourceFile, sourceFile, zos)
+                        }
                     } else {
-                        addDirectoryContentsToZip(sourceFile, sourceFile, zos)
-                    }
-                } else {
-                    // For a single file, add it directly
-                    val entryName = sourceFile.name
-                    zos.putNextEntry(ZipEntry(entryName))
+                        // For a single file, add it directly
+                        val entryName = sourceFile.name
+                        zos.putNextEntry(ZipEntry(entryName))
 
-                    FileInputStream(sourceFile).use { fis ->
-                        BufferedInputStream(fis).use { bis ->
-                            var len: Int
-                            while (bis.read(buffer).also { len = it } >
-                                0) {
-                                zos.write(buffer, 0, len)
+                        FileInputStream(sourceFile).use { fis ->
+                            BufferedInputStream(fis).use { bis ->
+                                var len: Int
+                                while (bis.read(buffer).also { len = it } >
+                                    0) {
+                                    zos.write(buffer, 0, len)
+                                }
                             }
                         }
+
+                        zos.closeEntry()
                     }
-
-                    zos.closeEntry()
                 }
-            }
 
-            if (destZipFile.exists()) {
-                return ToolResult(
-                    toolName = tool.name,
-                    success = true,
-                    result =
-                    FileOperationData(
-                        operation = "zip",
-                        path = sourcePath,
-                        successful = true,
-                        details =
-                        "Successfully compressed $sourcePath to $zipPath"
-                    ),
-                    error = ""
-                )
-            } else {
-                return ToolResult(
-                    toolName = tool.name,
-                    success = false,
-                    result = StringResultData(""),
-                    error = "Failed to create zip file"
-                )
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (!staged.renameTo(target)) throw IOException("Cannot publish ZIP to $zipPath")
+            } finally {
+                staged.delete()
             }
+            ToolResult(tool.name, true, FileOperationData(operation = "zip", path = sourcePath,
+                successful = true, details = "Successfully compressed $sourcePath to $zipPath",
+                destination = zipPath), error = "")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLogger.e(TAG, "Error compressing files", e)
             return ToolResult(
@@ -3667,7 +3251,7 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Helper method to add directory contents to zip */
     private fun addDirectoryToZip(dir: File, baseName: String, zos: ZipOutputStream) {
         val buffer = ByteArray(1024)
-        val files = dir.listFiles() ?: return
+        val files = dir.listFiles() ?: throw IOException("Cannot list $dir")
 
         for (file in files) {
             if (file.isDirectory) {
@@ -3694,7 +3278,7 @@ open class StandardFileSystemTools(protected val context: Context) {
     /** Helper method to add directory contents to zip without prefixing the source directory name */
     private fun addDirectoryContentsToZip(rootDir: File, currentDir: File, zos: ZipOutputStream) {
         val buffer = ByteArray(1024)
-        val files = currentDir.listFiles() ?: return
+        val files = currentDir.listFiles() ?: throw IOException("Cannot list $currentDir")
 
         for (file in files) {
             if (file.isDirectory) {
@@ -3917,6 +3501,15 @@ open class StandardFileSystemTools(protected val context: Context) {
         val typeParam = tool.parameters.find { it.name == "type" }?.value
         val oldParam = tool.parameters.find { it.name == "old" }?.value
         val newParam = tool.parameters.find { it.name == "new" }?.value
+        // The write receipt is authoritative. An optional diff is not a second write.
+        fun writtenDiff(before: String, after: String): String? = try {
+            FileBindingService(context).generateUnifiedDiff(before, after)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            AppLogger.e(TAG, "File written, unable to generate preview", failure)
+            null
+        }
         ToolProgressBus.update(tool.name, 0f, "Preparing...")
         try {
             PathValidator.validateAndroidPath(path, tool.name)?.let {
@@ -3974,9 +3567,22 @@ open class StandardFileSystemTools(protected val context: Context) {
                     )
                 )
 
-            if (!fileExistsResult.success ||
-                !(fileExistsResult.result as FileExistsData).exists
-            ) {
+            val status = fileExistsResult.result as? FileExistsData
+            if (!fileExistsResult.success || status == null) {
+                val reason = fileExistsResult.error?.takeIf { it.isNotBlank() } ?: "No file status returned"
+                val message = "Cannot verify target $path. No write attempted. $reason"
+                emit(ToolResult(tool.name, false, FileOperationData(
+                    operation = "apply",
+                    env = environment.orEmpty().trim().ifBlank { "android" },
+                    path = path,
+                    successful = false,
+                    details = message,
+                    changed = false
+                ), error = message))
+                return@flow
+            }
+
+            if (!status.exists) {
                 if (operationType != "create") {
                     emit(
                         ToolResult(
@@ -4032,9 +3638,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                         )
                     )
 
-                val diffContent = FileBindingService(context).generateUnifiedDiff("", newContent)
-
                 if (writeResult.success) {
+                    val diffContent = writtenDiff("", newContent)
                     ToolProgressBus.update(tool.name, 1f, "Completed")
                     emit(
                         ToolResult(
@@ -4101,6 +3706,8 @@ open class StandardFileSystemTools(protected val context: Context) {
                 readFileFull(
                     AITool(
                         name = "read_file_full", parameters = listOf(
+                            // Replacing an original with its extracted text destroys the document.
+                            ToolParameter("text_only", "true"),
                             ToolParameter("path", path),
                             ToolParameter("environment", environment ?: "")
                         )
@@ -4289,8 +3896,7 @@ open class StandardFileSystemTools(protected val context: Context) {
                 )
 
             ToolProgressBus.update(tool.name, 0.92f, "Generating diff...")
-            val diffContent =
-                FileBindingService(context).generateUnifiedDiff(originalContent, mergedContent)
+            val diffContent = writtenDiff(originalContent, mergedContent)
             ToolProgressBus.update(tool.name, 1f, "Completed")
 
             emit(
@@ -4311,6 +3917,7 @@ open class StandardFileSystemTools(protected val context: Context) {
         }
     }
         .catch { e ->
+            if (e is kotlinx.coroutines.CancellationException) throw e
             AppLogger.e(TAG, "Error applying file binding", e)
             val path = tool.parameters.find { it.name == "path" }?.value ?: "unknown"
             emit(

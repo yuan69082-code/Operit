@@ -114,7 +114,8 @@
             "description": { "zh": "获取设备当前位置信息。", "en": "Get current device location." },
             "parameters": [
                 { "name": "high_accuracy", "description": { "zh": "是否使用高精度模式，默认false", "en": "Use high accuracy mode (default: false)" }, "type": "boolean", "required": false },
-                { "name": "timeout", "description": { "zh": "超时时间（秒），默认10", "en": "Timeout in seconds (default: 10)" }, "type": "number", "required": false }
+                { "name": "timeout", "description": { "zh": "超时时间（秒），默认10", "en": "Timeout in seconds (default: 10)" }, "type": "number", "required": false },
+                { "name": "include_address", "description": { "zh": "是否将坐标解析为地址，默认 true。只需坐标时设为 false。", "en": "Resolve coordinates to an address (default: true). Set to false for coordinates only." }, "type": "boolean", "required": false }
             ]
         },
         {

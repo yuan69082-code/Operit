@@ -21,44 +21,34 @@ data class MCPToolParameter(
      * @return 经过类型转换的值
      */
     fun convertParameterValue(value: Any): Any {
-        if (value !is String) return value
-
         return when (type.lowercase()) {
-            "number" -> {
-                try {
-                    if (value.contains(".")) value.toDouble() else value.toLong()
-                } catch (e: Exception) {
-                    value // 无法转换时返回原始值
-                }
-            }
-            "boolean" -> value.lowercase() == "true"
-            "integer" -> {
-                try {
-                    value.toInt()
-                } catch (e: Exception) {
-                    value
-                }
-            }
-            "float", "double" -> {
-                try {
-                    value.toDouble()
-                } catch (e: Exception) {
-                    value
-                }
-            }
-            "array" -> {
-                // 尝试将字符串解析为数组
-                Companion.parseArray(value)
-            }
-            "object" -> {
-                // 尝试将字符串解析为对象
-                Companion.parseObject(value)
-            }
-            else -> value // 其他类型保持原样
+            "string", "boolean", "integer", "number", "float", "double", "array", "object" -> smartConvert(value, type)
+            else -> value
         }
     }
 
     companion object {
+        internal fun fromSchema(value: String, property: JSONObject?): Any? {
+            val type = property?.opt("type")
+            if (type is String && type != "null") return smartConvert(value, type)
+            val types = when (type) {
+                "null" -> listOf("null")
+                is JSONArray -> (0 until type.length()).map { type.opt(it) as? String }
+                else -> {
+                    val alternatives = property?.optJSONArray("anyOf") ?: property?.optJSONArray("oneOf")
+                    alternatives?.let { array ->
+                        (0 until array.length()).map { array.optJSONObject(it)?.opt("type") as? String }
+                    }.orEmpty()
+                }
+            }
+            // The host supplies text. If the schema accepts a string, keep it exact;
+            // a quoted identifier and a boolean-looking string are both legitimate.
+            if (null !in types && "string" in types) return value
+            if ("null" in types && value.trim() == "null") return null
+            if (types == listOf("null")) throw IllegalArgumentException("expected null")
+            return smartConvert(value, types.filterNot { it == "null" }.distinct().singleOrNull())
+        }
+
         /**
          * 尝试智能转换参数类型（无需MCPToolParameter实例）
          *
@@ -67,38 +57,16 @@ data class MCPToolParameter(
          * @return 转换后的值
          */
         fun smartConvert(value: Any, typeName: String?): Any {
-            // 如果已经是 List 或 Array，递归处理元素
-            if (value is List<*>) {
-                return value.map { element -> 
-                    if (element != null) smartConvert(element, null) else null 
-                }
-            }
-            
             if (value !is String) return value
 
             return when (typeName?.lowercase()) {
-                "number" -> {
-                    try {
-                        if (value.contains(".")) value.toDouble() else value.toLong()
-                    } catch (e: Exception) {
-                        value
-                    }
-                }
-                "boolean" -> value.lowercase() == "true"
-                "integer" -> {
-                    try {
-                        value.toInt()
-                    } catch (e: Exception) {
-                        value
-                    }
-                }
-                "float", "double" -> {
-                    try {
-                        value.toDouble()
-                    } catch (e: Exception) {
-                        value
-                    }
-                }
+                "string" -> value
+                "boolean" -> value.trim().lowercase().toBooleanStrictOrNull()
+                    ?: throw IllegalArgumentException("expected true or false")
+                "integer" -> value.trim().let { it.toIntOrNull() ?: it.toLongOrNull() }
+                    ?: throw IllegalArgumentException("expected a signed 64-bit integer")
+                "number" -> value.trim().let { it.toLongOrNull() ?: finiteDouble(it) }
+                "float", "double" -> finiteDouble(value.trim())
                 "array" -> {
                     // 尝试解析数组
                     parseArray(value)
@@ -146,40 +114,8 @@ data class MCPToolParameter(
             
             // 尝试作为 JSON 数组解析
             try {
-                val jsonArray = JSONArray(trimmed)
-                val result = mutableListOf<Any>()
-                
-                for (i in 0 until jsonArray.length()) {
-                    val element = when {
-                        jsonArray.isNull(i) -> null
-                        else -> {
-                            val rawValue = jsonArray.get(i)
-                            // 递归处理数组元素
-                            when (rawValue) {
-                                is JSONArray -> {
-                                    // 嵌套数组，递归处理
-                                    parseArray(rawValue.toString())
-                                }
-                                is JSONObject -> {
-                                    // 嵌套对象，递归处理
-                                    parseObject(rawValue.toString())
-                                }
-                                is Number -> rawValue
-                                is Boolean -> rawValue
-                                is String -> {
-                                    // 对字符串元素进行智能转换
-                                    smartConvert(rawValue, null)
-                                }
-                                else -> rawValue
-                            }
-                        }
-                    }
-                    if (element != null) {
-                        result.add(element)
-                    }
-                }
-                
-                return result
+                val array = JSONArray(trimmed)
+                return List(array.length()) { jsonValue(array.get(it)) }
             } catch (e: JSONException) {
                 // JSON 解析失败，尝试修复常见的非标准格式
                 if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
@@ -231,36 +167,7 @@ data class MCPToolParameter(
             val trimmed = value.trim()
             
             try {
-                val jsonObject = JSONObject(trimmed)
-                val result = mutableMapOf<String, Any>()
-                
-                val keys = jsonObject.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    val rawValue = jsonObject.get(key)
-                    
-                    val convertedValue = when (rawValue) {
-                        is JSONObject -> {
-                            // 嵌套对象，递归处理
-                            parseObject(rawValue.toString())
-                        }
-                        is JSONArray -> {
-                            // 嵌套数组，递归处理
-                            parseArray(rawValue.toString())
-                        }
-                        is Number -> rawValue
-                        is Boolean -> rawValue
-                        is String -> {
-                            // 对字符串值进行智能转换
-                            smartConvert(rawValue, null)
-                        }
-                        else -> rawValue
-                    }
-                    
-                    result[key] = convertedValue
-                }
-                
-                return result
+                return objectValues(JSONObject(trimmed))
             } catch (e: JSONException) {
                 // JSON 解析失败，返回原始值
                 return value
@@ -268,5 +175,20 @@ data class MCPToolParameter(
                 return value
             }
         }
+        private fun finiteDouble(value: String): Double = value.toDoubleOrNull()?.takeIf { it.isFinite() }
+            ?: throw IllegalArgumentException("expected a finite number")
+
+        // Parsed JSON already carries its types. In particular quoted IDs and explicit
+        // null array positions must survive both the stdio and HTTP serializers.
+        private fun jsonValue(value: Any): Any? = when (value) {
+            JSONObject.NULL -> null
+            is JSONArray -> List(value.length()) { jsonValue(value.get(it)) }
+            is JSONObject -> objectValues(value)
+            else -> value
+        }
+
+        private fun objectValues(value: JSONObject): Map<String, Any?> =
+            value.keys().asSequence().associateWith { jsonValue(value.get(it)) }
+
     }
 }

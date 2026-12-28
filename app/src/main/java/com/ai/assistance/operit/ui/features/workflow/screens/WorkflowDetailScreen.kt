@@ -812,20 +812,12 @@ fun NodeDialog(
                 val packageToolName = parts[1].trim()
 
                 if (packageName.isNotBlank() && packageToolName.isNotBlank()) {
-                    withContext(Dispatchers.IO) {
+                    val effectivePackage = withContext(Dispatchers.IO) {
                         try {
-                            if (!packageManager.isPackageEnabled(packageName)) {
-                                packageManager.enablePackage(packageName)
-                            }
-                            packageManager.usePackage(packageName)
+                            packageManager.previewPackageTools(packageName)
                         } catch (_: Exception) {
+                            null
                         }
-                    }
-
-                    val effectivePackage = try {
-                        packageManager.getEffectivePackageTools(packageName)
-                    } catch (_: Exception) {
-                        null
                     }
 
                     val matchedTool = effectivePackage?.tools?.find { it.name == packageToolName }

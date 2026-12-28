@@ -1,6 +1,6 @@
 # API 文档：`files.d.ts`
 
-`files.d.ts` 描述的是 `Tools.Files` 命名空间。它是包内最常用的文件系统工具之一，负责在 `android` 与 `linux` 两种执行环境里读写、搜索、移动和下载文件。
+`files.d.ts` 描述的是 `Tools.Files` 命名空间。它是包内最常用的文件系统工具之一，可用于读写、搜索、移动和下载文件。
 
 ## 作用
 
@@ -18,9 +18,10 @@
 
 ```ts
 type FileEnvironment = 'android' | 'linux'
+type FileReadEnvironment = FileEnvironment | `repo:${string}`
 ```
 
-多数 API 都支持显式指定执行环境；默认环境以类型定义里的注释为准，通常是 `android`。
+文件读取默认在 `android`。已授权仓库的路径要配合实际的 `repo:<id>` 环境使用，续读时沿用同一路径、环境和页段。
 
 ### `ApplyFileType`
 
@@ -48,17 +49,20 @@ Tools.Files
 
 ```ts
 read(path: string): Promise<FileContentData>
-read({ path, environment?, intent?, direct_image? }): Promise<FileContentData>
+read({ path, environment?, intent?, direct_image?, start_page?, end_page? }): Promise<FileContentData>
 ```
 
-第二个重载额外支持：
+不指定页码仍调用 `read_file_full`，保留原来的全文读取、`intent` 和 `direct_image` 选项。指定 PDF 的 `start_page` 或 `end_page` 时调用 `read_file`，返回带页标和行号的预览。起止页从 1 开始，均包含在内。省略起始页表示从第一页开始，省略结束页表示读到末页。
 
-- `intent?`：读取意图说明。
-- `direct_image?`：是否按图片直出方式处理。
+#### `readPart(path, startLine?, endLine?, environment?)` / `readPart(options)`
 
-#### `readPart(path, startLine?, endLine?, environment?)`
+按行读取，返回 `FilePartContentData`。默认从第 1 行开始，每次默认读取 200 行，指定结束行时包含该行。长行按回执里的 `start_line` 和 `start_column` 续读。列号按 UTF-16 代码单元计数，从 1 开始。PDF 行号以所选页段的正文为准。
 
-按行读取部分内容，返回 `FilePartContentData`。
+```ts
+const options = { path: '/report', environment: 'repo:sample', start_page: 2, end_page: 2 } as const
+const preview = await Tools.Files.read(options)
+const part = await Tools.Files.readPart({ ...options, start_line: 3, end_line: 8 })
+```
 
 #### `readBinary(path, environment?)`
 
@@ -68,11 +72,11 @@ read({ path, environment?, intent?, direct_image? }): Promise<FileContentData>
 
 #### `write(path, content, append?, environment?)`
 
-写入文本，可选追加。
+写入文本，可选追加。漏传 `content` 会在写入前失败。覆盖为空需要明确传入空字符串。
 
 #### `writeBinary(path, base64Content, environment?)`
 
-写入 Base64 编码的二进制内容。
+写入 Base64 编码的二进制内容。漏传 `base64Content` 会在写入前失败，显式空字符串表示零字节。
 
 #### `apply(path, type, old?, newContent?, environment?)`
 

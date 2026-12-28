@@ -23,6 +23,9 @@ fun getJsToolsDefinition(): String {
                     } else {
                         params = {};
                     }
+                    if (params.start_page !== undefined || params.end_page !== undefined) {
+                        return toolCall("read_file", params);
+                    }
                     return toolCall("read_file_full", params);
                 },
                 readBinary: (path, environment) => {
@@ -31,6 +34,9 @@ fun getJsToolsDefinition(): String {
                     return toolCall("read_file_binary", params);
                 },
                 readPart: (path, startLine, endLine, environment) => {
+                    if (path && typeof path === "object") {
+                        return toolCall("read_file_part", { ...path });
+                    }
                     const params = { path };
                     if (startLine !== undefined) params.start_line = String(startLine);
                     if (endLine !== undefined) params.end_line = String(endLine);

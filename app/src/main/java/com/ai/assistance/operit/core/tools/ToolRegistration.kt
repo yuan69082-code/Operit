@@ -16,10 +16,15 @@ import com.ai.assistance.operit.services.FloatingChatService
 import com.ai.assistance.operit.ui.common.displays.VirtualDisplayOverlay
 import com.ai.assistance.operit.util.LocaleUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlin.coroutines.EmptyCoroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -27,6 +32,17 @@ import org.json.JSONObject
  * This file contains all tool registrations centralized for easier maintenance and integration It
  * extracts the registerTools logic from AIToolHandler into a dedicated file
  */
+
+internal fun cliProxyExecutor(execute: suspend (AITool) -> ToolResult): ToolExecutor = object : ToolExecutor {
+    override fun invokeAndStream(tool: AITool): Flow<ToolResult> = flow { emit(execute(tool)) }
+
+    override fun invoke(tool: AITool): ToolResult {
+        val callerJob = ToolExecutionManager.currentToolJob()
+        return runBlocking(ToolExecutionManager.inheritedRuntimeContext() + (callerJob ?: EmptyCoroutineContext)) {
+            execute(tool)
+        }
+    }
+}
 
 /**
  * Register all available tools with the AIToolHandler
@@ -72,6 +88,21 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
         } else {
             ""
         }
+    }
+
+    fun formatReadSelection(tool: AITool): String = buildString {
+        fun value(name: String) = tool.parameters.firstOrNull { it.name == name }?.value
+        val start = value("start_page")
+        val end = value("end_page")
+        if (end != null) append(s(R.string.toolreg_pdf_pages, start ?: "1", end))
+        else if (start != null) append(s(R.string.toolreg_pdf_pages_from, start))
+        if (tool.name == "read_file_part") value("start_column")?.let { append(s(R.string.toolreg_first_line_column, it)) }
+    }
+
+    fun settingTarget(tool: AITool): String {
+        val namespace = tool.parameters.firstOrNull { it.name == "namespace" }?.value ?: "system"
+        val setting = tool.parameters.firstOrNull { it.name == "setting" }?.value.orEmpty()
+        return "$namespace/$setting"
     }
 
     fun formatEnvArrowInfo(sourceEnv: String, destEnv: String): String {
@@ -188,16 +219,12 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
         ) to null
     }
 
-    fun resolveCurrentRoleCardToolAccess(): ResolvedCharacterCardToolAccess {
+    suspend fun resolveCurrentRoleCardToolAccess(): ResolvedCharacterCardToolAccess {
         val runtimeContext = ToolExecutionManager.currentToolRuntimeContext()
-        return runBlocking(com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) {
-            CharacterCardToolAccessResolver
-                .getInstance(context)
-                .resolve(
-                    roleCardId = runtimeContext?.callerCardId,
-                    packageManager = handler.getOrCreatePackageManager()
-                )
-        }
+        return CharacterCardToolAccessResolver.getInstance(context).resolve(
+            roleCardId = runtimeContext?.callerCardId,
+            packageManager = handler.getOrCreatePackageManager()
+        )
     }
 
     fun isProxyTargetAllowedForRoleCard(
@@ -224,7 +251,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
         )
     }
 
-    fun executeProxyTargetWithPermissionCheck(
+    suspend fun executeProxyTargetWithPermissionCheck(
         targetToolName: String,
         forwardedParameters: List<ToolParameter>,
         useEnglish: Boolean
@@ -233,6 +260,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
             name = targetToolName,
             parameters = forwardedParameters
         )
+        currentCoroutineContext().ensureActive()
         val executor = handler.getToolExecutorOrActivate(targetToolName)
         if (executor == null) {
             return ToolResult(
@@ -243,9 +271,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
             )
         }
 
-        val permissionResult = runBlocking(com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) {
-            handler.getToolPermissionSystem().checkToolPermission(proxiedTool)
-        }
+        val permissionResult = handler.getToolPermissionSystem().checkToolPermission(proxiedTool)
         if (!permissionResult.isGranted) {
             val errorMessage = context.getString(requireNotNull(permissionResult.errorMessageResId))
             handler.notifyToolPermissionChecked(
@@ -262,6 +288,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
         }
 
         handler.notifyToolPermissionChecked(proxiedTool, granted = true)
+        currentCoroutineContext().ensureActive()
         val proxiedResult = handler.executeTool(proxiedTool)
         return proxiedResult.copy(toolName = targetToolName)
     }
@@ -1094,8 +1121,8 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
                     ?.toIntOrNull()
                     ?: CliToolModeSupport.defaultSearchLimit()
 
-                val roleCardToolAccess = resolveCurrentRoleCardToolAccess()
-                val hiddenCatalog = runBlocking(com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) {
+                val hiddenCatalog = runBlocking(ToolExecutionManager.inheritedRuntimeContext()) {
+                    val roleCardToolAccess = resolveCurrentRoleCardToolAccess()
                     CliToolModeSupport.buildHiddenToolCatalog(
                         context = context,
                         packageManager = handler.getOrCreatePackageManager(),
@@ -1124,11 +1151,11 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
                 val targetToolName = tool.parameters.find { it.name == "tool_name" }?.value ?: ""
                 "Proxy call to hidden tool: $targetToolName"
             },
-            executor = { tool ->
+            executor = cliProxyExecutor { tool ->
                 val useEnglish = isEnglishLanguage()
                 val runtimeContext = ToolExecutionManager.currentToolRuntimeContext()
                 if (runtimeContext?.toolExposureMode != ToolExposureMode.CLI) {
-                    return@registerTool ToolResult(
+                    return@cliProxyExecutor ToolResult(
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
@@ -1141,15 +1168,15 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
                     requireQualifiedTarget = false
                 )
                 if (parseError != null) {
-                    return@registerTool parseError
+                    return@cliProxyExecutor parseError
                 }
-                val resolvedInvocation = parsedInvocation ?: return@registerTool buildToolErrorResult(
+                val resolvedInvocation = parsedInvocation ?: return@cliProxyExecutor buildToolErrorResult(
                     tool,
                     "Missing required parameter: tool_name"
                 )
 
                 if (CliToolModeSupport.isReservedProxyTarget(resolvedInvocation.targetToolName)) {
-                    return@registerTool ToolResult(
+                    return@cliProxyExecutor ToolResult(
                         toolName = tool.name,
                         success = false,
                         result = StringResultData(""),
@@ -1167,7 +1194,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
                         roleCardToolAccess = roleCardToolAccess
                     )
                 ) {
-                    return@registerTool ToolResult(
+                    return@cliProxyExecutor ToolResult(
                         toolName = resolvedInvocation.targetToolName,
                         success = false,
                         result = StringResultData(""),
@@ -1833,7 +1860,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
                 val path = tool.parameters.find { it.name == "path" }?.value ?: ""
                 val environment = tool.parameters.find { it.name == "environment" }?.value
                 val envInfo = formatEnvInfo(environment)
-                s(R.string.toolreg_read_file_desc, path, envInfo)
+                s(R.string.toolreg_read_file_desc, path, envInfo) + formatReadSelection(tool)
             },
             executor = { tool -> runBlocking(Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) { fileSystemTools.readFile(tool) } }
     )
@@ -1853,7 +1880,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
                         } else {
                             s(R.string.toolreg_read_file_part_range_from, startLine)
                         }
-                s(R.string.toolreg_read_file_part_desc, rangeInfo, path, envInfo)
+                s(R.string.toolreg_read_file_part_desc, rangeInfo, path, envInfo) + formatReadSelection(tool)
             },
             executor = { tool ->
                 runBlocking(Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) { fileSystemTools.readFilePart(tool) }
@@ -2331,9 +2358,8 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
     handler.registerTool(
             name = "modify_system_setting",
             descriptionGenerator = { tool ->
-                val key = tool.parameters.find { it.name == "key" }?.value ?: ""
                 val value = tool.parameters.find { it.name == "value" }?.value ?: ""
-                s(R.string.toolreg_modify_system_setting_desc, key, value)
+                s(R.string.toolreg_modify_system_setting_desc, settingTarget(tool), value)
             },
             executor = { tool ->
                 runBlocking(Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) { systemOperationTools.modifySystemSetting(tool) }
@@ -2344,8 +2370,7 @@ fun registerAllTools(handler: AIToolHandler, context: Context) {
     handler.registerTool(
             name = "get_system_setting",
             descriptionGenerator = { tool ->
-                val key = tool.parameters.find { it.name == "key" }?.value ?: ""
-                s(R.string.toolreg_get_system_setting_desc, key)
+                s(R.string.toolreg_get_system_setting_desc, settingTarget(tool))
             },
             executor = { tool ->
                 runBlocking(Dispatchers.IO + com.ai.assistance.operit.api.chat.enhance.ToolExecutionManager.inheritedRuntimeContext()) { systemOperationTools.getSystemSetting(tool) }

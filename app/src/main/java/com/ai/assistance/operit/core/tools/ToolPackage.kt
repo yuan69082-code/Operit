@@ -8,6 +8,7 @@ package com.ai.assistance.operit.core.tools
  import com.ai.assistance.operit.data.model.ToolResult
  import com.ai.assistance.operit.data.model.ToolValidationResult
  import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.flowOf
  import kotlinx.serialization.builtins.MapSerializer
  import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.Serializable
@@ -371,24 +372,25 @@ data class ToolPackage(
  /**
   * Executor for package tools
   */
- class PackageToolExecutor(
+ class PackageToolExecutor internal constructor(
      private val toolPackage: ToolPackage,
      private val context: Context,
-     private val packageManager: PackageManager
+     private val jsToolManager: JsToolManager
  ) : ToolExecutor {
+     constructor(toolPackage: ToolPackage, context: Context, packageManager: PackageManager) :
+         this(toolPackage, context, JsToolManager.getInstance(context, packageManager))
  
-     private val jsToolManager = JsToolManager.getInstance(context, packageManager)
- 
-     override fun invoke(tool: AITool): ToolResult {
+     override fun invoke(tool: AITool): ToolResult = runBlocking {
+         invokeAndStream(tool).last()
+     }
+
+     override fun invokeAndStream(tool: AITool): Flow<ToolResult> {
+         fun reject(message: String) = flowOf(ToolResult(tool.name, false, StringResultData(""), error = message))
+
          // Parse packageName:toolName pattern
          val parts = tool.name.split(":")
          if (parts.size != 2) {
-             return ToolResult(
-                 toolName = tool.name,
-                 success = false,
-                 result = StringResultData(""),
-                 error = "Invalid package tool format. Expected 'packageName:toolName'"
-             )
+             return reject("Invalid package tool format. Expected 'packageName:toolName'")
          }
  
          val packageName = parts[0]
@@ -396,34 +398,12 @@ data class ToolPackage(
  
          // Verify this executor is for the right package
          if (packageName != toolPackage.name) {
-             return ToolResult(
-                 toolName = tool.name,
-                 success = false,
-                 result = StringResultData(""),
-                 error = "Package mismatch: expected ${toolPackage.name}, got $packageName"
-             )
+             return reject("Package mismatch: expected ${toolPackage.name}, got $packageName")
          }
  
          // Find the tool in the package
          val packageTool = toolPackage.tools.find { it.name == toolName }
-             ?: return ToolResult(
-                 toolName = tool.name,
-                 success = false,
-                 result = StringResultData(""),
-                 error = "Tool '$toolName' not found in package '${toolPackage.name}'"
-             )
- 
-         // Execute the script using runBlocking since we can't make this a suspending function
-         // without changing the interface. We collect the last result for single-result compatibility.
-         return runBlocking {
-             jsToolManager.executeScript(packageTool.script, tool).last()
-         }
-     }
- 
-     override fun invokeAndStream(tool: AITool): Flow<ToolResult> {
-         // Find the tool in the package
-         val packageTool = toolPackage.tools.find { it.name.endsWith(tool.name.split(":").last()) }
-             ?: error("Tool not found in package for streaming") // Should be validated before
+             ?: return reject("Tool '$toolName' not found in package '${toolPackage.name}'")
  
          return jsToolManager.executeScript(packageTool.script, tool)
      }
