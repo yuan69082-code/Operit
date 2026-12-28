@@ -107,6 +107,44 @@ jobs:
               sleep 2
             fi
           }
+          # Create only in the never-launched app directory of this single-use air-gapped AVD.
+          test "$(adb shell cmd connectivity airplane-mode)" = enabled
+          python3 -m venv --without-pip "$RUNNER_TEMP/route-qa"
+          "$RUNNER_TEMP/route-qa/bin/python" -I -B - <<'SEED' | tee evidence/fixture.txt
+          """Private offline test-only fixture for a fresh disposable AVD. No app or real records are read."""
+          from pathlib import Path
+          import sqlite3, json, time, hashlib
+          def seed(db):
+           assert not db.exists()
+           role='default_character'
+           scope='internal-state:'+role
+           now=int(time.time())//86400*86400000+43200000
+           rows=[]
+           for index in range(8,0,-1):
+            activity_id=f'qa-activity-0{index}'
+            title=f'合成活动第{index}张'
+            stamp=now-index*60000
+            common=dict(owner=role,source_chat='qa-offline',activity_id=activity_id,version=1,at=stamp,visibility='user_visible_private_domain')
+            head=dict(common,id=activity_id,parent='private',storage_kind='activity',trigger='offline',source='contact',status='quiet',message_count=0,finished_at=stamp+1000,has_note=True,note_preview=title+' · 纸船')
+            body=title+' · 纸船'
+            if index==4:
+             body+='\n'+'\n'.join(f'第{i}行 纸船经过石桥，朝芦苇荡漂去。' for i in range(1,31))+'\n第4张最后一行'
+            part=dict(common,id=activity_id+':note',parent=activity_id,storage_kind='activity_part',kind='note',content=dict(text=body,origin='explicit_model_display_note',reality='SUBJECT_EXPRESSION_NOT_EXECUTION_PROOF'))
+            for item in [head,part]:
+             rows.append((scope,item['storage_kind'],item['id'],item['parent'],json.dumps(item,ensure_ascii=False)))
+           con=sqlite3.connect(db)
+           with con:
+            con.execute('CREATE TABLE category_current (scope TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, parent TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,kind,id))')
+            con.executemany('INSERT INTO category_current VALUES (?,?,?,?,?)',rows)
+            assert con.execute('PRAGMA integrity_check').fetchone()==('ok',)
+            assert [r[0] for r in con.execute("SELECT id FROM category_current WHERE scope=? AND kind='activity' ORDER BY rowid DESC",(scope,))]==['qa-activity-0'+str(n) for n in range(1,9)]
+           con.close()
+           print('8 synthetic activities + 8 parts, target 4 UTC stamp',now-240000,'database SHA256',hashlib.sha256(db.read_bytes()).hexdigest())
+          if __name__=='__main__': seed(Path('synthetic.sqlite'))
+          SEED
+          adb shell -T run-as "$pkg" sh -c "'mkdir -p files/companion && set -C && cat >files/companion/internal-state-history.sqlite'" < synthetic.sqlite
+          adb exec-out run-as "$pkg" cat files/companion/internal-state-history.sqlite > checked.sqlite
+          cmp synthetic.sqlite checked.sqlite
           adb logcat -c
           adb shell wm dismiss-keyguard
           start_qa_app launch
@@ -143,7 +181,6 @@ jobs:
           start_qa_app second
           clear_notice
           collect_qa_screen second
-          python3 -m venv --without-pip "$RUNNER_TEMP/route-qa"
           "$RUNNER_TEMP/route-qa/bin/python" -I -B - <<'PYROUTE'
           """Disposable, offline Android UI route recorder. Never edits records, sends messages or approves a permission."""
           import subprocess as sp, pathlib, re, json, xml.etree.ElementTree as et, time, sys
@@ -188,55 +225,58 @@ jobs:
            note(name,[n.get('text','')[:25] for n in et.fromstring(xml).iter('node') if n.get('text')][:12])
            return xml
           xml=(out/'second.xml').read_bytes()
-          def open_page(name,*labels,tab=False,scroll=0):
+          def entries():
+           for node in et.fromstring(xml).iter('node'):
+            if node.get('package')!=pkg or node.get('enabled')!='true':continue
+            name=node.get('text') or node.get('content-desc') or ''
+            if not name:continue
+            x,t,r,b=map(int,re.findall(r'-?\d+',node.get('bounds')))
+            if x<r and t<b and 35<=t and b<1262:yield name,x,t,r,b
+          def center(item):return ((item[1]+item[3])//2,(item[2]+item[4])//2)
+          def find(label):
+           return [a for a in entries() if a[0].startswith(label)]
+          def tap(name,item):
            global xml
-           for i in range(scroll+1):
-            where=locate(xml,labels,tab)
-            if where:
-             note('tap',name,*where)
-             adb('shell','input','tap',where[1],where[2])
-             xml=shot(name)
-             return True
-            if i<scroll:
-             note('swipe-up',name,i)
-             adb('shell','input','swipe',420,951,420,330,364)
-             xml=shot(name+'-scroll-'+str(i))
-           note('unconfirmed',name,labels)
-           return False
-          def root(name,label):
+           note('tap',name,item[0][:25],center(item))
+           adb('shell','input','tap',*center(item));xml=shot(name)
+          def slide(name,dy):
            global xml
-           if not locate(xml,(label,),True):
-            note('back',name)
-            adb('shell','input','keyevent','KEYCODE_BACK')
-            xml=shot(name+'-back')
-           return open_page(name,label,tab=True)
-          assert root('tools','工具')
-          if open_page('box','Toolbox','工具箱'):
-           open_page('manager','File Manager','文件管理器')
-          if root('life','生活'):
-           open_page('wallet','Wallet','钱包',scroll=2)
-          if root('my','我的'):
-           open_page('history','Chat History','Chat History Management','聊天记录管理','Chat History Settings',scroll=2)
-          if root('private','私域'):
-           for i in range(3):
-            if locate(xml,('休息',)):break
-            anchor=next((v for name in ('当前','挂心的事','人格与自我','偏好','关系','牵挂与事件','相互影响','打算与行动') if (v:=locate(xml,(name,)))),None)
-            if anchor is None:break
-            note('swipe-left',anchor)
-            adb('shell','input','swipe',612,anchor[2],68,anchor[2],390)
-            xml=shot('rest-tabs-'+str(i))
-           if open_page('rest','休息'):
-            open_page('dream','完整梦境','完整梦境 · 档案',scroll=4)
-          if root('space','空间'):
-           if open_page('study','书房',scroll=2):
-            open_page('study-search','搜索整个书房','搜索书房')
-          note('route-collection-ended')
+           note('slide',name,dy)
+           adb('shell','input','swipe',410,890,410,890-dy,585)
+           xml=shot(name)
+          tap('clock',find('24小时时钟')[0])
+          for index in range(12):
+           buttons=find('查看当天唤醒记录')
+           if buttons and buttons[0][4]<1130:break
+           slide('clock-menu-'+str(index),395)
+          else:raise ValueError('day action unavailable')
+          tap('today',buttons[0])
+          label='合成活动第4张'
+          for index in range(10):
+           previews=find(label)
+           if previews:
+            preview=previews[0]
+            buttons=[button for button in find('展开当时的记录') if 0<=button[2]-preview[4]<120 and button[4]<1100]
+            if buttons and 215<preview[2]<894:break
+            if preview[2]<=215:raise ValueError('target clipped')
+           slide('before-'+str(index),295)
+          else:raise ValueError('no middle activity')
+          note('target-preview',preview)
+          tap('expanded',buttons[0])
+          for index in range(18):
+           if any('第4张最后一行' in v[0] and v[4]<1170 for v in entries()):break
+           slide('long-'+str(index),411)
+          else:raise ValueError('missing last line')
+          note('last-line-present')
+          (out/'end.png').write_bytes(adb('exec-out','screencap','-p'))
+          note('baseline-bottom-controls',[(n[:25],t,b) for n,x,t,r,b in entries()])
+          note('baseline-bottom-collapse-button',find('收起活动记录'))
           PYROUTE
           test "$cold" = OK
       - name: Store synthetic QA evidence only
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-synthetic-launch
+          name: android15-activity-442
           path: evidence/
           retention-days: 7
