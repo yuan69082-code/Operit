@@ -96,7 +96,12 @@ internal data class DreamWakingBrowse(
     fun requestPage(index: Int) = copy(pageIndex = index, notes = emptyList(),
         request = DreamWakingRequest.Show(pages[index]), retry = null)
 
-    fun revalidate() = pages.getOrNull(pageIndex)?.let { copy(notes = emptyList(), request = DreamWakingRequest.Show(it)) } ?: this
+    fun revalidate(): DreamWakingBrowse {
+        val currentPage = pages.getOrNull(pageIndex)
+        val currentRequest = if (currentPage != null) DreamWakingRequest.Show(currentPage)
+            else retry ?: DreamWakingRequest.Search(0)
+        return copy(notes = emptyList(), request = currentRequest)
+    }
 
     fun retryRequest() = copy(notes = emptyList(), request = retry, retry = null)
 }
@@ -139,14 +144,14 @@ internal suspend fun readDreamWakingBrowse(browse: DreamWakingBrowse, load: (Int
         is DreamWakingRequest.Show -> {
             val checked = wakingRead { load(request.offset) }
             browse.copy(notes = checked.getOrNull()?.notes.orEmpty(), request = null,
-                retry = if (checked.isFailure) request else browse.retry)
+                retry = if (checked.isFailure) request else browse.retry?.takeUnless { it == request })
         }
         is DreamWakingRequest.Search -> {
             val found = wakingRead { searchDreamWakingNotes(request.offset, load) }.getOrNull()
             val matchOffset = found?.sourceOffset
             if (matchOffset != null) {
                 browse.copy(pages = browse.pages + matchOffset, pageIndex = browse.pages.size, notes = found.notes,
-                    nextOffset = found.nextOffset, request = null, incomplete = false)
+                    nextOffset = found.nextOffset, request = null, retry = null, incomplete = false)
             } else {
                 // The search and the previously displayed page are independent reads.
                 val current = browse.pages.getOrNull(browse.pageIndex)

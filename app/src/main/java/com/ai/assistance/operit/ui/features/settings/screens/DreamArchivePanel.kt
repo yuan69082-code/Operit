@@ -381,8 +381,7 @@ private fun DreamArchiveDetail(
         if (!showWakingNotes || !wakingActive) return@LaunchedEffect
         if (wakingRequest == null) {
             if (verifiedWakingRevision != requestedRevision) {
-                if (wakingBrowse.pages.isEmpty()) verifiedWakingRevision = requestedRevision
-                else wakingBrowse = wakingBrowse.revalidate()
+                wakingBrowse = wakingBrowse.revalidate()
             }
             return@LaunchedEffect
         }
@@ -632,14 +631,14 @@ private fun DreamProcessActions(
 private fun RelatedDreamWakingNotes(
     browse: DreamWakingBrowse, zone: ZoneId, revalidating: Boolean, onChange: (DreamWakingBrowse) -> Unit,
 ) {
-    val searching = browse.request != null || revalidating && browse.pages.isNotEmpty()
+    val searching = browse.request != null || revalidating
     val notes = if (!revalidating) browse.notes else emptyList()
     val canContinue = browse.nextOffset != null
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("从醒来时愿意在私域里展示的随记中查找。随记可能同时涉及几场梦。", style = MaterialTheme.typography.bodySmall)
         when {
             searching -> {
-                Text("正在查找引用这场梦的随记…", style = MaterialTheme.typography.bodySmall)
+                Text("正在查找与这场梦关联的随记…", style = MaterialTheme.typography.bodySmall)
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             browse.retry != null -> {
@@ -650,14 +649,14 @@ private fun RelatedDreamWakingNotes(
                 if (notes.isEmpty()) "目前未找到，随记尚未查完。" else "更早的随记尚未查完。"
             )
             notes.isEmpty() && browse.pages.isNotEmpty() -> Text("这一页没有仍可显示的相关随记。")
-            notes.isEmpty() && !canContinue -> Text("已查完，没有标明这场梦为来源的随记。")
+            notes.isEmpty() && !canContinue -> Text("已查完，没有找到与这场梦关联的可见随记。")
         }
         notes.forEach { note ->
             OutlinedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (note.at > 0) Text(Instant.ofEpochMilli(note.at).atZone(zone).format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)),
                         style = MaterialTheme.typography.labelMedium)
-                    Text("这则随记引用 " + note.excerpt.citedVersions.joinToString("、") { "第 $it 版" },
+                    Text("当时收到的梦境版本 · " + note.excerpt.citedVersions.joinToString("、") { "第 $it 版" },
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     SelectionContainer { Text(note.excerpt.text) }
                 }

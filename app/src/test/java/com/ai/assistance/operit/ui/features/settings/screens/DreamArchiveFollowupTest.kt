@@ -88,6 +88,58 @@ class DreamArchiveFollowupTest {
         assertEquals(listOf(note), exhausted.notes)
     }
 
+    @Test fun anExhaustedEmptyScanCanFindTheSameRestoredSourceKey() = runBlocking {
+        val sameKey = note("restored").put("withdrawn", true)
+        fun read(offset: Int): DreamWakingPage {
+            assertEquals(0, offset)
+            val page = JSONObject().put("items", JSONArray().put(sameKey))
+            return archivedDreamWakingPage(PrivateStateView.project(page), "role", "dream_process", "original")
+        }
+
+        val exhausted = readDreamWakingBrowse(DreamWakingBrowse(), ::read)
+        assertTrue(exhausted.pages.isEmpty())
+        assertTrue(exhausted.notes.isEmpty())
+        assertNull(exhausted.nextOffset)
+
+        sameKey.put("withdrawn", false)
+        val renewed = exhausted.revalidate()
+        assertEquals(DreamWakingRequest.Search(0), renewed.request)
+        val restored = readDreamWakingBrowse(renewed, ::read)
+        assertEquals(listOf("restored"), restored.notes.map { it.id })
+        assertNull(restored.retry)
+    }
+
+    @Test fun aSuccessfulAutomaticReloadClearsItsOwnReadError() = runBlocking {
+        val note = DreamWakingNote("first", 1, DreamWakingExcerpt("已核对的随记", listOf(3L)))
+        val later = note.copy(id = "second")
+        val first = readDreamWakingBrowse(DreamWakingBrowse()) { DreamWakingPage(listOf(note), 8) }
+        val second = readDreamWakingBrowse(first.requestNext()) { DreamWakingPage(listOf(later), 16) }
+        val failed = readDreamWakingBrowse(second.revalidate()) { offset ->
+            assertEquals(8, offset)
+            error("暂时无法读取")
+        }
+        assertEquals(DreamWakingRequest.Show(8), failed.retry)
+        assertTrue(failed.notes.isEmpty())
+
+        val restored = readDreamWakingBrowse(failed.revalidate()) { offset ->
+            assertEquals(8, offset)
+            DreamWakingPage(listOf(later), 16)
+        }
+        assertEquals(listOf(later), restored.notes)
+        assertNull(restored.retry)
+        assertEquals(DreamWakingRequest.Search(16), restored.requestNext().request)
+    }
+
+    @Test fun automaticInitialSearchSuccessAlsoClearsTheOldSearchError() = runBlocking {
+        val failed = readDreamWakingBrowse(DreamWakingBrowse()) { error("暂时无法读取") }
+        assertEquals(DreamWakingRequest.Search(0), failed.retry)
+
+        val note = DreamWakingNote("recovered", 1, DreamWakingExcerpt("再次查询的随记", listOf(3L)))
+        val restored = readDreamWakingBrowse(failed.revalidate()) { DreamWakingPage(listOf(note), null) }
+        assertEquals(listOf(note), restored.notes)
+        assertNull(restored.retry)
+    }
+
     @Test fun aFailedSearchKeepsPageAAndRetriesTheSameOffsetAfterRevalidatingA() = runBlocking {
         val note = DreamWakingNote("could-be-withdrawn", 1, DreamWakingExcerpt("先找到的随记", listOf(3L)))
         val updated = note.copy(excerpt = note.excerpt.copy(text = "重新核对的随记"))
@@ -103,7 +155,13 @@ class DreamArchiveFollowupTest {
         assertEquals(listOf(updated), failed.notes)
         assertEquals(DreamWakingRequest.Search(8), failed.retry)
 
-        val recovered = readDreamWakingBrowse(failed.retryRequest()) { offset ->
+        val rechecked = readDreamWakingBrowse(failed.revalidate()) { offset ->
+            assertEquals(0, offset)
+            DreamWakingPage(listOf(updated), 8)
+        }
+        assertEquals(DreamWakingRequest.Search(8), rechecked.retry)
+
+        val recovered = readDreamWakingBrowse(rechecked.retryRequest()) { offset ->
             assertEquals(8, offset)
             DreamWakingPage(listOf(note.copy(id = "next")), null)
         }
