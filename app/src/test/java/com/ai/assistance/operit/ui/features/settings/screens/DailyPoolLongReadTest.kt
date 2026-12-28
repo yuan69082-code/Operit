@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
@@ -53,7 +54,11 @@ class DailyPoolLongReadTest {
                 }
             }
         }
-        compose.onAllNodesWithText("展开详情")[7].performScrollTo().assertIsDisplayed().performClick()
+        // The button scrolls inside its horizontal action row. Bring that row into
+        // the vertical list first, then interact with the button just as before.
+        val eighth = compose.onAllNodesWithText("展开详情")[7]
+        eighth.onParent().performScrollTo()
+        eighth.performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("收起并返回列表").performScrollTo().assertIsDisplayed().performClick()
         compose.waitForIdle()
         // A second explicit scroll here would hide a jump to the first card.
