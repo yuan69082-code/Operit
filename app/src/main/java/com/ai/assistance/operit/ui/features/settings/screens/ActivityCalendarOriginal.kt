@@ -43,19 +43,7 @@ internal fun ActivityCalendarOriginal(role: String, part: JSONObject) {
             when {
                 read.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 read.failed -> Text("预约原件暂时未能读取。", color = MaterialTheme.colorScheme.error)
-                else -> {
-                    val value = checkNotNull(read.value)
-                    val original = value.optJSONObject("original")
-                    if (original == null) Text("暂时无法核对这条预约的原件。")
-                    else {
-                        CalendarOriginalItem("当时保存的预约", original)
-                        when (value.optString("state")) {
-                            "matched", "plan_changed" -> Text("当前时间表里的这条预约内容一致。", style = MaterialTheme.typography.bodySmall)
-                            "slot_changed" -> value.optJSONObject("current")?.let { CalendarOriginalItem("当前时间表", it) }
-                            else -> Text("目前无法核对时间表里的同一条预约。", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
+                else -> CalendarOriginalDetails(checkNotNull(read.value))
             }
             if (!read.loading) TextButton(onClick = { retry++ }) { Text("重新核对") }
             TextButton(onClick = { open = false }) { Text("收起") }
@@ -64,8 +52,24 @@ internal fun ActivityCalendarOriginal(role: String, part: JSONObject) {
 }
 
 @Composable
+internal fun CalendarOriginalDetails(receipt: JSONObject) {
+    val original = receipt.optJSONObject("original")
+    if (original == null) {
+        Text("暂时无法核对这条预约的原件。")
+        return
+    }
+    CalendarOriginalItem("当时保存的预约", original)
+    when (receipt.optString("state")) {
+        "matched", "plan_changed" -> Text("当前时间表里的这条预约内容一致。", style = MaterialTheme.typography.bodySmall)
+        "slot_changed" -> receipt.optJSONObject("current")?.let { CalendarOriginalItem("当前时间表", it) }
+        else -> Text("目前无法核对时间表里的同一条预约。", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
 private fun CalendarOriginalItem(title: String, slot: JSONObject) {
     Text(title, style = MaterialTheme.typography.titleSmall)
+    Text("状态 · " + autonomyEventStatus(slot), style = MaterialTheme.typography.labelMedium)
     val zone = runCatching { ZoneId.of(slot.getString("zone")) }.getOrNull()
     if (zone != null) {
         val time = DateTimeFormatter.ofPattern("M月d日 HH:mm").withZone(zone)
@@ -73,5 +77,4 @@ private fun CalendarOriginalItem(title: String, slot: JSONObject) {
             time.format(Instant.ofEpochMilli(slot.getLong("end"))), style = MaterialTheme.typography.bodySmall)
     }
     SelectionContainer { Text(slot.getString("goal")) }
-    if (slot.optString("status") == "cancelled") Text("这条预约已取消。", style = MaterialTheme.typography.bodySmall)
 }
