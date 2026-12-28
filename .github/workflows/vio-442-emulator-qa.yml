@@ -3,14 +3,29 @@ on:
   push:
     branches: [test/vio-442-device-qa]
     paths: [.github/workflows/vio-442-emulator-qa.yml]
-permissions: {}
+permissions:
+  actions: read
 jobs:
   isolated-avd:
     if: github.repository == 'yuan69082-code/Operit' && github.ref == 'refs/heads/test/vio-442-device-qa'
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
-      - name: Verify public +442 APK and prepare disposable AVD
+      - name: Read one pinned Android Build artifact from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=yuan69082-code/Operit
+          gh api repos/$repo/actions/artifacts/18059925719 > artifact.json
+          jq -e '.digest=="sha256:44c6edf7508bafe1c1077a387908edbf6946324f6b01916eb75fa1970654e329" and .expired==false and .workflow_run.head_sha=="07eb2b9bb695cee4f4d62edbd37702df7e9f8f0a" and .workflow_run.id==52311143034 and .workflow_run.head_branch=="test/vio-442-integration-qa" and .name=="operit-android-176"' artifact.json
+          gh api repos/$repo/actions/artifacts/18059925719/zip > run.zip
+          echo '44c6edf7508bafe1c1077a387908edbf6946324f6b01916eb75fa1970654e329  run.zip' | sha256sum -c
+          unzip -Z1 run.zip |grep -E '^([A-Za-z0-9_-]+/)*app-debug[.]apk$' > apk.path
+          test "$(wc -l < apk.path)" = 1
+          unzip -p run.zip "$(cat apk.path)" > isolated.apk
+      - name: Verify isolated candidate and prepare disposable AVD
         shell: bash
         run: |
           set -euo pipefail
@@ -19,11 +34,11 @@ jobs:
           if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
           test -w /dev/kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          curl -fsSL --retry 2 --max-time 120 https://github.com/yuan69082-code/Operit/releases/download/shared-v1.12.2-pc.1+442/app-debug.apk -o baseline.apk
-          echo "7578cea21c18d5038b5d03b3ad976eecf9d0daaec46efeadfc7c8d7f69fee813  baseline.apk" | tee evidence/digest.txt | sha256sum --check
+          sha256sum isolated.apk | tee evidence/digest.txt
+          jq '{digest, name, id, workflow_run}' artifact.json > evidence/build.json
           image='system-images;android-35;google_apis;x86_64'
           sdkmanager "$image" 'emulator' 'platform-tools' 'build-tools;35.0.0' > /tmp/vio-sdk.log
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs baseline.apk > evidence/cert.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs isolated.apk > evidence/cert.txt
           grep -F '11aab8ecd6c292e507fe4d75c9f6ae7bb6da535262b91d8c9618af815c4992dc' evidence/cert.txt
           export ANDROID_AVD_HOME="$RUNNER_TEMP/vio-test-avd"
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
@@ -79,9 +94,9 @@ jobs:
           grep -qx enabled evidence/imaging.txt
           grep -q arm64-v8a evidence/imaging.txt
           pkg=com.ai.assistance.operit.debug
-          timeout 180 adb install baseline.apk | tee evidence/install.txt
+          timeout 180 adb install isolated.apk | tee evidence/install.txt
           adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee evidence/identity.txt
-          grep -F 'versionCode=5300442' evidence/identity.txt
+          grep -F 'versionCode=5300176' evidence/identity.txt
           collect_qa_screen() {
             name="$1"
             adb shell dumpsys window |grep -E 'mCurrentFocus|mFocusedApp' |tee "evidence/$name.focus"
@@ -244,13 +259,12 @@ jobs:
            note('slide',name,dy)
            adb('shell','input','swipe',410,890,410,890-dy,585)
            xml=shot(name)
-          tap('clock',find('24小时时钟')[0])
-          for index in range(7):
-           buttons=find('查看当天唤醒记录')
-           if buttons and buttons[0][4]<=1200 and buttons[0][4]-buttons[0][2]>=32:break
-           slide('clock-menu-'+str(index),395)
-          else:raise ValueError('day action unavailable')
-          tap('today',buttons[0])
+          for index in range(5):
+           if find('日程与活动'):break
+           slide('find-clock-'+str(index),353)
+          tap('clock',find('日程与活动')[0])
+          if not find('当天活动与随记'):xml=shot('clock-wait')
+          tap('today',find('当天活动与随记')[0])
           label='合成活动第4张'
           for index in range(10):
            previews=find(label)
@@ -264,20 +278,27 @@ jobs:
           else:raise ValueError('no middle activity')
           note('target-preview',preview)
           tap('expanded',buttons[0])
-          for index in range(18):
-           if any('第4张最后一行' in v[0] and v[4]<1170 for v in entries()) and find("合成活动第5张"):break
-           slide('long-'+str(index),411)
-          else:raise ValueError('missing last line')
-          note('last-line-present')
+          for index in range(16):
+           buttons=find('收起活动记录')
+           if buttons and buttons[0][2]>154 and buttons[0][4]<1110:break
+           slide('long-'+str(index),430 if not buttons else 180)
+          else:raise ValueError('missing end')
+          assert any('第4张最后一行' in v[0] for v in entries())
           (out/'end.png').write_bytes(adb('exec-out','screencap','-p'))
-          note('baseline-bottom-controls',[(n[:25],t,b) for n,x,t,r,b in entries()])
-          note('baseline-bottom-collapse-button',find('收起活动记录'))
+          note('last-line-present')
+          note('tap-collapse',center(buttons[0]))
+          adb('shell','input','tap',*center(buttons[0]))
+          time.sleep(0.55)
+          (out/'immediate.png').write_bytes(adb('exec-out','screencap','-p'))
+          xml=shot('collapsed')
+          note('after-no-reverse-scroll',find(label),find('合成活动第1张'),[(n[:7],t,b) for n,x,t,r,b in find('合成活动第')])
+          note('result','target visible' if find(label) else 'target NOT visible')
           PYROUTE
           test "$cold" = OK
       - name: Store synthetic QA evidence only
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-activity-442
+          name: android15-activity-176
           path: evidence/
           retention-days: 7
