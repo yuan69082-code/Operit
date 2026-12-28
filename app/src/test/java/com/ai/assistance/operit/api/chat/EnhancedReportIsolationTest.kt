@@ -258,7 +258,7 @@ class EnhancedReportIsolationTest {
                 hasUserMessage = hasUserMessageOverride ?: { id -> history.loadChatMessages(id).any { it.sender == "user" } },
                 // Match ChatHistoryDelegate's persisted upsert contract: the consumer
                 // sends later revisions of the same user/stream message, not new rows.
-                addMessageToChat = { id, message -> history.updateMessage(id, message) },
+                persistMessage = { id, message, write -> history.updateMessage(id, message, write) },
                 saveCurrentChat = {},
                 showErrorMessage = { errors.add(it) },
                 updateChatTitle = { _, _ -> fail("Existing conversations must not generate a title") },

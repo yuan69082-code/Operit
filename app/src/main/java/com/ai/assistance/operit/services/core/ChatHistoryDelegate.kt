@@ -67,7 +67,7 @@ class ChatHistoryDelegate(
                 if (_currentChatId.value != chatId) return@withLock true
                 // Selection may still be loading an older DB snapshot. Apply after it finishes.
                 if (!allowAddMessage.get()) return@withLock false
-                if (message.persistedMessageId != null) {
+                if (message.persistedMessageId != null && message.contentStream == null) {
                     // An edit may arrive out of order or outside this page. Re-read
                     // the peer's own window instead of appending a historical row.
                     reloadCurrentChatDisplayHistory(chatId)
@@ -133,12 +133,15 @@ class ChatHistoryDelegate(
         )
     }
 
+    private fun liveRow(chatId: String, row: ChatMessage): ChatMessage? =
+        liveMessage?.invoke(chatId, row.timestamp)?.takeIf { it.persistedMessageId == row.persistedMessageId }
+
     private suspend fun refreshCurrentChatDisplayFlags(
         chatId: String,
         messages: List<ChatMessage> = _chatHistory.value,
         followLatest: Boolean = !currentChatWindow.hasPersistedNewerHistoryNow(),
     ) {
-        val loadResult = buildCurrentChatLoadResult(chatId, messages.map { liveMessage?.invoke(chatId, it.timestamp) ?: it })
+        val loadResult = buildCurrentChatLoadResult(chatId, messages.map { liveRow(chatId, it) ?: it })
         if (_currentChatId.value != chatId) return
         setCurrentChatMessagesInMemory(
             messages = loadResult.messages,
@@ -174,7 +177,7 @@ class ChatHistoryDelegate(
         messages: List<ChatMessage>,
         followLatest: Boolean = false,
     ): List<ChatMessage> {
-        val loadResult = buildCurrentChatLoadResult(chatId, messages.map { liveMessage?.invoke(chatId, it.timestamp) ?: it })
+        val loadResult = buildCurrentChatLoadResult(chatId, messages.map { liveRow(chatId, it) ?: it })
         if (_currentChatId.value != chatId) return emptyList()
         currentChatWindow.applyLoadResult(
             if (followLatest) loadResult.copy(hasNewerPersistedHistory = false) else loadResult,
@@ -606,7 +609,7 @@ class ChatHistoryDelegate(
                     val chatId = _currentChatId.value
                     if (chatId != null && allowAddMessage.get() && chatHistoryManager.chatExists(chatId)) {
                         // Remote persistence refreshes display only; never replay send/learning hooks.
-                        val live = _chatHistory.value.mapNotNull { liveMessage?.invoke(chatId, it.timestamp)
+                        val live = _chatHistory.value.mapNotNull { liveRow(chatId, it)
                             ?: it.takeIf { message -> message.contentStream != null || message.isVariantPreview } }
                         reloadCurrentChatDisplayHistory(chatId)
                         live.forEach { upsertCurrentChatMessageInMemory(it) }
@@ -1361,9 +1364,10 @@ class ChatHistoryDelegate(
         }
     }
 
-    suspend fun addMessageToChat(message: ChatMessage, chatIdOverride: String? = null) {
-        historyUpdateMutex.withLock {
-            val targetChatId = chatIdOverride ?: _currentChatId.value ?: return@withLock
+    suspend fun addMessageToChat(message: ChatMessage, chatIdOverride: String? = null,
+                                 write: ChatHistoryManager.TurnWrite = ChatHistoryManager.TurnWrite.MESSAGE): ChatMessage? {
+        return historyUpdateMutex.withLock {
+            val targetChatId = chatIdOverride ?: _currentChatId.value ?: return@withLock null
 
             val isCurrentChat = (targetChatId == _currentChatId.value)
 
@@ -1371,12 +1375,21 @@ class ChatHistoryDelegate(
                 if (isCurrentChat) {
                     upsertCurrentChatMessageInMemory(message)
                 }
-                return@withLock
+                return@withLock null
             }
 
             // Delivery belongs to the row inserted in the write transaction.
             // Switching windows only changes whether we should refresh this display.
             val updateDisplay = isCurrentChat && allowAddMessage.get()
+            if (write == ChatHistoryManager.TurnWrite.METRICS) {
+                val saved = chatHistoryManager.updateMessage(targetChatId, message, write) ?: return@withLock null
+                // A background or paged-out row does not belong at the end of this page.
+                if (updateDisplay && _chatHistory.value.any { it.persistedMessageId == saved.persistedMessageId }) {
+                    upsertCurrentChatMessageInMemory(saved)
+                }
+                onMessagePersisted?.invoke(targetChatId, saved)
+                return@withLock saved
+            }
             val updated = updateDisplay && upsertCurrentChatMessageInMemory(message)
             val visibleNew = updateDisplay && !updated &&
                 !currentChatWindow.hasPersistedNewerHistoryNow() &&
@@ -1386,12 +1399,20 @@ class ChatHistoryDelegate(
             // the first chunk. Keep one row for every revision and completion.
             val streamed = (message.sender == "ai" || message.sender == "assistant") &&
                 (message.contentStream != null || message.completedAt > 0)
-            if (visibleNew && !streamed) {
+            val saved = if (visibleNew && !streamed && message.persistedMessageId == null &&
+                write == ChatHistoryManager.TurnWrite.MESSAGE) {
                 chatHistoryManager.addMessage(targetChatId, message) { committedOwner = it }
             } else {
-                chatHistoryManager.updateMessage(targetChatId, message) { committedOwner = it }
+                chatHistoryManager.updateMessage(targetChatId, message, write) { committedOwner = it }
+                    ?: return@withLock null
+            }
+            // Bind only the object just presented. A same-time neighbour is
+            // never a substitute for the row ID returned by the insert.
+            if (updateDisplay && message.persistedMessageId == null && _chatHistory.value.any { it === message }) {
+                setCurrentChatMessagesInMemory(_chatHistory.value.map { if (it === message) saved else it })
             }
             ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
+            onMessagePersisted?.invoke(targetChatId, saved)
             if (visibleNew) refreshCurrentChatDisplayFlags(targetChatId)
             // Only a fresh row or the verified end of a live turn reports an
             // event. Never infer an author from the window that happens to be open.
@@ -1399,7 +1420,7 @@ class ChatHistoryDelegate(
                 com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(
                     context, targetChatId, message, expectedRole = owner)
             }
-            onMessagePersisted?.invoke(targetChatId, message)
+            saved
         }
     }
 

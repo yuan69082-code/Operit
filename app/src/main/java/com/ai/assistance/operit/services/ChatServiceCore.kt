@@ -165,8 +165,8 @@ class ChatServiceCore(
             getFullChatHistory = { chatId -> chatHistoryDelegate.getChatHistory(chatId) },
             getRuntimeChatHistory = { chatId -> chatHistoryDelegate.getRuntimeChatHistory(chatId) },
             hasUserMessage = { chatId -> chatHistoryDelegate.hasUserMessage(chatId) },
-            addMessageToChat = { chatId, message ->
-                chatHistoryDelegate.addMessageToChat(message, chatId)
+            persistMessage = { chatId, message, write ->
+                chatHistoryDelegate.addMessageToChat(message, chatId, write)
             },
             saveCurrentChat = {
                 val (inputTokens, outputTokens) = tokenStatisticsDelegate.getCumulativeTokenCounts()
