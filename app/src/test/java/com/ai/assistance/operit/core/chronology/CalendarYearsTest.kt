@@ -8,6 +8,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CalendarYearsTest {
+    @Test fun templateClosersProtectOnlyTheTemplateAcrossYearBoundaries() {
+        val macros = "{{6月23号}}、\${11月2号}、{{明年三月份}}。"
+        val outside = "今年6月23号相识。明年三月份自由。"
+        assertEquals(macros + "2026年6月23号相识。2027年3月份自由。",
+            CalendarYears.forSave(macros + outside, Context(Source.PROSE, LocalDate.of(2026, 12, 31))))
+        val unfinished = "{{未闭合\n11月2号"
+        assertTrue(CalendarYears.preview(unfinished, prose).mentions.isEmpty())
+    }
+
     @Test fun relativeHeadingAndRemovedYearNeedReview() {
         val ambiguous = "2026年：明年6月23号"
         assertEquals(ambiguous, CalendarYears.preview(ambiguous, Context(Source.PROSE)).render())
