@@ -102,6 +102,15 @@ internal object ContactLedger {
             arrayOf<Any>(role, if (streaming) 1 else 0, id))
     }
 
+    /** A transfer can invalidate ownership while the original collector is
+     * stopping. Retire its own open marker without restoring any attribution. */
+    fun closeStream(db: SupportSQLiteDatabase, id: Long, role: String, chat: String, at: Long) {
+        check(db.inTransaction())
+        if (!hasField(db, "streaming")) return
+        db.execSQL("UPDATE local_message_authors SET streaming=0 WHERE message=? AND author=? " +
+            "AND chat=? AND at=? AND streaming=1", arrayOf<Any>(id, role, chat, at))
+    }
+
     /** Promoting a candidate replaces the version even when the text is identical. */
     fun replacedOriginal(db: SupportSQLiteDatabase, id: Long) {
         check(db.inTransaction())

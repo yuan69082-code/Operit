@@ -97,6 +97,8 @@ data class AddedMessageVariant(
 )
 
 class ChatHistoryManager private constructor(private val context: Context) {
+    enum class TurnWrite { MESSAGE, METRICS, INTERRUPTED }
+
     companion object {
         private const val TAG = "ChatHistoryManager"
         private const val LOCATOR_PREVIEW_CHAR_COUNT = 48
@@ -763,6 +765,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
         chatId: String,
         messageToPersist: ChatMessage,
         liveInput: Boolean = false,
+        interrupted: Boolean = false,
         onCommittedOwner: ((String) -> Unit)? = null,
         onInserted: ((Long) -> Unit)? = null,
     ): ChatMessage {
@@ -815,10 +818,10 @@ class ChatHistoryManager private constructor(private val context: Context) {
             } else if (assistant && !target.startsWith("group:") && messageToPersist.content.isNotBlank()) {
                 val clock = com.ai.assistance.operit.core.companion.SubjectInteractionClock(context)
                 clock.record(target, "assistant", messageToPersist.timestamp)
-                if (messageToPersist.contentStream == null && latestVisibleMessageAt(target, true) != null)
+                if (!interrupted && messageToPersist.contentStream == null && latestVisibleMessageAt(target, true) != null)
                     clock.record(target, "exchange", messageToPersist.timestamp)
             }
-            onCommittedOwner?.invoke(target)
+            if (!interrupted) onCommittedOwner?.invoke(target)
         }
         onInserted?.invoke(rowId)
 
@@ -833,7 +836,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
             )
         }
 
-        return messageToPersist
+        return if (liveInput) messageToPersist.copy(persistedMessageId = rowId) else messageToPersist
     }
 
     private suspend fun resolveAnchoredMessageLocked(
@@ -1430,14 +1433,48 @@ class ChatHistoryManager private constructor(private val context: Context) {
         }
     }
 
+    /** A usage callback owns only the metrics of its committed row. An edit,
+     * deletion or window change must not turn that callback into a new input. */
+    private suspend fun updateTurnMetrics(chatId: String, message: ChatMessage): ChatMessage? {
+        val id = message.persistedMessageId ?: return null
+        return chatMutex(chatId).withLock {
+            database.withTransaction {
+                val row = chatContentDao.activityMessage(id) ?: return@withTransaction null
+                if (row.chatId != chatId || row.sender != message.sender || row.timestamp != message.timestamp ||
+                    row.selectedVariantIndex != 0 || message.sentAt <= 0L ||
+                    (row.sentAt != 0L && row.sentAt != message.sentAt)) return@withTransaction null
+                val saved = row.copy(
+                    inputTokens = message.inputTokens,
+                    outputTokens = message.outputTokens,
+                    cachedInputTokens = message.cachedInputTokens,
+                    sentAt = message.sentAt,
+                    waitDurationMs = message.waitDurationMs,
+                    outputDurationMs = message.outputDurationMs,
+                    completedAt = if (row.sender == "user") row.completedAt else message.completedAt,
+                )
+                if (row == saved) return@withTransaction null
+                messageDao.updateMessage(saved)
+                saved.toChatMessage()
+            }
+        }
+    }
+
     // 更新现有消息
-    suspend fun updateMessage(chatId: String, message: ChatMessage, onCommittedOwner: ((String) -> Unit)? = null) {
+    suspend fun updateMessage(chatId: String, message: ChatMessage, write: TurnWrite = TurnWrite.MESSAGE,
+                              onCommittedOwner: ((String) -> Unit)? = null): ChatMessage? {
+        if (write == TurnWrite.METRICS) return updateTurnMetrics(chatId, message)
+        val interrupted = write == TurnWrite.INTERRUPTED
         val activity = ActivityNotes.current(chatId)
         var rowId: Long? = null
         chatMutex(chatId).withLock {
             try {
                 // 找到相应的消息实体
-                val existingMessage = chatContentDao.getMessageByTimestamp(chatId, message.timestamp)
+                val target = message.persistedMessageId
+                val existingMessage = if (target == null) chatContentDao.getMessageByTimestamp(chatId, message.timestamp)
+                    else chatContentDao.activityMessage(target)?.takeIf {
+                        it.chatId == chatId && it.timestamp == message.timestamp && it.sender == message.sender &&
+                            it.selectedVariantIndex == message.selectedVariantIndex
+                    } ?: return@withLock
 
                 if (existingMessage != null) {
                     rowId = existingMessage.messageId
@@ -1496,8 +1533,14 @@ class ChatHistoryManager private constructor(private val context: Context) {
                             val streamWriter = writer?.takeIf {
                                 existingMessage.sender == message.sender &&
                                     message.displayMode == com.ai.assistance.operit.data.model.ChatMessageDisplayMode.NORMAL &&
-                                    (message.contentStream != null || message.completedAt > 0) &&
+                                    (interrupted || message.contentStream != null || message.completedAt > 0) &&
                                     ContactLedger.ownsStream(db, it, chatId, id, message.timestamp)
+                            }
+                            // Retire the marker before a changed body clears its old
+                            // author, including the first chunk after a transfer.
+                            if (streamWriter == null && writer != null && target != null &&
+                                (message.contentStream != null || interrupted || message.completedAt > 0L)) {
+                                ContactLedger.closeStream(db, id, writer, chatId, message.timestamp)
                             }
                             messageDao.updateMessage(updatedMessageEntity)
                             if (streamWriter != null) ContactLedger.advanceStream(db, id, streamWriter, message.contentStream != null)
@@ -1506,7 +1549,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
                                 chatDao.getChatById(chatId)?.characterGroupId?.takeIf { it.isNotBlank() }?.let { "group:$it" }
                             else null
                         }
-                        if (owner != null && message.contentStream == null) {
+                        if (!interrupted && owner != null && message.contentStream == null) {
                             if (!owner.startsWith("group:") && message.content.isNotBlank() &&
                                 latestVisibleMessageAt(owner, true) != null) {
                                 com.ai.assistance.operit.core.companion.SubjectInteractionClock(context)
@@ -1533,7 +1576,7 @@ class ChatHistoryManager private constructor(private val context: Context) {
                         }
                     }
                 } else {
-                    persistMessageLocked(chatId, message, liveInput = true,
+                    persistMessageLocked(chatId, message, liveInput = true, interrupted = interrupted,
                         onCommittedOwner = onCommittedOwner) { id ->
                         rowId = id
                         activity?.insertedMessage(id, message)
@@ -1543,7 +1586,8 @@ class ChatHistoryManager private constructor(private val context: Context) {
                 throw e
             }
         }
-        if (activity != null) rowId?.let { ActivityNotes.savedMessage(context, activity, message, it) }
+        if (!interrupted && activity != null) rowId?.let { ActivityNotes.savedMessage(context, activity, message, it) }
+        return rowId?.let { message.copy(persistedMessageId = it) }
     }
 
     suspend fun setMessageFavorite(chatId: String, timestamp: Long, isFavorite: Boolean) {
