@@ -1,4 +1,4 @@
-name: Verify About and download choices in the public Android 442 client
+name: Check the 442 update dialog after first-launch notices on Android 15
 on:
   push:
     branches: [test/vio-442-device-qa]
@@ -114,7 +114,7 @@ jobs:
           echo CigKGnByZWZlcnJlZF9wZXJtaXNzaW9uX2xldmVsEgoqCFNUQU5EQVJE | base64 -d >files/datastore/android_permission_preferences.preferences_pb
           PROFILE
           timeout 90 adb shell am start -W -n "$pkg/com.ai.assistance.operit.ui.main.MainActivity" |tee evidence/start.txt
-          sleep 13
+          sleep 19
           if adb shell dumpsys window |grep 'mCurrentFocus=' |grep -q permissioncontroller; then
             adb shell input keyevent KEYCODE_BACK
             sleep 2
@@ -180,11 +180,41 @@ jobs:
           assert adb('emu','avd','name').decode().strip().splitlines()[0]=='isolated442'
           assert adb('shell','getprop','ro.kernel.qemu').strip()==b'1'
           assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'disabled'
-          current=shot('01-home')
-          if has(current,('Operit 2 RC1 发布！',)) and pick(current,('我知道了',)):
-              time.sleep(3)
-              tap(current,('我知道了',))
-              current=shot('01-home-after-announcement',3)
+          def first_run_screen(xml):
+              ns=[e.attrib for e in ET.fromstring(xml).iter('node')]
+              if any(n.get('package')=='android' and n.get('text')=="Vio Life isn't responding" for n in ns):
+                  wait=[n['bounds'] for n in ns if n.get('package')=='android' and n.get('text')=='Wait' and n.get('resource-id')=='android:id/aerr_wait' and n.get('clickable')=='true']
+                  if len(wait)==1:
+                      x,y,r,b=map(int,re.findall(r'-?\d+',wait[0]))
+                      return ('wait',(x+r)//2,(y+b)//2)
+              if any(n.get('package')=='com.google.android.permissioncontroller' and 'notifications' in n.get('text','').lower() for n in ns):
+                  return ('dismiss-notification',)
+              screen=nodes(xml)
+              if has(screen,('Operit 2 RC1 发布！',)) and pick(screen,('我知道了',)):
+                  return ('announcement',)
+              if pick(screen,('我的','My','Me'),True):
+                  return ('home',)
+              return ('unrecognized',)
+
+          waited=False
+          for index in range(7):
+              frame='01-entry-'+str(index)
+              current=shot(frame,3.2)
+              action=first_run_screen((out/(frame+'.xml')).read_bytes())
+              note('entry',*action)
+              if action[0]=='home':
+                  break
+              if action[0]=='wait':
+                  assert not waited,'Repeated system ANR on the 442 test device'
+                  waited=True
+                  adb('shell','input','tap',*action[1:])
+                  time.sleep(5)
+              elif action[0]=='dismiss-notification':
+                  adb('shell','input','keyevent','KEYCODE_BACK')
+              elif action[0]=='announcement':
+                  tap(current,('我知道了',))
+              elif index>=3:
+                  raise AssertionError('Unrecognized foreground screen')
           tap(current,('我的','Me','My'),True)
           current=shot('02-personal')
           about=('About','关于','关于软件','关于应用')
@@ -218,6 +248,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-about-447
+          name: android15-client-447
           path: evidence/
           retention-days: 7
