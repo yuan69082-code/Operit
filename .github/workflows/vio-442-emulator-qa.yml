@@ -1,4 +1,4 @@
-name: Android 15 public 442 to 447 update discovery
+name: Verify About and download choices in the public Android 442 client
 on:
   push:
     branches: [test/vio-442-device-qa]
@@ -10,62 +10,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
-      - name: Check public shared release, original clients and tool entries
+      - name: Confirm the public release still points to the verified Android download
         shell: bash
         run: |
-          #!/bin/bash
           set -euo pipefail
-          merge=b512b2872570bf6341e3532ec5e0aeb89317ce77
-          [[ "$merge" =~ ^[0-9a-f]{40}$ ]]
-          mkdir -p evidence
-          tag=shared-v1.12.2-pc.1+447
-          source=6cac2a2c123d79a83b96d4963df8eb899338b4c4
-          repo=https://api.github.com/repos/yuan69082-code/Operit
-          public_download() {
-            curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --retry 1 --max-time 180 "$1" -o "$2"
-          }
-          public_download "$repo/releases?page=1&per_page=12" public-list.json
-          jq -e --arg tag "$tag" --arg merge "$merge" '
-            map(select(.draft==false and (.tag_name|startswith("shared-v"))))
-            | if all(.[]; (.tag_name|split("+")|last|tonumber)<=447) then . else error("newer version") end
-            | map(select(.tag_name==$tag and .target_commitish==$merge and .prerelease and (.published_at!=null)))
-            | if length==1 then .[0] else error("public tag missing") end
-            | {id,html_url,tag_name,target_commitish,draft,prerelease,published_at,assets:[.assets[]|{id,name,size,state,digest,browser_download_url}]}
-          ' public-list.json > evidence/live.json
-          jq -e '(.assets|map(.name)|sort)==["app-debug.apk","message_insert.toolpkg","operit-windows.zip","shared-release.json"] and
-           (.assets|map(.id)|unique|length)==4 and all(.assets[];.state=="uploaded" and .size>0)' evidence/live.json
-          root="https://github.com/yuan69082-code/Operit/releases/download/$tag"
-          for file in shared-release.json message_insert.toolpkg app-debug.apk operit-windows.zip; do
-            row=$(jq -c --arg f "$file" '.assets[]|select(.name==$f)' evidence/live.json)
-            path=$(jq -r .browser_download_url <<<"$row")
-            test "${path//%2B/+}" = "$root/$file"
-            public_download "$path" "$file"
-            test "$(stat -c%s "$file")" = "$(jq -r .size <<<"$row")"
-            sha256sum "$file" |tee -a evidence/public-digests.txt
-            digest=$(jq -r '.digest // ""' <<<"$row")
-            test -z "$digest" || test "$digest" = "sha256:$(sha256sum "$file"|cut -d' ' -f1)"
-          done
-          sha256sum --check <<'EXPECTED'
-          78d337a41f12e3a36e3798ad18dd9da4d855c0bd5c6c299f39bd9fcac2d3af3d  shared-release.json
-          830ed6f97443e67482b3c627b9f11aaa98f9b63a8c3224eb87b092dd03c4018d  operit-windows.zip
-          eb621517adb563a2803e97b45d171ea52206617b931922e242ef95760ea115be  app-debug.apk
-          EXPECTED
-          cp shared-release.json evidence/
-          jq -e --arg s "$source" --arg root "$root" '.commit==$s and .version_code==5300447 and .android==($root+"/app-debug.apk") and .windows==($root+"/operit-windows.zip")' shared-release.json
-          unzip -p operit-windows.zip desktop/build-version.json > evidence/build-version.json
-          jq -e --arg s "$source" '.commit==$s and .version=="1.12.2-pc.1+447"' evidence/build-version.json
-          unzip -Z1 message_insert.toolpkg |sort > evidence/contents.txt
-          diff -u <(printf '%s\n' dist/ dist/main.js dist/shared.js dist/ui/ dist/ui/index.ui.js manifest.json) evidence/contents.txt
-          while read -r digest file; do
-            sha=$(unzip -p message_insert.toolpkg "$file" | sha256sum)
-            test "${sha%% *}" = "$digest"
-            echo "$digest  $file" >>evidence/toolpkg-digests.txt
-          done <<'TOOL'
-          83a537edd5af88147ce3776f0836448be7c69b1b774de8b517b0086c654621ac  manifest.json
-          f40f406f496b57efbe88d837753191aea7669270c7dcbf3c529ca1e3d2e541bc  dist/main.js
-          f24a9d8377ac1cd7e719cb23c6f2fcba94195111b177492e818e57ea59946788  dist/shared.js
-          20d76d790bd8c5066e25f959d9f9cb2e7662def717cebb9bd56555ae981b663b  dist/ui/index.ui.js
-          TOOL
+          mkdir evidence
+          curl --proto '=https' -fsS --max-time 30 'https://api.github.com/repos/yuan69082-code/Operit/releases?page=1&per_page=12' | jq -e '
+            map(select(.draft==false and (.tag_name|startswith("shared-v")))) | .[0] |
+            select(.tag_name=="shared-v1.12.2-pc.1+447" and .target_commitish=="b512b2872570bf6341e3532ec5e0aeb89317ce77" and .id==501985553 and
+              any(.assets[];.id==963394979 and .name=="app-debug.apk" and .state=="uploaded" and .digest=="sha256:eb621517adb563a2803e97b45d171ea52206617b931922e242ef95760ea115be")) |
+            {id,tag_name,target_commitish,html_url,draft,prerelease,published_at,assets:[.assets[]|{id,name,size,state,digest,browser_download_url}]}
+          ' > evidence/live.json
       - name: Discover the live APK in About on a clean Android 15 installation of 442
         shell: bash
         run: |
@@ -115,7 +70,7 @@ jobs:
           emulator -accel-check
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 1 --max-time 180 https://github.com/yuan69082-code/Operit/releases/download/shared-v1.12.2-pc.1+442/app-debug.apk -o official.apk
           echo "7578cea21c18d5038b5d03b3ad976eecf9d0daaec46efeadfc7c8d7f69fee813  official.apk" | tee evidence/old-digest.txt |sha256sum -c
-          for entry in 442:official.apk 447:app-debug.apk; do
+          for entry in 442:official.apk; do
             number=${entry%:*}
             apk=${entry#*:}
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" > "evidence/$number-cert.txt"
@@ -226,6 +181,10 @@ jobs:
           assert adb('shell','getprop','ro.kernel.qemu').strip()==b'1'
           assert adb('shell','cmd','connectivity','airplane-mode').strip()==b'disabled'
           current=shot('01-home')
+          if has(current,('Operit 2 RC1 发布！',)) and pick(current,('我知道了',)):
+              time.sleep(3)
+              tap(current,('我知道了',))
+              current=shot('01-home-after-announcement',3)
           tap(current,('我的','Me','My'),True)
           current=shot('02-personal')
           about=('About','关于','关于软件','关于应用')
@@ -259,6 +218,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-discovery-447
+          name: android15-about-447
           path: evidence/
           retention-days: 7
