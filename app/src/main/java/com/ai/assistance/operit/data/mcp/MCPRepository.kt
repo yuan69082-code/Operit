@@ -1202,29 +1202,29 @@ class MCPRepository(private val context: Context) {
             AppLogger.d(TAG, "已在MCPManager中注册服务器: $pluginId (类型: ${pluginMetadata.type})")
 
             // 获取工具信息
-            val toolsToRegister = getToolsForPlugin(pluginId)
+            val toolsToRegister = getToolsForPlugin(pluginId) ?: return
 
             // Replace the schema set after a successful discovery; removed tools must disappear too.
             val toolHandler = AIToolHandler.getInstance(context)
             val currentNames = toolsToRegister.map { "$pluginId:${it.name}" }.toSet()
-            toolHandler.getAllToolNames().filter { it.startsWith("$pluginId:") && it !in currentNames }
-                .forEach { toolHandler.unregisterTool(it) }
-            val mcpToolExecutor = MCPToolExecutor(context, mcpManager)
-            toolsToRegister.forEach { toolInfo ->
-                val prefixedToolName = "$pluginId:${toolInfo.name}"
+            toolHandler.replaceMcpTools(pluginId, currentNames) {
+                val mcpToolExecutor = MCPToolExecutor(context, mcpManager)
+                toolsToRegister.forEach { toolInfo ->
+                    val prefixedToolName = "$pluginId:${toolInfo.name}"
 
-                toolHandler.registerTool(
-                    name = prefixedToolName,
-                    executor = mcpToolExecutor,
-                    descriptionGenerator = { tool ->
-                        val baseDescription = toolInfo.description
-                        val paramsString = if (tool.parameters.isNotEmpty()) {
-                            "\nParameters: " + tool.parameters.joinToString(", ") { "${it.name}='${it.value}'" }
-                        } else ""
-                        baseDescription + paramsString
-                    }
-                )
-                AppLogger.i(TAG, "成功注册工具: $prefixedToolName")
+                    toolHandler.registerTool(
+                        name = prefixedToolName,
+                        executor = mcpToolExecutor,
+                        descriptionGenerator = { tool ->
+                            val baseDescription = toolInfo.description
+                            val paramsString = if (tool.parameters.isNotEmpty()) {
+                                "\nParameters: " + tool.parameters.joinToString(", ") { "${it.name}='${it.value}'" }
+                            } else ""
+                            baseDescription + paramsString
+                        }
+                    )
+                    AppLogger.i(TAG, "成功注册工具: $prefixedToolName")
+                }
             }
             AppLogger.d(TAG, "插件 $pluginId 的工具注册完成，共 ${toolsToRegister.size} 个")
         } catch (e: Exception) {
@@ -1243,26 +1243,24 @@ class MCPRepository(private val context: Context) {
 
         pluginIds.forEach { pluginId ->
             try {
-                val toolPrefix = "$pluginId:"
-                val toolNamesToRemove = toolHandler.getAllToolNames().filter { it.startsWith(toolPrefix) }
-                toolNamesToRemove.forEach { toolName ->
-                    toolHandler.unregisterTool(toolName)
-                }
-
+                toolHandler.replaceMcpTools(pluginId, emptySet()) {}
                 mcpManager.unregisterServer(pluginId)
-
-                AppLogger.d(
-                    TAG,
-                    "Runtime MCP entries removed for $pluginId, tools=${toolNamesToRemove.size}"
-                )
+                AppLogger.d(TAG, "Runtime MCP entries removed for $pluginId")
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Failed to unregister runtime MCP entries for $pluginId", e)
             }
         }
     }
 
-    private fun getToolsForPlugin(pluginId: String): List<UnifiedToolInfo> {
-        // 1. 检查缓存
+    private fun getToolsForPlugin(pluginId: String): List<UnifiedToolInfo>? {
+        // A second registration must not resurrect tools removed by the active session.
+        val mcpManager = MCPManager.getInstance(context)
+        val live = mcpManager.runtimeStates.value[pluginId]
+        if (live != null && live.connected && live.tools != null) {
+            return live.tools.map { UnifiedToolInfo(it.name, it.description, it.inputSchema) }
+        }
+
+        // Cold start can still register previously discovered tools without connecting.
         val cachedTools = mcpLocalServer.getCachedTools(pluginId)
         if (cachedTools != null) {
             AppLogger.d(TAG, "从缓存为插件 $pluginId 获取了 ${cachedTools.size} 个工具")
@@ -1273,11 +1271,10 @@ class MCPRepository(private val context: Context) {
 
         // 2. 如果没有缓存，动态获取
         AppLogger.d(TAG, "插件 $pluginId 无工具缓存，使用动态连接方式获取")
-        val mcpManager = MCPManager.getInstance(context)
         val serverConfig = mcpManager.getRegisteredServers()[pluginId]
         if (serverConfig == null) {
             AppLogger.e(TAG, "无法在MCPManager中找到服务器 $pluginId 的配置")
-            return emptyList()
+            return null
         }
 
         val mcpLoadResult = MCPPackage.loadFromServer(context, serverConfig)
@@ -1287,7 +1284,7 @@ class MCPRepository(private val context: Context) {
                 TAG,
                 "无法从服务器 $pluginId 获取MCP包: ${mcpLoadResult.errorMessage ?: "unknown reason"}"
             )
-            return emptyList()
+            return null
         }
 
         val toolPackage = mcpPackage.toToolPackage()

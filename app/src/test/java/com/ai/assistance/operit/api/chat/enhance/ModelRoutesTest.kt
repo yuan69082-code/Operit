@@ -9,6 +9,8 @@ import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.util.ChatMarkupRegex
 import com.ai.assistance.operit.data.model.ModelConfigData
 import com.ai.assistance.operit.data.model.ApiProviderType
+import com.ai.assistance.operit.data.stats.ChatTurnMeter
+import com.ai.assistance.operit.data.stats.ProviderUsageSnapshot
 import com.ai.assistance.operit.api.chat.llmprovider.VoiceNoteInput
 import com.ai.assistance.operit.util.stream.stream
 import org.mockito.Mockito
@@ -202,6 +204,51 @@ class ModelRoutesTest {
             service.closeAll()
         }
         assertEquals(listOf(a, b), closed)
+    }
+
+    @Test fun attemptOneOfSecondProviderDoesNotInheritReadOfFailedFirstProvider(): Unit = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val store = ModelRoutes(context, java.util.UUID.randomUUID().toString())
+        val meter = ChatTurnMeter()
+        val step = meter.begin()
+        val sent = mutableListOf<RouteTarget>()
+        fun lease(target: RouteTarget): MultiServiceManager.ServiceLease {
+            val service = Mockito.mock(AIService::class.java) { call ->
+                if (call.method.name == "sendMessage") {
+                    @Suppress("UNCHECKED_CAST")
+                    val report = call.arguments[8] as suspend (ProviderUsageSnapshot, Int) -> Unit
+                    @Suppress("UNCHECKED_CAST")
+                    val finish = call.arguments[12] as suspend (Int?) -> Unit
+                    stream<String> {
+                        sent.add(target)
+                        if (target == a) {
+                            report(ProviderUsageSnapshot(totalInputTokens = 900, cachedInputTokens = 800,
+                                source = "synthetic"), 1)
+                            throw Http(402)
+                        }
+                        emit("ok")
+                        finish(1)
+                    }
+                } else Mockito.RETURNS_DEFAULTS.answer(call)
+            }
+            return MultiServiceManager.ServiceLease({}, service,
+                ModelConfigData(target.configId, "test", modelName = target.model), emptyList())
+        }
+        val service = OrderedModelService(RouteUse.CHAT, store, listOf(a, b), a, lease(a)) { lease(it) }
+        try {
+            service.sendMessage(context,
+                onUsageReported = { usage, attempt -> step.reported(usage, attempt) },
+                onUsageFinalized = { step.finalized(it) }
+            ).collect {}
+            step.finish(100, 5)
+            val usage = meter.snapshot()
+            assertEquals(listOf(a, b), sent)
+            assertEquals(100L, usage.input)
+            assertEquals(0, usage.readReports)
+            assertEquals(-1L, usage.messageCache)
+        } finally {
+            service.closeAll()
+        }
     }
 
     @Test fun exhaustedRoutesStopAndDoNotSpinWhileCooling(): Unit = runBlocking {

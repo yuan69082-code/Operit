@@ -3,6 +3,7 @@ package com.ai.assistance.operit.data.stats
 import android.content.Context
 import androidx.room.withTransaction
 import com.ai.assistance.operit.data.dao.TokenUsageDao
+import com.ai.assistance.operit.data.dao.CacheWriteEvent
 import com.ai.assistance.operit.data.db.AppDatabase
 import com.ai.assistance.operit.data.model.TokenStatsModelEntity
 import com.ai.assistance.operit.data.model.TokenUsageRecordEntity
@@ -102,5 +103,23 @@ class TokenUsageRepository private constructor(context: Context) {
 
     suspend fun record(record: TokenUsageRecordEntity) {
         withDao { dao -> dao.insertRecord(record) }
+    }
+
+    internal suspend fun recordWithTotal(record: TokenUsageRecordEntity, total: Long) {
+        withDao { dao ->
+            val id = dao.insertRecord(record)
+            UnsplitTotals.save(appContext, record.copy(id = id), total)
+        }
+    }
+
+    internal suspend fun recordWithWriteTime(record: TokenUsageRecordEntity, oneHour: Long) {
+        withDao { dao ->
+            val id = dao.insertRecord(record)
+            val at = record.occurredAtMs ?: return@withDao
+            val writes = record.cacheWriteTokens ?: return@withDao
+            if (record.providerModel == CacheWriteTimes.MODEL && writes > 0) {
+                CacheWriteTimes.save(appContext, CacheWriteEvent(id, at, record.configId, writes), oneHour)
+            }
+        }
     }
 }

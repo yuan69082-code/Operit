@@ -22,10 +22,13 @@ class ProviderTokenCountersTest {
         assertEquals(1000L, output.uncachedInputTokens)
     }
 
-    @Test fun deepSeekAliasesAreScopedAndMissingCacheIsNotZero() {
+    @Test fun validatedRelayAliasesAreReadButMissingCacheIsNotZero() {
         val payload = JSONObject("""{"prompt_tokens":10000,"prompt_cache_hit_tokens":8000,"prompt_cache_miss_tokens":2000}""")
         counters.update(manager, ProviderUsageNormalizer.openAiChatCompletions(payload, providerId = "DEEPSEEK")!!)
         assertEquals(8000L, manager.cachedInputTokenCount)
+        counters.update(manager, ProviderUsageNormalizer.openAiChatCompletions(payload, providerId = "OPENAI_GENERIC")!!)
+        assertEquals(8000L, manager.cachedInputTokenCount)
+        payload.remove("prompt_cache_hit_tokens")
         counters.update(manager, ProviderUsageNormalizer.openAiChatCompletions(payload, providerId = "OPENAI_GENERIC")!!)
         assertEquals(-1L, manager.cachedInputTokenCount)
         assertEquals(10000L, manager.totalInputTokenCount)

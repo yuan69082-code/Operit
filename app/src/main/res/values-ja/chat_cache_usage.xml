@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="turn_usage_ledger_partial">キャッシュ読込は少なくとも %1$d。記録された %3$d 件中 %2$d 件が報告済みです。</string>
+    <string name="turn_usage_ledger_scope">使用量の記録があるリクエストのみ集計。未報告のステップはメッセージ情報で確認できます。* は使用量・単価・書込期間のいずれかが不明です。</string>
+    <string name="turn_usage_coverage">使用量 %1$d/%3$d 回 · 読込 %2$d/%3$d 回報告</string>
+    <string name="turn_usage_sample">報告済みのみ %1$d / %2$d（%3$s）</string>
+    <string name="turn_usage_interval">全体の読込率は %1$s–%2$s</string>
+    <string name="turn_usage_tools">入力にツール結果 %1$d を含む</string>
+    <string name="turn_usage_prompt">プロンプトのみ %1$d / %2$d（%3$s）</string>
+    <string name="turn_usage_ttl">書込  5 分 %1$d · 1 時間 %2$d</string>
+    <string name="turn_usage_no_usage">このステップの使用量報告なし</string>
+    <string name="turn_usage_repair">%1$d 回目 · 報告の再提出  ↑ %2$s  ↓ %3$s</string>
+    <string name="turn_usage_total">%1$s トークン  ↑ %2$s  ↓ %3$s</string>
+    <string name="turn_usage_read">キャッシュ読込 %1$s</string>
+    <string name="turn_usage_write">キャッシュ書込 %1$s</string>
+    <string name="turn_usage_fraction">入力の %1$s</string>
+    <string name="turn_usage_missing">≥%1$d · %3$d 回中 %2$d 回不明</string>
+    <string name="turn_usage_unknown">報告なし</string>
+    <string name="turn_usage_absent">記録なし</string>
+    <string name="turn_usage_no_ratio">すべての読込数と入力合計が揃わないため、読込率は不明です。</string>
+    <string name="turn_usage_scope">読込率は全ステップの読込合計を入力合計で割った値です。</string>
+    <string name="turn_usage_notes">↑ 入力、↓ 出力。≈ は推定または一部の値、≥ は確認済みの下限です。実際の請求額は示しません。</string>
+    <string name="turn_usage_unavailable">この端末にステップ別の記録がありません。</string>
+    <string name="turn_usage_show">%1$d 回の詳細を表示</string>
+    <string name="turn_usage_hide">詳細を閉じる</string>
+    <string name="turn_usage_step">%1$d 回目  ↑ %2$s  ↓ %3$s</string>
+    <string name="turn_usage_loading">使用量を読込中…</string>
+    <string name="turn_usage_legacy">記録値 %1$d</string>
+    <string name="turn_usage_none">このメッセージに使用量の記録はありません。</string>
+    <string name="turn_usage_missing_all">報告なし · 全 %1$d 回不明</string>
+</resources>

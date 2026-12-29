@@ -1,5 +1,7 @@
 package com.ai.assistance.operit.api.chat.library
 
+import com.ai.assistance.operit.core.chronology.CalendarYears
+
 import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.util.ChatMarkupRegex
@@ -343,10 +345,13 @@ object MemoryLibrary {
     ) {
         mutex.withLock {
             val profileId = profileIdOverride ?: preferencesManager.activeMemorySpaceIdFlow.first()
-            fun requireLegacyRoute() {
+            suspend fun requireLegacyRoute() {
+                sourceWindow?.checkBinding(context, profileId)
                 val daily = com.ai.assistance.operit.core.memory.DailyMemoryStore(context)
-                val switched = if (sourceWindow != null) daily.routesChat(sourceWindow.chatId) != null
-                    else daily.legacyRetired(profileId)
+                // A rebound chat can still target another assistant's retired library.
+                // Check both ends before analysis and again before writing its result.
+                val switched = daily.legacyRetired(profileId) ||
+                    (sourceWindow != null && daily.routesChat(sourceWindow.chatId) != null)
                 require(!switched) { "此助手已改用当日记忆池。原话由系统收集；请用记忆设置查看进度或让助手用 companion_memory 整理，旧自动入库已停用。" }
             }
             requireLegacyRoute()
@@ -382,8 +387,10 @@ object MemoryLibrary {
                 return@withLock
             }
 
-            val query = processedHistory.lastOrNull { it.first == "user" }?.second ?: ""
+            val userWindow = sourceWindow?.messages?.let { rows -> rows.isNotEmpty() && rows.all { it.role == "user" } } == true
+            val query = processedHistory.lastOrNull { it.first == "user" && (!userWindow || it.second.isNotBlank()) }?.second ?: ""
             if (query.isEmpty()) {
+                require(!userWindow) { "选中的发言没有可整理的用户正文，尚未送入分析。" }
                 AppLogger.w(TAG, "未找到用户查询消息，跳过保存")
                 return@withLock
             }
@@ -399,6 +406,7 @@ object MemoryLibrary {
             }
 
             // Generate the graph analysis from the conversation
+            requireLegacyRoute()
             val analysis = generateAnalysis(
                 context = context,
                 aiService = aiService,
@@ -412,6 +420,7 @@ object MemoryLibrary {
                 sourceWindow = presentedSource
             )
 
+            requireLegacyRoute()
             val nodes = mutableListOf<MemoryChangePlan.Node>()
             analysis.mergedEntities.forEach { merge -> nodes.add(MemoryChangePlan.Node(
                 merge.newTitle, merge.newContent, merge.newTags, merge.folderPath, merge.sourceTitles,
@@ -430,8 +439,15 @@ object MemoryLibrary {
             analysis.extractedEntities.forEach { entity -> nodes.add(MemoryChangePlan.Node(
                 entity.title, entity.content, entity.tags, entity.folderPath, alias = entity.aliasFor,
                 reason = "本次对话提取", evidence = entity.evidence)) }
-            val plan = MemoryChangePlan(nodes, analysis.links.map {
-                MemoryChangePlan.Link(it.sourceTitle, it.targetTitle, it.type, it.description, it.weight)
+            // Existing lookup titles and exact evidence keys must remain resolvable.
+            val names = nodes.associate { node -> node.title to
+                if (node.title in node.replaceTitles) node.title else CalendarYears.generatedNarrative(node.title) }
+            fun name(raw: String) = names[raw] ?: raw
+            val revised = nodes.map { node -> node.copy(title = name(node.title),
+                alias = node.alias?.let(::name), content = CalendarYears.generatedNarrative(node.content)) }
+            val plan = MemoryChangePlan(revised, analysis.links.map {
+                MemoryChangePlan.Link(name(it.sourceTitle), name(it.targetTitle), it.type,
+                    CalendarYears.generatedNarrative(it.description), it.weight)
             }, analysis.observedVersions, receipt)
             try {
                 requireLegacyRoute()
@@ -442,14 +458,17 @@ object MemoryLibrary {
                 // The profile document has its own atomic writer, outside the graph transaction.
                 analysis.profileMarkdown?.let { markdown ->
                     try {
-                        val savedProfile = MemorySpaceProfileDocumentRepository.getInstance(context).saveAutomatic(profileId, markdown)
+                        val documents = MemorySpaceProfileDocumentRepository.getInstance(context)
+                        val savedProfile = if (sourceWindow != null) sourceWindow.commitBound(context, profileId) {
+                            documents.saveAutomatic(profileId, markdown)
+                        } else documents.saveAutomatic(profileId, markdown)
                         sourceWindow?.let { source -> com.ai.assistance.operit.core.experience.RequestDiagnostics.append(
                             context, source.chatId, "memory_profile_writeback", "saved=$savedProfile") }
                     } catch (error: CancellationException) { throw error
                     } catch (error: Exception) {
                         AppLogger.e(TAG, "记忆图谱已提交，但独立资料文档未更新", error)
                         sourceWindow?.let { source -> com.ai.assistance.operit.core.experience.RequestDiagnostics.append(
-                            context, source.chatId, "memory_profile_writeback", "status=failed; reason=" + error.message) }
+                            context, source.chatId, "memory_profile_writeback", "status=failed; graph=committed; reason=" + error.message) }
                     }
                 }
             } catch (e: CancellationException) {
@@ -486,6 +505,7 @@ object MemoryLibrary {
             val memorySpace = preferencesManager.getMemorySpaceFlow(profileId).first()
             val profileUpdateEnabled =
                 memorySpace.profileAutoUpdateEnabled && !memorySpace.profileAutoUpdateLocked
+            sourceWindow?.checkBinding(context, profileId)
             val profileDocument =
                 if (profileUpdateEnabled) profileDocumentRepository.load(profileId) else ""
             // --- Hybrid Strategy: Local rough search + LLM final decision ---
@@ -504,7 +524,9 @@ object MemoryLibrary {
                 edgeWeight = searchConfig.edgeWeight
             ).take(15)
 
-            sourceWindow?.let { memoryRepository.backfillVerifiedSources(candidateMemories, it) }
+            sourceWindow?.commitBound(context, profileId) {
+                memoryRepository.backfillVerifiedSources(candidateMemories, sourceWindow)
+            }
 
             AppLogger.d(
                 TAG,
@@ -561,7 +583,7 @@ object MemoryLibrary {
                 profileDocument = profileDocument,
                 profileUpdateEnabled = profileUpdateEnabled,
                 memoryExtractionCustomRules = memoryExtractionCustomRules
-            ) + "\n" + MemoryExtractionGuard.instructions
+            ) + "\n" + MemoryExtractionGuard.instructions + "\n" + CalendarYears.INSTRUCTION
 
             val analysisMessage = buildAnalysisMessage(
                 context = context,
@@ -576,6 +598,7 @@ object MemoryLibrary {
             val result = StringBuilder()
 
             withContext(Dispatchers.IO) {
+                sourceWindow?.checkBinding(context, profileId)
                 val stream =
                     aiService.sendMessage(
                         context = context,

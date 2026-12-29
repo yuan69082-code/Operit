@@ -23,13 +23,64 @@ class ReadingRoom(private val context: Context, private val role: String) {
     private val store = CompanionStore(context)
     private val scope = "reading:$role"
     init { require(role.isNotBlank()) }
-    val usesArchive get() = store.researchActive(role)
+    private val removals by lazy { RoomRemovals(context, role) }
+
+    fun deletionInfo(part: String, id: String, ai: Boolean): JSONObject = removals.locked {
+        require(part in setOf("source", "entry", "note", "user_note"))
+        val row = if (part == "source") source(id) else entry(id)
+        JSONObject().put("id", id).put("part", part)
+            .put("can_delete", RoomRecordPolicy.allows(part, row, role, ai))
+            .put("expected_version", RoomRecordPolicy.proof(part, row))
+    }
+
+    fun delete(part: String, id: String, expected: String, ai: Boolean): JSONObject {
+        require(part in setOf("source", "entry", "note", "user_note"))
+        return removals.remove(part, id, expected, ai)
+    }
+
+    internal fun yearRecord(kind: String, id: String): JSONObject? = removals.locked {
+        require(kind == "source" || kind == "entry")
+        val row = if (usesArchive) store.withResearch(role) { it.researchRow(kind, id) }
+            else if (kind == "entry") store.read("reading-entry:$role:$id")
+            else store.read(scope).optJSONArray("sources").objects().singleOrNull { it.getString("id") == id }
+        row?.takeIf { !it.optBoolean("_room_deleted") && it.optString("id") == id && it.optString("owner", role) == role }
+    }
+
+    internal fun reviseReading(kind: String, id: String, field: String, binding: String,
+                               expected: com.ai.assistance.operit.core.chronology.YearRevisionJournal.Snapshot,
+                               replacement: String, mutation: String): String? = removals.locked {
+        val row = yearRecord(kind, id) ?: return@locked null
+        val result = RoomRecordPolicy.revise(row, kind, field, binding, expected, replacement, mutation) { next ->
+            next.put("updated", System.currentTimeMillis()).put("updated_by", "user")
+            if (usesArchive) store.withResearch(role) { it.researchWrite(kind, next) }
+            else if (kind == "entry") store.update("reading-entry:$role:$id") { target ->
+                next.keys().forEach { target.put(it, next.get(it)) }
+            } else store.update(scope) { doc ->
+                val target = doc.getJSONArray("sources").objects().single { it.getString("id") == id }
+                next.keys().forEach { target.put(it, next.get(it)) }
+            }
+        }
+        if (result != null) {
+            if (kind == "entry" && !usesArchive) store.update(scope) { doc ->
+                doc.optJSONArray("entries").objects().firstOrNull { it.getString("id") == id }?.put("title", row.getString("title"))
+            }
+            AssistantRoom.revision.updateValue()
+        }
+        result
+    }
+
+    val usesArchive get() = removals.locked { store.researchActive(role) }
     fun sources(offset: Int = 0): List<JSONObject> = if (usesArchive) sourcePage(offset).getJSONArray("items").objects()
-        else store.read(scope).optJSONArray("sources").objects()
+        else store.read(scope).optJSONArray("sources").objects().map(RoomRecordPolicy::publicRow)
     fun sourcePage(offset: Int = 0, query: String = ""): JSONObject {
         val page = if (usesArchive) store.withResearch(role) { it.researchPage("source", offset, query = query) }
             else legacyPage(sources().filter { query.isBlank() || it.toString().contains(query, true) }, offset)
-        page.getJSONArray("items").objects().forEach { it.put("due", it.optBoolean("enabled") && it.optLong("checked") + it.getInt("hours") * 3_600_000L <= System.currentTimeMillis()) }
+        page.getJSONArray("items").objects().forEach { row ->
+            row.put("due", row.optBoolean("enabled") && row.optLong("checked") + row.getInt("hours") * 3_600_000L <= System.currentTimeMillis())
+            val parent = row.optString("parent")
+            if (parent.isNotBlank() && !parent.startsWith("chat:") && yearRecord("source", parent) == null)
+                row.put("parent_unavailable", true)
+        }
         return page
     }
     fun entries(history: Boolean = false, offset: Int = 0): List<JSONObject> {
@@ -49,92 +100,159 @@ class ReadingRoom(private val context: Context, private val role: String) {
         return JSONObject().put("items", JSONArray(rows.drop(offset).take(20))).put("total", rows.size)
             .put("next_offset", if (offset + 20 < rows.size) offset + 20 else JSONObject.NULL)
     }
-    fun source(id: String): JSONObject = if (usesArchive) store.withResearch(role) { it.researchRow("source", id) ?: error("来源不存在") }
-        else sources().firstOrNull { it.getString("id") == id } ?: error("来源不存在")
+    fun source(id: String): JSONObject = RoomRecordPolicy.publicRow(checkNotNull(yearRecord("source", id)) { "来源已删除或不存在。" })
     fun versions(id: String, kind: String, offset: Int = 0): JSONObject {
         require(kind in setOf("source", "entry"))
         if (!usesArchive) return JSONObject().put("history", JSONArray()).put("history_total", 0).put("next_history_offset", JSONObject.NULL).put("notice", "旧版本未留存，不补造过去的进度或随记")
-        return store.withResearch(role) { check(it.researchRow(kind, id) != null) { "资料不存在" }; it.researchHistory(kind, id, offset) }
+        return store.withResearch(role) { archive ->
+            val current = checkNotNull(archive.researchRow(kind, id)) { "资料已删除或不存在。" }
+            archive.researchHistory(kind, id, offset).also { page ->
+                for (version in page.getJSONArray("history").objects()) {
+                    val record = RoomRecordPolicy.publicRow(version.getJSONObject("record"))
+                    for (part in listOf("note", "user_note")) {
+                        if (version.getLong("revision") <= current.optLong("_removed_$part")) record.remove(part)
+                    }
+                    version.put("record", record)
+                }
+            }
+        }
     }
-    private fun changeEntry(id: String, edit: (JSONObject) -> Unit): JSONObject = if (usesArchive) store.withResearch(role) {
-        val row = it.researchRow("entry", id) ?: error("资料不存在或不属于当前助手")
-        edit(row); it.researchWrite("entry", row)
-    } else store.update("reading-entry:$role:$id", edit)
-    fun saveSource(id: String?, title: String, kind: String, address: String, hours: Int, enabled: Boolean, parent: String? = null, actor: String = "user"): JSONObject {
+    private fun changeEntry(id: String, edit: (JSONObject) -> Unit): JSONObject = removals.locked {
+        val row = checkNotNull(yearRecord("entry", id)) { "资料已删除或不属于当前助手。" }
+        edit(row)
+        if (usesArchive) store.withResearch(role) { it.researchWrite("entry", row) }
+        else store.update("reading-entry:$role:$id") { target -> row.keys().forEach { target.put(it, row.get(it)) } }
+    }
+    /** The tool can explicitly choose both the source details and its subscription state. */
+    fun saveSource(id: String?, title: String, kind: String, address: String, hours: Int, enabled: Boolean, parent: String? = null, actor: String = "user"): JSONObject =
+        writeSource(id, title, kind, address, hours, enabled, parent, actor)
+
+    /** An editor opened before a pause must not reactivate that source on save. */
+    fun editSource(id: String?, title: String, kind: String, address: String, hours: Int): JSONObject =
+        writeSource(id, title, kind, address, hours, enabled = null, parent = null, actor = "user")
+
+    fun setSourceEnabled(id: String, enabled: Boolean): JSONObject = changeSource(id, "user") { row, _ ->
+        if (row.opt("enabled") == enabled) return@changeSource false
+        RoomRecordPolicy.advance(row, "source")
+        row.put("enabled", enabled)
+        true
+    }
+
+    private fun writeSource(id: String?, title: String, kind: String, address: String, hours: Int,
+        enabled: Boolean?, parent: String?, actor: String): JSONObject {
         require(title.length in 1..160 && hours in 1..168 && kind in setOf("rss", "topic")) { "请填写来源名称、类型和1–168小时的间隔" }
         require(address.length in 2..1500)
         if (kind == "rss") address.toHttpUrl().also { require(it.scheme in setOf("http", "https") && it.username.isEmpty() && it.password.isEmpty()) }
+        return changeSource(id, actor) { row, exists ->
+            val origin = parent?.takeIf { it.isNotBlank() } ?: row.optString("parent").takeIf { it.isNotBlank() }
+            if (origin != null) {
+                if (origin.startsWith("chat:")) {
+                    require(BranchSprout.validOrigin(origin)) { "聊天来源写成 chat:YYYY-MM-DD" }
+                    if (kind == "topic") BranchSprout.privacyProblem(address)?.let { throw IllegalArgumentException(it) }
+                } else if (origin != row.optString("parent")) require(origin != row.getString("id") && exists(origin)) { "延伸自的来源不存在" }
+                row.put("parent", origin)
+            }
+            if (enabled == null && id != null && row.optString("title") == title && row.optString("kind") == kind &&
+                row.optString("address") == address && row.optInt("hours") == hours) return@changeSource false
+            val nextTitle = RoomRecordPolicy.normalize(title, row.optString("title"))
+            require(nextTitle.length <= 160) { "补年后来源名称超过160字。" }
+            RoomRecordPolicy.advance(row, "source", if (id == null) null else row)
+            if (nextTitle != row.optString("title")) RoomRecordPolicy.edited(row, "title")
+            row.put("title", nextTitle).put("kind", kind).put("address", address).put("hours", hours)
+            if (enabled != null || id == null) row.put("enabled", enabled ?: true)
+            true
+        }
+    }
+
+    private fun changeSource(id: String?, actor: String, edit: (JSONObject, (String) -> Boolean) -> Boolean): JSONObject {
         val sourceId = id ?: UUID.randomUUID().toString()
-        if (usesArchive) return store.withResearch(role) { archive ->
-            val old = archive.researchRow("source", sourceId)
-            require(id == null || old != null) { "来源不存在" }
-            val result = old ?: JSONObject().put("id", sourceId).put("checked", 0L)
-            val origin = parent?.takeIf { it.isNotBlank() } ?: result.optString("parent").takeIf { it.isNotBlank() }
-            if (origin != null) {
-                if (origin.startsWith("chat:")) {
-                    require(BranchSprout.validOrigin(origin)) { "聊天来源写成 chat:YYYY-MM-DD" }
-                    if (kind == "topic") BranchSprout.privacyProblem(address)?.let { throw IllegalArgumentException(it) }
-                } else require(origin != sourceId && archive.researchRow("source", origin) != null) { "延伸自的来源不存在" }
-                result.put("parent", origin)
-            }
-            result.put("title", title).put("kind", kind).put("address", address).put("hours", hours).put("enabled", enabled)
-                .put("updated", System.currentTimeMillis()).put("updated_by", actor)
-            archive.researchWrite("source", result).also { AssistantRoom.revision.updateValue() }
-        }
-        lateinit var result: JSONObject
-        store.update(scope) { data ->
-            val sources = data.optJSONArray("sources").objects().toMutableList()
-            val index = sources.indexOfFirst { it.getString("id") == sourceId }
-            require(id == null || index >= 0) { "来源不存在" }
-            require(index >= 0 || sources.size < 60) { "来源最多60个" }
-            result = JSONObject().put("id", sourceId).put("title", title).put("kind", kind).put("address", address)
-                .put("hours", hours).put("enabled", enabled).put("checked", if (index < 0) 0L else sources[index].optLong("checked"))
-            // 学习进度和延伸来源跟着来源走，编辑开关不丢
-            val previous = if (index < 0) null else sources[index]
-            if (previous != null && previous.optString("progress").isNotBlank()) result.put("progress", previous.optString("progress")).put("progress_at", previous.optLong("progress_at"))
-            val origin = parent?.takeIf { it.isNotBlank() } ?: previous?.optString("parent")?.takeIf { it.isNotBlank() }
-            if (origin != null) {
-                if (origin.startsWith("chat:")) {
-                    // 枝芽：从某天的聊天长出来的来源
-                    require(BranchSprout.validOrigin(origin)) { "聊天来源写成 chat:YYYY-MM-DD" }
-                    if (kind == "topic") BranchSprout.privacyProblem(address)?.let { throw IllegalArgumentException(it) }
-                } else {
-                    require(origin != sourceId && sources.any { it.getString("id") == origin }) { "延伸自的来源不存在" }
+        fun newSource() = JSONObject().put("id", sourceId).put("checked", 0L).put("created_by", actor)
+        var changed = false
+        // Use the migration lock order (state then legacy) through selection and writing.
+        val result = store.syncLocked(SubjectStateBoundary.scope(role, "internal-state")) {
+            if (usesArchive) store.withResearch(role) { archive ->
+                archive.activityTransaction {
+                    val old = archive.researchRow("source", sourceId)
+                    require(id == null || old != null) { "来源不存在" }
+                    val row = old ?: newSource()
+                    changed = edit(row) { archive.researchRow("source", it) != null }
+                    if (changed) archive.researchWrite("source", row.put("updated", System.currentTimeMillis()).put("updated_by", actor))
+                    else row
                 }
-                result.put("parent", origin)
+            } else {
+                lateinit var row: JSONObject
+                store.update(scope) { data ->
+                    val sources = data.optJSONArray("sources").objects().toMutableList()
+                    val old = sources.firstOrNull { it.getString("id") == sourceId }
+                    require(id == null || old != null) { "来源不存在" }
+                    require(old != null || sources.size < 60) { "来源最多60个" }
+                    row = old ?: newSource()
+                    changed = edit(row) { parent -> sources.any { it.getString("id") == parent } }
+                    if (old == null) sources.add(row)
+                    if (changed) {
+                        row.put("updated", System.currentTimeMillis()).put("updated_by", actor)
+                        data.put("sources", JSONArray(sources))
+                    }
+                }
+                row
             }
-            if (index < 0) sources.add(result) else sources[index] = result
-            data.put("sources", JSONArray(sources))
         }
-        AssistantRoom.revision.updateValue(); return result
+        if (changed) AssistantRoom.revision.updateValue()
+        return RoomRecordPolicy.publicRow(result)
     }
 
     /** 待读有效期：论坛帖子两天就凉了，普通材料留七天；也可以自己定 1–30 天。 */
-    fun add(title: String, url: String, summary: String, source: String = "manual", days: Int? = null): JSONObject = synchronized(lock) {
-        require(title.length in 1..200 && summary.length <= 12000)
-        // hy 论坛走 MCP，没有网址，帖子只有编号：写成 hy:thread:编号，自动按论坛两天算
-        val hyThread = HY_THREAD.matchEntire(url.trim())
-        val keep = days ?: if (source == FORUM || hyThread != null) FORUM_DAYS else NORMAL_DAYS
-        require(keep in 1..30) { "待读有效期须为1–30天" }
-        val normalized = if (hyThread != null) "hy:thread:${hyThread.groupValues[1]}" else url.toHttpUrl().newBuilder().fragment(null).build().toString()
-        val id = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray()).joinToString("") { "%02x".format(it) }
-        val existing = if (usesArchive) store.withResearch(role) { it.researchRow("entry", id) ?: JSONObject() } else store.read("reading-entry:$role:$id")
-        if (existing.has("id")) return@synchronized existing
-        val now = System.currentTimeMillis()
-        val result = JSONObject().put("id", id).put("owner", role).put("title", title).put("url", normalized)
-            .put("summary", summary).put("source", if (hyThread != null) FORUM else source).put("added", now).put("expires", now + keep * 86_400_000L)
-            .put("state", "queued").put("material", "summary").put("note", "")
-        if (usesArchive) store.withResearch(role) { it.researchWrite("entry", result) }
-        else store.update("reading-entry:$role:$id") { data -> result.keys().forEach { data.put(it, result.get(it)) } }
-        index(result)
-        return@synchronized result
+    fun add(title: String, url: String, summary: String, source: String = "manual", days: Int? = null, ai: Boolean = false): JSONObject = synchronized(lock) {
+        removals.locked {
+            require(title.length in 1..200 && summary.length <= 12000)
+            // hy 论坛走 MCP，没有网址，帖子只有编号：写成 hy:thread:编号，自动按论坛两天算
+            val hyThread = HY_THREAD.matchEntire(url.trim())
+            val keep = days ?: if (source == FORUM || hyThread != null) FORUM_DAYS else NORMAL_DAYS
+            require(keep in 1..30) { "待读有效期须为1–30天" }
+            val normalized = if (hyThread != null) "hy:thread:${hyThread.groupValues[1]}" else url.toHttpUrl().newBuilder().fragment(null).build().toString()
+            fun digest(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+            val urlId = digest(normalized)
+            val pointer = "reading-generation:$role:$urlId"
+            val previous = store.read(pointer).optString("current", urlId)
+            RoomRecordPolicy.validateId("entry", previous)
+            val imported = source !in setOf("manual", FORUM)
+            if (imported && !this@ReadingRoom.source(source).optBoolean("enabled")) error("来源已暂停。")
+            val existing = if (usesArchive) store.withResearch(role) {
+                if (it.researchDeleted("entry", previous)) JSONObject().put("_room_deleted", true)
+                else it.researchRow("entry", previous) ?: JSONObject()
+            } else store.read("reading-entry:$role:$previous")
+            if (existing.has("id") && !existing.optBoolean("_room_deleted")) {
+                check(existing.getString("id") == previous && existing.getString("owner") == role &&
+                    existing.getString("url") == normalized) { "资料归属或来源不符。" }
+                return@locked RoomRecordPolicy.publicRow(existing)
+            }
+            // Only an explicit add starts another incarnation. Keep the old ID
+            // retired so old references and archived versions stay isolated.
+            val retired = existing.optBoolean("_room_deleted") || previous != urlId || removals.retiredEntry(previous)
+            if (retired && imported) return@locked JSONObject().put("id", previous).put("deleted", true)
+            val instance = UUID.randomUUID().toString()
+            val id = if (retired) digest("$urlId:$instance") else urlId
+            val savedTitle = if (imported) title else RoomRecordPolicy.normalize(title)
+            val savedSummary = if (imported) summary else RoomRecordPolicy.normalize(summary)
+            require(savedTitle.length <= 200 && savedSummary.length <= 12000) { "补年后名称或摘要过长。" }
+            val now = System.currentTimeMillis()
+            val result = JSONObject().put("id", id).put("entry_instance", instance).put("owner", role).put("title", savedTitle).put("url", normalized)
+                .put("added_by", if (ai) role else "user").put("summary", savedSummary).put("source", if (hyThread != null) FORUM else source).put("added", now).put("expires", now + keep * 86_400_000L)
+                .put("state", "queued").put("material", "summary").put("note", "")
+            if (retired) store.update(pointer) { it.put("current", id) }
+            if (usesArchive) store.withResearch(role) { it.researchWrite("entry", result) }
+            else store.update("reading-entry:$role:$id") { data -> result.keys().forEach { data.put(it, result.get(it)) } }
+            index(result)
+            result
+        }
     }
 
-    private fun index(entry: JSONObject) {
-        if (usesArchive) { AssistantRoom.revision.updateValue(); return }
+    private fun index(entry: JSONObject): Unit = removals.locked {
+        if (usesArchive) { AssistantRoom.revision.updateValue(); return@locked }
+        val current = yearRecord("entry", entry.getString("id")) ?: return@locked
         store.update(scope) { data ->
             val old = data.optJSONArray("entries").objects().filter { it.getString("id") != entry.getString("id") }
-            val brief = JSONObject(entry.toString()).also { it.remove("body"); it.remove("page_blocks"); it.remove("summary"); it.remove("note"); it.remove("receipts") }
+            val brief = RoomRecordPolicy.publicRow(current).also { it.remove("user_note"); it.remove("body"); it.remove("page_blocks"); it.remove("summary"); it.remove("note"); it.remove("receipts") }
             val all = old + brief
             // Only the pending queue expires; read materials and notes remain on disk and in history.
             val history = all.filter { it.optString("state") in setOf("read", "saved") }
@@ -143,8 +261,13 @@ class ReadingRoom(private val context: Context, private val role: String) {
         }
         AssistantRoom.revision.updateValue()
     }
-    fun entry(id: String): JSONObject = (if (usesArchive) store.withResearch(role) { it.researchRow("entry", id) ?: JSONObject() }
-        else store.read("reading-entry:$role:$id")).also { check(it.has("id")) { "资料不存在或不属于当前助手" } }
+    internal fun entryOrNull(id: String): JSONObject? = yearRecord("entry", id)?.let(RoomRecordPolicy::publicRow)?.also { row ->
+        val origin = row.optString("source")
+        if (origin.isNotBlank() && origin !in setOf("manual", FORUM) && yearRecord("source", origin) == null)
+            row.put("source_unavailable", true)
+    }
+
+    fun entry(id: String): JSONObject = checkNotNull(entryOrNull(id)) { "资料已删除或不属于当前助手。" }
     fun open(id: String, part: String, ai: Boolean): JSONObject = synchronized(lock) {
         require(part in setOf("summary", "body"))
         val data = entry(id)
@@ -168,10 +291,16 @@ class ReadingRoom(private val context: Context, private val role: String) {
         changeEntry(id) {
             // User annotations are separate from the assistant's own reading reflection.
             val now = System.currentTimeMillis()
-            it.put(if (ai) "note" else "user_note", text).put("state", "saved").put("noted_at", now)
+            val part = if (ai) "note" else "user_note"
+            val normalized = RoomRecordPolicy.normalize(text, it.optString(part))
+            require(normalized.length <= 6000) { "补年后批注超过6000字。" }
+            RoomRecordPolicy.advance(it, "entry")
+            RoomRecordPolicy.advance(it, part)
+            RoomRecordPolicy.edited(it, part)
+            it.put(part, normalized).put("state", "saved").put("noted_at", now)
                 .put(if (ai) "ai_note_at" else "user_note_at", now)
             if (usesArchive) it.put("updated_by", if (ai) role else "user")
-        }.also { index(it) }
+        }.also { index(it) }.let(RoomRecordPolicy::publicRow)
     }
     fun skip(id: String) = synchronized(lock) {
         check(entry(id).optString("state") == "queued") { "已读材料与随记保留在历史中，无需从待读移开" }
@@ -182,15 +311,23 @@ class ReadingRoom(private val context: Context, private val role: String) {
         require(text.isNotBlank() && text.length <= 2000) { "进度须为1–2000字" }
         if (usesArchive) return store.withResearch(role) { archive ->
             val source = archive.researchRow("source", id) ?: error("来源不存在")
-            source.put("progress", text).put("progress_at", System.currentTimeMillis()).put("updated", System.currentTimeMillis()).put("updated_by", role)
-            archive.researchWrite("source", source).also { AssistantRoom.revision.updateValue() }
+            val saved = RoomRecordPolicy.normalize(text, source.optString("progress"))
+            RoomRecordPolicy.advance(source, "source")
+            require(saved.length <= 2000) { "补年后进度超过2000字。" }
+            RoomRecordPolicy.edited(source, "progress")
+            source.put("progress", saved).put("progress_at", System.currentTimeMillis()).put("updated", System.currentTimeMillis()).put("updated_by", role)
+            RoomRecordPolicy.publicRow(archive.researchWrite("source", source)).also { AssistantRoom.revision.updateValue() }
         }
         lateinit var result: JSONObject
         store.update(scope) { data ->
             val sources = data.optJSONArray("sources").objects()
             val source = sources.firstOrNull { it.getString("id") == id } ?: error("来源不存在")
-            source.put("progress", text.trim()).put("progress_at", System.currentTimeMillis())
-            result = source
+            val saved = RoomRecordPolicy.normalize(text.trim(), source.optString("progress"))
+            RoomRecordPolicy.advance(source, "source")
+            require(saved.length <= 2000) { "补年后进度超过2000字。" }
+            RoomRecordPolicy.edited(source, "progress")
+            source.put("progress", saved).put("progress_at", System.currentTimeMillis())
+            result = RoomRecordPolicy.publicRow(source)
             data.put("sources", JSONArray(sources))
         }
         AssistantRoom.revision.updateValue(); return result
@@ -237,7 +374,7 @@ class ReadingRoom(private val context: Context, private val role: String) {
             val title = item.selectFirst("title")?.text().orEmpty().take(200)
             if (resolved != null && title.isNotBlank()) {
                 val summary = Jsoup.parse(item.selectFirst("description, summary, content")?.text().orEmpty()).text().take(12000)
-                add(title, resolved, summary, source.getString("id")); count++
+                if (!add(title, resolved, summary, source.getString("id"), ai = ai).optBoolean("deleted")) count++
             }
         }
         checked(id)
@@ -255,6 +392,7 @@ class ReadingRoom(private val context: Context, private val role: String) {
         check(body.isNotBlank()) { "网页未提供可读取的正文" }
         synchronized(lock) {
             changeEntry(id) {
+                RoomRecordPolicy.advance(it, "entry")
                 // A parsed page may omit dynamic/paywalled content; never label the original work fully read.
                 it.put("body", body).put("page_blocks", blocks).put("material", "partial").put("fetched", System.currentTimeMillis()).put("resolved_url", url)
             }

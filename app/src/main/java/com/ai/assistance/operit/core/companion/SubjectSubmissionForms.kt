@@ -442,7 +442,7 @@ internal object SubjectSubmissionForms {
             "companion_explore"->mapOf("schedule" to "minutes purpose","pause" to "")
             "companion_library"->mapOf("save" to "title category kind content tags source_path","category" to "category","theme" to "query tags")
             "companion_todo"->mapOf("save" to "title content urgency horizon status details","comment" to "content","submit" to "minutes","feel" to "content","thought" to "content choice minutes parent_id","distill" to "content")
-            "companion_diary"->mapOf("save" to "date title text")
+            "companion_diary"->mapOf("save" to "date title text", "delete" to "confirm")
             else->emptyMap()
         }
         if(op==null) return JSONObject().put("operations",JSONArray(fields.keys.toList()))
@@ -467,8 +467,13 @@ internal object SubjectSubmissionForms {
                     JSONObject().put("source_choices", sourceChoices(frame.copy(materialSources=available))))
             }
         }
+        if (tool == "companion_diary" && op == "delete") {
+            requiredId(target, "先用 get 核对日记及当前版本，顶层 id 填日记编号")
+            template.put("id", target).put("confirm", false)
+        }
         if(tool=="companion_diary" && target!=null) template.put("expected_version",AssistantRoom(context,actor).diary(target).getLong("version"))
         val guide = when {
+            op == "delete" && tool == "companion_diary" -> "仅本人日记。核对当前 id 和 expected_version 后，确定删除才把 confirm 改为 true。"
             op == "predict" -> "request_id 用本轮 prediction.ticket，minutes 填1至30的整数，purpose 最多500字。已预约成功不重复提交。"
             op == "save" && tool == "companion_library" -> "必填 title、category、kind。新建还需 content 或 source_path。移动分类时，未填正文和标签会保留。"
             op == "save" && tool == "companion_todo" -> "新建需 title。更新只填要改的项，保留 details.expected_version。details 作为 JSON 对象参数提交。"

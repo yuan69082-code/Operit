@@ -1,6 +1,8 @@
 package com.ai.assistance.operit.data.repository
 
 import android.content.Context
+import com.ai.assistance.operit.core.chronology.MemoryYearText
+import com.ai.assistance.operit.core.chronology.YearRevisionJournal.Snapshot
 import androidx.compose.ui.graphics.Color
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.data.db.ObjectBoxManager
@@ -926,13 +928,13 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
             row.folderPath = normalizeFolderPath(node.folder ?: previous?.folderPath)
             node.credibility?.let { row.credibility = it.coerceIn(0f, 1f) }
             node.importance?.let { row.importance = it.coerceIn(0f, 1f) }
-            row.embedding = if (plan.replica) null else generateEmbedding(generateTextForEmbedding(row), cloudConfig)
+            row.embedding = if (plan.replica || plan.yearRevision) null else generateEmbedding(generateTextForEmbedding(row), cloudConfig)
             prepared[node.title] = row
         }
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         val changed = mutableListOf<Memory>()
         val removed = mutableListOf<Memory>()
-        store.runInTx {
+        val commit = Runnable {
             if (!extractionApplied(plan.receipt)) {
                 // A concurrent tool edit, delete or same-name insert invalidates the whole plan.
                 for ((title, old) in targets) {
@@ -986,7 +988,8 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
                     }
                     if (plan.boundedDailyIndex) {
                         val key = "daily:embedding_model"
-                        val value = com.ai.assistance.operit.core.memory.DailyMemoryIndex.fingerprint(cloudConfig)
+                        val value = if (plan.yearRevision) MemoryYearText.LOCAL_INDEX
+                            else com.ai.assistance.operit.core.memory.DailyMemoryIndex.fingerprint(cloudConfig)
                         val property = row.properties.firstOrNull { it.key == key }
                         if (property == null) row.properties.add(MemoryProperty(key = key, value = value))
                         else { property.value = value; propertyBox.put(property) }
@@ -1044,6 +1047,10 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
                         .mapNotNull { it.embedding?.vector?.size }.distinct())).toString()))
             }
         }
+        // Embedding preparation may suspend. Revalidate immediately at commit,
+        // excluding a concurrent grant change only during the local transaction.
+        if (source?.binding == null) store.runInTx(commit)
+        else source.commitBound(context, profileId) { store.runInTx(commit) }
         finishExtractionIndexes(plan.receipt)
         changed
     }
@@ -1055,6 +1062,11 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
      */
     suspend fun saveMemory(memory: Memory, sourceWindow: MemoryHistory.SourceWindow? = null): Long = withContext(Dispatchers.IO){
         val expectedVersion = if (memory.id > 0) MemoryHistory.version(memory) else null
+        if (!memory.isDocumentNode && MemoryYearText.isProse(memory.contentType)) {
+            val old = if (memory.id > 0) memoryBox.get(memory.id) else null
+            memory.title = if (old == null) MemoryYearText.forSave(memory.title) else MemoryYearText.edited(old.title, memory.title)
+            memory.content = if (old == null) MemoryYearText.forSave(memory.content) else MemoryYearText.edited(old.content, memory.content)
+        }
         val cloudConfig = searchSettingsPreferences.loadCloudEmbedding()
         val previousDimension = memory.id.takeIf { it > 0L }
             ?.let { existingId -> memoryBox.get(existingId)?.embedding?.vector?.size }
@@ -1391,6 +1403,7 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
     internal suspend fun repairDailyEmbedding(actor: String, uuid: String) {
         val old=requireNotNull(findMemoryByUuid(uuid))
         require(old.properties.any { it.key=="daily:actor" && it.value==actor })
+        if (old.properties.any { it.key == "daily:embedding_model" && it.value == MemoryYearText.LOCAL_INDEX }) return
         val version=MemoryHistory.version(old)
         val config=searchSettingsPreferences.loadCloudEmbedding(); require(config.isReady())
         val embedding=cloudEmbeddingService.generateEmbeddingOrThrow(config,generateTextForEmbedding(old))
@@ -1405,6 +1418,87 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
             memoryBox.put(current)
         }
         com.ai.assistance.operit.core.memory.DailyMemoryIndex(context).publish(requireNotNull(findMemoryByUuid(uuid)),model)
+    }
+
+    /** Local year review handles only ordinary text and the app's editable chunk copies.
+     * The external file, source excerpts, path, tags, aliases and existing revisions stay intact. */
+    internal fun yearPage(offset: Long): List<Memory> = memoryBox.query().order(Memory_.id).build().use {
+        it.find(offset, 48L)
+    }
+
+    private fun yearProperty(key: String): MemoryProperty? = propertyBox.query(
+        MemoryProperty_.key.equal(key, QueryBuilder.StringOrder.CASE_SENSITIVE)).build().use { it.findUnique() }
+
+    internal fun yearNote(row: Memory): Snapshot? {
+        if (row.isDocumentNode || isFolderPlaceholderMemory(row) || row.properties.any { it.key.startsWith("daily:") } ||
+            !MemoryYearText.isProse(row.contentType)) return null
+        return Snapshot(row.id.toString() + ":" + MemoryHistory.version(row) + ":" + row.updatedAt.time,
+            MemoryYearText.join(row.title, row.content))
+    }
+
+    private fun chunkKey(owner: Memory, chunk: DocumentChunk) =
+        "year:chunk:" + owner.id + ":" + chunk.id
+
+    internal fun yearChunk(owner: Memory, chunk: DocumentChunk): Snapshot {
+        require(owner.isDocumentNode && chunk.memory.targetId == owner.id)
+        val stamp = yearProperty(chunkKey(owner, chunk))?.value ?: "0"
+        return Snapshot(owner.id.toString() + ":" + chunk.id + ":" + stamp, chunk.content)
+    }
+
+    private fun bumpChunk(owner: Memory, chunk: DocumentChunk) {
+        val key = chunkKey(owner, chunk)
+        val counter = yearProperty(key) ?: MemoryProperty(key = key, value = "0")
+        counter.value = Math.addExact(counter.value.toLong(), 1L).toString()
+        propertyBox.put(counter)
+    }
+
+    internal fun reviseYear(uuid: String, chunkId: Long?, expected: Snapshot, replacement: String, mutation: String): String? {
+        val key = "year:change:$mutation"
+        val request = MemoryHistory.digest(JSONArray(listOf(uuid, chunkId, expected.version, expected.text, replacement)).toString())
+        var receipt: JSONObject? = null
+        store.runInTx {
+            val prior = yearProperty(key)
+            if (prior != null) {
+                receipt = JSONObject(prior.value).also { require(it.getString("request") == request) }
+                return@runInTx
+            }
+            val row = memoryBox.query(Memory_.uuid.equal(uuid, QueryBuilder.StringOrder.CASE_SENSITIVE))
+                .build().use { it.findUnique() } ?: return@runInTx
+            val result = JSONObject().put("request", request)
+            val version = if (chunkId == null) {
+                if (yearNote(row) != expected) return@runInTx
+                val (title, text) = MemoryYearText.split(row.title, row.content, replacement)
+                if (title != row.title && memoryBox.query(Memory_.title.equal(title, QueryBuilder.StringOrder.CASE_SENSITIVE))
+                        .build().use { it.count() > 0 }) return@runInTx
+                row.properties.add(MemoryHistory.snapshot(row, MemoryYearText.REASON, "repair"))
+                result.put("dimension", row.embedding?.vector?.size ?: 0)
+                row.title = title
+                row.content = text
+                row.updatedAt = Date()
+                row.embedding = null
+                memoryBox.put(row)
+                checkNotNull(yearNote(row)).version
+            } else {
+                val chunk = chunkBox.get(chunkId) ?: return@runInTx
+                if (!row.isDocumentNode || chunk.memory.targetId != row.id || yearChunk(row, chunk) != expected)
+                    return@runInTx
+                chunk.content = replacement
+                chunk.embedding = null
+                chunkBox.put(chunk)
+                bumpChunk(row, chunk)
+                result.put("document", row.id)
+                yearChunk(row, chunk).version
+            }
+            receipt = result.put("version", version)
+            propertyBox.put(MemoryProperty(key = key, value = result.toString()))
+        }
+        val saved = receipt ?: return null
+        // Local HNSW only. Replaying a committed mutation also repairs an interrupted invalidation.
+        if (saved.has("document")) {
+            val owner = memoryBox.get(saved.getLong("document"))
+            if (owner != null && owner.uuid == uuid && owner.isDocumentNode) rebuildDocumentChunkIndex(owner)
+        } else rebuildAffectedMemoryVectorIndices(listOf(saved.getInt("dimension")))
+        return saved.getString("version")
     }
 
     /** Only ordinary private notes use this channel. Daily publications and document chunks
@@ -1524,7 +1618,7 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
             "layer" to meta.getInt("layer").toString(), "protected" to (meta.getInt("protected") == 1).toString(), "state" to meta.getString("state"),
             "source_at" to meta.getLong("source_at").toString(), "retention" to meta.optString("retention", "active"),
             "links" to (request.optJSONArray("links") ?: JSONArray()).toString(), "state_refs" to (request.optJSONArray("state_refs") ?: JSONArray()).toString(),
-            "embedding_model" to "restore:needs_rebuild")
+            "embedding_model" to if (MemoryYearText.yearPublication(request)) MemoryYearText.LOCAL_INDEX else "restore:needs_rebuild")
         properties.forEach { (key, value) -> row.properties.add(MemoryProperty(key = "daily:" + key, value = value)) }
         val evidence = request.getJSONArray("evidence")
         for(i in 0 until minOf(12,evidence.length())) {
@@ -2273,15 +2367,20 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
      */
     suspend fun updateChunk(chunkId: Long, newContent: String) = withContext(Dispatchers.IO) {
         val chunk = chunkBox.get(chunkId) ?: return@withContext
-        val cloudConfig = searchSettingsPreferences.loadCloudEmbedding()
-
-        chunk.content = newContent
-        chunk.embedding = generateEmbedding(newContent, cloudConfig)
-        chunkBox.put(chunk)
-        val owner = chunk.memory.target
-        if (owner != null) {
-            rebuildDocumentChunkIndex(owner, forcedDimension = chunk.embedding?.vector?.size)
+        val owner = requireNotNull(chunk.memory.target)
+        val before = yearChunk(owner, chunk)
+        if (before.text == newContent) return@withContext
+        val content = MemoryYearText.edited(before.text, newContent)
+        val embedding = generateEmbedding(content, searchSettingsPreferences.loadCloudEmbedding())
+        store.runInTx {
+            val current = requireNotNull(chunkBox.get(chunkId)) { "文档段落已删除" }
+            require(yearChunk(owner, current) == before) { "文档段落已修改，请重新读取。" }
+            current.content = content
+            current.embedding = embedding
+            chunkBox.put(current)
+            bumpChunk(owner, current)
         }
+        rebuildDocumentChunkIndex(owner, forcedDimension = embedding?.vector?.size)
     }
 
     suspend fun addMemoryToIndex(memory: Memory) = withContext(Dispatchers.IO) {
@@ -2735,8 +2834,11 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
         val previousDimension = memory.embedding?.vector?.size
         val sanitizedCredibility = newCredibility.coerceIn(0.0f, 1.0f)
         val sanitizedImportance = newImportance.coerceIn(0.0f, 1.0f)
-        val titleChanged = memory.title != newTitle
-        val contentChanged = memory.content != newContent
+        val prose = !memory.isDocumentNode && MemoryYearText.isProse(newContentType)
+        val checkedTitle = if (prose) MemoryYearText.edited(memory.title, newTitle) else newTitle
+        val checkedContent = if (prose) MemoryYearText.edited(memory.content, newContent) else newContent
+        val titleChanged = memory.title != checkedTitle
+        val contentChanged = memory.content != checkedContent
         val credibilityChanged = memory.credibility != sanitizedCredibility
         val importanceChanged = memory.importance != sanitizedImportance
 
@@ -2748,8 +2850,8 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
 
         // 更新记忆属性
         memory.apply {
-            title = newTitle
-            content = newContent
+            title = checkedTitle
+            content = checkedContent
             contentType = newContentType
             source = newSource
             credibility = sanitizedCredibility
@@ -2820,8 +2922,8 @@ class MemoryRepository(private val context: Context, private val profileId: Stri
             store.runInTx {
                 // 2. Create the new merged memory (without embedding yet)
                 val mergedMemory = Memory(
-                    title = newTitle,
-                    content = newContent,
+                    title = MemoryYearText.forSave(newTitle),
+                    content = MemoryYearText.forSave(newContent),
                     folderPath = normalizeFolderPath(folderPath),
                     source = "merged_from_memory"
                 )

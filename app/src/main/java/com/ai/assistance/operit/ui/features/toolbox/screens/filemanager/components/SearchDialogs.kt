@@ -46,7 +46,7 @@ fun SearchDialog(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = onQueryChange,
-                        placeholder = { Text(stringResource(R.string.searching)) },
+                        placeholder = { Text(stringResource(R.string.file_manager_search_hint)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -123,7 +123,7 @@ fun SearchResultsDialog(
                         modifier = Modifier.fillMaxWidth().height(200.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(stringResource(R.string.no_packages_available))
+                        Text(stringResource(R.string.file_manager_no_matching_files))
                     }
                 } else {
                     LazyColumn(

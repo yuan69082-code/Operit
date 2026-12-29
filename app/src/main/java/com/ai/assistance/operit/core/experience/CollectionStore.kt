@@ -1,6 +1,8 @@
 package com.ai.assistance.operit.core.experience
 
 import android.content.Context
+import com.ai.assistance.operit.core.chronology.CalendarYears
+import com.ai.assistance.operit.core.chronology.MaterialEdits
 import android.util.AtomicFile
 import com.ai.assistance.operit.core.tools.javascript.JsEngine
 import com.ai.assistance.operit.data.model.ChatMessage
@@ -36,7 +38,8 @@ class CollectionStore(private val context: Context) {
     fun edit(id: String, title: String, tags: String, content: String, expectedVersion: Long): JSONObject = synchronized(lock) {
         val item = read(id); check(item.getLong("version") == expectedVersion) { "收藏已被修改，请重新打开" }
         require(title.isNotBlank() && title.length <= 200)
-        write(item.put("title", title).put("tags", tags).put("content", content))
+        write(item.put("title", CalendarYears.edited(item.getString("title"), title)).put("tags", tags)
+            .put("content", CalendarYears.edited(item.getString("content"), content)))
     }
     fun promote(id: String): JSONObject = synchronized(lock) {
         val item = read(id)
@@ -56,7 +59,9 @@ class CollectionStore(private val context: Context) {
     fun saveFile(id: String, path: String, content: String, expectedVersion: Long): JSONObject = synchronized(lock) {
         validatePath(path)
         val item = read(id); check(item.getLong("version") == expectedVersion) { "项目已被修改，请重新打开" }
-        item.getJSONObject("files").put(path, content)
+        val files = item.getJSONObject("files")
+        files.put(path, if (path.substringAfterLast('.').lowercase() in setOf("md", "markdown"))
+            CalendarYears.edited(files.optString(path), content) else content)
         write(item)
     }
     fun enableTool(id: String, enabled: Boolean): JSONObject = synchronized(lock) {
@@ -169,7 +174,18 @@ class CollectionStore(private val context: Context) {
         write(item.put("files", files).put("toolEnabled", false))
     }
     fun delete(id: String) = synchronized(lock) { AtomicFile(file(id)).delete(); revision.value++ }
-    private fun write(item: JSONObject): JSONObject {
+    internal fun yearEdit(id: String, role: String, edit: (JSONObject) -> String?): String? = synchronized(lock) {
+        if (!file(id).exists() && !File(file(id).path + ".bak").exists()) return@synchronized null
+        val item = read(id)
+        if (item.getString("role") != role || item.getString("id") != id) return@synchronized null
+        val before = item.toString()
+        val receipt = edit(item) ?: return@synchronized null
+        if (item.toString() != before) write(item, yearEdit = true)
+        receipt
+    }
+
+    private fun write(item: JSONObject, yearEdit: Boolean = false): JSONObject {
+        if (!yearEdit) MaterialEdits.reset(item)
         item.put("updatedAt", System.currentTimeMillis()).put("version", item.optLong("version") + 1)
         val bytes = item.toString().toByteArray()
         require(bytes.size <= 4_000_000) { "单个收藏项目不能超过4MB" }

@@ -147,15 +147,26 @@ class InternalStateStore(private val context: Context) {
     /** Direct entry and streamed import submit immutable candidates, never adopted values.
      * Stable submission IDs checkpoint each item; rerunning an interrupted import reuses the
      * same receipt, including after its candidate was adopted or discarded. */
+    private fun updateCandidate(role: String, source: String, change: (JSONObject) -> Unit) =
+        update(role, source) { data -> EstablishedContent.withCommittedRows(data, change) }
+
     suspend fun submitEstablishedContent(role: String, chat: String, submissionId: String, content: JSONObject,
                                          original: String? = null, sourceLabel: String? = null,
                                          formedAt: Long? = null, replaces: String? = null,
-                                         previousHash: String? = null, expectedTargetVersion: Int? = null): JSONObject = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                         previousHash: String? = null, expectedTargetVersion: Int? = null): JSONObject =
+        submitEstablishedContent(role, chat, submissionId, content, original, sourceLabel, formedAt, replaces,
+            previousHash, expectedTargetVersion, proposeAgainAfter = null)
+
+    internal suspend fun submitEstablishedContent(role: String, chat: String, submissionId: String, content: JSONObject,
+                                         original: String? = null, sourceLabel: String? = null,
+                                         formedAt: Long? = null, replaces: String? = null,
+                                         previousHash: String? = null, expectedTargetVersion: Int? = null,
+                                         proposeAgainAfter: String?): JSONObject = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null) { "助手提交应走正常报告候选入口" }
         requireRecipient(role, chat)
         require(enabled(role) && !recipientScope(role, chat))
         require(submissionId.isNotBlank() && submissionId.length <= 180)
-        val id = InnerStructure.hash("$role:$submissionId")
+        val initialId = InnerStructure.hash("$role:$submissionId")
         val body = JSONObject().put("record", content).put("original", original ?: JSONObject.NULL)
             .put("source_label", sourceLabel ?: JSONObject.NULL).put("formed_at", formedAt ?: JSONObject.NULL)
             .put("replaces", replaces ?: JSONObject.NULL).put("previous_hash", previousHash ?: JSONObject.NULL)
@@ -163,11 +174,11 @@ class InternalStateStore(private val context: Context) {
         val digest = InnerStructure.hash(body)
         var result = JSONObject()
         val objects = CharacterCardManager.getInstance(context).getAllCharacterCards().map { it.id }.toSet() + "user"
-        update(role, "user_established_submission") { data ->
-            val saved = CategoryEvents.row(data, "inner_pending", id)?.getJSONObject("value")
-            if (saved != null) {
-                require(saved.optString("submission_digest") == digest) { "提交标识已存在且内容不同；改写请作为新候选版本提交" }
-                result = JSONObject().put("candidate_id", id).put("saved", true).put("replayed", true)
+        updateCandidate(role, "user_established_submission") { data ->
+            val submission = EstablishedContent.resolve(data, role, initialId, digest, content.getString("id"), proposeAgainAfter)
+            val id = submission.id
+            if (submission.receipt != null) {
+                result = submission.receipt
             } else {
                 val now = System.currentTimeMillis()
                 val refs = JSONArray()
@@ -202,8 +213,7 @@ class InternalStateStore(private val context: Context) {
                 val candidate = pending.getJSONObject(id).put("submission_digest", digest)
                 pending.put(id, candidate)
                 data.put("semantic_revision", Math.addExact(InternalStateEngine.semanticRevision(data), 1L))
-                result = JSONObject().put("candidate_id", id).put("saved", true).put("replayed", false)
-                    .put("notice", "已保存候选；后续正常请求实际读取后才能采用")
+                result = EstablishedContent.receipt(id, "new")
             }
         }
         result
@@ -213,7 +223,7 @@ class InternalStateStore(private val context: Context) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null)
             check(enabled(role) && !requireRecipient(role, chat))
-            update(role, "user_candidate_withdrawal") { data ->
+            updateCandidate(role, "user_candidate_withdrawal") { data ->
                 val prior = requireNotNull(InnerStructure.candidate(data, id)) { "候选不存在或已不再待处理" }
                 require(InnerStructure.hash(prior) == expectedHash) { "候选已变化，请重新打开全文" }
                 val now = System.currentTimeMillis()
@@ -297,6 +307,7 @@ class InternalStateStore(private val context: Context) {
                 val now = System.currentTimeMillis()
                 if (enable) InnerFoundations.install(data, now)
                 data.optJSONObject("foundation_state")?.let { foundation ->
+                    if (!enable || foundation.has("paused_at")) InnerTemporalEffects.beginEpisodeClock(foundation, now)
                     if (!enable) {
                         // Settle each actual old instance once, including session-local ones.
                         // Merely restoring the service is not a psychological wake or rest.
@@ -349,15 +360,23 @@ class InternalStateStore(private val context: Context) {
 
     // Persistence runs on the IO pool: these were called on the main looper and caused the ANRs
     // in anr_reports (CompanionStore.read under InternalStateStore.message).
-    suspend fun message(chat: String, message: ChatMessage) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        messageNow(chat, message)
+    suspend fun message(chat: String, message: ChatMessage, expectedRole: String? = null) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        messageNow(chat, message, expectedRole)
     }
-    private suspend fun messageNow(chat: String, message: ChatMessage) {
+    internal fun spokenMessage(content: String): String =
+        CompanionPolicy.spoken(com.ai.assistance.operit.util.ChatUtils.removeThinkingContent(content))
+            .replace(Regex("<tool(?:_result)?\\b[\\s\\S]*?</tool(?:_result)?>"), " ").trim()
+
+    private suspend fun messageNow(chat: String, message: ChatMessage, expectedRole: String?) {
         if (message.isVariantPreview || message.displayMode != ChatMessageDisplayMode.NORMAL || message.content.isBlank()) return
         if (message.sender !in setOf("user", "ai", "assistant")) return
         if (message.sender != "user" && message.contentStream != null) return
         val metadata = ChatHistoryManager.getInstance(context).getChatMetadata(chat) ?: return
         val group = !metadata.characterGroupId.isNullOrBlank()
+        if (expectedRole != null) {
+            val recipient = if (group) "group:${metadata.characterGroupId}" else metadata.characterCardId
+            if (recipient != expectedRole) return
+        }
         val members = if (group && message.sender == "user") {
             com.ai.assistance.operit.data.preferences.CharacterGroupCardManager.getInstance(context)
                 .getCharacterGroupCard(metadata.characterGroupId!!)?.members.orEmpty().map { it.characterCardId }
@@ -365,8 +384,7 @@ class InternalStateStore(private val context: Context) {
         val author = if (group && message.sender != "user") com.ai.assistance.operit.core.group.GroupProvenance.author(context, chat, message) else null
         val actors = InternalStateEvents.actors(group, message.sender == "user", metadata.characterCardId, members, author)
         // Strip tool markup/thinking before recording the actual reply; tools are separate facts.
-        val spoken = CompanionPolicy.spoken(com.ai.assistance.operit.util.ChatUtils.removeThinkingContent(message.content))
-            .replace(Regex("<tool(?:_result)?\\b[\\s\\S]*?</tool(?:_result)?>"), " ").trim()
+        val spoken = spokenMessage(message.content)
         if (spoken.isBlank()) return
         actors.distinct().forEach { actor ->
             event(actor, chat, "message:$chat:${message.sender}:${message.timestamp}",
@@ -1082,8 +1100,8 @@ class InternalStateStore(private val context: Context) {
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { AppLogger.e("InternalState", "后台事实状态记录失败；不重跑已完成活动", failure) }
         }
-        suspend fun noteMessage(context: Context, chat: String, message: ChatMessage) {
-            try { InternalStateStore(context).message(chat, message) }
+        suspend fun noteMessage(context: Context, chat: String, message: ChatMessage, expectedRole: String? = null) {
+            try { InternalStateStore(context).message(chat, message, expectedRole) }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { AppLogger.e("InternalState", "消息状态记录失败", failure) }
         }

@@ -2,6 +2,7 @@ package com.ai.assistance.operit.core.companion
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -49,21 +50,46 @@ internal object PrivateTimePolicy {
             .put("items", JSONArray().put(changed)), old, now)
     }
 
-    fun window(c: JSONObject, date: LocalDate): Window {
-        val zone = ZoneId.of(c.getString("zone"))
-        val start = LocalTime.parse(c.getString("start"))
-        val end = LocalTime.parse(c.getString("end"))
-        // Equal boundaries explicitly represent a full day.
-        return Window(date.toString(), date.atTime(start).atZone(zone).toInstant().toEpochMilli(),
-            (if (end <= start) date.plusDays(1) else date).atTime(end).atZone(zone).toInstant().toEpochMilli())
+    fun window(c: JSONObject, date: LocalDate): Window = window(ZoneId.of(c.getString("zone")), date,
+        LocalTime.parse(c.getString("start")), LocalTime.parse(c.getString("end")))
+
+    /** Both endpoints are local choices. Keep the earlier offset in overlaps and java.time's
+     * gap shift. Only when that shift inverts the interval do we retain its requested length. */
+    fun window(zone: ZoneId, date: LocalDate, start: LocalTime, end: LocalTime): Window {
+        if (start == LocalTime.MIDNIGHT && end == start) return Window(date.toString(),
+            date.atStartOfDay(zone).toInstant().toEpochMilli(), date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
+        val from = date.atTime(start)
+        val until = (if (end <= start) date.plusDays(1) else date).atTime(end) // equal means a full day
+        val resolved = from.atZone(zone)
+        val at = resolved.toInstant().toEpochMilli()
+        // A missing date (or missing last hour) cannot become tomorrow's second reservation.
+        if (resolved.toLocalDate() != date) return Window(date.toString(), at, at)
+        var stop = until.atZone(zone).toInstant().toEpochMilli()
+        if (stop <= at && resolved.toLocalDateTime() != from) stop = at + Duration.between(from, until).toMillis()
+        if (end > start) stop = minOf(stop, date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
+        return Window(date.toString(), at, stop)
+    }
+
+    /** The clock face still has 96 labels. Actual reservations use absolute quarter-hour cells. */
+    fun irregularDay(zone: ZoneId, date: LocalDate): JSONObject? {
+        val day = window(zone, date, LocalTime.MIDNIGHT, LocalTime.MIDNIGHT)
+        if (day.end - day.start == 86_400_000L) return null
+        val step = GRID_MINUTES * 60_000L
+        val cells = if (day.end <= day.start) 0 else Math.floorDiv(day.end - 1, step) - Math.floorDiv(day.start, step) + 1
+        return JSONObject().put("start", day.start).put("end", day.end).put("elapsed_grid_count", cells)
+            .put("note", "grid_count 是当地钟面格数。实际时段为 start 至 end（不含）。拨钟跳过重复预约起点时顺延，若结束不再晚于起点则保留原定时长，最迟至当天结束。重叠钟点取第一次。起点落到次日时跳过本次。")
     }
 
     fun upcoming(c: JSONObject, now: Long): Window {
-        val date = Instant.ofEpochMilli(now).atZone(ZoneId.of(c.getString("zone"))).toLocalDate()
-        val yesterday = window(c, date.minusDays(1))
+        val zone = ZoneId.of(c.getString("zone"))
+        val date = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        // Use the previous actual day: a date-line change can remove a whole local date.
+        val yesterday = window(c, date.atStartOfDay(zone).minusNanos(1).toLocalDate())
         if (now in yesterday.start until yesterday.end) return yesterday
         val today = window(c, date)
-        return if (now < today.end) today else window(c, date.plusDays(1))
+        if (today.start < today.end && now < today.end) return today
+        val next = date.plusDays(1).atTime(LocalTime.parse(c.getString("start"))).atZone(zone)
+        return window(c, next.toLocalDate())
     }
 
     fun validateConfig(c: JSONObject) {

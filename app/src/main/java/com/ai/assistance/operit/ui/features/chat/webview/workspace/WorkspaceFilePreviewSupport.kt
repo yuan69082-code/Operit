@@ -6,6 +6,7 @@ import com.ai.assistance.operit.ui.features.chat.webview.LocalWebServer
 import java.io.File
 import java.util.Locale
 
+private const val PRESENTATION_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 private const val LOCAL_WORKSPACE_HOST = "127.0.0.1"
 
 internal fun workspaceMimeTypeForPath(path: String): String {
@@ -46,6 +47,7 @@ internal fun workspaceMimeTypeForPath(path: String): String {
         "xls" -> "application/vnd.ms-excel"
         "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         "pdf" -> "application/pdf"
+        "pptx" -> PRESENTATION_MIME
         else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
             ?: "application/octet-stream"
     }
@@ -87,8 +89,11 @@ internal val OpenFileInfo.isSpreadsheetDocument: Boolean
             ignoreCase = true
         )
 
+internal val OpenFileInfo.isPresentation: Boolean
+    get() = resolvedMimeType.equals(PRESENTATION_MIME, ignoreCase = true)
+
 internal val OpenFileInfo.isReadOnlyDocumentPreviewable: Boolean
-    get() = isPdf || isWordDocument || isSpreadsheetDocument
+    get() = isPdf || isWordDocument || isSpreadsheetDocument || isPresentation
 
 internal val OpenFileInfo.isReadOnlyPreview: Boolean
     get() = isMediaPreviewable || isReadOnlyDocumentPreviewable
@@ -102,6 +107,7 @@ internal fun workspaceShouldOpenAsDirectPreview(path: String): Boolean {
         mimeType.startsWith("audio/", ignoreCase = true) ||
         mimeType.startsWith("video/", ignoreCase = true) ||
         mimeType.equals("application/pdf", ignoreCase = true) ||
+        mimeType.equals(PRESENTATION_MIME, ignoreCase = true) ||
         mimeType.equals("application/msword", ignoreCase = true) ||
         mimeType.equals(
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

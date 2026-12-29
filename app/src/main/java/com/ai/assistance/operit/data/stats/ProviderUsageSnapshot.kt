@@ -40,6 +40,24 @@ data class ProviderUsageSnapshot(
     /** true = 完整快照（null 覆盖旧值）；false = 部分更新（null 保留旧值）。 */
     val completeSnapshot: Boolean = false,
     val source: String,
+    // A contradictory cumulative update revokes the prior value. A missing
+    // field merely omits an update. These markers stay within this attempt.
+    internal val invalidCacheRead: Boolean = false,
+    internal val invalidCacheWrite: Boolean = false,
+    val toolUsePromptTokens: Long? = null,
+    val cacheWriteOneHourTokens: Long? = null,
+    // Numeric source fields only. Never turn a derived component into the
+    // provider's evidence for the next cumulative fragment.
+    internal val suppliedInput: Long? = null,
+    internal val suppliedRead: Long? = null,
+    internal val suppliedMiss: Long? = null,
+    internal val suppliedWrite: Long? = null,
+    internal val suppliedTools: Long? = null,
+    internal val suppliedThoughts: Long? = null,
+    internal val suppliedTotal: Long? = null,
+    internal val invalidFields: Boolean = false,
+    /** A consistent provider total for which the input/output split is incomplete. */
+    val unsplitTotal: Long? = null,
 ) {
     /** 候选输出可用于展示。单独计费的思考量未返回时，不能断言计费输出等于候选输出。 */
     val billableOutputTokens: Long?
@@ -56,8 +74,10 @@ data class ProviderUsageSnapshot(
             cachedInputTokens != null ||
             cacheWriteTokens != null ||
             totalInputTokens != null ||
+            toolUsePromptTokens != null ||
             outputTokens != null ||
-            reasoningTokens != null
+            reasoningTokens != null ||
+            unsplitTotal != null
 }
 
 /**
@@ -113,6 +133,16 @@ object ProviderUsageNormalizer {
     private fun JSONObject.count(key: String): Long? =
         opt(key)?.toString()?.toLongOrNull()?.takeIf { it >= 0L }
 
+    // Some Responses adapters return Chat-style usage. A pair of conflicting
+    // aliases is not a trustworthy total, regardless of its enclosing format.
+    private fun JSONObject.aliasCount(first: String, second: String): Long? = when {
+        isNull(first) -> count(second)
+        isNull(second) -> count(first)
+        else -> count(first)?.takeIf { it == count(second) }
+    }
+
+    private fun JSONObject.invalidCount(key: String) = !isNull(key) && count(key) == null
+
     private fun sumCounts(a: Long, b: Long): Long? =
         if (a <= Long.MAX_VALUE - b) a + b else null
 
@@ -123,34 +153,33 @@ object ProviderUsageNormalizer {
         source: String,
     ): ProviderUsageSnapshot? {
         usage ?: return null
-        val chat = source == SOURCE_OPENAI_CHAT_COMPLETIONS
-        val promptDetails = if (chat) usage.optJSONObject("prompt_tokens_details") else null
+        val promptDetails = usage.optJSONObject("prompt_tokens_details")
         val inputDetails = usage.optJSONObject("input_tokens_details")
-        val deepSeek = providerId == "DEEPSEEK"
+        // Compatible endpoints sometimes return only the DeepSeek pair. An explicit
+        // hit can be validated against the total or a matching hit/miss split.
+        // A lone miss on an unidentified relay does not establish a cache hit.
+        val reported = usage.aliasCount("prompt_tokens", "input_tokens")
+        val hasHitMissCounters = providerId == "DEEPSEEK" || providerId == "SILICONFLOW" ||
+            (usage.has("prompt_cache_hit_tokens") && (reported != null || usage.has("prompt_cache_miss_tokens")))
         val reads = listOfNotNull(
             promptDetails?.count("cached_tokens"),
             inputDetails?.count("cached_tokens"),
             usage.count("cached_tokens"),
-            if (deepSeek) usage.count("prompt_cache_hit_tokens") else null,
+            if (hasHitMissCounters) usage.count("prompt_cache_hit_tokens") else null,
         ).distinct()
         val read = reads.singleOrNull()
-        val miss = if (deepSeek) usage.count("prompt_cache_miss_tokens") else null
-        val reported = if (chat && usage.has("prompt_tokens")) {
-            usage.count("prompt_tokens")
-        } else {
-            usage.count("input_tokens")
+        val miss = if (hasHitMissCounters) usage.count("prompt_cache_miss_tokens") else null
+        // OpenRouter and DashScope include writes in prompt tokens, but use
+        // different detail keys. Other compatible routes retain their pricing.
+        val writeKey = when (providerId) {
+            "OPENROUTER", "OPENAI", "OPENAI_RESPONSES" -> "cache_write_tokens"
+            "ALIYUN" -> "cache_creation_input_tokens"
+            else -> null
         }
-        val total = if (reported == null && read != null && miss != null &&
-            !usage.has("prompt_tokens") && !usage.has("input_tokens")
-        ) sumCounts(read, miss) else reported
-
-        // OpenRouter 的 cache_write_tokens 已含在总输入中。普通兼容接口的
-        // cache_creation_input_tokens 保留作诊断，不能据此假定有独立写入费。
-        val supportsWriteDetail = providerId == "OPENROUTER" || providerId == "OPENAI" || providerId == "OPENAI_RESPONSES"
-        val separateWrite = supportsWriteDetail &&
-            (promptDetails?.has("cache_write_tokens") == true || inputDetails?.has("cache_write_tokens") == true)
+        val separateWrite = writeKey != null &&
+            (promptDetails?.has(writeKey) == true || inputDetails?.has(writeKey) == true)
         val writes = if (separateWrite) {
-            listOfNotNull(promptDetails?.count("cache_write_tokens"), inputDetails?.count("cache_write_tokens"))
+            listOfNotNull(promptDetails?.count(writeKey), inputDetails?.count(writeKey))
         } else {
             listOfNotNull(
                 promptDetails?.count("cache_creation_input_tokens"),
@@ -159,45 +188,59 @@ object ProviderUsageNormalizer {
             )
         }
         val write = writes.distinct().singleOrNull()
-        val billedWrite = if (separateWrite) write else 0L
-        // DeepSeek 的命中与未命中之和必须等于总输入。冲突只撤销拆分，保留总量和输出。
-        val malformedDeepSeekField = deepSeek &&
+        // Conflicts revoke the split, not independently valid totals or output.
+        val malformedHitMiss = hasHitMissCounters &&
             ((usage.has("prompt_cache_hit_tokens") && usage.count("prompt_cache_hit_tokens") == null) ||
                 (usage.has("prompt_cache_miss_tokens") && miss == null))
-        val invalidSplit = malformedDeepSeekField || reads.size > 1 ||
-            (read != null && total != null && read > total) ||
-            (miss != null && total != null && (miss > total || (read != null && total - miss != read))) ||
-            (miss != null && read != null && sumCounts(miss, read) == null) ||
-            (separateWrite && (write == null || (total != null && write > total - (read ?: 0L))))
-        val cached = when {
-            invalidSplit -> null
-            read != null -> read
-            miss != null && total != null -> total - miss
-            else -> null
-        }
-        val uncached = when {
-            invalidSplit -> null
-            miss != null -> miss
-            total != null && cached != null && billedWrite != null -> total - cached - billedWrite
-            else -> null
-        }
+        val invalid = malformedHitMiss || reads.size > 1 ||
+            promptDetails?.invalidCount("cached_tokens") == true ||
+            inputDetails?.invalidCount("cached_tokens") == true || usage.invalidCount("cached_tokens") ||
+            (reported == null && (!usage.isNull("prompt_tokens") || !usage.isNull("input_tokens"))) ||
+            (separateWrite && (write == null || promptDetails?.invalidCount(writeKey) == true ||
+                inputDetails?.invalidCount(writeKey) == true))
         return ProviderUsageSnapshot(
-            uncachedInputTokens = uncached,
-            cachedInputTokens = cached,
-            cacheWriteTokens = write.takeUnless { separateWrite && invalidSplit },
-            totalInputTokens = total,
-            outputTokens = if (chat && usage.has("completion_tokens")) {
-                usage.count("completion_tokens")
-            } else {
-                usage.count("output_tokens")
-            },
+            suppliedInput = reported, suppliedRead = read, suppliedMiss = miss, suppliedWrite = write,
+            invalidFields = invalid,
+            outputTokens = usage.aliasCount("completion_tokens", "output_tokens"),
             reasoningTokens = usage.optJSONObject("completion_tokens_details")?.count("reasoning_tokens")
                 ?: usage.optJSONObject("output_tokens_details")?.count("reasoning_tokens"),
             reasoningIncludedInOutput = true,
             cacheWriteSeparateBilling = separateWrite,
             completeSnapshot = completeSnapshot,
             source = source,
-        ).takeIf { it.hasKnownFields() }
+        ).reconcileChat().takeIf { it.hasKnownFields() || (!completeSnapshot && it.invalidCacheRead) }
+    }
+
+    private fun ProviderUsageSnapshot.reconcileChat(): ProviderUsageSnapshot {
+        val hit = suppliedRead
+        val miss = suppliedMiss
+        val write = suppliedWrite
+        val splitTotal = if (hit != null && miss != null) sumCounts(hit, miss) else null
+        val total = suppliedInput ?: splitTotal.takeUnless { invalidFields }
+        val read = hit ?: if (miss != null && total != null && miss <= total) total - miss else null
+        val conflict = invalidFields ||
+            (hit != null && miss != null && (splitTotal == null || splitTotal != total)) ||
+            (total != null && ((read ?: 0L) > total || (miss ?: 0L) > total ||
+                (write ?: 0L) > total - (read ?: 0L)))
+        val ordinary = when {
+            conflict -> null
+            total != null && read != null -> total - read - if (cacheWriteSeparateBilling) write ?: 0L else 0L
+            !cacheWriteSeparateBilling -> miss
+            else -> null
+        }
+        return copy(
+            totalInputTokens = total,
+            uncachedInputTokens = ordinary,
+            cachedInputTokens = read.takeUnless { conflict },
+            cacheWriteTokens = write.takeUnless { conflict },
+            invalidCacheRead = conflict && !completeSnapshot,
+            invalidCacheWrite = conflict && cacheWriteSeparateBilling && !completeSnapshot,
+            // Complete rows never merge fragments; keep equivalent alias shapes equal.
+            suppliedInput = suppliedInput.takeUnless { completeSnapshot },
+            suppliedRead = suppliedRead.takeUnless { completeSnapshot },
+            suppliedMiss = suppliedMiss.takeUnless { completeSnapshot },
+            suppliedWrite = suppliedWrite.takeUnless { completeSnapshot },
+        )
     }
 
     /**
@@ -214,25 +257,44 @@ object ProviderUsageNormalizer {
     ): ProviderUsageSnapshot? {
         usage ?: return null
         val uncached = usage.count("input_tokens")
-        val cached = listOfNotNull(
+        val details = usage.optJSONObject("input_tokens_details")
+        val reads = listOfNotNull(
             usage.count("cache_read_input_tokens"),
-            usage.optJSONObject("input_tokens_details")?.count("cached_tokens"),
+            details?.count("cached_tokens"),
             usage.count("cached_tokens"),
-        ).distinct().singleOrNull()
+        ).distinct()
+        val invalidRead = reads.size > 1 || usage.invalidCount("cache_read_input_tokens") ||
+            usage.invalidCount("cached_tokens") || details?.invalidCount("cached_tokens") == true
+        val cached = reads.singleOrNull()?.takeUnless { invalidRead }
         // cache_creation_input_tokens 是两档合计，不能与分档重复相加，也不能把其他数值字段算成写入。
         val creation = usage.optJSONObject("cache_creation")
         val shortWrite = creation?.count("ephemeral_5m_input_tokens")
         val longWrite = creation?.count("ephemeral_1h_input_tokens")
-        val cacheWrite = when {
-            usage.has("cache_creation_input_tokens") -> usage.count("cache_creation_input_tokens")
-            shortWrite != null && longWrite != null -> sumCounts(shortWrite, longWrite)
+        val reportedWrite = usage.count("cache_creation_input_tokens")
+        val bothBuckets = shortWrite != null && longWrite != null
+        val bucketTotal = if (bothBuckets) sumCounts(shortWrite, longWrite) else null
+        val conflictingWrite = reportedWrite != null && (
+            (bucketTotal != null && reportedWrite != bucketTotal) ||
+                (shortWrite != null && shortWrite > reportedWrite) ||
+                (longWrite != null && longWrite > reportedWrite)
+            )
+        val invalidWrite = usage.invalidCount("cache_creation_input_tokens") ||
+            creation?.invalidCount("ephemeral_5m_input_tokens") == true ||
+            creation?.invalidCount("ephemeral_1h_input_tokens") == true ||
+            (bothBuckets && bucketTotal == null) || conflictingWrite
+        val cacheWrite = (reportedWrite ?: bucketTotal).takeUnless { invalidWrite }
+        val oneHour = when {
+            cacheWrite == null -> null
+            longWrite != null -> longWrite
+            shortWrite != null -> cacheWrite - shortWrite
+            cacheWrite == 0L -> 0L
             else -> null
         }
         val output = usage.count("output_tokens")
         val totalInput = when {
             // 无缓存字段的兼容接口只给出 input_tokens，继续保留原总数，读写拆分未知。
             !usage.has("cache_read_input_tokens") && !usage.has("cache_creation_input_tokens") &&
-                !usage.has("cache_creation") && cached == null -> uncached
+                !usage.has("cache_creation") && cached == null && !invalidRead -> uncached
             else -> anthropicTotal(uncached, cached, cacheWrite)
         }
         val snapshot =
@@ -248,8 +310,11 @@ object ProviderUsageNormalizer {
                 cacheWriteSeparateBilling = true,
                 completeSnapshot = completeSnapshot,
                 source = SOURCE_ANTHROPIC,
+                cacheWriteOneHourTokens = oneHour,
+                invalidCacheRead = invalidRead,
+                invalidCacheWrite = invalidWrite,
             )
-        return snapshot.takeIf { it.hasKnownFields() }
+        return snapshot.takeIf { it.hasKnownFields() || (!completeSnapshot && (invalidRead || invalidWrite)) }
     }
 
     /** Gemini：`usageMetadata`；`candidatesTokenCount` 为 response candidates token，
@@ -261,28 +326,78 @@ object ProviderUsageNormalizer {
         completeSnapshot: Boolean = false,
     ): ProviderUsageSnapshot? {
         usageMetadata ?: return null
-        val prompt = usageMetadata.count("promptTokenCount")
-        val cached = usageMetadata.count("cachedContentTokenCount")?.takeIf { prompt == null || it <= prompt }
-        val output = usageMetadata.count("candidatesTokenCount")
-        val thoughts = usageMetadata.count("thoughtsTokenCount")
-        val uncached = if (prompt != null && cached != null) prompt - cached else null
-        val snapshot =
-            ProviderUsageSnapshot(
-                uncachedInputTokens = uncached,
-                cachedInputTokens = cached,
-                cacheWriteTokens = null,
-                // 拆分未知时仍保留 provider 明确上报的总输入（费用仅在单价相同时可算）
-                totalInputTokens = prompt,
-                outputTokens = output,
-                reasoningTokens = thoughts,
-                // P1-4：thoughtsTokenCount 独立于 candidatesTokenCount，计费需另行补加
-                reasoningIncludedInOutput = false,
-                // Gemini 无独立缓存写入计费概念
-                cacheWriteSeparateBilling = false,
-                completeSnapshot = completeSnapshot,
-                source = SOURCE_GEMINI,
-            )
-        return snapshot.takeIf { it.hasKnownFields() }
+        val total = usageMetadata.count("totalTokenCount")
+        val result = ProviderUsageSnapshot(
+            suppliedInput = usageMetadata.count("promptTokenCount"),
+            suppliedRead = usageMetadata.count("cachedContentTokenCount"),
+            suppliedTotal = total,
+            suppliedTools = usageMetadata.count("toolUsePromptTokenCount"),
+            suppliedThoughts = usageMetadata.count("thoughtsTokenCount"),
+            outputTokens = usageMetadata.count("candidatesTokenCount"),
+            reasoningIncludedInOutput = false,
+            cacheWriteSeparateBilling = false,
+            completeSnapshot = completeSnapshot,
+            source = SOURCE_GEMINI,
+            invalidCacheRead = usageMetadata.invalidCount("cachedContentTokenCount"),
+            invalidFields = usageMetadata.invalidCount("totalTokenCount") ||
+                usageMetadata.invalidCount("promptTokenCount") ||
+                usageMetadata.invalidCount("candidatesTokenCount") ||
+                usageMetadata.invalidCount("toolUsePromptTokenCount") ||
+                usageMetadata.invalidCount("thoughtsTokenCount"),
+        ).reconcileGoogle()
+        return result.takeIf { it.hasKnownFields() ||
+            (!completeSnapshot && (total != null || it.invalidCacheRead || it.invalidFields)) }
+    }
+
+    private fun ProviderUsageSnapshot.reconcileGoogle(): ProviderUsageSnapshot {
+        // total = prompt (already contains reads) + tool input + candidates + thoughts.
+        // Subtract only non-negative known components. Do not infer either
+        // unknown from a positive remainder when two components are absent.
+        val prompt = suppliedInput
+        val total = suppliedTotal
+        val read = suppliedRead?.takeIf { prompt == null || it <= prompt }
+        var tools = suppliedTools
+        var thoughts = suppliedThoughts
+        var ambiguous = false
+        var conflict = invalidFields && total != null
+        if (total != null && prompt != null && outputTokens != null) {
+            val rest = total - prompt
+            if (rest < outputTokens) {
+                conflict = true
+            } else {
+                val extra = rest - outputTokens
+                when {
+                    tools != null && tools > extra -> conflict = true
+                    thoughts != null && thoughts > extra -> conflict = true
+                    tools != null && thoughts != null -> conflict = conflict || extra - tools != thoughts
+                    tools != null -> thoughts = extra - tools
+                    thoughts != null -> tools = extra - thoughts
+                    extra == 0L -> { tools = 0L; thoughts = 0L }
+                    else -> ambiguous = true
+                }
+            }
+        } else if (total != null && prompt != null) {
+            conflict = conflict || prompt > total || (tools ?: 0L) > total - prompt
+            ambiguous = tools == null && total > prompt
+        }
+        val input = prompt?.takeUnless { conflict || ambiguous }?.let { sumCounts(it, tools ?: 0L) }
+        // A cumulative total is useful even when tools and thoughts cannot be
+        // separated. Validate all lower bounds, without counting reads twice.
+        val unsplit = total?.takeIf { !conflict && (input == null || outputTokens == null || thoughts == null) }
+            ?.takeIf { reported ->
+                var left = reported
+                listOfNotNull(prompt ?: read, tools, outputTokens, thoughts).all { part ->
+                    (part <= left).also { fits -> if (fits) left -= part }
+                }
+            }
+        return copy(
+            unsplitTotal = unsplit,
+            totalInputTokens = input, cachedInputTokens = read,
+            uncachedInputTokens = if (read != null && input != null) input - read else null,
+            toolUsePromptTokens = tools.takeUnless { conflict },
+            reasoningTokens = thoughts.takeUnless { conflict },
+            invalidCacheRead = invalidCacheRead || (suppliedRead != null && read == null),
+        )
     }
 
     /** 本地模型（llama.cpp/MNN）：本地实测计数，缓存分量明确为 0；单次完整上报。 */
@@ -318,14 +433,15 @@ object ProviderUsageNormalizer {
         completeSnapshot: Boolean,
     ): ProviderUsageSnapshot {
         val validInput = input?.takeIf { it >= 0 }
-        val validCachedInput = cachedInput?.takeIf { it >= 0 }
-        val splitIsValid =
-            validInput != null && validCachedInput != null && validCachedInput <= validInput
-        val uncached =
-            if (splitIsValid) validInput!! - validCachedInput!! else null
+        // A partial read can precede the total. Keep it until the same attempt supplies the
+        // denominator. A contradictory count must revoke an earlier read, even on its own.
+        val read = cachedInput?.takeIf {
+            it >= 0 && ((validInput != null && it <= validInput) || (!completeSnapshot && input == null))
+        }
         return ProviderUsageSnapshot(
-            uncachedInputTokens = uncached,
-            cachedInputTokens = validCachedInput.takeIf { splitIsValid },
+            uncachedInputTokens = if (validInput != null && read != null) validInput - read else null,
+            cachedInputTokens = read,
+            invalidCacheRead = cachedInput != null && read == null,
             cacheWriteTokens = null,
             totalInputTokens = validInput,
             outputTokens = output?.takeIf { it >= 0 },
@@ -347,24 +463,56 @@ object ProviderUsageNormalizer {
         if (previous == null || update.completeSnapshot || previous.source != update.source) return update
         val merged = update.copy(
             uncachedInputTokens = update.uncachedInputTokens ?: previous.uncachedInputTokens,
-            cachedInputTokens = update.cachedInputTokens ?: previous.cachedInputTokens,
-            cacheWriteTokens = update.cacheWriteTokens ?: previous.cacheWriteTokens,
+            cachedInputTokens = update.cachedInputTokens ?: previous.cachedInputTokens.takeUnless { update.invalidCacheRead },
+            cacheWriteTokens = update.cacheWriteTokens ?: previous.cacheWriteTokens.takeUnless { update.invalidCacheWrite },
+            invalidCacheRead = update.invalidCacheRead || (update.cachedInputTokens == null && previous.invalidCacheRead),
+            invalidCacheWrite = update.invalidCacheWrite || (update.cacheWriteTokens == null && previous.invalidCacheWrite),
             totalInputTokens = update.totalInputTokens ?: previous.totalInputTokens,
             outputTokens = update.outputTokens ?: previous.outputTokens,
             reasoningTokens = update.reasoningTokens ?: previous.reasoningTokens,
+            toolUsePromptTokens = update.toolUsePromptTokens ?: previous.toolUsePromptTokens,
+            cacheWriteOneHourTokens = update.cacheWriteOneHourTokens ?: previous.cacheWriteOneHourTokens
+                .takeIf { !update.invalidCacheWrite &&
+                    (update.cacheWriteTokens == null || update.cacheWriteTokens == previous.cacheWriteTokens) },
         )
         return when (merged.source) {
+            SOURCE_TOOLPKG -> {
+                // A legacy request-wide snapshot is never a fragment of an explicit attempt.
+                if (previous.completeSnapshot) return update
+                val total = merged.totalInputTokens
+                val read = merged.cachedInputTokens?.takeIf { total == null || it <= total }
+                merged.copy(
+                    cachedInputTokens = read,
+                    uncachedInputTokens = if (total != null && read != null) total - read else null,
+                    invalidCacheRead = merged.invalidCacheRead || (merged.cachedInputTokens != null && read == null),
+                )
+            }
             SOURCE_ANTHROPIC -> {
-                if (merged.cachedInputTokens == null && merged.cacheWriteTokens == null) return merged
+                if (merged.cachedInputTokens == null && merged.cacheWriteTokens == null &&
+                    !merged.invalidCacheRead && !merged.invalidCacheWrite) return merged
                 merged.copy(totalInputTokens = anthropicTotal(
                     merged.uncachedInputTokens, merged.cachedInputTokens, merged.cacheWriteTokens,
                 ))
             }
-            SOURCE_GEMINI -> {
-                val total = merged.totalInputTokens ?: return merged
-                val cached = merged.cachedInputTokens?.takeIf { it <= total }
-                merged.copy(cachedInputTokens = cached, uncachedInputTokens = cached?.let { total - it })
-            }
+            SOURCE_GEMINI -> merged.copy(
+                suppliedInput = update.suppliedInput ?: previous.suppliedInput,
+                suppliedRead = update.suppliedRead ?: previous.suppliedRead.takeUnless { update.invalidCacheRead },
+                suppliedTotal = update.suppliedTotal ?: previous.suppliedTotal,
+                suppliedTools = update.suppliedTools ?: previous.suppliedTools,
+                suppliedThoughts = update.suppliedThoughts ?: previous.suppliedThoughts,
+                invalidFields = update.invalidFields || (previous.invalidFields && update.suppliedTotal == null),
+            ).reconcileGoogle()
+            SOURCE_OPENAI_CHAT_COMPLETIONS, SOURCE_OPENAI_RESPONSES -> merged.copy(
+                suppliedInput = update.suppliedInput ?: previous.suppliedInput
+                    ?: previous.totalInputTokens.takeIf { previous.completeSnapshot },
+                suppliedRead = update.suppliedRead ?: previous.suppliedRead
+                    ?: previous.cachedInputTokens.takeIf { previous.completeSnapshot },
+                suppliedMiss = update.suppliedMiss ?: previous.suppliedMiss,
+                suppliedWrite = update.suppliedWrite ?: previous.suppliedWrite
+                    ?: previous.cacheWriteTokens.takeIf { previous.completeSnapshot },
+                invalidFields = update.invalidFields || (previous.invalidFields && update.suppliedRead == null),
+                cacheWriteSeparateBilling = previous.cacheWriteSeparateBilling || update.cacheWriteSeparateBilling,
+            ).reconcileChat()
             else -> merged
         }
     }

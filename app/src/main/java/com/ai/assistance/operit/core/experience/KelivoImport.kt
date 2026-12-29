@@ -6,6 +6,8 @@ import com.ai.assistance.operit.data.model.*
 import com.ai.assistance.operit.data.preferences.*
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,7 +52,9 @@ class KelivoImport(private val context: Context) {
             }
         } catch (e: Exception) { archive.delete(); throw e }
     }
-    suspend fun apply(plan: Plan): String = withContext(Dispatchers.IO) {
+    suspend fun apply(plan: Plan): String = importLock.withLock { applyLocked(plan) }
+
+    private suspend fun applyLocked(plan: Plan): String = withContext(Dispatchers.IO) {
         val ledger = context.getSharedPreferences("kelivo_import_ledger", Context.MODE_PRIVATE)
         check(!ledger.getBoolean(plan.digest, false)) { "这份备份已经导入" }
         val root = File(context.filesDir, "kelivo_imports/${plan.digest}").apply { mkdirs() }
@@ -101,8 +105,10 @@ class KelivoImport(private val context: Context) {
         for (i in 0 until assistants.length()) {
             val source = assistants.getJSONObject(i); val oldId = source.getString("id")
             val marker = "kelivo:${plan.digest}:$oldId"
-            val existing = cards.getAllCharacterCards().singleOrNull { it.marks == marker }
-            val id = existing?.id ?: cards.createCharacterCard(CharacterCard(id = "", name = source.getString("name"), characterSetting = source.optString("systemPrompt"), marks = marker, description = "Kelivo 导入"))
+            val matches = cards.getAllCharacterCards().filter { it.marks == marker }
+            check(matches.size <= 1) { "存在多张同来源角色卡，请核对导入目标。" }
+            val existing = matches.singleOrNull()
+            val id = existing?.id ?: cards.importCharacterCardText(CharacterCard(id = "", name = source.getString("name"), characterSetting = source.optString("systemPrompt"), marks = marker, description = "Kelivo 导入"))
             roleIds[oldId] = id
             configIds[source.optString("chatModelProvider")]?.let { config ->
                 val model = requireNotNull(models.getModelConfig(config))
@@ -141,16 +147,15 @@ class KelivoImport(private val context: Context) {
                         .put("text", entry.getString("content")).put("always", always).put("depth", entry.optInt("scanDepth", 6).coerceIn(1, 100)).put("priority", entry.optInt("priority")))
                 }
             }
-            if (worldbook.length() > 0 && RoleRules(context).read(id).length() == 0) RoleRules(context).save(id, JSONObject().put("worldbook", worldbook))
+            RoleRules(context).importWorldbook(id, worldbook)
             val memories = setting(plan.settings, "assistant_memories_v1") as? JSONArray ?: JSONArray()
             val library = com.ai.assistance.operit.core.companion.CompanionStore(context)
             for (m in 0 until memories.length()) {
                 val memory = memories.getJSONObject(m)
                 if (memory.optString("assistantId") != oldId || memory.optString("content").isBlank()) continue
                 val sourceTag = "kelivo:${plan.digest}:memory:$m"
-                if (library.entries("role:$id").any { it.optString("title") == sourceTag }) continue
                 val text = memory.getString("content")
-                if (text.length <= 12000) library.saveEntry("role:$id", null, sourceTag, "Kelivo记忆", "knowledge", text, null)
+                if (text.length <= 12000) library.importKelivoMemory(id, sourceTag, text)
                 else warnings.add("${source.getString("name")} 的超长记忆 $m 保留在原备份中，未转换为资料")
             }
             if (source.has("regexRules")) warnings.add("${source.getString("name")} 的Kelivo文字替换规则需在角色规则面板检查后重建")
@@ -194,9 +199,10 @@ class KelivoImport(private val context: Context) {
         }
         if (servers.length() > 0) com.ai.assistance.operit.data.mcp.MCPLocalServer.getInstance(context).mergeConfigFromJson(JSONObject().put("mcpServers", servers).toString()).getOrThrow()
         check(ledger.edit().putBoolean(plan.digest, true).commit())
-        "导入完成：${roleIds.size} 位助手、$imported 个会话、${configIds.size} 个模型配置、${servers.length()} 个关闭状态的MCP。\n原备份已保留。\n" + warnings.joinToString("\n")
+        "导入完成：${roleIds.size} 位助手、$imported 个会话、${configIds.size} 个模型配置、${servers.length()} 个关闭状态的MCP。\n原备份已保留。旧日期按原文导入，可在设置中使用「一键补年份」逐处核对。\n" + warnings.joinToString("\n")
     }
     companion object {
+        private val importLock = Mutex()
         fun timestamp(value: Any?): Long {
             if (value is Number) return value.toLong().let { if (it < 10_000_000_000L) it * 1000 else it }
             if (value is String) { value.toLongOrNull()?.let { return timestamp(it) }; return Instant.parse(value).toEpochMilli() }

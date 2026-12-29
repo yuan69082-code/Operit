@@ -3586,6 +3586,16 @@
     <string name="chat_history_batch_management">批量管理</string>
     <string name="chat_history_selected_actions">操作已选聊天 (%1$d)</string>
     <string name="chat_history_selected_actions_title">已选聊天操作</string>
+    <string name="chat_history_selection_total">累计已选 %1$d 条</string>
+    <string name="chat_history_selection_matches">当前筛选结果 %1$d 条，已选 %2$d 条</string>
+    <string name="chat_history_selection_outside">筛选外还有 %1$d 条已选聊天</string>
+    <string name="chat_history_selection_outside_label">不在当前筛选结果中</string>
+    <string name="chat_history_selection_removed">%1$d 条已选聊天已从聊天列表移除。</string>
+    <string name="chat_history_selection_empty">没有已选聊天。</string>
+    <string name="chat_history_selection_load_failed">暂时无法读取聊天列表。</string>
+    <string name="chat_history_select_all_matches">全选当前结果</string>
+    <string name="chat_history_review_selection">查看已选聊天</string>
+    <string name="chat_history_clear_selected">清空已选</string>
     <string name="chat_memory_rebuild_title">分窗口构建记忆库</string>
     <string name="chat_memory_rebuild_subtitle">可指定时间段，并按有限的原始用户和助手消息窗口依次提取记忆</string>
     <string name="chat_memory_rebuild_window_size">每个窗口的消息数</string>
@@ -6328,6 +6338,9 @@
     <string name="toolreg_list_character_cards_desc">列出所有角色卡</string>
     <string name="toolreg_get_chat_messages_desc">获取对话消息: %1$s%2$s%3$s</string>
     <string name="toolreg_list_files_desc">列出目录内容: %1$s%2$s</string>
+    <string name="toolreg_pdf_pages">"（PDF 第 %1$s 至 %2$s 页）"</string>
+    <string name="toolreg_pdf_pages_from">"（从 PDF 第 %1$s 页起）"</string>
+    <string name="toolreg_first_line_column">"（首行从第 %1$s 列起）"</string>
     <string name="toolreg_read_file_desc">读取文件: %1$s%2$s</string>
     <string name="toolreg_read_file_part_range_lines">行 %1$s-%2$s</string>
     <string name="toolreg_read_file_part_range_from">从行 %1$s 开始</string>
@@ -6891,6 +6904,7 @@
     <string name="folder_navigator_folder">文件夹</string>
     <string name="folder_navigator_all">全部</string>
     <string name="file_manager_main_directory">主目录</string>
+    <string name="file_manager_no_matching_files">未找到匹配的文件或文件夹</string>
     <string name="file_manager_search_failed">搜索失败</string>
     <string name="file_manager_search_error">搜索错误: %1$s</string>
     <string name="workflow_node">节点</string>

@@ -12,7 +12,9 @@ import com.ai.assistance.operit.data.repository.ChatHistoryManager
 import com.ai.assistance.operit.services.ChatServiceCore
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
@@ -169,7 +171,7 @@ class UnifiedAutonomyEntryPointsTest {
         assertEquals(due, prediction.status(role).getLong("at"))
     }
 
-    @Test fun notificationWakeUsesUnifiedAssistantAndStillHonorsCategoryPreference() {
+    @Test fun notificationWakeUsesUnifiedAssistantAndStillHonorsCategoryPreference(): Unit = runBlocking {
         val options = CompanionStore(context)
         options.preferences.edit().putBoolean("proactive_enabled", false).remove("target_role").commit()
         val play = CompanionPlayStore(context)
@@ -183,6 +185,46 @@ class UnifiedAutonomyEntryPointsTest {
         assertEquals(chat, wake.chat)
         assertEquals(1, wake.ids.size)
         play.finishWake(wake, "handled")
+        assertNull(play.claimWake())
+    }
+
+    @Test fun roomClearsOnReassignmentEvenWithoutAnInboxPreferenceChange(): Unit = runBlocking {
+        val other = CharacterCardManager.getInstance(context).createCharacterCard(CharacterCard("", "另一助手"))
+        val dao = com.ai.assistance.operit.data.db.AppDatabase.getDatabase(context).chatDao()
+        val observed = mutableListOf<String?>()
+        withTimeout(10_000L) {
+            RoomLife(context).observe(role, chat).take(3).collect { view ->
+                observed += view?.role
+                when (observed.size) {
+                    1 -> dao.setChatOwner(chat, "另一助手", other, null)
+                    2 -> dao.setChatOwner(chat, "统一日程测试", role, null)
+                }
+            }
+        }
+        assertEquals(listOf(role, null, role), observed)
+    }
+
+    @Test fun reassignmentDoesNotTransferOrConsumeAnOldPrivateWake(): Unit = runBlocking {
+        val other = CharacterCardManager.getInstance(context).createCharacterCard(CharacterCard("", "另一助手"))
+        val dao = com.ai.assistance.operit.data.db.AppDatabase.getDatabase(context).chatDao()
+        val play = CompanionPlayStore(context)
+        play.setPreference(role, "coupon_gift", "wake")
+        play.giftCoupon(role, play.createCoupon(role, "一起看星星", "原助手", 1).getString("id"))
+        assertEquals(chat, AssistantWindowRouter.wakeChat(context, role))
+        dao.setChatOwner(chat, "另一助手", other, null)
+        AssistantWindowRouter.selected(context, other, chat)
+        assertEquals(chat, AssistantWindowRouter.chat(context, role)) // stale stored selection
+        assertEquals(chat, AssistantWindowRouter.wakeChat(context, other))
+        assertNull(AssistantWindowRouter.wakeChat(context, role))
+        assertNull(play.claimWake())
+        dao.setChatOwner(chat, null, role, "now-a-group")
+        assertNull(AssistantWindowRouter.wakeChat(context, role))
+        assertNull(play.claimWake())
+        dao.setChatOwner(chat, "统一日程测试", role, null)
+        val restored = requireNotNull(play.claimWake())
+        assertEquals(role, restored.role)
+        assertEquals(chat, restored.chat)
+        play.finishWake(restored, "handled")
         assertNull(play.claimWake())
     }
 

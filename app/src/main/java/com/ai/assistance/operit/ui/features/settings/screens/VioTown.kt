@@ -23,12 +23,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ai.assistance.operit.R
-import com.ai.assistance.operit.core.companion.CompanionStore
+import com.ai.assistance.operit.core.companion.ContactLedger
 import com.ai.assistance.operit.core.companion.EchoThemes
 import com.ai.assistance.operit.core.companion.ThoughtPool
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /**
  * Vio Life 小镇：首页画面。一栋房子对应一类功能，点房子进对应页面。
@@ -124,7 +128,7 @@ fun VioTownPage(
             else AssistantRoomDialog(role, chat, initialTab = if (key == "library") "阅读角" else "房间") { place = null }
         "tower", "hall" -> CompanionSettingsDialog { place = null }
         "pond" -> TownPond(role) { place = null }
-        "ledger" -> TownLedger(chat) { place = null }
+        "ledger" -> TownLedger(role, chat) { place = null }
         "well" -> TownWell(role) { place = null }
         "workshop" -> TownNote("工坊", "还在装修。工具箱、插件和工作流先在「我的」里找。") { place = null }
     }
@@ -154,19 +158,66 @@ private fun TownPond(role: String?, onDismiss: () -> Unit) {
     }
 }
 
-/** 账房：硬账本里记的数，不靠上下文去数。 */
 @Composable
-private fun TownLedger(chat: String, onDismiss: () -> Unit) {
+internal fun TownLedger(role: String?, chat: String, onDismiss: () -> Unit) {
+    key(role, chat) { TownLedgerPage(role, chat, onDismiss) }
+}
+
+@Composable
+private fun TownLedgerPage(role: String?, chat: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val ledger = remember(chat) { CompanionStore(context).read("ledger:$chat") }
-    TownSheet("账房 · 郑园园专用", onDismiss) {
-        val userAt = ledger.optLong("last_user_at")
-        Text("她上一次发消息：" + if (userAt > 0) at(userAt) else "没有记录")
-        Text("那之后我主动找她、她没回的次数：${ledger.optInt("unanswered")}")
-        ledger.optLong("last_contact_at").takeIf { it > 0 }?.let { Text("我上一次主动开口：${at(it)}") }
-        val open = ledger.optString("open").trim()
-        Text("还没了结的事：" + open.ifBlank { "没有" })
+    var showLegacy by remember { mutableStateOf(false) }
+    val owned = rememberTownLedger(role, chat, legacy = false)
+    TownSheet("账房 · 主动联系", onDismiss) {
+        when {
+            role.isNullOrBlank() || chat.isBlank() -> Text("请先打开一位助手的私聊。")
+            owned == null -> Text("正在读取这个窗口的主动联系记录。")
+            owned.isFailure -> Text("这位助手的联系记录暂时未能读取。", color = MaterialTheme.colorScheme.error)
+            owned.getOrNull()?.length() == 0 -> Text("这位助手在这个窗口暂无主动联系记录。")
+            else -> owned.getOrNull()?.let { TownContactFields(it) }
+        }
+        if (chat.isNotBlank()) {
+            TextButton(onClick = { showLegacy = !showLegacy }) {
+                Text(if (showLegacy) "收起旧记录" else "查看未标明助手的旧记录")
+            }
+        }
+        if (showLegacy) {
+            val old = rememberTownLedger(null, chat, legacy = true)
+            Text("这些旧记录无法确认属于哪位助手。", style = MaterialTheme.typography.bodySmall)
+            when {
+                old == null -> Text("正在读取旧记录。")
+                old.isFailure -> Text("旧记录暂时未能读取。", color = MaterialTheme.colorScheme.error)
+                old.getOrNull()?.length() == 0 -> Text("这个窗口没有未标明助手的旧记录。")
+                else -> old.getOrNull()?.let { TownContactFields(it) }
+            }
+        }
     }
+}
+
+@Composable
+private fun rememberTownLedger(role: String?, chat: String, legacy: Boolean): Result<JSONObject>? {
+    val context = LocalContext.current
+    val result by produceState<Result<JSONObject>?>(null, context, role, chat, legacy) {
+        value = try {
+            Result.success(withContext(Dispatchers.IO) {
+                if (legacy) ContactLedger.legacyForUser(context, chat) else ContactLedger.read(context, role, chat)
+            })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Result.failure(failure)
+        }
+    }
+    return result
+}
+
+@Composable
+private fun TownContactFields(ledger: JSONObject) {
+    val userAt = ledger.optLong("last_user_at")
+    Text("上一次收到你的消息：" + if (userAt > 0) at(userAt) else "没有记录")
+    Text("之后的主动联系未获回复：${ledger.optInt("unanswered")} 次")
+    ledger.optLong("last_contact_at").takeIf { it > 0 }?.let { Text("上一次主动联系：${at(it)}") }
+    Text("尚未了结的事：" + ledger.optString("open").trim().ifBlank { "没有记录" })
 }
 
 /** 回音井：主题和挂在下面的词。 */

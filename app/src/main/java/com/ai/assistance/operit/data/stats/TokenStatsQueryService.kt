@@ -4,13 +4,14 @@ import android.content.Context
 import com.ai.assistance.operit.data.collects.PricingCurrency
 import com.ai.assistance.operit.data.dao.TokenUsageActivityDayRow
 import com.ai.assistance.operit.data.dao.TokenUsageModelAggregateRow
+import com.ai.assistance.operit.data.dao.CacheWriteEvent
 import com.ai.assistance.operit.data.model.TokenStatsModelEntity
 import com.ai.assistance.operit.data.model.normalizeProviderModel
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-/** SQL-backed statistics queries. Only aggregate rows leave Room. */
+/** SQL aggregates plus optional numeric receipts for unsplit totals and write lifetimes. */
 object TokenStatsQueryService {
     suspend fun lifetimeOverview(
         context: Context,
@@ -23,9 +24,12 @@ object TokenStatsQueryService {
                 allModels = params.providerModels == null,
             )
             val prices = dao.getAllStatsModels().toPriceSnapshot()
+            val writes = CacheWriteTimes.load(context, dao, requestRows)
+            val totals = UnsplitTotals.load(context, dao, params, rows = requestRows)
+            val models = buildDisplayModels(requestRows, prices, params, writes, totals)
             TokenStatsLifetimeOverview(
-                totals = combineTotals(requestRows.map { it.toTotals(prices, params) }, params),
-                displayModels = buildDisplayModels(requestRows, prices, params),
+                totals = combineTotals(models.map(TokenStatsDisplayModelBreakdown::totals), params),
+                displayModels = models,
             )
         }
     }
@@ -45,7 +49,9 @@ object TokenStatsQueryService {
                 providerModels = params.providerModels.queryValues(),
                 allModels = params.providerModels == null,
             )
-            val displayModels = buildDisplayModels(modelRows, prices, params)
+            val writes = CacheWriteTimes.load(context, dao, modelRows, range.startMs, range.endMs)
+            val totals = UnsplitTotals.load(context, dao, params, range.startMs, range.endMs, modelRows)
+            val displayModels = buildDisplayModels(modelRows, prices, params, writes, totals)
             val summary = combineTotals(displayModels.map(TokenStatsDisplayModelBreakdown::totals), params)
             val granularity = TokenStatsTimeRanges.granularityFor(range)
             val starts = TokenStatsTimeRanges.bucketStarts(range, granularity, zone)
@@ -60,7 +66,8 @@ object TokenStatsQueryService {
                     providerModels = params.providerModels.queryValues(),
                     allModels = params.providerModels == null,
                 )
-                val models = buildDisplayModels(bucketRows, prices, params)
+                val models = buildDisplayModels(bucketRows, prices, params, writes, totals,
+                    maxOf(range.startMs, bucketStart), bucketEnd)
                 TokenStatsTrendBucket(
                     bucketStartMs = bucketStart,
                     bucketEndMs = bucketEnd,
@@ -107,13 +114,11 @@ object TokenStatsQueryService {
                 providerModels = params.providerModels.queryValues(),
                 allModels = params.providerModels == null,
             )
-            TokenActivitySnapshot(
-                zone = zone,
-                dayTotals =
-                    days.groupBy(TokenUsageActivityDayRow::localDate).mapValues { (_, rows) ->
-                        rows.fold(0L) { total, row -> TokenCostCalculator.saturatedAdd(total, row.tokens) }
-                    }.mapKeys { (date, _) -> LocalDate.parse(date) },
-            )
+            val dayTotals = days.groupBy(TokenUsageActivityDayRow::localDate).mapValues { (_, rows) ->
+                rows.fold(0L) { total, row -> TokenCostCalculator.saturatedAdd(total, row.tokens) }
+            }.mapKeys { (date, _) -> LocalDate.parse(date) }.toMutableMap()
+            UnsplitTotals.load(context, dao, params, range.startMs, range.endMs).addActivity(dayTotals, zone)
+            TokenActivitySnapshot(zone = zone, dayTotals = dayTotals)
         }
     }
 
@@ -121,15 +126,20 @@ object TokenStatsQueryService {
         rows: List<TokenUsageModelAggregateRow>,
         prices: TokenPriceSettingsSnapshot,
         params: TokenStatsQueryParams,
+        writes: List<Pair<CacheWriteEvent, Long>>,
+        totals: UnsplitTotals,
+        start: Long = Long.MIN_VALUE,
+        end: Long = Long.MAX_VALUE,
     ): List<TokenStatsDisplayModelBreakdown> =
         rows.groupBy { row -> displayModelIdFor(row.model) }
             .map { (displayModelId, groupRows) ->
                 val identities = groupRows.map { row ->
+                    val base = row.toTotals(prices, params, CacheWriteTimes.split(writes, row, start, end))
                     TokenStatsIdentityBreakdown(
                         configId = row.configId,
                         provider = row.provider,
                         model = row.model,
-                        totals = row.toTotals(prices, params),
+                        totals = base.copy(totalTokens = totals.include(row, base.totalTokens, start, end)),
                     )
                 }
                 TokenStatsDisplayModelBreakdown(
@@ -146,6 +156,7 @@ object TokenStatsQueryService {
     private fun TokenUsageModelAggregateRow.toTotals(
         prices: TokenPriceSettingsSnapshot,
         params: TokenStatsQueryParams,
+        writeTimes: CacheWriteSplit?,
     ): TokenStatsTotals {
         val usageRow = normalizeLegacyCacheWriteUsage(this)
         val pricingProviderModel = normalizeProviderModel(usageRow.providerModel)
@@ -154,7 +165,11 @@ object TokenStatsQueryService {
             prices.settingFor(pricingProviderModel, usageRow.configId),
         )
         val input = component(usageRow.uncachedInputTokens, usageRow.uncachedInputKnown, usageRow.requests)
-        val cached = component(usageRow.cachedInputTokens, usageRow.cachedInputKnown, usageRow.requests)
+        // Local tokenizers price the full prompt as ordinary input. Their
+        // zero cache charge never measured KV reuse, including on older rows.
+        val local = pricingProviderModel.substringBefore(':') in setOf("MNN", "LLAMA_CPP")
+        val cached = if (local) component(0L, 0L, usageRow.requests)
+            else component(usageRow.cachedInputTokens, usageRow.cachedInputKnown, usageRow.requests)
         val cacheWrite = component(usageRow.cacheWriteTokens, usageRow.cacheWriteKnown, usageRow.requests)
         val totalInput =
             if (usageRow.totalInputKnown > 0L) {
@@ -172,10 +187,11 @@ object TokenStatsQueryService {
             output = output,
             totalTokens = combineComponents(listOf(totalInput, output), usageRow.requests),
             cost = TokenCostCalculator.currentCost(
-                usageRow,
+                if (local) usageRow.copy(cachedInputKnown = usageRow.requests) else usageRow,
                 pricing,
                 params.targetCurrency,
                 params.manualRate,
+                writeTimes,
             ),
         )
     }

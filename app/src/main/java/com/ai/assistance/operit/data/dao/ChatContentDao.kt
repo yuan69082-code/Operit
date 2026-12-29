@@ -74,7 +74,8 @@ data class ChatContentCharacterCount(
 )
 
 data class AssistantActivityRow(val chatId: String, val messageId: Long, val timestamp: Long,
-    val sender: String, val content: String, val completedAt: Long)
+    val sender: String, val content: String, val completedAt: Long,
+    val sourceStart: Int = 0, val variantIndex: Int = 0)
 
 data class AssistantActivityDetail(@Embedded val message: AssistantActivityRow, val totalChars: Int)
 
@@ -106,6 +107,7 @@ abstract class ChatContentDao {
     abstract suspend fun dreamFragment(role: String, summary: Boolean, query: String, from: Long, until: Long, id: Long, start: Int): DreamChatFragment?
 
     @Query("SELECT messages.chatId, messages.messageId, messages.timestamp, messages.sender, " +
+        "0 AS sourceStart, messages.selectedVariantIndex AS variantIndex, " +
         "SUBSTR(CASE WHEN messages.selectedVariantIndex=0 THEN messages.content ELSE selectedVariant.content END,1,1200) AS content, " +
         "CASE WHEN messages.selectedVariantIndex=0 THEN messages.completedAt ELSE selectedVariant.completedAt END AS completedAt " +
         "FROM messages JOIN chats ON chats.id=messages.chatId LEFT JOIN message_variants AS selectedVariant " +
@@ -119,13 +121,14 @@ abstract class ChatContentDao {
     // attachments are excluded before matching, so recall cannot become its own evidence.
     @Query("WITH originals AS (SELECT messages.chatId, messages.messageId, messages.timestamp, messages.sender, " +
         "CASE WHEN messages.selectedVariantIndex=0 THEN messages.content ELSE selectedVariant.content END AS body, " +
-        "messages.completedAt FROM messages JOIN chats ON chats.id=messages.chatId " +
+        "messages.completedAt,messages.selectedVariantIndex AS variantIndex FROM messages JOIN chats ON chats.id=messages.chatId " +
         "LEFT JOIN message_variants AS selectedVariant ON selectedVariant.chatId=messages.chatId " +
         "AND selectedVariant.messageTimestamp=messages.timestamp AND selectedVariant.variantIndex=messages.selectedVariantIndex " +
         "WHERE chats.characterCardId=:role AND (chats.characterGroupId IS NULL OR chats.characterGroupId='') " +
         "AND messages.displayMode='NORMAL' AND messages.sender='user'), " +
         "plain AS (SELECT *, SUBSTR(body,1,CASE WHEN instr(body,'<attachment')>0 THEN instr(body,'<attachment')-1 ELSE length(body) END) AS prose FROM originals) " +
-        "SELECT chatId,messageId,timestamp,sender,completedAt, " +
+        "SELECT chatId,messageId,timestamp,sender,completedAt,variantIndex, " +
+        "MAX(0,instr(LOWER(prose),LOWER(:clue))-161) AS sourceStart, " +
         "SUBSTR(prose,MAX(1,instr(LOWER(prose),LOWER(:clue))-160),900) AS content FROM plain " +
         "WHERE instr(LOWER(prose),LOWER(:clue))>0 " +
         "ORDER BY CASE WHEN :oldest THEN timestamp END ASC, CASE WHEN NOT :oldest THEN timestamp END DESC,messageId LIMIT 6")
@@ -139,6 +142,7 @@ abstract class ChatContentDao {
 
 
     @Query("SELECT messages.chatId, messages.messageId, messages.timestamp, messages.sender, " +
+        ":offset AS sourceStart, messages.selectedVariantIndex AS variantIndex, " +
         "SUBSTR(CASE WHEN messages.selectedVariantIndex=0 THEN messages.content ELSE selectedVariant.content END,:offset+1,2400) AS content, " +
         "LENGTH(CASE WHEN messages.selectedVariantIndex=0 THEN messages.content ELSE selectedVariant.content END) AS totalChars, " +
         "CASE WHEN messages.selectedVariantIndex=0 THEN messages.completedAt ELSE selectedVariant.completedAt END AS completedAt " +

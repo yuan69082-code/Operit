@@ -44,6 +44,7 @@ import com.ai.assistance.operit.util.ChatMarkupRegex
 import com.ai.assistance.operit.util.ChatUtils
 import com.ai.assistance.operit.util.LocaleUtils
 import com.ai.assistance.operit.data.repository.MemoryAutoSaveCandidateRepository
+import com.ai.assistance.operit.data.repository.MemoryTaskBinding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1645,21 +1646,30 @@ class MessageCoordinationDelegate(
             uiStateDelegate.showToast(context.getString(R.string.chat_summarizing_memory))
             return
         }
+        val currentChatId = chatHistoryDelegate.currentChatId.value
+        val requested = chatHistoryDelegate.chatHistories.value.find { it.id == currentChatId }
         coroutineScope.launch {
-            val currentChatId = chatHistoryDelegate.currentChatId.value
-            val runtimeHistory =
-                currentChatId?.let { chatHistoryDelegate.getRuntimeChatHistory(it) }.orEmpty()
-            saveMessagesToMemory(
-                sourceMessages = runtimeHistory,
-                currentChatId = currentChatId,
-                emptyToastMessage = context.getString(R.string.chat_history_empty_no_update)
-            )
+            saveMessagesToMemory(currentChatId, requested)
         }
     }
 
+    private suspend fun requestedMemoryBinding(
+        chatId: String,
+        requested: com.ai.assistance.operit.data.model.ChatHistory?
+    ): MemoryTaskBinding {
+        val actor = resolveRoleCardId(chatId, requested?.takeIf { it.characterGroupId.isNullOrBlank() }?.characterCardId)
+        val binding = requireNotNull(MemoryTaskBinding.capture(context, actor, chatId,
+            resolveRoleCardMemoryProfileOverride(actor))) { MemoryTaskBinding.CHANGED }
+        require(requested == null || requested.characterGroupId?.takeIf { it.isNotBlank() } == binding.group) {
+            MemoryTaskBinding.CHANGED
+        }
+        return binding
+    }
+
     fun enqueueSelectedMessagesForMemoryAutoSave(selectedMessages: List<ChatMessage>) {
+        val currentChatId = chatHistoryDelegate.currentChatId.value
+        val requested = chatHistoryDelegate.chatHistories.value.find { it.id == currentChatId }
         coroutineScope.launch {
-            val currentChatId = chatHistoryDelegate.currentChatId.value
             val userMessages =
                 selectedMessages
                     .sortedBy { it.timestamp }
@@ -1678,23 +1688,19 @@ class MessageCoordinationDelegate(
             }
 
             try {
-                val roleCardId =
-                    resolveRoleCardId(
-                        chatId = currentChatId,
-                        roleCardId = null
-                    )
-                val profileId =
-                    roleCardId?.let { resolveRoleCardMemoryProfileOverride(it) }
-                        ?: preferencesManager.activeMemorySpaceIdFlow.first()
-                MemoryAutoSaveCandidateRepository(context, profileId)
+                require(requested?.characterGroupId.isNullOrBlank()) { "请在群聊里选择接收发言的助手。" }
+                val binding = requestedMemoryBinding(currentChatId, requested)
+                require(binding.group == null) { "请在群聊里选择接收发言的助手。" }
+                val daily = MemoryAutoSaveCandidateRepository(context, binding.profile)
                     .enqueueSelectedUserMessages(
+                        binding = binding,
                         chatId = currentChatId,
                         triggerMessageTimestamps = userMessages.map { it.timestamp }
                     )
                 uiStateDelegate.showToast(
-                    context.getString(
+                    if (daily) "已交给当前助手的当日记忆收集器，尚未确认入库。" else context.getString(
                         R.string.chat_selected_messages_added_to_memory_queue,
-                        userMessages.size
+                        userMessages.distinctBy { it.timestamp }.size
                     )
                 )
             } catch (e: CancellationException) {
@@ -1712,49 +1718,42 @@ class MessageCoordinationDelegate(
     }
 
     private suspend fun saveMessagesToMemory(
-        sourceMessages: List<ChatMessage>,
         currentChatId: String?,
-        emptyToastMessage: String,
-        lastContentOverride: String? = null
+        requested: com.ai.assistance.operit.data.model.ChatHistory?
     ) {
         val enhancedAiService = getEnhancedAiService()
         if (enhancedAiService == null) {
             uiStateDelegate.showToast(context.getString(R.string.chat_ai_service_unavailable_memory))
             return
         }
-        if (sourceMessages.isEmpty()) {
-            uiStateDelegate.showToast(emptyToastMessage)
+        if (currentChatId.isNullOrBlank()) {
+            uiStateDelegate.showToast(context.getString(R.string.chat_history_empty_no_update))
             return
         }
 
         _isUpdatingMemory.value = true
-        uiStateDelegate.showToast(context.getString(R.string.chat_summarizing_memory))
 
         try {
-            val owner = resolveRoleCardId(currentChatId, null)
-            val attributed = if (currentChatId != null && isGroupChatSession(currentChatId)) {
-                com.ai.assistance.operit.core.group.GroupProvenance.forRequest(context, currentChatId, owner, sourceMessages)
+            val binding = requestedMemoryBinding(currentChatId, requested)
+            val sourceMessages = chatHistoryDelegate.getRuntimeChatHistory(currentChatId)
+            if (sourceMessages.isEmpty()) {
+                _isUpdatingMemory.value = false
+                uiStateDelegate.showToast(context.getString(R.string.chat_history_empty_no_update))
+                return
+            }
+            binding.requireCurrent(context, binding.profile, currentChatId)
+            uiStateDelegate.showToast(context.getString(R.string.chat_summarizing_memory))
+            val attributed = if (binding.group != null) {
+                com.ai.assistance.operit.core.group.GroupProvenance.forRequest(context, currentChatId, binding.actor, sourceMessages)
             } else sourceMessages
             val history = attributed.map { it.sender to it.content }
-            val lastMessageContent =
-                lastContentOverride?.takeIf { it.isNotBlank() }
-                    ?: attributed.lastOrNull()?.content
-                    ?: ""
-            val roleCardId =
-                resolveRoleCardId(
-                    chatId = currentChatId,
-                    roleCardId = null
-                )
-            val memorySpaceIdOverride =
-                roleCardId?.let { resolveRoleCardMemoryProfileOverride(it) }
-
+            val lastMessageContent = attributed.lastOrNull()?.content.orEmpty()
             enhancedAiService.saveConversationToMemoryAsync(
                 conversationHistory = history,
                 lastContent = lastMessageContent,
-                memorySpaceIdOverride = memorySpaceIdOverride,
-                sourceWindow = currentChatId?.let {
-                    com.ai.assistance.operit.data.repository.MemoryHistory.SourceWindow.capture(it, attributed)
-                },
+                memorySpaceIdOverride = binding.profile,
+                sourceWindow = com.ai.assistance.operit.data.repository.MemoryHistory.SourceWindow
+                    .capture(binding.chat, attributed).copy(binding = binding),
                 onSuccess = {
                     uiStateDelegate.showToast(context.getString(R.string.chat_memory_manually_updated))
                     _isUpdatingMemory.value = false

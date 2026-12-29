@@ -146,15 +146,17 @@ open class OpenAIProvider(
         usage: JSONObject?,
         onTokensUpdated: suspend (input: Long, cachedInput: Long, output: Long) -> Unit,
         onUsageReported: (suspend (com.ai.assistance.operit.data.stats.ProviderUsageSnapshot, attempt: Int) -> Unit)? = null,
-        attemptNumber: Int = 1
+        attemptNumber: Int = 1,
+        streamCounters: ProviderTokenCounters? = null,
     ) {
         val snapshot = if (useResponsesApi) {
-            ProviderUsageNormalizer.openAiResponses(usage, providerId = providerType.name)
+            ProviderUsageNormalizer.openAiResponses(usage, streamCounters == null, providerType.name)
         } else {
-            ProviderUsageNormalizer.openAiChatCompletions(usage, providerId = providerType.name)
+            ProviderUsageNormalizer.openAiChatCompletions(usage, streamCounters == null, providerType.name)
         } ?: return
-        // Chat and Responses report a complete snapshot, including on a final empty choices chunk.
-        ProviderTokenCounters().update(tokenCacheManager, snapshot)
+        // Some relays split cumulative input and output across separate events.
+        // The accumulator belongs to this stream, never the next HTTP attempt.
+        (streamCounters ?: ProviderTokenCounters()).update(tokenCacheManager, snapshot)
         onTokensUpdated(
             tokenCacheManager.totalInputTokenCount,
             tokenCacheManager.cachedInputTokenCount,
@@ -616,9 +618,6 @@ open class OpenAIProvider(
         val jsonObject = JSONObject()
         jsonObject.put("model", modelName)
         jsonObject.put("stream", stream) // 根据stream参数设置
-        if (stream && includeUsageInStream) {
-            jsonObject.put("stream_options", JSONObject().put("include_usage", true))
-        }
 
         // 添加已启用的模型参数
         for (param in modelParameters) {
@@ -664,6 +663,11 @@ open class OpenAIProvider(
                 }
                 AppLogger.d("AIService", "添加参数 ${param.apiName} = ${param.currentValue}")
             }
+        }
+
+        if (!useResponsesApi && stream &&
+            (includeUsageInStream || ChatStreamUsage.supportedEndpoint(providerType, apiEndpoint))) {
+            ChatStreamUsage.request(jsonObject)
         }
 
         // 当工具为空时，将enableToolCall视为false
@@ -1319,7 +1323,7 @@ open class OpenAIProvider(
     fun buildToolDefinitions(toolPrompts: List<ToolPrompt>): JSONArray {
         val tools = JSONArray()
 
-        for (tool in toolPrompts) {
+        for (tool in ToolDefinitionOrder.declarations(toolPrompts)) {
             tools.put(JSONObject().apply {
                 put("type", "function")
                 put("function", JSONObject().apply {
@@ -1745,7 +1749,7 @@ open class OpenAIProvider(
             ChatMarkupRegex.toolParamPattern.findAll(toolBody).forEach { paramMatch ->
                 val paramName = paramMatch.groupValues[1]
                 val paramValue = XmlEscaper.unescape(paramMatch.groupValues[2].trim())
-                params.put(paramName, paramValue)
+                params.put(paramName, StructuredToolCallBridge.replayParameter(toolName, paramName, paramValue))
             }
 
             // 构建tool_call对象
@@ -1854,6 +1858,7 @@ open class OpenAIProvider(
      * 流式响应处理状态
      */
     private data class StreamingState(
+        val usageCounters: ProviderTokenCounters = ProviderTokenCounters(),
         var chunkCount: Int = 0,
         var lastLogTime: Long = System.currentTimeMillis(),
         var isInReasoningMode: Boolean = false,
@@ -2813,7 +2818,7 @@ open class OpenAIProvider(
                 emitResponsesOutputItemMetadataFromResponse(responseObj, state, emitter)
                 emitResponsesWebSearchDisplayFromResponse(context, responseObj, state, emitter)
                 closeAllOpenToolCalls(state, emitter)
-                applyUsageToCounters(usage, onTokensUpdated, onUsageReported, attemptNumber)
+                applyUsageToCounters(usage, onTokensUpdated, onUsageReported, attemptNumber, state.usageCounters)
                 state.streamCompletionConfirmed = true
             }
 
@@ -3041,7 +3046,7 @@ open class OpenAIProvider(
         val usage = jsonResponse.optJSONObject("usage")
         val choices = jsonResponse.optJSONArray("choices")
         if (choices == null || choices.length() == 0) {
-            applyUsageToCounters(usage, onTokensUpdated, onUsageReported, attemptNumber)
+            applyUsageToCounters(usage, onTokensUpdated, onUsageReported, attemptNumber, state.usageCounters)
             return
         }
 
@@ -3096,7 +3101,7 @@ open class OpenAIProvider(
             }
         }
 
-        applyUsageToCounters(usage, onTokensUpdated, onUsageReported, attemptNumber)
+        applyUsageToCounters(usage, onTokensUpdated, onUsageReported, attemptNumber, state.usageCounters)
     }
 
     /**
@@ -3113,15 +3118,10 @@ open class OpenAIProvider(
         val state = StreamingState()
 
         try {
-            // 使用 while 循环读取流式响应
+            val frames = SseJsonFrames()
             while (true) {
                 val line = reader.readLine() ?: break
-
-                if (!line.startsWith("data:")) {
-                    continue
-                }
-                
-                val data = line.substring(5).trim()
+                val data = frames.accept(line) ?: continue
                 if (data == "[DONE]") {
                     flushImageBuffers(state, emitter)
                     closeAllOpenToolCalls(state, emitter)
@@ -3154,6 +3154,7 @@ open class OpenAIProvider(
                     if (!jsonResponse.has("choices")) {
                         val handled = tryHandleOpenAiImageResponse(jsonResponse, emitter, state)
                         if (handled) {
+                            applyUsageToCounters(jsonResponse.optJSONObject("usage"), onTokensUpdated, onUsageReported, attemptNumber, state.usageCounters)
                             continue
                         }
                     }
@@ -3221,14 +3222,6 @@ open class OpenAIProvider(
         val eventChannel = MutableSharedStream<TextStreamEvent>(replay = Int.MAX_VALUE)
         val responseStream = stream {
             isManuallyCancelled = false
-            // 重置输出token计数（输入token由TokenCacheManager管理）
-            tokenCacheManager.addOutputTokens(-tokenCacheManager.outputTokenCount)
-            onTokensUpdated(
-                tokenCacheManager.totalInputTokenCount,
-                tokenCacheManager.cachedInputTokenCount,
-                tokenCacheManager.outputTokenCount
-            )
-
             AppLogger.d(
                 "AIService",
                 "【发送消息】开始处理sendMessage请求，历史记录数量: ${chatHistory.size}，最后一条长度: ${chatHistory.lastOrNull()?.content?.length ?: 0}"
@@ -3250,6 +3243,9 @@ open class OpenAIProvider(
                 checkCancellation(context)
 
                 try {
+                    // Rebuild input before publishing counters. A reused provider
+                    // still holds the preceding attempt's cache read and output.
+                    tokenCacheManager.setOutputTokens(0)
                     if (retryCount > 0) {
                         AppLogger.d(
                             "AIService",

@@ -63,9 +63,6 @@ internal fun DreamNightPresetPanel(role: String) {
                 sourceKinds = selection.optJSONArray("source_kinds")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
                     ?: DreamMaterialCatalog.kinds.keys.toSet()
             }
-            expanded = usePreset && saved?.let {
-                it.optString("status") == "pending" && (!it.has("expires_at") || it.optLong("expires_at") > System.currentTimeMillis())
-            } == true
             ready = true
             error = ""
         } catch (cancelled: CancellationException) { throw cancelled }
@@ -102,8 +99,11 @@ internal fun DreamNightPresetPanel(role: String) {
                 }
             }
             if (!expanded) {
-                Text(if (usePreset && saved?.optString("status") == "pending") "已有预定，展开查看详情"
-                    else "未启用待用预定时，按原有方式做梦。", style = MaterialTheme.typography.bodySmall)
+                val pending = usePreset && saved?.let {
+                    it.optString("status") == "pending" && (!it.has("expires_at") || it.optLong("expires_at") > System.currentTimeMillis())
+                } == true
+                Text(if (pending) "已有预定，展开查看详情" else "没有待用预定时，按原有方式做梦。",
+                    style = MaterialTheme.typography.bodySmall)
                 if (error.isNotBlank()) {
                     Text(error, color = MaterialTheme.colorScheme.error)
                     TextButton(enabled = !busy, onClick = { refresh++ }) { Text("重新读取") }

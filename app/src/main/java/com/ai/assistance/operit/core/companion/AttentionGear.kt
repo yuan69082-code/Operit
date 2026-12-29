@@ -33,7 +33,9 @@ object AttentionGear {
         if (text.startsWith("[软件主动唤醒")) return
         val body = text.replace(attachment, "").take(2000)
         if (!goodnight.containsMatchIn(body)) return
-        CompanionStore(context).update("$KEY:night:$chatId") { it.put("goodnight_at", System.currentTimeMillis()) }
+        val role = com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
+            ?.takeUnless { it.isBlank() || it.startsWith("group:") || it.startsWith("unassigned:") } ?: return
+        ContactLedger.update(context, role, chatId) { it.put("goodnight_at", System.currentTimeMillis()) }
         cache = null
     }
 
@@ -41,7 +43,7 @@ object AttentionGear {
         if (!roleId.isNullOrBlank()) SubjectStateBoundary.authorize(roleId,
             com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val now = System.currentTimeMillis()
-        val key = "$chatId/$roleId"
+        val key = JSONArray().put(chatId).put(roleId).toString()
         cache?.let { (k, at, s) -> if (k == key && now - at in 0..15_000) return s }
         val store = CompanionStore(context)
         // Legacy global configuration has no reliable owner. Preserve it at KEY, but never
@@ -55,7 +57,7 @@ object AttentionGear {
         val expired = until in 1..now
         val level = if (expired) "normal" else raw.optString("level", "normal").takeIf { it in order } ?: "normal"
         val reason = if (expired) "" else raw.optString("reason")
-        val floors = if (chatId == null) emptyMap() else floors(context, store, chatId, roleId, now)
+        val floors = if (chatId == null) emptyMap() else floors(context, chatId, roleId, now)
         val atSet = raw.optJSONArray("floors_at_set")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty()
         // 降档理由只覆盖写理由时已经存在的底线；之后冒出新的硬事实，还是回到盯紧
         val honored = reason.isNotBlank() && atSet.containsAll(floors.keys)
@@ -63,12 +65,12 @@ object AttentionGear {
         return State(level, if (expired) 0 else until, reason, floors, effective, legacyHostPolicy).also { cache = Triple(key, now, it) }
     }
 
-    private fun floors(context: Context, store: CompanionStore, chatId: String, roleId: String?, now: Long): Map<String, String> {
+    private fun floors(context: Context, chatId: String, roleId: String?, now: Long): Map<String, String> {
         val out = linkedMapOf<String, String>()
-        val ledger = store.read("ledger:$chatId")
+        val ledger = ContactLedger.read(context, roleId, chatId)
         ledger.optString("open").trim().takeIf { it.isNotEmpty() }?.let { out["open"] = "账上还有没了结的事：${it.take(80)}" }
         ledger.optInt("unanswered").takeIf { it >= 2 }?.let { out["unanswered"] = "她已经连着${it}次没回我" }
-        val night = store.read("$KEY:night:$chatId").optLong("goodnight_at")
+        val night = ledger.optLong("goodnight_at")
         if (night > 0 && now - night in 0..GOODNIGHT_WINDOW_MS) out["goodnight"] = "她${(now - night) / 60_000}分钟前说过晚安/要睡了"
         return out
     }

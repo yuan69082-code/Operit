@@ -49,3 +49,22 @@ internal fun autonomyEventEvidence(item: JSONObject): AutonomyEventEvidence? {
     if (pause == null && progress == null && failure == null && !resumeSaved) return null
     return AutonomyEventEvidence(pause, progress, failure, resumeSaved)
 }
+
+internal enum class AgendaPeriod(val label: String) {
+    CONTINUING("从昨天接续"), MORNING("上午"), AFTERNOON("下午"), EVENING("晚上"),
+}
+
+/** The section follows the displayed zone and day, also when the device uses another zone. */
+internal fun agendaPeriods(
+    items: List<JSONObject>,
+    date: java.time.LocalDate,
+    zone: java.time.ZoneId,
+): Map<AgendaPeriod, List<JSONObject>> = items.groupBy {
+    val start = java.time.Instant.ofEpochMilli(it.getLong("start")).atZone(zone)
+    when {
+        start.toLocalDate().isBefore(date) -> AgendaPeriod.CONTINUING
+        start.hour < 12 -> AgendaPeriod.MORNING
+        start.hour < 18 -> AgendaPeriod.AFTERNOON
+        else -> AgendaPeriod.EVENING
+    }
+}.toSortedMap()

@@ -1,6 +1,8 @@
 package com.ai.assistance.operit.data.preferences
 
 import android.content.Context
+import com.ai.assistance.operit.core.memory.MemorySpaceClaims
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.core.edit
 import com.ai.assistance.operit.data.backup.OperitBackupDirs
@@ -191,6 +193,8 @@ class CharacterCardManager private constructor(private val context: Context) {
             preferences[nameKey] = DEFAULT_CHARACTER_NAME
             preferences[descriptionKey] = CharacterCardBilingualData.getDefaultDescription(context)
             preferences[characterSettingKey] = CharacterCardBilingualData.getDefaultCharacterSetting(context)
+            val settingVersion = longPreferencesKey("character_card_${id}_setting_version")
+            preferences[settingVersion] = Math.addExact(preferences[settingVersion] ?: 0L, 1L)
             preferences[openingStatementKey] = ""
             preferences[otherContentChatKey] = CharacterCardBilingualData.getDefaultOtherContentChat(context)
             preferences[otherContentVoiceKey] = CharacterCardBilingualData.getDefaultOtherContentVoice(context)
@@ -328,10 +332,98 @@ class CharacterCardManager private constructor(private val context: Context) {
         }
     }
 
-    suspend fun selectMemorySpace(id: String, profileId: String) {
-        require(getAllCharacterCards().none { it.id != id && it.memoryProfileId == profileId }) { "该记忆库属于另一位助手" }
+    private fun memoryBindings(preferences: Preferences): Map<String, String> =
+        (preferences[CHARACTER_CARD_LIST] ?: setOf(DEFAULT_CHARACTER_CARD_ID)).mapNotNull { id ->
+            preferences[stringPreferencesKey("character_card_${id}_memory_profile_id")]?.let { id to it }
+        }.toMap()
+
+    // A -> B -> A is still a different grant. Advance only on actual changes,
+    // in the same persisted edit, and keep the counter when a card is removed.
+    private val bindingMutex = Mutex()
+    private fun generationKey(id: String) = longPreferencesKey("character_card_${id}_memory_generation")
+    internal suspend fun memoryGeneration(id: String): Long = dataStore.data.first()[generationKey(id)] ?: 0L
+
+    internal suspend fun <T> withStableMemoryBinding(block: suspend () -> T): T = bindingMutex.withLock { block() }
+
+    private suspend fun editMemoryBinding(id: String, edit: suspend (MutablePreferences) -> Unit) {
+        withStableMemoryBinding {
+            dataStore.edit { preferences ->
+                val key = stringPreferencesKey("character_card_${id}_memory_profile_id")
+                val before = preferences[key]
+                val setting = stringPreferencesKey("character_card_${id}_character_setting")
+                val version = longPreferencesKey("character_card_${id}_setting_version")
+                val prose = listOf("description", "opening_statement").associateWith { suffix ->
+                    preferences[stringPreferencesKey("character_card_${id}_$suffix")] to
+                        (preferences[longPreferencesKey("character_card_${id}_${suffix}_version")] ?: 0L)
+                }
+                val previous = preferences[setting]
+                val revision = preferences[version] ?: 0L
+                edit(preferences)
+                for ((suffix, original) in prose) {
+                    val field = stringPreferencesKey("character_card_${id}_$suffix")
+                    val keyVersion = longPreferencesKey("character_card_${id}_${suffix}_version")
+                    if (preferences[field] != original.first && (preferences[keyVersion] ?: 0L) == original.second)
+                        preferences[keyVersion] = Math.addExact(original.second, 1L)
+                }
+                if (preferences[setting] != previous && (preferences[version] ?: 0L) == revision) {
+                    preferences[version] = Math.addExact(revision, 1L)
+                }
+                if (preferences[key] != before) {
+                    val generation = generationKey(id)
+                    preferences[generation] = Math.addExact(preferences[generation] ?: 0L, 1L)
+                }
+            }
+        }
+    }
+
+    internal fun yearReviews(id: String) = dataStore.data.map { preferences ->
+        memoryBindings(preferences)[id] to (preferences[generationKey(id)] ?: 0L)
+    }.distinctUntilChanged().map { (profile, generation) ->
+        if (profile.isNullOrBlank() || AssistantScope.isGroup(id)) null
+        else ProfileYearReview(id, profile, generation) { work ->
+            check(AssistantScope.callerId() == null) { "只允许用户在设置中核对年份。" }
+            val documents = MemorySpaceProfileDocumentRepository.getInstance(context)
+            editMemoryBinding(id) { preferences ->
+                require(memoryBindings(preferences)[id] == profile)
+                require((preferences[generationKey(id)] ?: 0L) == generation)
+                require(profile in userPreferencesManager.memorySpaceListFlow.first())
+                checkProfile(preferences, id, profile)
+                documents.withYearFile(profile) { file -> work(preferences, file) }
+            }
+        }.let { profiles ->
+            com.ai.assistance.operit.core.chronology.appYearReview(context, id, profile, generation, profiles)
+        }
+    }
+
+    internal val memoryBindingsFlow = dataStore.data.map { memoryBindings(it) }.distinctUntilChanged()
+    internal suspend fun memoryBindings() = memoryBindingsFlow.first()
+
+    // Run while holding DataStore's serialized edit. Two concurrently open pickers
+    // must not both be able to claim the same formerly vacant library.
+    private suspend fun checkProfile(preferences: Preferences, id: String, profile: String?) {
+        val claims = MemorySpaceClaims.read(context, memoryBindings(preferences))
+        if (profile != null) claims.requireOwner(id, profile)
+    }
+
+    internal suspend fun activateProfile(id: String, previous: String, activate: () -> Unit) {
+        editMemoryBinding(id) { preferences ->
+            require(memoryBindings(preferences)[id] == previous) { "记忆库已切换，请重新打开设置。" }
+            checkProfile(preferences, id, previous)
+            activate()
+        }
+    }
+
+    suspend fun selectMemorySpace(id: String, profileId: String, pinBrowser: Boolean = false) {
         require(profileId in userPreferencesManager.memorySpaceListFlow.first()) { "记忆库不存在" }
-        dataStore.edit { preferences ->
+        editMemoryBinding(id) { preferences ->
+            require(id in (preferences[CHARACTER_CARD_LIST] ?: setOf(DEFAULT_CHARACTER_CARD_ID))) { "助手不存在" }
+            checkProfile(preferences, id, profileId)
+            if (pinBrowser) {
+                check(AssistantScope.callerId() == null) { "只允许用户指定查看的助手" }
+                val selected = preferences[memoryBrowserKey]
+                require(selected == null || selected == id) { "查看对象已切换，请重新选择记忆库。" }
+                preferences[memoryBrowserKey] = id
+            }
             preferences[stringPreferencesKey("character_card_${id}_memory_profile_binding_mode")] = CharacterCardMemoryProfileBindingMode.FIXED_PROFILE
             preferences[stringPreferencesKey("character_card_${id}_memory_profile_id")] = profileId
         }
@@ -507,8 +599,16 @@ class CharacterCardManager private constructor(private val context: Context) {
     suspend fun createCharacterCard(card: CharacterCard): String {
         // Target activation must not interleave with a theme snapshot save.
         return ActivePromptManager.getInstance(context).runThemeTransition {
-            createCharacterCardLocked(card)
+            val years = com.ai.assistance.operit.core.chronology.CalendarYears
+            createCharacterCardLocked(card.copy(characterSetting = years.edited("", card.characterSetting),
+                description = years.edited("", card.description), openingStatement = years.edited("", card.openingStatement)))
         }
+    }
+
+    // Typed historical imports and copies only. This is not a tool parameter.
+    internal suspend fun importCharacterCardText(card: CharacterCard): String {
+        require(AssistantScope.callerId() == null && !card.isDefault && card.id.isEmpty())
+        return ActivePromptManager.getInstance(context).runThemeTransition { createCharacterCardLocked(card) }
     }
 
     private suspend fun createCharacterCardLocked(card: CharacterCard): String {
@@ -518,7 +618,8 @@ class CharacterCardManager private constructor(private val context: Context) {
         val newCard = independentCard(card.copy(id = id), isNew = !card.isDefault)
         var activatedCard = false
 
-        dataStore.edit { preferences ->
+        editMemoryBinding(id) { preferences ->
+            checkProfile(preferences, id, newCard.memoryProfileId)
             // 添加到角色卡列表
             val currentList = preferences[CHARACTER_CARD_LIST]?.toMutableSet() ?: mutableSetOf(DEFAULT_CHARACTER_CARD_ID)
             if (!currentList.contains(id)) {
@@ -581,15 +682,18 @@ class CharacterCardManager private constructor(private val context: Context) {
         return id
     }
 
-    private suspend fun independentCard(card: CharacterCard, isNew: Boolean): CharacterCard {
+    private suspend fun independentCard(card: CharacterCard, isNew: Boolean, fromEditor: Boolean = false): CharacterCard {
         val models = ModelConfigManager(context)
         val global = FunctionalConfigManager(context, globalOnly = true).getConfigMappingForFunction(com.ai.assistance.operit.data.model.FunctionType.CHAT)
         val needsModel = isNew || card.chatModelBindingMode == CharacterCardChatModelBindingMode.FOLLOW_GLOBAL
         val sourceModelId = if (card.chatModelBindingMode == CharacterCardChatModelBindingMode.FIXED_CONFIG)
             requireNotNull(card.chatModelConfigId) { "请选择助手模型" } else global.configId
         val modelId = if (needsModel) models.copyForAssistant(sourceModelId, card.id, "${card.name} · 模型") else card.chatModelConfigId
-        val needsMemory = isNew || card.memoryProfileBindingMode == CharacterCardMemoryProfileBindingMode.FOLLOW_GLOBAL ||
-            (!card.memoryProfileId.isNullOrBlank() && getAllCharacterCards().any { it.id != card.id && it.memoryProfileId == card.memoryProfileId })
+        // An existing card from a pre-binding backup may never have been activated.
+        // A non-empty editor snapshot must not cause an implicit reassignment.
+        val needsMemory = if (fromEditor) card.memoryProfileId.isNullOrBlank()
+            else isNew || card.memoryProfileBindingMode == CharacterCardMemoryProfileBindingMode.FOLLOW_GLOBAL ||
+                (!card.memoryProfileId.isNullOrBlank() && getAllCharacterCards().any { it.id != card.id && it.memoryProfileId == card.memoryProfileId })
         // Shared legacy memory stays intact in its original space. Never clone another
         // assistant's memories into a new identity or guess ownership of mixed records.
         val memoryId = if (needsMemory) userPreferencesManager.ensureAssistantMemorySpace(card.id, "${card.name} · 记忆") else card.memoryProfileId
@@ -659,17 +763,60 @@ class CharacterCardManager private constructor(private val context: Context) {
         saveIndependentCard(independent)
     }
 
-    private suspend fun saveIndependentCard(card: CharacterCard) {
-        if (!card.memoryProfileId.isNullOrBlank()) require(getAllCharacterCards().none {
+    data class EditorMemoryChoice(val original: String?, val generation: Long, val selected: String) {
+        internal fun checkCurrent(current: String?, currentGeneration: Long) {
+            require(selected.isNotBlank() && current == original && currentGeneration == generation) {
+                "编辑期间记忆库已变化，请重新打开角色卡再选择。"
+            }
+        }
+    }
+
+    internal suspend fun updateFromEditor(card: CharacterCard, choice: EditorMemoryChoice?) {
+        if (choice != null) {
+            require(choice.selected == card.memoryProfileId &&
+                choice.selected in userPreferencesManager.memorySpaceListFlow.first()) { "所选记忆库已不可用，请重新选择。" }
+        }
+        // A blank editor may predate a sync. Do not provision an unused library.
+        val editing = if (card.memoryProfileId.isNullOrBlank()) card.copy(memoryProfileId = memoryBindings()[card.id]) else card
+        val independent = independentCard(editing, isNew = false, fromEditor = true)
+        require(!independent.chatModelConfigId.isNullOrBlank()) { "请选择助手模型" }
+        saveIndependentCard(independent, fromEditor = true, choice = choice,
+            initializeMissing = editing.memoryProfileId.isNullOrBlank())
+    }
+
+    private suspend fun saveIndependentCard(
+        card: CharacterCard,
+        fromEditor: Boolean = false,
+        choice: EditorMemoryChoice? = null,
+        initializeMissing: Boolean = false
+    ) {
+        if (!fromEditor && !card.memoryProfileId.isNullOrBlank()) require(getAllCharacterCards().none {
             it.id != card.id && it.memoryProfileId == card.memoryProfileId
         }) { "记忆库已被另一位助手使用，请选择独立记忆库" }
         ChatHistoryManager.getInstance(context).pinLegacyChatOwners()
         val previousName = getCharacterCard(card.id).name
-        dataStore.edit { preferences ->
+        editMemoryBinding(card.id) { preferences ->
+            val current = memoryBindings(preferences)[card.id]
+            if (fromEditor) {
+                require(card.id in (preferences[CHARACTER_CARD_LIST] ?: setOf(DEFAULT_CHARACTER_CARD_ID))) { "助手不存在" }
+                choice?.checkCurrent(current, preferences[generationKey(card.id)] ?: 0L)
+            }
+            // The same serialized edit decides whether to touch the binding. A sync
+            // may have activated the daily library while the dialog was open.
+            val writeMemory = !fromEditor || choice != null || (initializeMissing && current.isNullOrBlank())
+            if (writeMemory && current != card.memoryProfileId) {
+                checkProfile(preferences, card.id, card.memoryProfileId)
+            }
             preferences[stringPreferencesKey("character_card_${card.id}_name")] = card.name
-            preferences[stringPreferencesKey("character_card_${card.id}_description")] = card.description
-            preferences[stringPreferencesKey("character_card_${card.id}_character_setting")] = card.characterSetting
-            preferences[stringPreferencesKey("character_card_${card.id}_opening_statement")] = card.openingStatement // 新增
+            val descriptionKey = stringPreferencesKey("character_card_${card.id}_description")
+            preferences[descriptionKey] = com.ai.assistance.operit.core.chronology.CalendarYears
+                .edited(preferences[descriptionKey].orEmpty(), card.description)
+            val settingKey = stringPreferencesKey("character_card_${card.id}_character_setting")
+            preferences[settingKey] = com.ai.assistance.operit.core.chronology.CalendarYears
+                .edited(preferences[settingKey].orEmpty(), card.characterSetting)
+            val openingKey = stringPreferencesKey("character_card_${card.id}_opening_statement")
+            preferences[openingKey] = com.ai.assistance.operit.core.chronology.CalendarYears
+                .edited(preferences[openingKey].orEmpty(), card.openingStatement)
         preferences[stringPreferencesKey("character_card_${card.id}_other_content_chat")] = card.otherContentChat
         preferences[stringPreferencesKey("character_card_${card.id}_other_content_voice")] = card.otherContentVoice
             preferences[stringSetPreferencesKey("character_card_${card.id}_attached_tag_ids")] = card.attachedTagIds.toSet()
@@ -684,13 +831,15 @@ class CharacterCardManager private constructor(private val context: Context) {
                 preferences[chatModelConfigIdKey] = card.chatModelConfigId
             }
             preferences[intPreferencesKey("character_card_${card.id}_chat_model_index")] = card.chatModelIndex.coerceAtLeast(0)
-            preferences[stringPreferencesKey("character_card_${card.id}_memory_profile_binding_mode")] =
-                CharacterCardMemoryProfileBindingMode.normalize(card.memoryProfileBindingMode)
-            val memoryProfileIdKey = stringPreferencesKey("character_card_${card.id}_memory_profile_id")
-            if (card.memoryProfileId.isNullOrBlank()) {
-                preferences.remove(memoryProfileIdKey)
-            } else {
-                preferences[memoryProfileIdKey] = card.memoryProfileId
+            if (writeMemory) {
+                preferences[stringPreferencesKey("character_card_${card.id}_memory_profile_binding_mode")] =
+                    CharacterCardMemoryProfileBindingMode.normalize(card.memoryProfileBindingMode)
+                val memoryProfileIdKey = stringPreferencesKey("character_card_${card.id}_memory_profile_id")
+                if (card.memoryProfileId.isNullOrBlank()) {
+                    preferences.remove(memoryProfileIdKey)
+                } else {
+                    preferences[memoryProfileIdKey] = card.memoryProfileId
+                }
             }
             writeToolAccessConfig(preferences, card.id, card.toolAccessConfig)
             
@@ -716,7 +865,8 @@ class CharacterCardManager private constructor(private val context: Context) {
         val deletedCardName = getCharacterCard(id).name
         com.ai.assistance.operit.core.companion.ExplorationStore(context).disableRemovedRole(id)
         var deletedActiveCard = false
-        dataStore.edit { preferences ->
+        editMemoryBinding(id) { preferences ->
+            checkProfile(preferences, id, null)
             // 从列表中移除
             val currentList = preferences[CHARACTER_CARD_LIST]?.toMutableSet() ?: mutableSetOf(DEFAULT_CHARACTER_CARD_ID)
             currentList.remove(id)
@@ -1071,8 +1221,9 @@ class CharacterCardManager private constructor(private val context: Context) {
 
     private suspend fun upsertCharacterCardWithIdLocked(card: CharacterCard) {
         var activatedCardId: String? = null
-        dataStore.edit { preferences ->
+        editMemoryBinding(card.id) { preferences ->
             val id = card.id
+            checkProfile(preferences, id, card.memoryProfileId)
             val currentList = preferences[CHARACTER_CARD_LIST]?.toMutableSet() ?: mutableSetOf(DEFAULT_CHARACTER_CARD_ID)
             if (!currentList.contains(id)) {
                 currentList.add(id)
@@ -1233,7 +1384,10 @@ class CharacterCardManager private constructor(private val context: Context) {
                 characterCard.copy(attachedTagIds = (characterCard.attachedTagIds + it).distinct())
             } ?: characterCard
 
-            val id = createCharacterCard(finalCard)
+            // Imported character text remains an original until the user reviews it.
+            val id = ActivePromptManager.getInstance(context).runThemeTransition {
+                createCharacterCardLocked(finalCard)
+            }
             Result.success(id)
         } catch (e: JsonSyntaxException) {
             Result.failure(Exception(context.getString(R.string.charactercard_json_format_error, e.message ?: "")))
@@ -1623,4 +1777,4 @@ class CharacterCardManager private constructor(private val context: Context) {
             AppLogger.e("CharacterCardManager", "为活跃角色卡保存Waifu配置失败", e)
         }
     }
-} 
+}

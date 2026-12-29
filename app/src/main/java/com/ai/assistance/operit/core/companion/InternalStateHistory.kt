@@ -7,6 +7,8 @@ import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import com.google.gson.stream.JsonWriter
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
@@ -211,19 +213,29 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             .use { it.moveToFirst() }
     }
 
+    internal fun researchDeleted(kind: String, id: String): Boolean {
+        if (!file.exists() || kind !in setOf("source", "entry")) return false
+        return db().rawQuery("SELECT 1 FROM research_current WHERE scope=? AND kind=? AND id=? AND state='room_deleted'",
+            arrayOf(scope, kind, id)).use { it.moveToFirst() }
+    }
+
     internal fun researchRow(kind: String, id: String): JSONObject? {
         if (!file.exists()) return null
-        return db().rawQuery("SELECT payload FROM research_current WHERE scope=? AND kind=? AND id=?", arrayOf(scope, kind, id))
+        return db().rawQuery("SELECT payload FROM research_current WHERE scope=? AND kind=? AND id=? AND state!='room_deleted'", arrayOf(scope, kind, id))
             .use { if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
     }
 
     /** Current record, immutable version and newly written notes commit together. No history in the head. */
     internal fun researchWrite(kind: String, record: JSONObject, imported: Boolean = false, commitNow: Boolean = true): JSONObject {
         require(kind in setOf("task", "source", "entry", "meta"))
+        val id = record.getString("id")
+        if (researchDeleted(kind, id)) {
+            check(imported) { "原资料已删除，不能用旧版本重新写入。" }
+            return JSONObject().put("id", id).put("_room_deleted", true)
+        }
         val db = db()
         if (!writing) { db.beginTransaction(); writing = true }
         val row = JSONObject(record.toString())
-        val id = row.getString("id")
         val old = researchRow(kind, id)
         val notes = row.optJSONArray("history") ?: JSONArray()
         row.remove("history"); row.remove("_incremental_history")
@@ -235,12 +247,13 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         }
         val revision = (old?.optLong("_research_revision") ?: 0) + 1
         row.put("_research_revision", revision)
+        val archived = if (kind == "entry" || kind == "source") RoomRecordPolicy.archiveCopy(row) else row
         put("research_versions", JSONObject().put("id", "$kind:$id").put("revision", revision)
-            .put("record", row).put("recorded_at", System.currentTimeMillis()).put("legacy_import", imported))
-        val brief = JSONObject(row.toString())
+            .put("record", archived).put("recorded_at", System.currentTimeMillis()).put("legacy_import", imported))
+        val brief = if (kind == "entry" || kind == "source") RoomRecordPolicy.publicRow(row) else JSONObject(row.toString())
         if (kind == "entry") listOf("body", "page_blocks", "summary", "note", "user_note", "receipts").forEach { brief.remove(it) }
         val dispatch = row.optJSONObject("dispatch")
-        val state = when (kind) {
+        val state = if (kind in setOf("source", "entry") && row.optBoolean("_room_deleted")) "room_deleted" else when (kind) {
             "task" -> if (dispatch?.optString("state") == "running") "running" else if (row.optString("status") in com.ai.assistance.operit.core.tasks.TaskRecords.inactiveStatuses) "inactive" else dispatch?.optString("state").orEmpty()
             "source" -> if (row.optBoolean("enabled")) "enabled" else "disabled"
             else -> row.optString("state")
@@ -261,7 +274,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     internal fun researchPage(kind: String, offset: Int, limit: Int = 20, filter: String = "", stage: String = "",
         assignee: String = "*", category: String = "", query: String = "", state: String = "", due: Long? = null, displayOrder: Boolean = false): JSONObject {
         require(offset >= 0 && limit in 1..21)
-        val clauses = mutableListOf("scope=?", "kind=?")
+        val clauses = mutableListOf("scope=?", "kind=?", "state!='room_deleted'")
         val args = mutableListOf(scope, kind)
         fun match(column: String, value: String) { clauses.add("$column=?"); args.add(value) }
         if (filter == "all") clauses.add("tab!='archived'") else if (filter.isNotBlank()) match("tab", filter)
@@ -291,7 +304,7 @@ internal class InternalStateArchive(private val file: File, private val scope: S
     /** All retained tasks/reading, including completed and archived records. No recency/priority cutoff. */
     internal fun dreamResearchPage(kind: String, query: String, from: Long, until: Long, offset: Int, limit: Int): JSONObject {
         require(kind in setOf("task", "entry") && offset >= 0 && limit in 1..12)
-        val where = "scope=? AND kind=? AND updated>=? AND updated<? AND (?='' OR instr(lower(payload),lower(?))>0)"
+        val where = "scope=? AND kind=? AND state!='room_deleted' AND updated>=? AND updated<? AND (?='' OR instr(lower(payload),lower(?))>0)"
         val args = arrayOf(scope, kind, from.toString(), until.toString(), query, query)
         val total = db().rawQuery("SELECT COUNT(*) FROM research_current WHERE $where", args).use { it.moveToFirst(); it.getLong(0) }
         val rows = db().rawQuery("SELECT id,brief FROM research_current WHERE $where ORDER BY updated DESC,id LIMIT ? OFFSET ?",
@@ -791,6 +804,21 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         }
     }
 
+    /** User journal only. Freeze membership and order without retaining bodies or an open database.
+     * Row replacement is intentional elsewhere, including selection of newly resumed activities. */
+    internal fun visibleRecordKeys(kind: String, parent: String): List<Pair<String, String>> {
+        require(kind in setOf("activity", "activity_part", "waking_note", "visible_runs"))
+        require(if (kind == "activity_part") parent.isNotBlank() else parent == "private")
+        if (!file.exists()) return emptyList()
+        val query = if (kind == "visible_runs")
+            "SELECT kind,id FROM category_current WHERE scope=? AND kind IN ('runtime_run','peer_run') AND parent=? ORDER BY rowid DESC"
+        else "SELECT kind,id FROM category_current INDEXED BY category_recent WHERE scope=? AND kind=? AND parent=? ORDER BY rowid DESC"
+        val args = if (kind == "visible_runs") arrayOf(scope, parent) else arrayOf(scope, kind, parent)
+        return db().rawQuery(query, args).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) }
+        }
+    }
+
     fun categoryPage(kind: String, offset: Int, limit: Int, parent: String?): List<JSONObject> {
         require(offset >= 0 && limit in 1..21)
         if (!file.exists()) return emptyList()
@@ -810,6 +838,19 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         val index = if (privateRecent || (orderedQueue && actualParent != null)) " INDEXED BY category_recent" else ""
         return payloadPage("category_current", "$index WHERE scope=? AND kind=?$filter ORDER BY $order LIMIT ? OFFSET ?",
             args.toTypedArray())
+    }
+
+    /** The room holds the role lock. Keep only keys in the cursor and stop decoding on demand. */
+    internal fun roomHeads(kind: String, visit: (JSONObject) -> Boolean) {
+        require(kind == "episode" || kind == SubjectConcerns.INDEX)
+        if (!file.exists()) return
+        val sql = "SELECT id FROM category_current WHERE scope=? AND kind=? AND parent!='inactive' ORDER BY rowid DESC"
+        db().rawQuery(sql, arrayOf(scope, kind)).use { keys ->
+            while (keys.moveToNext()) {
+                val row = categoryRow(kind, keys.getString(0)) ?: continue
+                if (!visit(row)) break
+            }
+        }
     }
 
     internal fun episodeResidue(data: JSONObject, now: Long, chat: String): JSONArray {
@@ -836,6 +877,62 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         if (!file.exists()) return emptyList()
         return payloadPage("category_current", "WHERE scope=? AND kind IN ('dream','dream_process') ORDER BY rowid DESC LIMIT 9 OFFSET ?",
             arrayOf(scope, offset.toString()))
+    }
+
+    fun visibleActivityKeys(source: VisibleActivitySource, parent: String): List<VisibleActivityKey> {
+        if (!file.exists()) return emptyList()
+        val kind = when (source) {
+            VisibleActivitySource.NOTES -> "kind='activity'"
+            VisibleActivitySource.PARTS -> "kind='activity_part'"
+            VisibleActivitySource.WAKING_NOTES -> "kind='waking_note'"
+            VisibleActivitySource.RUN_LOG -> "kind IN ('runtime_run','peer_run')"
+        }
+        return db().rawQuery("SELECT kind,id FROM category_current WHERE scope=? AND parent=? AND $kind ORDER BY rowid DESC",
+            arrayOf(scope, parent)).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(VisibleActivityKey(cursor.getString(0), cursor.getString(1)))
+            }
+        }
+    }
+
+    fun dreamArchiveKeys(): List<DreamArchiveKey> {
+        if (!file.exists()) return emptyList()
+        return db().rawQuery(DREAM_ARCHIVE_KEYS_QUERY, arrayOf(scope)).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val kind = cursor.getString(0)
+                    val id = cursor.getString(1)
+                    // Normal entries place the timestamp before the body. Read the full old
+                    // entry only when its field order put the timestamp beyond the prefix.
+                    val at = dreamArchiveTimestamp(cursor.getString(2)) ?: categoryRow(kind, id)?.optLong("at") ?: 0
+                    add(DreamArchiveKey(kind, id, at))
+                }
+            }.sortedByDescending { it.at }
+        }
+    }
+
+    private fun dreamArchiveTimestamp(prefix: String): Long? {
+        try {
+            JsonReader(prefix.reader()).use { reader ->
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    if (reader.nextName() == "at") {
+                        val at = reader.nextLong()
+                        // Require a complete token boundary before trusting a shortened payload.
+                        reader.peek()
+                        return at
+                    }
+                    reader.skipValue()
+                }
+            }
+        } catch (_: java.io.IOException) {
+            // The prefix can end inside a value.
+        } catch (_: NumberFormatException) {
+            // Consistent with JSONObject.optLong on legacy input.
+        } catch (_: IllegalStateException) {
+            // Old exports can encode incomplete timestamp fields.
+        }
+        return null
     }
 
     fun strongDreamEpisode(start: Long, now: Long): JSONObject? {
@@ -1038,6 +1135,9 @@ internal class InternalStateArchive(private val file: File, private val scope: S
         // Only an in-process optimization. After restart, compare the full inventory to
         // acknowledged hashes. Frequent reads and memory-feed transactions add no work.
         private val changeLog = java.util.ArrayDeque<Triple<Long,String,String>>()
+        private val activityChanges = MutableStateFlow(0L)
+        val visibleActivityChanges = activityChanges.asStateFlow()
+        private val visibleActivityKinds = setOf("activity", "activity_part", "waking_note")
         private var epoch = 0L
         private const val MAX_CHANGES = 4096
         private const val SCHEMA_VERSION = 3
@@ -1067,11 +1167,15 @@ internal class InternalStateArchive(private val file: File, private val scope: S
             db.setTransactionSuccessful()
             db.endTransaction()
             writing = false
-            if (pendingRevisions.isNotEmpty()) synchronized(changeLog) {
-                for (key in pendingRevisions) {
-                    changeLog.addLast(Triple(++epoch, scope, key))
-                    if (changeLog.size > MAX_CHANGES) changeLog.removeFirst()
+            if (pendingRevisions.isNotEmpty()) {
+                synchronized(changeLog) {
+                    for (key in pendingRevisions) {
+                        changeLog.addLast(Triple(++epoch, scope, key))
+                        if (changeLog.size > MAX_CHANGES) changeLog.removeFirst()
+                    }
                 }
+                RoomLifeChanges.committed(scope, pendingRevisions)
+                if (pendingRevisions.any { it.substringBefore(':') in visibleActivityKinds }) activityChanges.value = epoch
                 pendingRevisions.clear()
             }
         }

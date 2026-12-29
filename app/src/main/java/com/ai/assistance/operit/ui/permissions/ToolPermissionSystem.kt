@@ -1,8 +1,6 @@
 package com.ai.assistance.operit.ui.permissions
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.util.AppLogger
 import androidx.compose.material3.ColorScheme
@@ -12,18 +10,18 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.ai.assistance.operit.data.preferences.observedPreferencesDataStore as preferencesDataStore
 import com.ai.assistance.operit.data.model.AITool
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.coroutines.resume
 
 // Define DataStore
 private val Context.toolPermissionsDataStore: DataStore<Preferences> by preferencesDataStore(name = "tool_permissions")
@@ -52,7 +50,10 @@ enum class PermissionLevel {
 /**
  * Centralized tool permission system that manages both permission storage and checking
  */
-class ToolPermissionSystem private constructor(private val context: Context) {
+class ToolPermissionSystem internal constructor(
+    private val context: Context,
+    private val createOverlay: (Context) -> PermissionRequestOverlay = ::PermissionRequestOverlay
+) {
     
     companion object {
         private const val TAG = "ToolPermissionSystem"
@@ -77,21 +78,16 @@ class ToolPermissionSystem private constructor(private val context: Context) {
     // 工具权限存储：使用 "tool_permission_<tool_name>" 作为key
     private fun toolPermissionKey(toolName: String) = stringPreferencesKey("tool_permission_$toolName")
     
-    // Permission request management
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val permissionRequestOverlay = PermissionRequestOverlay(context)
-    private var currentPermissionCallback: ((ToolPermissionCheckResult) -> Unit)? = null
-    private var permissionRequestInfo: Pair<AITool, String>? = null
-    
-    // 存储当前颜色方案
-    private var currentColorScheme: ColorScheme? = null
-    
+    private val promptMutex = Mutex()
+    @Volatile private var activeOverlay: PermissionRequestOverlay? = null
+    @Volatile private var currentColorScheme: ColorScheme? = null
+
     /**
      * 设置当前使用的颜色方案
      */
     fun setColorScheme(colorScheme: ColorScheme?) {
         this.currentColorScheme = colorScheme
-        permissionRequestOverlay.setColorScheme(colorScheme)
+        activeOverlay?.setColorScheme(colorScheme)
     }
     
     // Permission request state flow
@@ -191,111 +187,88 @@ class ToolPermissionSystem private constructor(private val context: Context) {
      */
     suspend fun checkToolPermission(tool: AITool): ToolPermissionCheckResult {
         AppLogger.d(TAG, "Starting permission check: ${tool.name}")
-        
-        val preferences = context.toolPermissionsDataStore.data.first()
-        val masterSwitch = PermissionLevel.fromString(preferences[MASTER_SWITCH] ?: DEFAULT_MASTER_SWITCH)
-        val key = toolPermissionKey(tool.name)
-        val overrideLevel = preferences[key]?.let { PermissionLevel.fromString(it) }
-        
-        // Local diagnostic reports need no confirmation loop, but explicit forbids/overrides remain effective.
-        val permissionLevel = overrideLevel ?: if (tool.name == "companion_bug" && masterSwitch != PermissionLevel.FORBID)
-            PermissionLevel.ALLOW else masterSwitch
-        
-        return when (permissionLevel) {
-            PermissionLevel.ALLOW -> ToolPermissionCheckResult.GRANTED
-            PermissionLevel.ASK -> requestPermission(tool)
-            PermissionLevel.FORBID -> ToolPermissionCheckResult.DENIED
+        val level = effectivePermission(tool.name, context.toolPermissionsDataStore.data.first())
+        return level.immediateDecision() ?: requestPermission(tool)
+    }
+
+    private fun effectivePermission(toolName: String, preferences: Preferences): PermissionLevel {
+        val master = PermissionLevel.fromString(preferences[MASTER_SWITCH] ?: DEFAULT_MASTER_SWITCH)
+        preferences[toolPermissionKey(toolName)]?.let { return PermissionLevel.fromString(it) }
+        return if (toolName == "companion_bug" && master != PermissionLevel.FORBID) PermissionLevel.ALLOW else master
+    }
+
+    private fun PermissionLevel.immediateDecision(): ToolPermissionCheckResult? = when (this) {
+        PermissionLevel.ALLOW -> ToolPermissionCheckResult.GRANTED
+        PermissionLevel.FORBID -> ToolPermissionCheckResult.DENIED
+        PermissionLevel.ASK -> null
+    }
+
+    private suspend fun applyPromptDecision(toolName: String, decision: PermissionRequestResult): ToolPermissionCheckResult {
+        if (decision == PermissionRequestResult.DENY) return ToolPermissionCheckResult.DENIED
+        val store = context.toolPermissionsDataStore
+        val preferences = if (decision == PermissionRequestResult.ALWAYS_ALLOW) {
+            // Recheck in the same transaction so a newer explicit forbid cannot be overwritten.
+            store.edit { current ->
+                if (effectivePermission(toolName, current) == PermissionLevel.ASK) {
+                    current[toolPermissionKey(toolName)] = PermissionLevel.ALLOW.name
+                }
+            }
+        } else {
+            store.data.first()
+        }
+        return if (effectivePermission(toolName, preferences) == PermissionLevel.FORBID) {
+            ToolPermissionCheckResult.DENIED
+        } else {
+            ToolPermissionCheckResult.GRANTED
         }
     }
-    
+
     /**
      * Request permission from the user to execute a tool
      */
     private suspend fun requestPermission(tool: AITool): ToolPermissionCheckResult {
-        // Get operation description
         val operationDescription = getOperationDescription(tool)
-        
-        AppLogger.d(TAG, "Requesting permission: ${tool.name}")
-        
-        // Clear existing request
-        currentPermissionCallback = null
-        permissionRequestInfo = null
-        _permissionRequestState.value = null
-        
-        // Set up new request
-        val requestInfo = Pair(tool, operationDescription)
-        permissionRequestInfo = requestInfo
-        _permissionRequestState.value = requestInfo
-        
-        AppLogger.d(TAG, "Permission request state updated: ${tool.name}")
-        
         return withTimeoutOrNull(PERMISSION_REQUEST_TIMEOUT_MS) {
-            suspendCancellableCoroutine { continuation ->
-                currentPermissionCallback = { result ->
-                    AppLogger.d(TAG, "Permission result received: $result for ${tool.name}")
-                    currentPermissionCallback = null
-                    permissionRequestInfo = null
-                    _permissionRequestState.value = null
-                    continuation.resume(result)
-                }
-                
-                // Start permission request on main thread
-                mainHandler.post {
-                    // Use overlay to show permission request
-                    if (!permissionRequestOverlay.hasOverlayPermission()) {
-                        AppLogger.w(TAG, "No overlay permission, requesting...")
-                        permissionRequestOverlay.requestOverlayPermission()
-                        currentPermissionCallback?.invoke(
+            promptMutex.withLock {
+                withContext(Dispatchers.Main) {
+                    val level = effectivePermission(tool.name, context.toolPermissionsDataStore.data.first())
+                    level.immediateDecision()?.let { return@withContext it }
+                    val overlay = createOverlay(context)
+                    activeOverlay = overlay
+                    try {
+                        overlay.setColorScheme(currentColorScheme)
+                        _permissionRequestState.value = tool to operationDescription
+                        if (!overlay.hasOverlayPermission()) {
+                            overlay.requestOverlayPermission()
                             ToolPermissionCheckResult.OVERLAY_PERMISSION_REQUIRED
-                        )
-                    } else {
-                        permissionRequestOverlay.show(tool, operationDescription) { result ->
-                            handlePermissionResult(result)
+                        } else {
+                            val decision = CompletableDeferred<PermissionRequestResult>()
+                            overlay.show(tool, operationDescription) { decision.complete(it) }
+                            applyPromptDecision(tool.name, decision.await())
                         }
+                    } finally {
+                        // A late callback or dismiss belongs to this window, even for identical tools.
+                        activeOverlay = null
+                        _permissionRequestState.value = null
+                        overlay.dismiss()
                     }
                 }
             }
-        } ?: run {
-            AppLogger.d(TAG, "Permission request timed out: ${tool.name}")
-            currentPermissionCallback = null
-            permissionRequestInfo = null
-            _permissionRequestState.value = null
-            ToolPermissionCheckResult.CONFIRMATION_TIMEOUT
-        }
+        } ?: ToolPermissionCheckResult.CONFIRMATION_TIMEOUT
     }
-    
-    /**
-     * Handle permission request result
-     */
-    fun handlePermissionResult(result: PermissionRequestResult) {
-        val permissionResult =
-            when (result) {
-                PermissionRequestResult.ALLOW -> ToolPermissionCheckResult.GRANTED
-                PermissionRequestResult.DENY -> ToolPermissionCheckResult.DENIED
-                PermissionRequestResult.ALWAYS_ALLOW -> {
-                    permissionRequestInfo?.first?.let { tool ->
-                        CoroutineScope(Dispatchers.IO).launch {
-                            saveToolPermission(tool.name, PermissionLevel.ALLOW)
-                        }
-                    }
-                    ToolPermissionCheckResult.GRANTED
-                }
-            }
-        currentPermissionCallback?.invoke(permissionResult)
-    }
-    
+
     /**
      * Get current permission request info
      */
     fun getCurrentPermissionRequest(): Pair<AITool, String>? {
-        return permissionRequestInfo
+        return _permissionRequestState.value
     }
     
     /**
      * Check if there is an active permission request
      */
     fun hasActivePermissionRequest(): Boolean {
-        return permissionRequestInfo != null && currentPermissionCallback != null
+        return _permissionRequestState.value != null
     }
     
     /**

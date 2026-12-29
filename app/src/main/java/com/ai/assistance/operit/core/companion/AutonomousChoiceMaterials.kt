@@ -157,7 +157,7 @@ internal object AutonomousChoiceMaterials {
                             eligible(decision.objects("historical_intention_refs"))
                         }
                 }
-                "saved_study_reply", "saved_chat_excerpt" -> if (row.optLong("at") in (now - 3 * 86_400_000L)..now)
+                "saved_study_note", "saved_study_reply", "saved_chat_excerpt" -> if (row.optLong("at") in (now - 3 * 86_400_000L)..now)
                     available += Candidate(Kind.DISCOVER, row, text, row.optLong("at"))
             }
         }

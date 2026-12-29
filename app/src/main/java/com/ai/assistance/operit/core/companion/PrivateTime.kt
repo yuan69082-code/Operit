@@ -86,8 +86,12 @@ internal class PrivateTime(private val context: Context) {
         return JSONObject().put("configuration", c ?: JSONObject.NULL)
             .put("setup_required", c == null).put("date", selected ?: JSONObject.NULL)
             .put("plan", selected?.let { visiblePlan(role, it, viewer, System.currentTimeMillis()) } ?: JSONObject.NULL)
-            .put("grid_minutes", 15).put("grid_count", 96).put("grid_capacity", 2)
+            .put("grid_minutes", PrivateTimePolicy.GRID_MINUTES).put("grid_count", 96).put("grid_capacity", PrivateTimePolicy.GRID_CAPACITY)
             .put("now", System.currentTimeMillis()).apply {
+                if ((menu || viewer != null) && c != null && selected != null) {
+                    PrivateTimePolicy.irregularDay(ZoneId.of(c.getString("zone")), LocalDate.parse(selected))
+                        ?.let { put("local_day", it) }
+                }
                 if (menu) {
                     val options = WanderSettings.read(context, role)
                     put("wander", JSONObject().put("enabled", options.enabled).put("self_schedule", options.selfSchedule)
@@ -476,35 +480,47 @@ internal class PrivateTime(private val context: Context) {
             .filter { it.optString("status") !in PrivateTimePolicy.terminal + setOf("paused", "failed") && it.getLong("start") > at }
             .minOfOrNull { it.getLong("start") } else null
         val end = minOf(at + 15 * 60_000L, date.plusDays(1).atStartOfDay(ZoneId.of(c.getString("zone"))).toInstant().toEpochMilli(), nextReserved ?: Long.MAX_VALUE)
-        if (existing?.getJSONArray("items")?.objects()?.any { it.getString("id") == id } == true) return JSONObject(existing.toString()).put("calendar", true)
+        if (existing?.getJSONArray("items")?.objects()?.any { it.getString("id") == id } == true)
+            return CalendarActivityReceipt.reservation(role, existing, id, source)
         val item = JSONObject().put("id", id).put("start", at).put("end", end)
             .put("activity", activity).put("goal", purpose).put("checks", JSONArray()).put("targets", JSONArray())
         if (userMessage != null) item.put("message", userMessage)
-        return savePlan(role, JSONObject().put("date", date.toString()).put("expected_version", plan(role, date.toString())?.optInt("version") ?: 0)
-            .put("items", JSONArray().put(item)), manual = userMessage != null, source = source).put("calendar", true)
+        val saved = savePlan(role, JSONObject().put("date", date.toString()).put("expected_version", existing?.optInt("version") ?: 0)
+            .put("items", JSONArray().put(item)), manual = userMessage != null, source = source)
+        return CalendarActivityReceipt.reservation(role, saved, id, source)
     }
 
     fun cancelReservations(role: String, source: String): JSONObject {
+        // The user's one-minute invitation and the assistant's reminders both use
+        // "contact". Declining an invitation is a separate, explicit slot decision.
+        fun cancellable(item: JSONObject) = item.optString("reservation_source") == source &&
+            item.optString("author") == "assistant" && item.optString("status") !in PrivateTimePolicy.terminal
         var offset = 0
         var count = 0
+        val revisions = JSONArray()
         while (true) {
             val page = store.activityPage(role, "private_time_plan", "calendar", offset)
             if (page.isEmpty()) break
             for (p in page.take(8)) {
                 val date = p.getString("date")
-                if (p.getJSONArray("items").objects().none { it.optString("reservation_source") == source && it.optString("status") !in PrivateTimePolicy.terminal }) continue
-                store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
-                    requireNotNull(current).getJSONArray("items").objects().filter {
-                        it.optString("reservation_source") == source && it.optString("status") !in PrivateTimePolicy.terminal
-                    }.forEach { it.put("status", "cancelled").put("progress", "明确暂停此来源的后续安排"); count++ }
+                if (p.getJSONArray("items").objects().none(::cancellable)) continue
+                val before = count
+                val saved = store.activityWrite(role, "private_time_plan", date, "calendar") { current ->
+                    requireNotNull(current).getJSONArray("items").objects().filter(::cancellable).forEach {
+                        it.put("status", "cancelled").put("progress", "明确暂停此来源的后续安排")
+                        count++
+                    }
                     current
                 }
+                if (count > before) revisions.put(JSONArray().put(date).put(saved.getInt("version")))
                 invalidate(role, date)
             }
             if (page.size <= 8) break
             offset += 8
         }
+        // Two distinct operations in one activity can both cancel one appointment.
         return JSONObject().put("calendar", true).put("cancelled", count).put("source", source)
+            .apply { if (count > 0) put("generation", InnerStructure.hash(revisions)) }
     }
 
     /** A bounded read of today's reservations; no psychological state is manufactured. */

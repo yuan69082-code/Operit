@@ -52,7 +52,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ai.assistance.operit.core.tools.AIToolHandler
+import com.ai.assistance.operit.core.tools.FileContentData
 import com.ai.assistance.operit.core.tools.StringResultData
+import com.ai.assistance.operit.core.tools.defaultTool.standard.DocumentFileReader
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolParameter
 import com.ai.assistance.operit.data.preferences.AssistantScope
@@ -70,10 +72,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
 import java.io.File
-import java.io.FileOutputStream
-import java.io.InputStreamReader
 import android.provider.OpenableColumns
 import android.widget.Toast
 import com.ai.assistance.operit.util.AppLogger
@@ -182,16 +181,20 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
 
     // Resolve the managed route before creating the legacy graph ViewModel. A
     // new library must not load its whole graph or expose manual edit controls.
-    val dailyRoute by key(selectedProfileId) {
+    val dailyRoute by key(owner, selectedProfileId) {
         androidx.compose.runtime.produceState<Pair<Boolean, String?>>(false to null) {
-            value = withContext(Dispatchers.IO) { true to com.ai.assistance.operit.core.memory.DailyMemoryStore(context).actorForProfile(selectedProfileId) }
+            value = withContext(Dispatchers.IO) {
+                val claims = com.ai.assistance.operit.core.memory.MemorySpaceClaims.refresh(context)
+                if (!claims.allows(owner, selectedProfileId)) true to ""
+                else true to com.ai.assistance.operit.core.memory.DailyMemoryStore(context).actorForProfile(selectedProfileId)
+            }
         }
     }
     // Activating the library changes the profile mid-operation. Keep the same
     // owner-scoped panel mounted until enable() and the subsequent refresh finish.
     when (val page = memoryPage(owner, dailyRoute.first, dailyRoute.second, dailySetup)) {
         MemoryPage.LOADING -> { CircularProgressIndicator(); return }
-        MemoryPage.WRONG_OWNER -> { Text("记忆库归属与所选助手不同，已停止读取。"); return }
+        MemoryPage.WRONG_OWNER -> { Text("这座记忆库有其他助手的归属记录，原资料已保留。请到角色卡选择独立记忆库。"); return }
         MemoryPage.DAILY_SETUP, MemoryPage.DAILY -> {
             val canReturn = dailyRoute.first && page == MemoryPage.DAILY_SETUP
             LaunchedEffect(page) { if (page == MemoryPage.DAILY) dailySetup = false }
@@ -232,7 +235,6 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
         onResult = { uri ->
             uri?.let { fileUri ->
                 scope.launch {
-                    var tempFile: File? = null
                     try {
                         // More robust file name extraction
                         val (fileName, mimeType) = withContext(Dispatchers.IO) {
@@ -253,52 +255,39 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
                             Pair(extractedFileName, extractedMimeType)
                         }
 
-                        if (mimeType != null && mimeType.startsWith("text")) {
-                            val content = withContext(Dispatchers.IO) {
-                                val inputStream = context.contentResolver.openInputStream(fileUri)
-                                val reader = BufferedReader(InputStreamReader(inputStream))
-                                reader.readText()
-                            }
-                            viewModel.importDocument(fileName, fileUri.toString(), content)
-                        } else {
-                            // For binary files, use the tool
-                            tempFile = File(context.cacheDir, fileName)
-                            withContext(Dispatchers.IO) {
-                                val inputStream = context.contentResolver.openInputStream(fileUri)
-                                val outputStream = FileOutputStream(tempFile)
-                                inputStream?.use { input ->
-                                    outputStream.use { output ->
-                                        input.copyTo(output)
+                        val content = withContext(Dispatchers.IO) {
+                            val input = context.contentResolver.openInputStream(fileUri)
+                                ?: throw java.io.FileNotFoundException(fileName)
+                            input.use { source ->
+                                if (mimeType?.startsWith("text/") == true)
+                                    return@withContext source.bufferedReader().readText()
+                                // Provider names are display labels, not private cache paths.
+                                val extension = DocumentFileReader.formatForMime(mimeType)
+                                    ?: fileName.substringAfterLast('.', "").lowercase().takeIf { it in DocumentFileReader.formats }
+                                val temp = File.createTempFile("memory-", extension?.let { ".$it" } ?: "", context.cacheDir)
+                                try {
+                                    temp.outputStream().use { source.copyTo(it) }
+                                    val result = AIToolHandler.getInstance(context).executeTool(
+                                        AITool("read_file_full", listOf(ToolParameter("path", temp.absolutePath))))
+                                    val reason = result.error?.replace(temp.absolutePath, fileName)
+                                    if (!result.success) throw java.io.IOException(reason ?: fileName)
+                                    when (val data = result.result) {
+                                        is FileContentData -> data.content
+                                        is StringResultData -> data.value
+                                        else -> throw java.io.IOException(fileName)
                                     }
+                                } finally {
+                                    temp.delete()
                                 }
-                            }
-
-                            val result = withContext(Dispatchers.IO) {
-                                val toolHandler = AIToolHandler.getInstance(context)
-                                val tool = AITool(
-                                    name = "read_file_full",
-                                    parameters = listOf(ToolParameter("path", tempFile.absolutePath))
-                                )
-                                toolHandler.executeTool(tool)
-                            }
-
-                            if (result.success) {
-                                // Assuming result.result can be cast to StringResultData
-                                val resultData = result.result
-                                val content = if (resultData is StringResultData) {
-                                    resultData.value
-                                } else {
-                                    resultData.toString()
-                                }
-                                viewModel.importDocument(fileName, fileUri.toString(), content)
-                            } else {
-                                AppLogger.e("MemoryScreen", "Tool execution failed: ${result.error}")
                             }
                         }
+                        viewModel.importDocument(fileName, fileUri.toString(), content)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
                     } catch (e: Exception) {
-                        AppLogger.e("MemoryScreen", "Error processing file: $fileUri", e)
-                    } finally {
-                        tempFile?.delete()
+                        AppLogger.e("MemoryScreen", "Error processing selected document", e)
+                        Toast.makeText(context, context.getString(R.string.memory_error_import_document,
+                            e.message ?: context.getString(R.string.file_read_error_message)), Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -357,7 +346,10 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
                                 "text/*",
                                 "application/pdf",
                                 "application/msword",
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                "application/vnd.ms-excel",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
                             )
                         )
                     },
@@ -451,8 +443,7 @@ private fun CurrentMemoryScreen(owner: String, onOpenModelSettings: () -> Unit) 
                         scope.launch {
                             if (AssistantScope.isGroup(owner)) return@launch
                             try {
-                                cards.selectMemorySpace(owner, id)
-                                cards.selectMemoryBrowserOwner(owner)
+                                cards.selectMemorySpace(owner, id, pinBrowser = true)
                             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                             catch (failure: Exception) {
                                 Toast.makeText(context, failure.message ?: "记忆库选择未保存", Toast.LENGTH_LONG).show()

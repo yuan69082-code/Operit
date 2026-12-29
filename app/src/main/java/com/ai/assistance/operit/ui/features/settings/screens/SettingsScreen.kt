@@ -211,6 +211,9 @@ fun SettingsScreen(
 
                 // ======= 数据和权限 =======
                 CloudSyncSettingsButton()
+                YearReviewEntry { id ->
+                    com.ai.assistance.operit.data.preferences.CharacterCardManager.getInstance(context).yearReviews(id)
+                }
                 SettingsSection(
                         title = stringResource(if (hasTabs) R.string.settings_data_statistics else R.string.settings_data_permissions),
                         icon = Icons.Default.Security,

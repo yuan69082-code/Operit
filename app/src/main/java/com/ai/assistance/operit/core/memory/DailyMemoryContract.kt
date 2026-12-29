@@ -121,7 +121,7 @@ internal object DailyMemoryContract {
         续问看 continuation.last_read，取当前版本和后续。more_to_check 表示还有关联可核对。换话题就放下，跨窗查正式记忆和 thread_list。查无结果或语义检索未完成，不能断言没发生。回忆后有新理解可引用本轮材料 id 写正常内部报告，稳定人格仍需原采用流程。不得从查看记录推断自己采用了什么。
     """.trimIndent()
 
-    val writingGuide = """
+    val writingGuide = com.ai.assistance.operit.core.chronology.CalendarYears.INSTRUCTION + "\n" + """
         当轮用户唯一原话可直接 save，details 只填 {"quote":"逐字复制本轮用户原话"}，不把例句、提示或你的回复当用户原话。其他情况取 action=form，operation=save 新建，或 operation=update 并指定顶层 id 为已核对的 uuid。表格只供填写，提交用 action=save，details 放填好的 template，勿把外层说明一并提交。
         operation_id 保留表中值。memory.title 最多160字符，text 最多2400，tags 最多8个、每个最多40。kind 选 event/fact/interpretation/commitment/account/self_experience/topic/person/object/place。importance 填0到1的数字，layer 填整数1到3，protected 填布尔值，账目和未解决约定须为 true，state 选 active/resolved/uncertain。reason 写依据。新建省略 expected_version、target_uuid，修订用刚读到的版本与原 uuid。
         修订表预填的原引文须核对，仍支持改后内容才沿用。查原依据用 get，顶层 id 填记忆 uuid，从 evidence 取 source。新依据用 capture_current 或 sources 取 items[].id，再用 action=source 读原文。消息号、材料号、回执和记忆 uuid 都不能填入 source。

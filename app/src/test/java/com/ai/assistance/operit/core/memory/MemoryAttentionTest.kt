@@ -3,6 +3,7 @@ package com.ai.assistance.operit.core.memory
 import android.app.Application
 import androidx.room.Room
 import com.ai.assistance.operit.core.companion.InternalStateFrame
+import com.ai.assistance.operit.core.companion.MaterialEvidence
 import com.ai.assistance.operit.core.companion.OperitStorageTestRunner
 import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.data.db.AppDatabase
@@ -60,6 +61,56 @@ class MemoryAttentionTest {
         }
         return InternalStateFrame("f:$offset", "a", "chat", 1, now + offset, emptySet(), emptyMap(), 0,
             materialSources = materials, dailyMemory = true)
+    }
+
+    private fun cite(version: Int, points: List<DailyMemoryContract.Point>) {
+        val operation = "op:m:$version"
+        store.prepare("a", operation, JSONObject().put("evidence", JSONArray(points.map { it.json() })))
+        store.finish("a", operation, "m", version, points,
+            JSONObject().put("saved", true).put("uuid", "m").put("version", version))
+    }
+
+    private fun point(n: Int, text: String): DailyMemoryContract.Point {
+        val source = "message-$n"
+        store.putSource("a", JSONObject().put("id", source).put("chat", "chat").put("message", n)
+            .put("generation", 1).put("variant", 0).put("author", "user").put("at", now + n)
+            .put("start", 0).put("text", text))
+        return DailyMemoryContract.Point(source, 0, text)
+    }
+
+    @Test fun correctionCannotSuppressTheOriginalMessageThroughAnOldCitation() {
+        val original = point(1, "我现在还想住在这里")
+        val change = point(2, "我改主意了，想搬家")
+        put("m", "住处", original.quote)
+        cite(1, listOf(original))
+        val chat = JSONObject().put("owner", "a").put("status", "retrieved").put("type", "saved_chat_excerpt")
+            .put("text", original.quote).put("evidence_keys", JSONArray().put("chat:chat:${now + 1}"))
+        fun recall(lane: String) = reader.material("a", requireNotNull(index.row("a", "m")), lane, "住处", 96)
+        assertTrue(MaterialEvidence.covers(recall("related"), chat))
+        put("m", "住处", "以前说过「${original.quote}」，后来改主意了。", v = 2)
+        cite(2, listOf(change))
+        for (lane in listOf("related", "natural")) {
+            val current = recall(lane)
+            assertFalse(MaterialEvidence.covers(current, chat))
+            assertEquals(listOf("daily-point:${change.id}", "chat:chat:${now + 2}"),
+                current.getJSONArray("evidence_keys").let { keys -> (0 until keys.length()).map(keys::getString) })
+        }
+        assertEquals(1, store.pointMarkers("a", original.id).getJSONObject(0).getInt("version"))
+    }
+
+    @Test fun explicitlyReusedPointAdvancesAndSurvivesFourEarlierHistoricalKeys() {
+        val points = (1..5).map { point(it, "第${it}次谈到的住处") }.sortedBy { it.id }
+        put("m", "住处")
+        cite(1, points)
+        val reused = points.last()
+        put("m", "住处", reused.quote, v = 2)
+        cite(2, listOf(reused))
+        val row = requireNotNull(index.row("a", "m"))
+        val keys = reader.material("a", row, "related", "住处", 96).getJSONArray("evidence_keys")
+        assertEquals(2, keys.length())
+        assertEquals("daily-point:${reused.id}", keys.getString(0))
+        assertEquals(2, store.pointMarkers("a", reused.id).getJSONObject(0).getInt("version"))
+        assertEquals(1, store.pointMarkers("a", points.first().id).getJSONObject(0).getInt("version"))
     }
 
     @Test fun dossierKeepsSeparateNamesAndBranchesAndOnlyAcknowledgedHeads(): Unit = runBlocking {

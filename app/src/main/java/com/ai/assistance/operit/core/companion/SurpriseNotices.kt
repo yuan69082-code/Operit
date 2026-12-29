@@ -12,14 +12,6 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-/** Host-generated envelope metadata. Never build the notice from a tool's private text. */
-internal data class SurpriseNotice(
-    val id: String, val stage: String, val label: String, val at: Long, val end: Long = 0L
-) {
-    val appointment get() = stage == "reserved"
-    val key get() = if (appointment) "$id-$at-$end" else "$id-$stage"
-}
-
 /** Host binding kept out of plugin input. Being told about an envelope never marks it opened. */
 class NoticeDelivery internal constructor(
     internal val role: String, internal val entries: List<SurpriseNotice>, val text: String,
@@ -69,7 +61,7 @@ internal object SurpriseNotices {
      * need for dispatch. This flag is local and does not grant the second phone ownership. */
     fun mailboxChanged(context: Context, role: String, data: JSONObject) {
         try {
-            val box = SurpriseMailbox(data, SurpriseSide.ASSISTANT, System.currentTimeMillis())
+            val box = SurpriseMailbox(data, SurpriseSide.ASSISTANT, System.currentTimeMillis(), role)
             val pending = box.hasFutureDelivery() || box.notices().isNotEmpty()
             val prefs = CompanionStore(context).preferences
             val wasPending = prefs.getBoolean(ARMED + role, false)
@@ -97,7 +89,7 @@ internal object SurpriseNotices {
     fun prepare(context: Context, role: String, now: Long, tools: Boolean): NoticeDelivery? {
         authorize(role)
         val store = CompanionStore(context)
-        val box = SurpriseMailbox(store.read("surprises:$role"), SurpriseSide.ASSISTANT, now)
+        val box = SurpriseMailbox(store.read("surprises:$role"), SurpriseSide.ASSISTANT, now, role)
         val mail = box.notices()
         val reservations = try {
             if (CloudChatSync.get(context).runsSharedWork(role)) {
@@ -142,7 +134,7 @@ internal object SurpriseNotices {
                 if (store.preferences.getBoolean(ARMED + role, false)) {
                     val boxKey = "surprises:$role"
                     store.syncLocked(boxKey) {
-                        val box = SurpriseMailbox(store.read(boxKey), SurpriseSide.ASSISTANT, now)
+                        val box = SurpriseMailbox(store.read(boxKey), SurpriseSide.ASSISTANT, now, role)
                         if (!box.hasFutureDelivery() && box.notices().take(MAX_BATCH).map { it.key } ==
                             batch.entries.filterNot { it.appointment }.map { it.key }) {
                             store.preferences.edit().remove(ARMED + role).apply()
@@ -179,7 +171,7 @@ internal object SurpriseNotices {
             }
             val mail = batch.entries.filterNot { it.appointment }
             if (mail.isNotEmpty()) store.update("surprises:" + batch.role) { data ->
-                SurpriseMailbox(data, SurpriseSide.ASSISTANT, now).acknowledge(mail)
+                SurpriseMailbox(data, SurpriseSide.ASSISTANT, now, batch.role).acknowledge(mail)
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {

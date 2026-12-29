@@ -31,7 +31,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private const val PAGE_SIZE = 10
-private val folders = linkedMapOf("all" to "全部", "pending" to "待拆或参与", "inbox" to "收到", "sent" to "寄出", "draft" to "草稿")
+private val folders = linkedMapOf("all" to "全部", "pending" to "待拆或参与", "inbox" to "收到", "sent" to "寄出", "collected" to "典藏", "draft" to "草稿")
 internal val surpriseKinds = linkedMapOf("letter" to "信件", "capsule" to "时间胶囊", "question" to "双人盲答", "egg" to "彩蛋", "draft" to "草稿")
 internal val surprisePaper = linkedMapOf(
     "cream" to ("暖白" to Color(0xFFFFF6E5)),
@@ -312,6 +312,17 @@ private fun Mailbox(role: String) {
             item?.let { current ->
                 val params = JSONObject().put("id", id)
                 LetterDetail(role, current, busy, ::edit, ::select,
+                    onDisposition = { action, version ->
+                        perform(action, params.put("expected_version", version)) { receipt ->
+                            if (receipt.optBoolean("deleted") || receipt.optBoolean("discarded")) {
+                                browse(folder)
+                                notice = if (receipt.optBoolean("deleted")) "已删除这封寄信。" else "已丢弃这封来信。"
+                            } else {
+                                item = null
+                                notice = if (receipt.optBoolean("collected")) "已典藏。" else "已取消典藏。"
+                            }
+                        }
+                    },
                     onOpen = { perform("open", params) { item = it } },
                     onCancel = { perform("cancel", params) {
                         browse(folder)
@@ -350,7 +361,7 @@ internal fun SurpriseDialog(
 @Composable
 private fun LetterDetail(
     role: String, entry: JSONObject, busy: Boolean, edit: (SurpriseEdit) -> Unit, select: (String) -> Unit,
-    onOpen: () -> Unit, onCancel: () -> Unit,
+    onOpen: () -> Unit, onCancel: () -> Unit, onDisposition: (String, String) -> Unit,
 ) {
     var cancel by remember { mutableStateOf(false) }
     val kind = entry.getString("kind")
@@ -395,6 +406,8 @@ private fun LetterDetail(
     }
     val parent = entry.optString("reply_to")
     if (parent.isNotBlank()) TextButton(enabled = !busy, onClick = { select(parent) }) { Text("查看原件") }
+    if (entry.optBoolean("reply_unavailable")) Text("原信已删除或不可用。")
+    if (kind == "letter") LetterActions(entry, busy, onDisposition)
     if (entry.getBoolean("can_cancel")) {
         val action = if (draft) "丢弃草稿" else "撤回"
         TextButton(enabled = !busy, onClick = { cancel = true }) { Text(action, color = MaterialTheme.colorScheme.error) }
@@ -404,6 +417,39 @@ private fun LetterDetail(
             text = { Text(if (draft) "丢弃后无法找回这份草稿。" else "撤回后，这份惊喜会从信箱中移除。") },
             confirmButton = { TextButton(onClick = { cancel = false; onCancel() }) { Text(action) } },
             dismissButton = { TextButton(onClick = { cancel = false }) { Text("保留") } },
+        )
+    }
+}
+
+@Composable
+private fun LetterActions(entry: JSONObject, busy: Boolean, submit: (String, String) -> Unit) {
+    val version = entry.getString("expected_version")
+    var pending by remember(entry.getString("id"), version) { mutableStateOf<String?>(null) }
+    val collected = entry.optBoolean("collected")
+    if (collected && entry.getBoolean("own")) Text("收信人已典藏，不能删除。")
+    if (entry.optBoolean("can_collect")) {
+        FilledTonalButton(enabled = !busy, onClick = { submit("collect", version) }) { Text("典藏这封信") }
+    }
+    val actions = mapOf("uncollect" to "取消典藏", "discard" to "丢弃来信", "delete" to "删除寄信")
+    for ((action, label) in actions) {
+        if (entry.optBoolean("can_$action")) {
+            TextButton(enabled = !busy, onClick = { pending = action }) { Text(label) }
+        }
+    }
+    pending?.let { action ->
+        val label = actions.getValue(action)
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("确定要${label}吗？") },
+            text = {
+                Text(when (action) {
+                    "uncollect" -> "信件仍在收件箱中。取消典藏后，寄件人可以删除它。"
+                    "discard" -> (if (collected) "同时取消典藏。" else "") + "只从你的收件箱移除，不影响寄件人的副本。"
+                    else -> if (entry.getBoolean("self")) "将删除这封给自己的信。" else "双方都会失去这封信。收信人已典藏的信件会保留。"
+                })
+            },
+            confirmButton = { TextButton(enabled = !busy, onClick = { pending = null; submit(action, version) }) { Text(label) } },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("返回") } }
         )
     }
 }

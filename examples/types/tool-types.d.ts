@@ -12,7 +12,7 @@ import {
     DeviceInfoResultData, NotificationData, LocationData, BluetoothStateData, BluetoothBondedDevicesData,
     BluetoothScanResultData, BluetoothSessionData, BluetoothTransferData, BluetoothReadData,
     BluetoothBleServicesData, BluetoothBleNotificationData,
-    UIPageResultData, UIActionResultData, CombinedOperationResultData, AutomationExecutionResultData,
+    UIPageResultData, UIActionResultData, AutomationExecutionResultData,
     CalculationResultData, FFmpegResultData, ADBResultData, IntentResultData, TerminalCommandResultData, HiddenTerminalCommandResultData, TerminalSessionScreenResultData, MusicPlaybackResultData,
     FilePartContentData, FileApplyResultData, WorkflowListResultData, WorkflowResultData, WorkflowDetailResultData,
     ChatServiceStartResultData, ChatCreationResultData, ChatListResultData, ChatFindResultData, AgentStatusResultData,
@@ -144,7 +144,6 @@ export interface ToolResultMap {
     'set_input_text': UIActionResultData;
     'press_key': UIActionResultData;
     'swipe': UIActionResultData;
-    'combined_operation': CombinedOperationResultData;
     'run_ui_subagent': AutomationExecutionResultData;
 
     // Calculator operations
@@ -167,7 +166,7 @@ export interface ToolResultMap {
     'send_broadcast': IntentResultData;
 
     // Terminal operations
-    'execute_terminal': TerminalCommandResultData;
+    'execute_in_terminal_session': TerminalCommandResultData;
     'execute_in_terminal_session_streaming': TerminalCommandResultData;
     'execute_hidden_terminal_command': HiddenTerminalCommandResultData;
     'get_terminal_session_screen': TerminalSessionScreenResultData;

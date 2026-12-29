@@ -18,10 +18,12 @@ import com.ai.assistance.operit.util.stream.StreamCollector
 import com.ai.assistance.operit.data.preferences.CharacterCardToolAccessResolver
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolParameter
 import com.ai.assistance.operit.ui.common.displays.MessageContentParser
@@ -46,7 +48,8 @@ object ToolExecutionManager {
     private const val PACKAGE_CALLER_NAME_PARAM = "__operit_package_caller_name"
     private const val PACKAGE_CHAT_ID_PARAM = "__operit_package_chat_id"
     private const val PACKAGE_CALLER_CARD_ID_PARAM = "__operit_package_caller_card_id"
-    private val toolRuntimeContextThreadLocal = ThreadLocal<ToolRuntimeContext?>()
+    private data class RunningTool(val context: ToolRuntimeContext, val job: Job)
+    private val runningTool = ThreadLocal<RunningTool?>()
 
     data class ToolRuntimeContext(
         val callerCardId: String? = null,
@@ -109,10 +112,12 @@ object ToolExecutionManager {
     }
 
     internal fun currentToolRuntimeContext(): ToolRuntimeContext? =
-        toolRuntimeContextThreadLocal.get()
+        runningTool.get()?.context
+
+    internal fun currentToolJob(): Job? = runningTool.get()?.job
 
     internal fun inheritedRuntimeContext(): kotlin.coroutines.CoroutineContext =
-        toolRuntimeContextThreadLocal.asContextElement(currentToolRuntimeContext()) +
+        runningTool.asContextElement(runningTool.get()) +
             com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(
                 com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
 
@@ -481,41 +486,29 @@ object ToolExecutionManager {
             return Pair(true, null)
         }
 
-        // 检查是否强制拒绝权限（deny_tool标记）
-        val hasPromptForPermission = !invocation.rawText.contains("deny_tool")
+        // 检查权限，如果需要则弹出权限请求界面
+        val toolPermissionSystem = toolHandler.getToolPermissionSystem()
+        val permissionResult = toolPermissionSystem.checkToolPermission(permissionTool)
 
-        if (hasPromptForPermission) {
-            // 检查权限，如果需要则弹出权限请求界面
-            val toolPermissionSystem = toolHandler.getToolPermissionSystem()
-            val permissionResult = toolPermissionSystem.checkToolPermission(permissionTool)
-
-            if (!permissionResult.isGranted) {
-                val errorMessage =
-                    androidContext.getString(requireNotNull(permissionResult.errorMessageResId))
-                val errorResult =
-                    ToolResult(
-                        toolName = resolvedTarget.displayName,
-                        success = false,
-                        result = StringResultData(""),
-                        error = errorMessage
-                    )
-                toolHandler.notifyToolPermissionChecked(
-                    permissionTool,
-                    granted = false,
-                    reason = errorMessage
+        if (!permissionResult.isGranted) {
+            val errorMessage =
+                androidContext.getString(requireNotNull(permissionResult.errorMessageResId))
+            val errorResult =
+                ToolResult(
+                    toolName = resolvedTarget.displayName,
+                    success = false,
+                    result = StringResultData(""),
+                    error = errorMessage
                 )
-                return Pair(false, errorResult)
-            }
-
-            toolHandler.notifyToolPermissionChecked(permissionTool, granted = true)
-            return Pair(true, null)
+            toolHandler.notifyToolPermissionChecked(
+                permissionTool,
+                granted = false,
+                reason = errorMessage
+            )
+            return Pair(false, errorResult)
         }
 
-        toolHandler.notifyToolPermissionChecked(
-            permissionTool,
-            granted = true,
-            reason = "Permission check bypassed by deny_tool tag."
-        )
+        toolHandler.notifyToolPermissionChecked(permissionTool, granted = true)
         return Pair(true, null)
     }
 
@@ -883,7 +876,8 @@ object ToolExecutionManager {
         val toolName = invocation.tool.name
         val displayToolName = resolveDisplayToolName(invocation.tool)
 
-        return withContext(toolRuntimeContextThreadLocal.asContextElement(runtimeContext) +
+        val active = RunningTool(runtimeContext, kotlinx.coroutines.currentCoroutineContext().job)
+        return withContext(runningTool.asContextElement(active) +
             com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(runtimeContext.callerCardId)) {
             com.ai.assistance.operit.core.awareness.PhoneAwarenessRuntime.toolStarted()
             try {

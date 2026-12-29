@@ -1,5 +1,6 @@
 package com.ai.assistance.operit.ui.features.chat.webview.workspace
 
+import com.ai.assistance.operit.core.tools.defaultTool.standard.OfficeDocumentText
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -37,8 +38,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.ai.assistance.operit.R
 import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.BinaryFileContentData
-import com.ai.assistance.operit.data.model.AITool
-import com.ai.assistance.operit.data.model.ToolParameter
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.util.DocumentConversionUtil
 import java.io.File
@@ -70,14 +69,12 @@ private data class WorkspacePdfPreviewState(
 @Composable
 internal fun WorkspaceReadOnlyDocumentPreview(
     fileInfo: OpenFileInfo,
-    workspaceEnv: String?,
     toolHandler: AIToolHandler,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val previewFileState by rememberWorkspacePreviewFileState(
         fileInfo = fileInfo,
-        workspaceEnv = workspaceEnv,
         toolHandler = toolHandler
     )
 
@@ -101,7 +98,7 @@ internal fun WorkspaceReadOnlyDocumentPreview(
             )
         }
 
-        fileInfo.isWordDocument || fileInfo.isSpreadsheetDocument -> {
+        fileInfo.isWordDocument || fileInfo.isSpreadsheetDocument || fileInfo.isPresentation -> {
             WorkspaceHtmlDocumentPreview(
                 fileInfo = fileInfo,
                 sourceFile = previewFileState.file,
@@ -121,7 +118,6 @@ internal fun WorkspaceReadOnlyDocumentPreview(
 @Composable
 internal fun rememberWorkspacePreviewFileState(
     fileInfo: OpenFileInfo,
-    workspaceEnv: String?,
     toolHandler: AIToolHandler
 ): State<WorkspacePreviewFileState> {
     val context = LocalContext.current
@@ -129,10 +125,10 @@ internal fun rememberWorkspacePreviewFileState(
         initialValue = WorkspacePreviewFileState(),
         key1 = fileInfo.path,
         key2 = fileInfo.lastModified,
-        key3 = workspaceEnv
+        key3 = fileInfo.environment
     ) {
         value = withContext(Dispatchers.IO) {
-            resolvePreviewSourceFile(context, toolHandler, fileInfo, workspaceEnv)
+            resolvePreviewSourceFile(context, toolHandler, fileInfo)
         }
     }
 }
@@ -334,11 +330,10 @@ private fun PreviewErrorBox(
 private fun resolvePreviewSourceFile(
     context: android.content.Context,
     toolHandler: AIToolHandler,
-    fileInfo: OpenFileInfo,
-    workspaceEnv: String?
+    fileInfo: OpenFileInfo
 ): WorkspacePreviewFileState {
     return try {
-        if (workspaceEnv.isNullOrBlank()) {
+        if (fileInfo.location.environment == null) {
             val localFile = File(fileInfo.path)
             return if (localFile.exists()) {
                 WorkspacePreviewFileState(loading = false, file = localFile)
@@ -351,13 +346,7 @@ private fun resolvePreviewSourceFile(
         }
 
         val result = toolHandler.executeTool(
-            AITool(
-                "read_file_binary",
-                listOf(
-                    ToolParameter("path", fileInfo.path),
-                    ToolParameter("environment", workspaceEnv)
-                )
-            )
+            fileInfo.location.tool("read_file_binary")
         )
 
         if (!result.success || result.result !is BinaryFileContentData) {
@@ -373,7 +362,7 @@ private fun resolvePreviewSourceFile(
         val extension = fileInfo.name.substringAfterLast('.', "bin").ifBlank { "bin" }
         val previewFile = File(
             previewDir,
-            "${fileInfo.path.hashCode()}_${fileInfo.lastModified}.$extension"
+            "${fileInfo.location.cacheId()}_${fileInfo.lastModified}.$extension"
         )
         FileOutputStream(previewFile).use { output ->
             output.write(bytes)
@@ -386,6 +375,12 @@ private fun resolvePreviewSourceFile(
             errorMessage = context.getString(R.string.cannot_open_file, fileInfo.name)
         )
     }
+}
+
+internal fun presentationTextHtml(text: String): String {
+    val escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+        <style>body{padding:1rem;white-space:pre-wrap;overflow-wrap:anywhere;font:1rem/1.6 sans-serif}</style><body>$escaped</body>"""
 }
 
 private fun buildHtmlPreviewState(
@@ -401,6 +396,14 @@ private fun buildHtmlPreviewState(
     }
 
     return try {
+        if (fileInfo.isPresentation) {
+            val text = OfficeDocumentText.read(sourceFile, "pptx")
+            return if (text.isBlank()) {
+                WorkspaceHtmlPreviewState(loading = false, errorMessage = context.getString(R.string.cannot_open_file, fileInfo.name))
+            } else {
+                WorkspaceHtmlPreviewState(loading = false, html = presentationTextHtml(text))
+            }
+        }
         val htmlDir = File(context.cacheDir, "workspace_document_html").apply { mkdirs() }
         val htmlFile = File(
             htmlDir,

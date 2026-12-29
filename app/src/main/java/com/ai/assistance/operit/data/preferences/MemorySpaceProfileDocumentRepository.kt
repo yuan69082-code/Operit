@@ -4,7 +4,10 @@ import com.ai.assistance.operit.data.preferences.observedSharedPreferences
 
 import android.content.Context
 import android.util.AtomicFile
+import com.ai.assistance.operit.core.memory.MemorySpaceClaims
+import com.ai.assistance.operit.data.model.ChatOwnership
 import com.ai.assistance.operit.data.model.LegacyUserProfile
+import com.ai.assistance.operit.data.repository.ChatHistoryManager
 import com.ai.assistance.operit.util.AppLogger
 import java.io.File
 import java.io.FileOutputStream
@@ -15,6 +18,20 @@ import java.util.Locale
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/** A chat request keeps the speaker and binding it started with, including across P → Q → P. */
+internal data class PromptProfileSource(val actor: String, val profile: String, val generation: Long) {
+    suspend fun read(
+        allowed: suspend () -> Boolean,
+        currentGeneration: suspend () -> Long,
+        document: suspend (String) -> String
+    ): String {
+        suspend fun current() = allowed() && currentGeneration() == generation
+        if (!current()) return ""
+        val markdown = document(profile).trim()
+        return if (markdown.isNotEmpty() && current()) markdown else ""
+    }
+}
 
 /** Stores the Markdown profile owned by one memory space. */
 class MemorySpaceProfileDocumentRepository private constructor(private val context: Context) {
@@ -72,15 +89,51 @@ class MemorySpaceProfileDocumentRepository private constructor(private val conte
         }
     }
 
+    /** Do not create or read a file for an unverified chat. A conflict only omits this
+     * optional block. File migration and explicit user editing keep their own entry points. */
+    internal suspend fun loadForPrompt(
+        source: PromptProfileSource,
+        chatId: String?,
+        enabled: suspend () -> Boolean
+    ): String {
+        val cards = CharacterCardManager.getInstance(context)
+        suspend fun allowed(): Boolean {
+            val caller = AssistantScope.callerId()
+            if ((caller != null && caller != source.actor) || !enabled()) return false
+            try {
+                if (!chatId.isNullOrBlank()) {
+                    val chat = ChatHistoryManager.getInstance(context).getChatMetadata(chatId) ?: return false
+                    val members = chat.characterGroupId?.let {
+                        CharacterGroupCardManager.getInstance(context).getCharacterGroupCard(it)?.members
+                    }.orEmpty().map { it.characterCardId }
+                    ChatOwnership.speaker(chat, source.actor, members)
+                }
+                MemorySpaceClaims.requireBinding(context, source.actor, source.profile)
+            } catch (_: IllegalArgumentException) {
+                return false
+            }
+            return true
+        }
+        return source.read(::allowed, { cards.memoryGeneration(source.actor) }, ::load)
+    }
+
+    private fun yearFile(id: String) = com.ai.assistance.operit.core.chronology.ProfileYearFile(
+        context.filesDir, context.noBackupFilesDir, id)
+
+    internal suspend fun withYearFile(id: String, work: (com.ai.assistance.operit.core.chronology.ProfileYearFile) -> Unit) {
+        // Preview never starts legacy migrations or creates missing documents.
+        check(migrationPreferences.getInt(SCHEMA_VERSION_KEY, 0) >= CURRENT_SCHEMA_VERSION)
+        writeMutex.withLock { work(yearFile(id)) }
+    }
+
     suspend fun load(memorySpaceId: String): String {
         initialize()
         val file = documentFile(memorySpaceId)
-        if (!file.exists()) {
-            writeMutex.withLock {
-                if (!file.exists()) writeAtomically(file, "")
-            }
+        return writeMutex.withLock {
+            if (File(file.path + ".bak").exists()) AtomicFile(file).openRead().close()
+            if (!file.exists()) yearFile(memorySpaceId).save("")
+            checkNotNull(yearFile(memorySpaceId).snapshot()).text
         }
-        return file.readText(StandardCharsets.UTF_8)
     }
 
     suspend fun save(memorySpaceId: String, markdown: String) {
@@ -89,7 +142,9 @@ class MemorySpaceProfileDocumentRepository private constructor(private val conte
         }
         initialize()
         writeMutex.withLock {
-            writeAtomically(documentFile(memorySpaceId), markdown)
+            val file = yearFile(memorySpaceId)
+            val previous = file.snapshot()?.text.orEmpty()
+            file.save(com.ai.assistance.operit.core.chronology.CalendarYears.edited(previous, markdown))
         }
     }
 
@@ -108,7 +163,7 @@ class MemorySpaceProfileDocumentRepository private constructor(private val conte
     suspend fun delete(memorySpaceId: String) {
         initialize()
         writeMutex.withLock {
-            documentFile(memorySpaceId).delete()
+            yearFile(memorySpaceId).delete()
             profileDirectory(memorySpaceId).delete()
         }
     }
@@ -210,7 +265,7 @@ class MemorySpaceProfileDocumentRepository private constructor(private val conte
         val file = documentFile(memorySpaceId)
         if (!file.exists()) {
             writeMutex.withLock {
-                if (!file.exists()) writeAtomically(file, "")
+                if (!file.exists()) yearFile(memorySpaceId).save("")
             }
         }
     }

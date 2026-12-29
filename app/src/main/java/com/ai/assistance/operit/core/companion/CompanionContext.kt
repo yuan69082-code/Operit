@@ -14,6 +14,22 @@ import org.json.JSONObject
 object CompanionContext {
     private const val STATE_START = "\n<operit_state>\n"
 
+    // Visibility is a map, not a ranked list. Compare both sides identically,
+    // including older snapshots, without modifying the stored or live objects.
+    internal fun capabilitySnapshotChanged(previous: JSONObject?, current: JSONObject?): Boolean {
+        if (previous == null || current == null || previous.toString() == current.toString()) return false
+        fun comparable(snapshot: JSONObject): String {
+            val copy = JSONObject(snapshot.toString())
+            val tools = copy.optJSONObject("model_and_tools") ?: return snapshot.toString()
+            val visibility = tools.optJSONObject("tool_visibility") ?: return snapshot.toString()
+            val sorted = JSONObject()
+            visibility.keys().asSequence().sorted().forEach { key -> sorted.put(key, visibility.get(key)) }
+            tools.put("tool_visibility", sorted)
+            return copy.toString()
+        }
+        return comparable(previous) != comparable(current)
+    }
+
     fun permissions(context: Context): JSONObject = JSONObject()
         .put("microphone_permission", context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         .put("camera_permission", context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
@@ -40,7 +56,7 @@ object CompanionContext {
             .put("call_silence_callback", store.silenceEnabled)
             .put("model_and_tools", capabilities) else null
         val old = if (facts != null) store.read("capabilities:$chatId").optJSONObject("snapshot") else null
-        val changed = old != null && facts != null && old.toString() != facts.toString()
+        val changed = capabilitySnapshotChanged(old, facts)
         // Window estimation also composes prompts; it must not acknowledge a change before sending.
         if (recordSnapshot) {
             if (facts != null) store.update("capabilities:$chatId") { it.put("snapshot", facts) }
@@ -145,7 +161,7 @@ object CompanionContext {
                 if (internalEnabled && wakeId == null) {
                     instructions.append("若有title_index_only，仅取得旧日回声标题，正文尚未读取。按locator.from使用companion_library/companion_reading/companion_diary get查原文，不将标题当全文或亲历。\n")
                 }
-                instructions.append("[近期实际活动]来自已保存记录，非模型自述。saved不代表用户已读；空回复不能否定其后已保存的补答。节选不完整，companion_room message用details.message_id和offset按页查聊天原文；不据此猜测新的经历。companion_study activity可查近期书房事实，note用id=书目ID/details.note_id=回复ID读原文；notes可追溯批注线程。\n")
+                instructions.append("[近期实际活动]来自已保存记录。author=unknown 表示原作者未核实，转交前的发言保留原有署名。saved不代表用户已读，空回复不能否定其后已保存的补答。节选不完整，companion_room message用details.message_id和offset按页查聊天原文，不据此猜测新的经历。companion_study activity可查近期书房事实，note用id=书目ID、details.note_id=留言ID读原文，notes可追溯批注线程。reply_id是留言ID，有reply_to才是回复，按author区分作者。\n")
                 val activity = JSONObject()
                     .put("chat", org.json.JSONArray((when {
                         !seekHistory -> emptyList()
@@ -153,7 +169,9 @@ object CompanionContext {
                         else -> history.recentAssistantActivity(roleId)
                     }).map { row ->
                         JSONObject().put("chat_id", row.chatId).put("message_id", row.messageId).put("timestamp", row.timestamp)
-                            .put("author", if (row.sender == "user") "user" else roleId).put("excerpt", row.content.substringBefore("<attachment"))
+                            .apply { if (internalEnabled) put("start", row.sourceStart).put("variant", row.variantIndex) }
+                            .put("author", ContactLedger.savedAuthor(context, roleId, row.chatId, row.messageId, row.timestamp, row.sender, row.variantIndex))
+                            .put("excerpt", row.content.substringBefore("<attachment"))
                             .put("state", if (row.completedAt > 0) "reply_saved" else "persisted_message")
                     })).put("study", StudyStore(context, roleId).recentActivity())
                 if (!internalEnabled) state.append("\n[近期实际活动]\n").append(activity).append("\n")
@@ -169,19 +187,15 @@ object CompanionContext {
                             .put("excerpt", true).put("not_new_occurrence", true)
                             .put("status", "retrieved").put("save_state", row.getString("state"))
                             .put("locator", JSONObject().put("tool", "companion_room message")
+                                .put("assistant_message", row.getString("author") != "user")
+                                .put("start", row.getInt("start")).put("variant", row.getInt("variant"))
                                 .put("chat_id", row.getString("chat_id")).put("message_id", row.get("message_id"))))
                     }
                     val study = activity.getJSONObject("study")
                     val notes = study.getJSONArray("notes")
                     for (i in 0 until notes.length()) {
                         val n = notes.getJSONObject(i)
-                        retrievedMaterials.add(JSONObject().put("id", "material:study:" + n.getString("reply_id"))
-                            .put("type", "saved_study_reply").put("owner", roleId).put("author", n.getString("author"))
-                            .put("at", n.getLong("at")).put("text", n.getString("text_excerpt"))
-                            .put("status", "retrieved").put("save_state", "reply_saved")
-                            .put("locator", JSONObject().put("tool", "companion_study note")
-                                .put("book", n.getString("book")).put("reply_id", n.getString("reply_id"))
-                                .put("reply_to", n.opt("reply_to"))))
+                        retrievedMaterials.add(StudyAnnotations.material(roleId, n))
                     }
                     hostMaterials.add(JSONObject().put("source", "study_dispatch").put("content", study.getJSONArray("dispatch")))
                 }

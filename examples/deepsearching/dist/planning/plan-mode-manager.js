@@ -102,38 +102,19 @@ async function sendPlanningMessage(enhancedAIService, options) {
     }));
     return collectStreamToString(stream, options.onChunk);
 }
-function createEmptyTokenUsageTotals() {
-    return {
-        input: 0,
-        output: 0,
-        cachedInput: 0
-    };
-}
-function readServiceTokenUsage(service) {
-    const bridge = service;
-    return {
-        input: Number(bridge?.getCurrentInputTokenCount?.() ?? 0),
-        output: Number(bridge?.getCurrentOutputTokenCount?.() ?? 0),
-        cachedInput: Number(bridge?.getCurrentCachedInputTokenCount?.() ?? 0)
-    };
-}
-function addTokenUsageTotals(target, usage) {
-    target.input += usage.input;
-    target.output += usage.output;
-    target.cachedInput += usage.cachedInput;
-}
 class PlanModeManager {
     constructor(context, enhancedAIService) {
         this.isCancelled = false;
-        this.internalTokenUsage = createEmptyTokenUsageTotals();
-        this.internalRequestCount = 0;
+        this.usage = null;
         this.internalServiceSequence = 0;
         this.activeInternalChatIds = new Set();
         this.sendMessageWithScopedService = async (scopeKey, options) => {
             const internalChatId = this.createInternalChatId(scopeKey);
-            this.internalRequestCount += 1;
+            const usage = this.usage;
+            if (!usage)
+                throw new Error("Deep search has no active turn");
+            const service = usage.openChild(internalChatId);
             this.activeInternalChatIds.add(internalChatId);
-            const service = EnhancedAIServiceClass.getChatInstance(this.context, internalChatId);
             try {
                 return await sendPlanningMessage(service, {
                     ...options,
@@ -142,11 +123,12 @@ class PlanModeManager {
             }
             finally {
                 this.activeInternalChatIds.delete(internalChatId);
-                addTokenUsageTotals(this.internalTokenUsage, readServiceTokenUsage(service));
                 try {
+                    usage.collectChild(internalChatId);
+                }
+                finally {
                     EnhancedAIServiceClass.releaseChatInstance(internalChatId);
                 }
-                catch (_e) { }
             }
         };
         this.context = context;
@@ -178,10 +160,18 @@ class PlanModeManager {
         console.log(`${TAG} shouldUseDeepSearchMode elapsedMs=${Date.now() - startTime} matched=true mode=always_on`);
         return true;
     }
-    async executeDeepSearchMode(userMessage, chatHistory, workspacePath, maxTokens, tokenUsageThreshold, onChunk) {
+    async executeDeepSearchMode(userMessage, chatHistory, workspacePath, maxTokens, tokenUsageThreshold, onChunk, onStarted) {
         this.isCancelled = false;
-        this.internalTokenUsage = createEmptyTokenUsageTotals();
-        this.internalRequestCount = 0;
+        try {
+            this.usage = this.enhancedAIService.beginDeepSearchUsage();
+            if (!this.usage)
+                throw new Error("Missing deep search collector");
+        }
+        catch (error) {
+            // The host already selected this stream at probe time and cannot re-route it.
+            console.log(`${TAG} failed to start deep search`, String(error));
+            return `<error>${getI18n().planModeStartFailed}</error>\n`;
+        }
         let output = "";
         const append = (chunk) => {
             output += chunk;
@@ -194,6 +184,7 @@ class PlanModeManager {
         };
         this.taskExecutor.setChunkEmitter(append);
         try {
+            onStarted?.();
             const i18n = getI18n();
             const processingState = newInputProcessingState("Processing", i18n.planModeExecutingDeepSearch);
             this.enhancedAIService
@@ -247,7 +238,8 @@ class PlanModeManager {
             return output;
         }
         finally {
-            this.applyAggregatedTokenUsage();
+            this.usage.finish();
+            this.usage = null;
             this.isCancelled = false;
             this.taskExecutor.setChunkEmitter(undefined);
         }
@@ -256,14 +248,6 @@ class PlanModeManager {
         this.internalServiceSequence += 1;
         const normalizedScope = String(scopeKey || "request").replace(/[^a-zA-Z0-9:_-]/g, "_");
         return `__deepsearch_internal__:${Date.now()}:${this.internalServiceSequence}:${normalizedScope}`;
-    }
-    applyAggregatedTokenUsage() {
-        if (this.internalRequestCount <= 0) {
-            return;
-        }
-        const bridge = this.enhancedAIService;
-        bridge?.setCurrentTurnTokenCounts?.(this.internalTokenUsage.input, this.internalTokenUsage.output, this.internalTokenUsage.cachedInput);
-        console.log(`${TAG} aggregatedTokenUsage requests=${this.internalRequestCount} input=${this.internalTokenUsage.input} output=${this.internalTokenUsage.output} cachedInput=${this.internalTokenUsage.cachedInput}`);
     }
     buildPlanningRequest(userMessage) {
         const i18n = getI18n();

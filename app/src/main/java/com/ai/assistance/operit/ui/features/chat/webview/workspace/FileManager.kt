@@ -43,15 +43,17 @@ import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.DirectoryListingData
 import com.ai.assistance.operit.core.tools.FileContentData
 import com.ai.assistance.operit.data.preferences.ApiPreferences
-import com.ai.assistance.operit.data.model.AITool
+import com.ai.assistance.operit.core.tools.defaultTool.standard.LinuxFileSystemTools
 import com.ai.assistance.operit.data.model.ToolParameter
 import com.ai.assistance.operit.util.AppLogger
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.Serializable
 
 // 目录条目数据类
 data class DirectoryEntry(
@@ -59,17 +61,8 @@ data class DirectoryEntry(
         val isDirectory: Boolean,
         val size: Long,
         val lastModified: String,
-        val permissions: String
-)
-
-// 打开的文件信息
-@Serializable
-data class OpenFileInfo(
-        val path: String,
-        val content: String,
-        val lastModified: Long,
-        val name: String = File(path).name,
-        val mimeType: String = ""
+        val permissions: String,
+        val safSource: String? = null
 )
 
 // 快速路径条目
@@ -96,11 +89,14 @@ fun FileBrowser(
     val safBookmarks by apiPreferences.safBookmarksFlow.collectAsState(initial = emptyList())
     var currentPath by remember { mutableStateOf(initialPath) }
     var currentEnvironment by remember { mutableStateOf(environment) }
+    var currentSafSource by remember { mutableStateOf<String?>(null) }
+    var currentLinuxSource by remember { mutableStateOf<String?>(null) }
     var fileList by remember { mutableStateOf<List<DirectoryEntry>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     var showCreateFileDialog by remember { mutableStateOf(false) }
     var newFileName by remember { mutableStateOf("") }
+    var createError by remember { mutableStateOf<String?>(null) }
     var pendingRepoBookmarkUri by remember { mutableStateOf<Uri?>(null) }
     var repoBookmarkNameInput by remember { mutableStateOf("") }
     var showRepoBookmarkNameDialog by remember { mutableStateOf(false) }
@@ -113,7 +109,7 @@ fun FileBrowser(
     // 是否显示隐藏文件（以.开头）
     var showHiddenFiles by remember { mutableStateOf(false) }
 
-    LaunchedEffect(environment) { currentEnvironment = environment }
+
 
     fun querySafBookmarkDisplayName(uri: Uri): String {
         return try {
@@ -171,11 +167,6 @@ fun FileBrowser(
         return if (parent.isBlank()) "/" else parent
     }
 
-    fun withEnvParams(base: List<ToolParameter>): List<ToolParameter> {
-        if (currentEnvironment.isNullOrBlank()) return base
-        return base + ToolParameter("environment", currentEnvironment!!)
-    }
-
     // 快速路径定义
     val quickPaths = remember {
         listOf(
@@ -197,17 +188,26 @@ fun FileBrowser(
         )
     }
 
-    fun loadDirectory(path: String) {
-        if (isLoading) return // 防止并发加载
+    fun loadDirectory(path: String, targetEnvironment: String? = currentEnvironment, safSource: String? = null) {
+        if (isLoading) return
+        isLoading = true
         coroutineScope.launch {
-            isLoading = true
             try {
-                val tool = AITool("list_files", withEnvParams(listOf(ToolParameter("path", path))))
-                AppLogger.d("WorkspaceFileBrowser", "execute list_files path=$path env=$currentEnvironment")
-                val result = toolHandler.executeTool(tool)
+                val linuxSource = if (targetEnvironment.equals("linux", ignoreCase = true)) {
+                    withContext(Dispatchers.IO) { LinuxFileSystemTools(context).workspaceSource() }
+                } else null
+                val tool = WorkspaceFileLocation(path, targetEnvironment, linuxSource, safSource).tool("list_files")
+                AppLogger.d("WorkspaceFileBrowser", "execute list_files path=$path env=$targetEnvironment")
+                val result = withContext(Dispatchers.IO) { toolHandler.executeTool(tool) }
                 AppLogger.d("WorkspaceFileBrowser", "result list_files success=${result.success} error=${result.error}")
                 if (result.success && result.result is DirectoryListingData) {
-                    val entries = (result.result as DirectoryListingData).entries
+                    val listing = result.result as DirectoryListingData
+                    val entries = listing.entries
+                    if (targetEnvironment?.startsWith("repo:", ignoreCase = true) == true &&
+                        listing.safSource == null) {
+                        android.widget.Toast.makeText(context, "无法核实仓库文件来源，请刷新目录后再操作。", android.widget.Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
                     fileList =
                             entries.map {
                                 DirectoryEntry(
@@ -215,13 +215,21 @@ fun FileBrowser(
                                         isDirectory = it.isDirectory,
                                         size = it.size,
                                         lastModified = it.lastModified,
-                                        permissions = it.permissions
+                                        permissions = it.permissions,
+                                        safSource = it.safSource
                                 )
                             }
-                    currentPath = path // 仅在成功时更新路径
+                    currentPath = path
+                    currentEnvironment = targetEnvironment
+                    currentLinuxSource = linuxSource
+                    currentSafSource = listing.safSource
+                    contextMenuExpandedFor = null
                 } else {
-                    // 加载失败，不改变任何状态，用户停留在当前页面
+                    android.widget.Toast.makeText(context, result.error?.takeIf { it.isNotBlank() }
+                        ?: context.getString(R.string.file_manager_operation_failed), android.widget.Toast.LENGTH_LONG).show()
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 // 发生异常，同样不改变状态
             } finally {
@@ -292,8 +300,7 @@ fun FileBrowser(
 
                         coroutineScope.launch {
                             apiPreferences.addSafBookmark(uri.toString(), name)
-                            currentEnvironment = "repo:$name"
-                            loadDirectory("/")
+                            loadDirectory("/", "repo:$name")
                         }
 
                         showRepoBookmarkNameDialog = false
@@ -315,65 +322,80 @@ fun FileBrowser(
     }
 
     fun createNewFile(fileName: String, isDirectory: Boolean) {
+        if (isLoading) return
+        if (currentEnvironment?.startsWith("repo:", ignoreCase = true) == true && currentSafSource == null) {
+            createError = "请刷新并核对目标目录后再新建。"
+            return
+        }
+        val parent = currentPath
+        val location = WorkspaceFileLocation(joinPath(parent, fileName), currentEnvironment, currentLinuxSource, currentSafSource)
+        val tool = if (isDirectory) location.tool("make_directory") else location.createFile()
+        isLoading = true
+        createError = null
         coroutineScope.launch {
-            isLoading = true
             try {
-                val filePath =
-                    if (isSafEnv) {
-                        joinPath(currentPath, fileName)
-                    } else {
-                        File(currentPath, fileName).path
-                    }
-                val tool =
-                        if (isDirectory) {
-                            AITool("make_directory", withEnvParams(listOf(ToolParameter("path", filePath))))
-                        } else {
-                            AITool(
-                                    "write_file",
-                                    withEnvParams(
-                                        listOf(
-                                            ToolParameter("path", filePath),
-                                            ToolParameter("content", "")
-                                        )
-                                    )
-                            )
-                        }
-                AppLogger.d("WorkspaceFileBrowser", "execute ${tool.name} path=$filePath env=$currentEnvironment")
-                toolHandler.executeTool(tool)
-                loadDirectory(currentPath) // 刷新目录
+                val result = withContext(Dispatchers.IO) { toolHandler.executeTool(tool) }
+                if (!result.success) {
+                    createError = result.error?.takeIf { it.isNotBlank() } ?: context.getString(R.string.file_manager_operation_failed)
+                    return@launch
+                }
+                showCreateFileDialog = false
+                newFileName = ""
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
-                // 处理错误
+                createError = e.localizedMessage ?: context.getString(R.string.file_manager_operation_failed)
+                return@launch
             } finally {
                 isLoading = false
             }
+            loadDirectory(parent, location.environment)
         }
     }
 
-    fun deleteFile(filePath: String) {
+    // One missing document ID must not make other entries in the same folder unusable.
+    fun matchesListedSource(safSource: String?): Boolean {
+        val repository = currentEnvironment?.startsWith("repo:", ignoreCase = true) == true
+        if (repository == (safSource != null)) return true
+        android.widget.Toast.makeText(context, "无法核实文件来源，请刷新目录后再操作。", android.widget.Toast.LENGTH_LONG).show()
+        return false
+    }
+
+    fun deleteFile(filePath: String, safSource: String?) {
+        if (isLoading || !matchesListedSource(safSource)) return
+        val parent = currentPath
+        val location = WorkspaceFileLocation(filePath, currentEnvironment, currentLinuxSource, safSource)
+        isLoading = true
         coroutineScope.launch {
-            isLoading = true
             try {
-                val tool = AITool(
-                    "delete_file",
-                    withEnvParams(listOf(ToolParameter("path", filePath), ToolParameter("recursive", "true")))
-                )
-                AppLogger.d("WorkspaceFileBrowser", "execute delete_file path=$filePath env=$currentEnvironment")
-                toolHandler.executeTool(tool)
-                loadDirectory(currentPath) // 刷新目录
+                val tool = location.tool("delete_file", ToolParameter("recursive", "true"))
+                val result = withContext(Dispatchers.IO) { toolHandler.executeTool(tool) }
+                if (!result.success) {
+                    android.widget.Toast.makeText(context, result.error?.takeIf { it.isNotBlank() }
+                        ?: context.getString(R.string.file_manager_operation_failed), android.widget.Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
-                // 处理错误
+                android.widget.Toast.makeText(context, e.localizedMessage
+                    ?: context.getString(R.string.file_manager_operation_failed), android.widget.Toast.LENGTH_LONG).show()
+                return@launch
             } finally {
                 isLoading = false
             }
+            loadDirectory(parent, location.environment)
         }
     }
 
-    fun openFile(filePath: String) {
+    fun openFile(filePath: String, safSource: String?) {
+        if (isLoading || !matchesListedSource(safSource)) return
+        val location = WorkspaceFileLocation(filePath, currentEnvironment, currentLinuxSource, safSource)
+        isLoading = true
         coroutineScope.launch {
-            isLoading = true
             try {
                 val mimeType = workspaceMimeTypeForPath(filePath)
-                val lastModified = if (isSafEnv) System.currentTimeMillis() else File(filePath).lastModified()
+                val lastModified = if (location.environment.isNullOrBlank() || location.environment == "android") File(filePath).lastModified() else System.currentTimeMillis()
 
                 if (workspaceShouldOpenAsDirectPreview(filePath)) {
                     onFileOpen?.invoke(
@@ -381,15 +403,19 @@ fun FileBrowser(
                             path = filePath,
                             content = "",
                             lastModified = lastModified,
-                            mimeType = mimeType
+                            mimeType = mimeType,
+                            environment = location.environment,
+                            linuxSource = location.linuxSource,
+                            safSource = location.safSource
                         )
                     )
                     return@launch
                 }
 
-                val tool = AITool("read_file_full", withEnvParams(listOf(ToolParameter("path", filePath))))
+                // The editor saves as plain text. Never offer extracted document text for overwrite.
+                val tool = location.readText()
                 AppLogger.d("WorkspaceFileBrowser", "execute read_file_full path=$filePath env=$currentEnvironment")
-                val result = toolHandler.executeTool(tool)
+                val result = withContext(Dispatchers.IO) { toolHandler.executeTool(tool) }
                 AppLogger.d("WorkspaceFileBrowser", "result read_file_full success=${result.success} error=${result.error}")
                 if (result.success && result.result is FileContentData) {
                     val fileContentData = result.result as FileContentData
@@ -398,12 +424,23 @@ fun FileBrowser(
                         path = filePath,
                         content = content,
                         lastModified = lastModified,
-                        mimeType = mimeType
+                        mimeType = mimeType,
+                        environment = location.environment,
+                        linuxSource = location.linuxSource,
+                        safSource = location.safSource
                     )
                     onFileOpen?.invoke(openFileInfo)
+                } else {
+                    android.widget.Toast.makeText(context, result.error?.takeIf { it.isNotBlank() }
+                        ?: context.getString(R.string.cannot_open_file, File(filePath).name),
+                        android.widget.Toast.LENGTH_LONG).show()
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
-                // 处理错误
+                AppLogger.e("WorkspaceFileBrowser", "Failed to open workspace file", e)
+                android.widget.Toast.makeText(context, context.getString(R.string.cannot_open_file, File(filePath).name),
+                    android.widget.Toast.LENGTH_LONG).show()
             } finally {
                 isLoading = false
             }
@@ -420,7 +457,13 @@ fun FileBrowser(
                     Column {
                         TextField(
                                 value = newFileName,
-                                onValueChange = { newFileName = it },
+                                enabled = !isLoading,
+                                onValueChange = {
+                                    newFileName = it
+                                    createError = null
+                                },
+                                isError = createError != null,
+                                supportingText = { createError?.let { Text(it) } },
                                 label = { Text(stringResource(R.string.file_manager_file_name)) },
                                 singleLine = true,
                                 colors =
@@ -436,20 +479,18 @@ fun FileBrowser(
                 confirmButton = {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(
+                                enabled = !isLoading && newFileName.isNotEmpty(),
                                 onClick = {
                                     if (newFileName.isNotEmpty()) {
                                         createNewFile(newFileName, false)
-                                        showCreateFileDialog = false
-                                        newFileName = ""
                                     }
                                 }
                         ) { Text(stringResource(R.string.file_manager_create_file)) }
                         TextButton(
+                                enabled = !isLoading && newFileName.isNotEmpty(),
                                 onClick = {
                                     if (newFileName.isNotEmpty()) {
                                         createNewFile(newFileName, true)
-                                        showCreateFileDialog = false
-                                        newFileName = ""
                                     }
                                 }
                         ) { Text(stringResource(R.string.file_manager_create_folder)) }
@@ -548,7 +589,10 @@ fun FileBrowser(
 
                 if (isManageMode) {
                     IconButton(
-                            onClick = { showCreateFileDialog = true },
+                            onClick = {
+                                createError = null
+                                showCreateFileDialog = true
+                            },
                             modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
@@ -589,15 +633,13 @@ fun FileBrowser(
                             },
                         onClick = {
                             if (quickPath.name == "Linux") {
-                                currentEnvironment = "linux"
-                                loadDirectory("/")
+                                loadDirectory("/", "linux")
                                 return@QuickPathChip
                             }
 
                             val pathFile = File(quickPath.path)
                             if (pathFile.exists() && pathFile.isDirectory) {
-                                currentEnvironment = null
-                                loadDirectory(quickPath.path)
+                                loadDirectory(quickPath.path, null)
                             }
                         }
                     )
@@ -611,8 +653,7 @@ fun FileBrowser(
                             entry = QuickPathEntry(name = bookmark.name, path = "/", icon = Icons.Default.Folder),
                             isActive = currentEnvironment == repoEnv,
                             onClick = {
-                                currentEnvironment = repoEnv
-                                loadDirectory("/")
+                                loadDirectory("/", repoEnv)
                             },
                             onLongPress = { menuExpanded = true }
                         )
@@ -632,8 +673,7 @@ fun FileBrowser(
                                     coroutineScope.launch {
                                         apiPreferences.removeSafBookmark(bookmark.uri)
                                         if (currentEnvironment == repoEnv) {
-                                            currentEnvironment = null
-                                            loadDirectory(initialPath)
+                                            loadDirectory(initialPath, null)
                                         }
                                     }
                                 }
@@ -703,12 +743,12 @@ fun FileBrowser(
                                             val newPath =
                                                 if (isSafEnv) joinPath(currentPath, item.name)
                                                 else File(currentPath, item.name).path
-                                            loadDirectory(newPath)
+                                            if (matchesListedSource(item.safSource)) loadDirectory(newPath, safSource = item.safSource)
                                         } else {
                                             val filePath =
                                                 if (isSafEnv) joinPath(currentPath, item.name)
                                                 else File(currentPath, item.name).path
-                                            openFile(filePath)
+                                            openFile(filePath, item.safSource)
                                         }
                                     },
                                     onLongPress = {
@@ -729,7 +769,7 @@ fun FileBrowser(
                                             val filePath =
                                                 if (isSafEnv) joinPath(currentPath, item.name)
                                                 else File(currentPath, item.name).path
-                                            deleteFile(filePath)
+                                            deleteFile(filePath, item.safSource)
                                             contextMenuExpandedFor = null
                                         },
                                         leadingIcon = {

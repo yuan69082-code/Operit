@@ -415,7 +415,7 @@ internal object InnerFoundations {
             .put("survival", previous?.optJSONObject("survival") ?: inheritedSurvival ?: JSONObject().put("formed", false).put("version", 0))
             .put("legacy", legacy).put("installed_at", previous?.optLong("installed_at", now) ?: now)
             .put("catalogue_version", "engine-0567ba4-user-additions-v1"))
-        for (field in listOf("paused_at", "paused_elapsed")) if (previous?.has(field) == true)
+        for (field in listOf("paused_at", "paused_elapsed", InnerTemporalEffects.EPISODE_CLOCK)) if (previous?.has(field) == true)
             data.getJSONObject("foundation_state").put(field, previous.get(field))
         data.put("semantic_revision", InternalStateEngine.semanticRevision(data) + 1L)
     }

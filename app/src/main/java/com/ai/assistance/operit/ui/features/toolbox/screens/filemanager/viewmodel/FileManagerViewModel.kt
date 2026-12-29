@@ -292,24 +292,8 @@ class FileManagerViewModel(private val context: Context) : ViewModel() {
 
             withContext(Dispatchers.IO) {
                 try {
-                    // 处理通配符
-                    val searchPattern = if (useWildcard) "*$query*" else query
-
-                    val searchTool =
-                            AITool(
-                                    name = "find_files",
-                                    parameters =
-                                            withEnvParams(listOf(
-                                                    ToolParameter("path", currentPath),
-                                                    ToolParameter("pattern", searchPattern),
-                                                    ToolParameter(
-                                                            "case_sensitive",
-                                                            isCaseSensitive.toString()
-                                                    )
-                                            ))
-                            )
-
-                    AppLogger.d("ToolboxFileManager", "execute find_files path=$currentPath env=$currentEnvironment pattern=$searchPattern")
+                    val searchTool = fileSearchTool(currentPath, currentEnvironment, query, useWildcard, isCaseSensitive)
+                    AppLogger.d("ToolboxFileManager", "execute find_files path=$currentPath env=$currentEnvironment")
                     val result = toolHandler.executeTool(searchTool)
                     AppLogger.d("ToolboxFileManager", "result find_files success=${result.success} error=${result.error}")
                     if (result.success) {

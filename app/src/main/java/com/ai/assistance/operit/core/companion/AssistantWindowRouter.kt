@@ -1,8 +1,12 @@
 package com.ai.assistance.operit.core.companion
 
 import android.content.Context
+import com.ai.assistance.operit.data.db.AppDatabase
 import com.ai.assistance.operit.data.model.ChatHistory
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -17,6 +21,25 @@ object AssistantWindowRouter {
     fun chat(context: Context, role: String?): String? = role?.let {
         CompanionStore(context).preferences.getString(key(it), null)
     }
+
+    // A selection can outlive a chat reassignment. A wake belongs to the producer's
+    // role for its whole lifetime. Never adopt the new owner or change either inbox.
+    internal suspend fun wakeChat(context: Context, role: String?): String? {
+        if (role.isNullOrBlank() || role.startsWith("unassigned:")) return null
+        val selected = chat(context, role) ?: return null
+        return selected.takeIf { ownsPrivate(context, role, it) && chat(context, role) == selected }
+    }
+
+    internal suspend fun ownsPrivate(context: Context, role: String, destination: String): Boolean {
+        val metadata = AppDatabase.getDatabase(context).chatDao().getChatById(destination) ?: return false
+        return metadata.characterCardId == role && metadata.characterGroupId.isNullOrBlank()
+    }
+
+    /** Batch reassignment and sync can change ownership without altering the saved selection. */
+    internal fun privateOwner(context: Context, role: String, destination: String): Flow<Boolean> =
+        AppDatabase.getDatabase(context).invalidationTracker.createFlow("chats")
+            .map { ownsPrivate(context, role, destination) }
+            .distinctUntilChanged()
 
     fun selected(context: Context, chat: ChatHistory) {
         val role = chat.characterCardId ?: return

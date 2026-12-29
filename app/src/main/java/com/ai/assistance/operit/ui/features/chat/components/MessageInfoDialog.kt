@@ -141,11 +141,7 @@ fun MessageInfoDialog(
                 }
 
                 MessageInfoCard {
-                    MessageInfoTokenRow(
-                        inputTokens = message.inputTokens,
-                        outputTokens = message.outputTokens,
-                        cachedInputTokens = message.cachedInputTokens
-                    )
+                    ChatUsageDetails(chatId, message)
                 }
             }
         },
@@ -216,42 +212,5 @@ private fun MessageInfoTwoColumnRow(
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
-    }
-}
-
-@Composable
-private fun MessageInfoTokenRow(
-    inputTokens: Long,
-    outputTokens: Long,
-    cachedInputTokens: Long
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = stringResource(R.string.message_info_token_summary) + " · 本轮各次请求累计",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text =
-                buildString {
-                    append(stringResource(R.string.message_info_token_input_short))
-                    append(" ")
-                    append(inputTokens)
-                    append("  ")
-                    append(stringResource(R.string.message_info_token_output_short))
-                    append(" ")
-                    append(outputTokens)
-                    append("  ")
-                    append(stringResource(R.string.message_info_token_cached_short))
-                    append(" ")
-                    append(if (cachedInputTokens < 0) "未知（接口未返回）" else cachedInputTokens.toString())
-                    append("  ")
-                    append(stringResource(R.string.message_info_token_hit_rate_short))
-                    append(" ")
-                    append(formatCacheHitRate(cachedInputTokens, inputTokens))
-                },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
     }
 }

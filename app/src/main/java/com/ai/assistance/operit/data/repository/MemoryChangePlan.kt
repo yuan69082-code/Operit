@@ -4,7 +4,8 @@ package com.ai.assistance.operit.data.repository
 internal data class MemoryChangePlan(
     val nodes: List<Node>, val links: List<Link>, val observed: Map<String, Int>, val receipt: String,
     val boundedDailyIndex: Boolean = false,
-    val replica: Boolean = false
+    val replica: Boolean = false,
+    val yearRevision: Boolean = false
 ) {
     data class Node(val title: String, val content: String, val tags: List<String>? = null,
                     val folder: String? = null, val replaceTitles: List<String> = emptyList(),

@@ -139,7 +139,6 @@ interface ToolResultMap {
 - `set_input_text` → `UIActionResultData`
 - `press_key` → `UIActionResultData`
 - `swipe` → `UIActionResultData`
-- `combined_operation` → `CombinedOperationResultData`
 - `run_ui_subagent` → `AutomationExecutionResultData`
 
 ### 计算器
@@ -164,7 +163,8 @@ interface ToolResultMap {
 - `execute_shell` → `ADBResultData`
 - `execute_intent` → `IntentResultData`
 - `send_broadcast` → `IntentResultData`
-- `execute_terminal` → `TerminalCommandResultData`
+- `execute_in_terminal_session` → `TerminalCommandResultData`
+- `execute_in_terminal_session_streaming` → `TerminalCommandResultData`
 - `get_terminal_session_screen` → `TerminalSessionScreenResultData`
 
 ### 工作流

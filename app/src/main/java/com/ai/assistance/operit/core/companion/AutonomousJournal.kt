@@ -7,6 +7,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
+internal fun describePeerRun(row: JSONObject, checkpoint: (String) -> JSONObject?) {
+    if (!row.optBoolean("other_phone")) return
+    val progress = checkpoint(row.getString("activity"))
+    row.put("detail", "另一台手机 · " + listOf(row.optString("detail"),
+        progress?.optString("progress").orEmpty(), progress?.optString("next_step").orEmpty())
+        .filter { it.isNotBlank() }.joinToString(" · "))
+}
+
 /** Durable technical receipts, separate from psychological state and private model notes. */
 class AutonomousJournal(private val context: Context) {
     private val store = CompanionStore(context)
@@ -16,14 +24,14 @@ class AutonomousJournal(private val context: Context) {
     fun page(role: String, offset: Int = 0): JSONObject {
         require(offset >= 0)
         val rows = store.activityPage(role, "visible_runs", "private", offset)
-        for (row in rows.take(8)) if (row.optBoolean("other_phone")) {
-            val progress = store.activityRead(role, "peer_checkpoint", row.getString("activity"))
-            row.put("detail", "另一台手机 · " + listOf(row.optString("detail"),
-                progress?.optString("progress").orEmpty(), progress?.optString("next_step").orEmpty())
-                .filter { it.isNotBlank() }.joinToString(" · "))
-        }
-        return JSONObject().put("items", JSONArray(rows.take(8)))
+        return JSONObject().put("items", JSONArray(augmentVisibleRuns(role, rows.take(8))))
             .put("next_offset", if (rows.size > 8) offset + 8 else JSONObject.NULL)
+    }
+
+    /** Also used by the dated archive, whose keys have already been paged. */
+    internal fun augmentVisibleRuns(role: String, rows: List<JSONObject>): List<JSONObject> {
+        for (row in rows) describePeerRun(row) { store.activityRead(role, "peer_checkpoint", it) }
+        return rows
     }
 
     internal fun diagnostic(role: String, stage: String, failure: Exception) {

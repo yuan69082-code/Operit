@@ -13,8 +13,11 @@ import com.ai.assistance.operit.core.companion.DecisionCapture
 import com.ai.assistance.operit.core.tools.AIToolHandler
 import com.ai.assistance.operit.core.tools.agent.PhoneAgentJobRegistry
 import com.ai.assistance.operit.data.model.*
+import com.ai.assistance.operit.data.stats.ChatTurnUsage
+import com.ai.assistance.operit.data.stats.ChatUsageEvidence
 import com.ai.assistance.operit.data.model.InputProcessingState as EnhancedInputProcessingState
 import com.ai.assistance.operit.data.model.PromptFunctionType
+import com.ai.assistance.operit.data.repository.ChatHistoryManager
 import com.ai.assistance.operit.util.stream.SharedStream
 import com.ai.assistance.operit.util.stream.TextStreamEventCarrier
 import com.ai.assistance.operit.util.stream.TextStreamEventType
@@ -61,7 +64,7 @@ class MessageProcessingDelegate(
         private val getFullChatHistory: suspend (String) -> List<ChatMessage>,
         private val getRuntimeChatHistory: suspend (String) -> List<ChatMessage>,
         private val hasUserMessage: suspend (String) -> Boolean,
-        private val addMessageToChat: suspend (String, ChatMessage) -> Unit,
+        private val persistMessage: suspend (String, ChatMessage, ChatHistoryManager.TurnWrite) -> ChatMessage?,
         private val saveCurrentChat: suspend () -> Unit,
         private val showErrorMessage: (String) -> Unit,
         private val updateChatTitle: (chatId: String, title: String) -> Unit,
@@ -216,9 +219,16 @@ class MessageProcessingDelegate(
     val currentTurnToolInvocationCountByChatId: StateFlow<Map<String, Int>> =
         _currentTurnToolInvocationCountByChatId.asStateFlow()
 
+    private suspend fun addMessageToChat(chatId: String, message: ChatMessage,
+                                         write: ChatHistoryManager.TurnWrite = ChatHistoryManager.TurnWrite.MESSAGE): ChatMessage? =
+        persistMessage(chatId, message, write)
+
     private data class ActiveStreamingTurn(
         val message: ChatMessage,
+        val roleCardId: String?,
         val segmentedMessages: MutableList<ChatMessage>? = null,
+        val userMessageId: Long? = null,
+        @Volatile var assistantMessageId: Long? = null,
     )
 
     // 当前活跃的AI响应流
@@ -462,6 +472,7 @@ class MessageProcessingDelegate(
         val sentAt: Long,
         val outputDurationMs: Long,
         val waitDurationMs: Long,
+        val usage: ChatTurnUsage? = null,
     )
 
     private fun readCurrentTurnCancellationSnapshot(chatId: String): TurnCancellationSnapshot? {
@@ -471,7 +482,7 @@ class MessageProcessingDelegate(
                 ?: return null
         val runtime = runtimeFor(chatId)
         return runCatching {
-            val snapshot = service.captureCurrentTurnTokenSnapshot()
+            val usage = service.chatUsageIncludingActive()
             val sentAt = runtime.requestSentAt
             val firstResponseElapsed = runtime.firstResponseElapsed
             val waitDurationMs =
@@ -487,9 +498,10 @@ class MessageProcessingDelegate(
                     0L
                 }
             TurnCancellationSnapshot(
-                inputTokens = snapshot.inputTokens,
-                outputTokens = snapshot.outputTokens,
-                cachedInputTokens = snapshot.cachedInputTokens,
+                inputTokens = usage.input,
+                outputTokens = usage.output,
+                cachedInputTokens = usage.messageCache,
+                usage = usage,
                 sentAt = sentAt,
                 outputDurationMs = outputDurationMs,
                 waitDurationMs = waitDurationMs,
@@ -514,13 +526,16 @@ class MessageProcessingDelegate(
                 finalContent = finalContent,
                 snapshot = snapshot,
                 completedAt = completedAt,
-            )
+            ).copy(persistedMessageId = activeTurn.assistantMessageId)
         val messages = getRuntimeChatHistory(chatId)
-        withContext(Dispatchers.Main) {
+        snapshot?.usage?.let { ChatUsageEvidence.save(context, chatId, finalMessage.sentAt, it) }
+        // Cancellation can come from a different service job or another window.
+        withContext(Dispatchers.Main + com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(activeTurn.roleCardId)) {
             snapshot?.let { stats ->
                 val matchingUserMessage =
-                    messages.lastOrNull { message ->
-                        message.sender == "user" &&
+                    messages.firstOrNull { message ->
+                        activeTurn.userMessageId != null && message.persistedMessageId == activeTurn.userMessageId &&
+                            message.sender == "user" &&
                             message.sentAt == (stats.sentAt.takeIf { it > 0L } ?: streamingMessage.sentAt)
                     }
                 if (matchingUserMessage != null) {
@@ -534,6 +549,7 @@ class MessageProcessingDelegate(
                             outputDurationMs = stats.outputDurationMs,
                             waitDurationMs = stats.waitDurationMs,
                         ),
+                        ChatHistoryManager.TurnWrite.METRICS,
                     )
                 }
             }
@@ -541,8 +557,9 @@ class MessageProcessingDelegate(
             if (segmentedMessages == null) {
                 // No public output means there is no assistant message to preserve. In
                 // particular, a rejected request must not create a completed empty bubble.
-                if (finalContent.isNotBlank() || messages.any { it.timestamp == streamingMessage.timestamp }) {
-                    addMessageToChat(chatId, finalMessage)
+                if (finalContent.isNotBlank() || activeTurn.assistantMessageId != null) {
+                    addMessageToChat(chatId, finalMessage, if (completedAt == 0L)
+                        ChatHistoryManager.TurnWrite.INTERRUPTED else ChatHistoryManager.TurnWrite.MESSAGE)
                 }
             } else {
                 segmentedMessages.forEach { segmentMessage ->
@@ -557,6 +574,7 @@ class MessageProcessingDelegate(
                             waitDurationMs = finalMessage.waitDurationMs,
                             completedAt = completedAt,
                         ),
+                        ChatHistoryManager.TurnWrite.METRICS,
                     )
                 }
             }
@@ -992,6 +1010,7 @@ class MessageProcessingDelegate(
             val callPlayback = turnOptions.voiceCall && turnOptions.onVoiceCallText != null
             val effectiveHideUserMessage = effectivePersistTurn && turnOptions.hideUserMessage
             var userMessageAdded = false
+            var playbackUsage: ChatTurnUsage? = null
             lateinit var userMessage: ChatMessage
             lateinit var aiMessage: ChatMessage
             var aiMessageInitialized = false
@@ -1009,9 +1028,6 @@ class MessageProcessingDelegate(
             var requestSentAt = 0L
             var requestStartElapsed = 0L
             var firstResponseElapsed: Long? = null
-            var turnInputTokens = 0L
-            var turnOutputTokens = 0L
-            var turnCachedInputTokens = 0L
             var calculateNextWindowSize: (suspend () -> Long?)? = null
             var cancellationToPropagate: kotlinx.coroutines.CancellationException? = null
             var ownedActivity: com.ai.assistance.operit.core.companion.ActivityNotes.Ref? = null
@@ -1198,7 +1214,7 @@ class MessageProcessingDelegate(
                 if (shouldAddUserMessageToChat && chatId != null) {
                     // 等待消息添加到聊天历史完成，确保getChatHistory()包含新消息
                     val addUserMessageStartTime = messageTimingNow()
-                    addMessageToChat(chatId, userMessage)
+                    userMessage = requireNotNull(addMessageToChat(chatId, userMessage))
                     userMessageAdded = true
                     callAudioId?.let { id ->
                         // Only an already persisted, bound call can outlive the rolling media pool.
@@ -1419,7 +1435,7 @@ class MessageProcessingDelegate(
                 chatRuntime.firstResponseElapsed = null
                 if (userMessageAdded && chatId != null) {
                     userMessage = userMessage.copy(sentAt = requestSentAt)
-                    addMessageToChat(chatId, userMessage)
+                    addMessageToChat(chatId, userMessage, ChatHistoryManager.TurnWrite.METRICS)
                 }
 
                 val prepareResponseStreamStartTime = messageTimingNow()
@@ -1551,6 +1567,8 @@ class MessageProcessingDelegate(
                     chatRuntime.activeStreamingTurn =
                         ActiveStreamingTurn(
                             message = aiMessage,
+                            roleCardId = effectiveRoleCardId,
+                            userMessageId = if (userMessageAdded) userMessage.persistedMessageId else null,
                             segmentedMessages =
                                 if (isWaifuModeEnabled) waifuEmittedMessages else null,
                         )
@@ -1585,10 +1603,8 @@ class MessageProcessingDelegate(
                         com.ai.assistance.operit.core.group.GroupProvenance.record(context, activeChatId, segmentMessage, effectiveRoleCardId)
                     }
                     withContext(Dispatchers.Main) {
-                        waifuEmittedMessages += segmentMessage
-                        if (effectivePersistTurn && chatId != null) {
-                            addMessageToChat(chatId, segmentMessage)
-                        }
+                        waifuEmittedMessages += if (effectivePersistTurn && chatId != null)
+                            requireNotNull(addMessageToChat(chatId, segmentMessage)) else segmentMessage
                         if ((getIsAutoReadEnabled() && !turnOptions.proactiveWake)) {
                             didStreamAutoRead = true
                             AppLogger.d(
@@ -1617,7 +1633,7 @@ class MessageProcessingDelegate(
                                     completedAt = sourceMessage.completedAt,
                                 )
                             waifuEmittedMessages[index] = updatedMessage
-                            addMessageToChat(chatId, updatedMessage)
+                            addMessageToChat(chatId, updatedMessage, ChatHistoryManager.TurnWrite.METRICS)
                         }
                     }
                 }
@@ -1630,8 +1646,11 @@ class MessageProcessingDelegate(
                 
                 // 启动一个独立的协程来收集流内容并持续更新数据库
                 val streamCollectionResult = CompletableDeferred<Throwable?>()
+                val collectingTurn = chatRuntime.activeStreamingTurn
                 val streamCollectionJob =
-                    coroutineScope.launch(Dispatchers.IO) {
+                    // This collector is a sibling of the sending job. Carry the
+                    // turn's identity across the independent service launch.
+                    coroutineScope.launch(Dispatchers.IO + com.ai.assistance.operit.data.preferences.AssistantScope.executionContext(effectiveRoleCardId)) {
                         try {
                             val readerFailure = collectResponseReaders {
                             var hasLoggedFirstChunk = false
@@ -1701,7 +1720,9 @@ class MessageProcessingDelegate(
                                 // Do not create a row for an empty first snapshot. Once published,
                                 // an explicit revision back to empty must still replace stale text.
                                 if (contentSnapshot.isBlank() && !hasPersistedStreamingMessage) return
-                                addMessageToChat(targetChatId, aiMessage.copy(content = contentSnapshot))
+                                val receipt = addMessageToChat(targetChatId, aiMessage.copy(
+                                    content = contentSnapshot, persistedMessageId = collectingTurn?.assistantMessageId))
+                                if (receipt != null) collectingTurn?.assistantMessageId = receipt.persistedMessageId
                                 hasPersistedStreamingMessage = true
                             }
 
@@ -1880,18 +1901,26 @@ class MessageProcessingDelegate(
                 if (streamCollectionError != null) {
                     throw streamCollectionError
                 }
+                collectingTurn?.assistantMessageId?.let { id ->
+                    aiMessage = aiMessage.copy(persistedMessageId = id)
+                }
                 logMessageTiming(
                     stage = "delegate.sharedStreamComplete",
                     startTimeMs = responseStartTime,
                     details = "chatId=$activeChatId"
                 )
 
-                runCatching {
-                    turnInputTokens = service.getCurrentInputTokenCount()
-                    turnOutputTokens = service.getCurrentOutputTokenCount()
-                    turnCachedInputTokens = service.getCurrentCachedInputTokenCount()
-                }.onFailure {
-                    AppLogger.w(TAG, "读取本轮 token 统计失败", it)
+                val usage = service.completedChatUsage()
+                val turnInputTokens = usage.input
+                val turnOutputTokens = usage.output
+                val turnCachedInputTokens = usage.messageCache
+                if (chatId != null && effectivePersistTurn) {
+                    if (!callPlayback || userMessageAdded) {
+                        ChatUsageEvidence.save(context, chatId, requestSentAt, usage)
+                    } else {
+                        // A playback-only answer can still persist its tool history below.
+                        playbackUsage = usage
+                    }
                 }
 
                 val waitDurationMs =
@@ -1918,7 +1947,7 @@ class MessageProcessingDelegate(
                                 outputDurationMs = outputDurationMs,
                                 waitDurationMs = waitDurationMs
                             )
-                        addMessageToChat(chatId, userMessage)
+                        addMessageToChat(chatId, userMessage, ChatHistoryManager.TurnWrite.METRICS)
                     }
 
                     aiMessage =
@@ -1986,6 +2015,7 @@ class MessageProcessingDelegate(
                     if (callPlayback && effectivePersistTurn && aiMessageInitialized && chatId != null) {
                         val tools = com.ai.assistance.operit.ui.features.chat.voice.VoiceCallPlayback.toolHistory(aiMessage.content)
                         if (tools.isNotEmpty()) withContext(NonCancellable) {
+                            playbackUsage?.let { ChatUsageEvidence.save(context, chatId, requestSentAt, it) }
                             addMessageToChat(chatId, aiMessage.copy(content = tools, contentStream = null))
                         }
                     } else if (interruptedTurn != null && chatId != null) {
@@ -2326,16 +2356,8 @@ class MessageProcessingDelegate(
             requireSuccessfulResponse(responseStream, sharedResponseStream)
 
             val finalContent = transformFinalProse(chatId, aiMessage, resolveFinalContent(aiMessage))
-            var turnInputTokens = 0L
-            var turnOutputTokens = 0L
-            var turnCachedInputTokens = 0L
-            runCatching {
-                turnInputTokens = service.getCurrentInputTokenCount()
-                turnOutputTokens = service.getCurrentOutputTokenCount()
-                turnCachedInputTokens = service.getCurrentCachedInputTokenCount()
-            }.onFailure {
-                AppLogger.w(TAG, "读取重新生成 token 统计失败", it)
-            }
+            val usage = service.completedChatUsage()
+            ChatUsageEvidence.save(context, chatId, requestSentAt, usage)
 
             val waitDurationMs =
                 if (firstResponseElapsed != null) {
@@ -2353,9 +2375,9 @@ class MessageProcessingDelegate(
             val completedAt = System.currentTimeMillis()
             onVariantReady(
                 aiMessage.withTurnMetrics(
-                    inputTokens = turnInputTokens,
-                    outputTokens = turnOutputTokens,
-                    cachedInputTokens = turnCachedInputTokens,
+                    inputTokens = usage.input,
+                    outputTokens = usage.output,
+                    cachedInputTokens = usage.messageCache,
                     sentAt = requestSentAt,
                     outputDurationMs = outputDurationMs,
                     waitDurationMs = waitDurationMs,

@@ -1,5 +1,8 @@
 package com.ai.assistance.operit.core.memory
 
+import com.ai.assistance.operit.core.chronology.CalendarYears
+import com.ai.assistance.operit.core.chronology.MemoryYearText
+
 import android.content.Context
 import com.ai.assistance.operit.api.chat.ChatRuntimeHolder
 import com.ai.assistance.operit.api.chat.EnhancedAIService
@@ -104,7 +107,7 @@ internal class DailyMemoryCollector(private val context: Context) {
             严格返回一个JSON对象，不要说明或代码块：{"events":[{"title":"标题","text":"事件总结","kind":"event","tags":["主题"],"evidence":[{"source":"输入ID","start":0,"quote":"逐字引用"}]}],"empty_sources":[]}。
             kind只允许event|fact|interpretation|commitment|account|self_experience。每批最多12事件，每项title<=160、text<=1600、tags<=8且每词<=40、evidence1..12、quote<=1000。
             quote须逐字出现在来源text中；唯一匹配由宿主计算start，可省略start。同一句出现多次时必须给出对应的UTF-16 start位置。不得引用系统字段或自己生成的话。只输出上述字段，时间、说话者和已入库标记由系统补全。
-        """.trimIndent() + "\n" + DecisionCapture.collectionInstructions
+        """.trimIndent() + "\n" + DecisionCapture.collectionInstructions + "\n" + CalendarYears.INSTRUCTION
 
         /** Injectable provider keeps correction, timeout and restart tests real
          * without spending API tokens. Never retain more than one failed reply. */
@@ -174,6 +177,10 @@ internal class DailyMemoryCollector(private val context: Context) {
                 val parsed = try {
                     require(answer.length <= DailyMemoryContract.RESPONSE_CHARS) { "辅助回复超过32000字符" }
                     val reply = withSkipped(DailyMemoryContract.parse(candidate))
+                    // Normalize fresh narration before validation and freezing its sync packet.
+                    // Replayed replies and original evidence are byte-for-byte historical records.
+                    val events = DailyMemoryContract.array(reply, "events")
+                    for (i in 0 until events.length()) MemoryYearText.generated(events.getJSONObject(i))
                     store.collect(actor, id, reply, validateOnly = true)
                     reply
                 } catch (e: CancellationException) { throw e }

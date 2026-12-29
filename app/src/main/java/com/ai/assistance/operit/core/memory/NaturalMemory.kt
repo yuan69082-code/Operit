@@ -23,7 +23,14 @@ internal class NaturalMemory(private val db: SupportSQLiteDatabase) {
         const val PAUSE = 3 * 60 * 60 * 1000L
         const val REPEAT = 7 * DAY
         private val weather = Regex("""(?:【当前天气】|\[Current Weather\])([^<【\[]{0,380})""")
-        private val conditions = Regex("下雨|雨天|大雨|小雨|暴雨|晴天|晴朗|阴天|下雪|雨夜|多云|下雨天|rain|snow|sunny", RegexOption.IGNORE_CASE)
+        private val automaticWeather = Regex(
+            """<attachment\b[^>]*\sid\s*=\s*["']message_insert_extra_(?:bundle|weather)_[^>]*>([\s\S]*?)</attachment>""",
+            RegexOption.IGNORE_CASE
+        )
+        // Keep the existing root cues for rain/raining and snow/snowy without
+        // treating a substring such as "rain" in "brain" as a weather word.
+        private val englishWeather = Regex("""\b(?:(?:rain|snow)(?=(?:s|y|ed|ing)?\b)|sunny\b)""", RegexOption.IGNORE_CASE)
+        private val conditions = Regex("下雨|雨天|大雨|小雨|暴雨|晴天|晴朗|阴天|下雪|雨夜|多云|下雨天|${englishWeather.pattern}", RegexOption.IGNORE_CASE)
         /** Only existing free time or an ordinary chat turn. Reuse the projected
          * state here, without reopening the archive or advancing another cursor. */
         fun offer(context: Context, actor: String, chat: String, input: String, wake: Boolean,
@@ -57,10 +64,17 @@ internal class NaturalMemory(private val db: SupportSQLiteDatabase) {
                 MemoryAttention.terms(raw).take(size).forEach { words.putIfAbsent(it, reason) }
             }
             val text = MemoryAttention.clean(input)
-            val conditionsNow = conditions.find(text + " " + weather.find(input)?.groupValues?.get(1).orEmpty())?.value
-            if (conditionsNow != null) {
-                add(conditionsNow, "当前天气线索", 2)
-                if ('雨' in conditionsNow || conditionsNow.equals("rain", true)) add("雨天 下雨 雨夜", "当前天气线索", 3)
+            // Dialogue can be historical, hypothetical or negated. Only attribute an
+            // attachment cue to its own weather section, never assert actual conditions.
+            val mentioned = conditions.find(text)?.value
+            val condition = mentioned ?: automaticWeather.findAll(input).firstNotNullOfOrNull { attachment ->
+                val section = weather.find(attachment.groupValues[1]) ?: return@firstNotNullOfOrNull null
+                conditions.find(section.groupValues[1])?.value
+            }
+            if (condition != null) {
+                val reason = if (mentioned != null) "聊天中提到的天气" else "本轮附件中的天气"
+                add(condition, reason, 2)
+                if ('雨' in condition || condition.equals("rain", true)) add("雨天 下雨 雨夜", reason, 3)
             }
             val episodes = payload.optJSONObject("category_events")?.optJSONArray("episodes")?.memoryRows().orEmpty()
             for (episode in episodes) {
@@ -131,7 +145,10 @@ internal class NaturalMemory(private val db: SupportSQLiteDatabase) {
             val at = row.getLong("source_at")
             if (at < 0 || at > now - DAY || row.getString("retention") == "cold") continue
             val text = row.getString("title") + " " + row.getJSONArray("tags") + " " + row.getString("text")
-            val hits = keys.filter { text.contains(it, true) }
+            val hits = keys.filter { word ->
+                text.contains(word, true) && (!englishWeather.matches(word) ||
+                    englishWeather.findAll(text).any { it.value.equals(word, true) })
+            }
             if (mode == "relevant" && hits.isEmpty()) continue
             // Previous imports may lack a timestamp. Only offer an older verified
             // import against a real cue. Its registration date is not the event date.
@@ -149,7 +166,8 @@ internal class NaturalMemory(private val db: SupportSQLiteDatabase) {
             var value = hits.size.coerceAtMost(3) * 1.2 + random.nextDouble() * 1.5
             if (at > 0L) {
                 val past = Instant.ofEpochMilli(at).atZone(zone)
-                if (past.month == today.month && past.dayOfMonth == today.dayOfMonth) {
+                // On a 25-hour day the elapsed-time check can admit this same civil date.
+                if (past.year < today.year && past.month == today.month && past.dayOfMonth == today.dayOfMonth) {
                     value += 2.5
                     reasons.add("往年同日")
                 } else if ((past.monthValue % 12) / 3 == (today.monthValue % 12) / 3) {

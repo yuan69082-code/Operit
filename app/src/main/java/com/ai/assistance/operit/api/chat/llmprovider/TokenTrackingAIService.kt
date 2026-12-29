@@ -275,7 +275,7 @@ class TokenTrackingAIService(
             if (cancelled.get()) throw CancellationException("AI request was cancelled")
         }
 
-        fun finish(): TokenUsageRecordEntity? {
+        fun finish(): CompletedUsage? {
             if (cancelled.get()) return null
             val snapshot =
                 synchronized(lock) {
@@ -289,15 +289,9 @@ class TokenTrackingAIService(
                 "provider:model is required for token usage events"
             }
             val persistedOutputTokens = snapshot.billableOutputTokens
-            if (snapshot.uncachedInputTokens == null &&
-                snapshot.cachedInputTokens == null &&
-                snapshot.cacheWriteTokens == null &&
-                snapshot.totalInputTokens == null &&
-                persistedOutputTokens == null
-            ) {
-                return null
-            }
-            return TokenUsageRecordEntity(
+            // A successful attempt with provider evidence is one request even
+            // when the provider did not report a billable input/output split.
+            val record = TokenUsageRecordEntity(
                 occurredAtMs = startedAtMs,
                 configId = configId,
                 provider = providerModel.substring(0, separator),
@@ -310,10 +304,17 @@ class TokenTrackingAIService(
                 totalInputTokens = snapshot.totalInputTokens,
                 outputTokens = persistedOutputTokens,
             )
+            return CompletedUsage(record, snapshot.cacheWriteOneHourTokens, snapshot.unsplitTotal)
         }
 
         fun markPersisted(): Boolean = !cancelled.get() && finished.compareAndSet(false, true)
     }
+
+    private data class CompletedUsage(
+        val record: TokenUsageRecordEntity,
+        val oneHour: Long?,
+        val unsplitTotal: Long?,
+    )
 
     companion object {
         private const val TAG = "TokenTrackingAIService"
@@ -321,21 +322,27 @@ class TokenTrackingAIService(
         private suspend fun persist(
             repository: TokenUsageRepository,
             request: RequestTracker,
-            record: TokenUsageRecordEntity?,
+            usage: CompletedUsage?,
         ) {
-            if ((record != null || request.charge != null) && request.markPersisted()) {
-                if (record != null) persist(repository, record)
-                request.charge?.record(record)
+            if ((usage != null || request.charge != null) && request.markPersisted()) {
+                if (usage != null) persist(repository, usage)
+                request.charge?.record(usage?.record)
             }
         }
 
         private suspend fun persist(
             repository: TokenUsageRepository,
-            record: TokenUsageRecordEntity,
+            usage: CompletedUsage,
         ) {
+            val (record, oneHour, unsplitTotal) = usage
             withContext(Dispatchers.IO + NonCancellable) {
                 try {
-                    repository.record(record)
+                    if (oneHour != null && (record.cacheWriteTokens ?: 0L) > 0 &&
+                        record.providerModel == com.ai.assistance.operit.data.stats.CacheWriteTimes.MODEL) {
+                        repository.recordWithWriteTime(record, oneHour)
+                    } else if (unsplitTotal != null) {
+                        repository.recordWithTotal(record, unsplitTotal)
+                    } else repository.record(record)
                 } catch (e: Exception) {
                     AppLogger.e(TAG, "token usage insert failed", e)
                 }

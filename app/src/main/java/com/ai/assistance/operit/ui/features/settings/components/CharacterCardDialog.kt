@@ -63,7 +63,7 @@ fun CharacterCardDialog(
     allTags: List<PromptTag>,
     userPreferencesManager: UserPreferencesManager,
     onDismiss: () -> Unit,
-    onSave: (CharacterCard) -> Unit,
+    onSave: (CharacterCard, CharacterCardManager.EditorMemoryChoice?) -> Unit,
     onAvatarChange: () -> Unit,
     onAvatarReset: () -> Unit
 ) {
@@ -88,8 +88,12 @@ fun CharacterCardDialog(
     var memoryProfileBindingMode by remember(characterCard.id) {
         mutableStateOf(CharacterCardMemoryProfileBindingMode.FIXED_PROFILE)
     }
-    var fixedMemoryProfileId by remember(characterCard.id) {
+    var fixedMemoryProfileId by remember(characterCard.id, characterCard.memoryProfileId) {
         mutableStateOf(characterCard.memoryProfileId ?: "")
+    }
+    var originalGeneration by remember(characterCard.id, characterCard.memoryProfileId) { mutableStateOf<Long?>(null) }
+    var memoryChoice by remember(characterCard.id, characterCard.memoryProfileId) {
+        mutableStateOf<CharacterCardManager.EditorMemoryChoice?>(null)
     }
     var toolAccessConfig by remember(characterCard.id) {
         mutableStateOf(characterCard.toolAccessConfig.normalized().copy(enabled = true))
@@ -119,7 +123,10 @@ fun CharacterCardDialog(
     val skillRepository = remember { SkillRepository.getInstance(context) }
     val modelConfigManager = remember { ModelConfigManager(context) }
     var configSummaries by remember { mutableStateOf<List<ModelConfigSummary>>(emptyList()) }
-    var preferenceProfiles by remember { mutableStateOf<List<MemorySpace>>(emptyList()) }
+    var preferenceProfiles by remember(characterCard.id, characterCard.memoryProfileId) {
+        mutableStateOf<List<MemorySpace>>(emptyList())
+    }
+    var profilesLoaded by remember(characterCard.id, characterCard.memoryProfileId) { mutableStateOf(false) }
     var builtinToolOptions by remember(characterCard.id) {
         mutableStateOf<List<CharacterCardToolAccessOption>>(emptyList())
     }
@@ -135,13 +142,18 @@ fun CharacterCardDialog(
     val avatarUri by userPreferencesManager.getAiAvatarForCharacterCardFlow(characterCard.id)
         .collectAsState(initial = null)
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(characterCard.id, characterCard.memoryProfileId) {
+        if (characterCard.id.isNotBlank()) {
+            originalGeneration = CharacterCardManager.getInstance(context).memoryGeneration(characterCard.id)
+        }
         configSummaries = modelConfigManager.getAllConfigSummaries()
-        val ownedByOthers = CharacterCardManager.getInstance(context).getAllCharacterCards()
-            .filter { it.id != characterCard.id }.mapNotNull { it.memoryProfileId }.toSet()
-        val profileIds = userPreferencesManager.memorySpaceListFlow.first().filter { it !in ownedByOthers }
+        val claims = com.ai.assistance.operit.core.memory.MemorySpaceClaims.refresh(context)
+        val profileIds = userPreferencesManager.memorySpaceListFlow.first().filter {
+            claims.allows(characterCard.id, it)
+        }
         preferenceProfiles =
             profileIds.map { profileId -> userPreferencesManager.getMemorySpaceFlow(profileId).first() }
+        profilesLoaded = true
     }
 
     LaunchedEffect(chatModelBindingMode, configSummaries) {
@@ -163,19 +175,6 @@ fun CharacterCardDialog(
         if (chatModelBindingMode != CharacterCardChatModelBindingMode.FIXED_CONFIG) {
             showFixedConfigPickerDialog = false
             popupExpandedFixedConfigId = null
-        }
-    }
-
-    LaunchedEffect(memoryProfileBindingMode, preferenceProfiles) {
-        if (memoryProfileBindingMode == CharacterCardMemoryProfileBindingMode.FIXED_PROFILE) {
-            if (
-                preferenceProfiles.isNotEmpty() &&
-                (fixedMemoryProfileId.isBlank() || preferenceProfiles.none { it.id == fixedMemoryProfileId })
-            ) {
-                fixedMemoryProfileId = preferenceProfiles.first().id
-            }
-        } else {
-            showFixedMemoryProfilePickerDialog = false
         }
     }
 
@@ -512,7 +511,10 @@ fun CharacterCardDialog(
                         } else {
                             0
                         }
+                        // A filtered or missing library is still the stored binding. Only a picker
+                        // click may replace it, including when saving unrelated changes.
                         val selectedFixedMemoryProfile = preferenceProfiles.find { it.id == fixedMemoryProfileId }
+                        val unavailable = profilesLoaded && fixedMemoryProfileId.isNotBlank() && selectedFixedMemoryProfile == null
                         val chatModelBindingSummary = if (
                             chatModelBindingMode == CharacterCardChatModelBindingMode.FOLLOW_GLOBAL
                         ) {
@@ -726,7 +728,7 @@ fun CharacterCardDialog(
                                         )
 
                                         Text(
-                                            text = selectedFixedMemoryProfile?.id ?: stringResource(R.string.not_selected),
+                                            text = if (fixedMemoryProfileId.isBlank()) stringResource(R.string.not_selected) else fixedMemoryProfileId,
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                                         )
@@ -743,12 +745,24 @@ fun CharacterCardDialog(
                                 }
                             }
 
+                            if (unavailable) {
+                                Text(
+                                    if (useEnglish) "The current library is unavailable. Saving other changes keeps it linked. Choose a different library to switch."
+                                    else "原记忆库归属有冲突或已不可用。只改名会保留原绑定，换库请手动选择。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
                             CharacterCardFixedMemoryProfilePickerDialog(
                                 visible = showFixedMemoryProfilePickerDialog,
                                 preferenceProfiles = preferenceProfiles,
                                 selectedProfileId = fixedMemoryProfileId,
                                 onSelect = { profileId ->
                                     fixedMemoryProfileId = profileId
+                                    memoryChoice = originalGeneration?.let { generation ->
+                                        CharacterCardManager.EditorMemoryChoice(characterCard.memoryProfileId, generation, profileId)
+                                    }
                                     showFixedMemoryProfilePickerDialog = false
                                 },
                                 onDismiss = { showFixedMemoryProfilePickerDialog = false }
@@ -946,7 +960,8 @@ fun CharacterCardDialog(
                                         null
                                     },
                                     toolAccessConfig = finalToolAccessConfig.copy(enabled = true)
-                                )
+                                ),
+                                memoryChoice
                             )
                         },
                         modifier = Modifier.weight(1f),

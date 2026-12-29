@@ -4,6 +4,7 @@ import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.core.tools.StringResultData
 import com.ai.assistance.operit.core.tools.ToolExecutionLimits
+import com.ai.assistance.operit.core.tools.ToolInputs
 import com.ai.assistance.operit.core.tools.ToolExecutor
 import com.ai.assistance.operit.data.model.AITool
 import com.ai.assistance.operit.data.model.ToolResult
@@ -319,10 +320,14 @@ class MCPToolExecutor(private val context: Context, private val mcpManager: MCPM
         val parameters = tool.parameters.associate { it.name to it.value }
 
         // 获取工具参数类型信息 (如果可用)
-        val toolInfo = getToolInfo(serverName, actualToolName)
+        val toolInfo = getToolInfo(mcpClient, actualToolName)
 
         // 自动类型转换处理
-        val convertedParameters = convertParameterTypes(parameters, toolInfo)
+        val convertedParameters = try {
+            convertParameterTypes(parameters, toolInfo)
+        } catch (invalid: IllegalArgumentException) {
+            return ToolInputs.rejected(tool, requireNotNull(invalid.message))
+        }
 
         val response = try {
             kotlinx.coroutines.runBlocking { mcpClient.callTool(actualToolName, convertedParameters) }
@@ -365,12 +370,13 @@ class MCPToolExecutor(private val context: Context, private val mcpManager: MCPM
     }
 
     /** 尝试获取工具的参数类型信息 */
-    private fun getToolInfo(serverName: String, toolName: String): McpRuntimeTool? {
+    private fun getToolInfo(client: McpRuntimeSession, toolName: String): McpRuntimeTool? {
         try {
-            val client = mcpManager.getOrCreateSession(serverName) ?: return null
             val tools = kotlinx.coroutines.runBlocking { client.listTools() }
 
             return tools.find { it.name == toolName }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AppLogger.w(TAG, "获取工具信息失败: ${e.message}")
             return null
@@ -384,33 +390,17 @@ class MCPToolExecutor(private val context: Context, private val mcpManager: MCPM
      * 支持递归处理数组内的元素
      */
     private fun convertParameterTypes(
-            parameters: Map<String, Any>,
+            parameters: Map<String, String>,
             toolInfo: McpRuntimeTool?
-    ): Map<String, Any> {
-        val result = mutableMapOf<String, Any>()
-
-        parameters.forEach { (name, value) ->
-            // 尝试从工具定义中获取参数类型（从 inputSchema.properties 中获取）
-            val expectedType =
-                    toolInfo?.inputSchemaObject()?.optJSONObject("properties")?.let {
-                                properties ->
-                        properties.optJSONObject(name)?.optString("type")
-                    }
-
-            // 使用 MCPToolParameter.smartConvert 进行智能类型转换
-            val convertedValue = MCPToolParameter.smartConvert(value, expectedType)
-
-            if (convertedValue != value) {
-                AppLogger.d(
-                        TAG,
-                        "参数 $name 从 ${value::class.java.simpleName} 转换为 ${convertedValue::class.java.simpleName}: $value -> $convertedValue"
-                )
+    ): Map<String, Any?> {
+        val properties = toolInfo?.inputSchemaObject()?.optJSONObject("properties")
+        return parameters.mapValues { (name, value) ->
+            try {
+                MCPToolParameter.fromSchema(value, properties?.optJSONObject(name))
+            } catch (invalid: IllegalArgumentException) {
+                throw IllegalArgumentException("Invalid MCP parameter '$name': ${invalid.message}", invalid)
             }
-
-            result[name] = convertedValue
         }
-
-        return result
     }
 
     override fun validateParameters(tool: AITool): ToolValidationResult {

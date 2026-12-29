@@ -2,6 +2,7 @@ package com.ai.assistance.operit.core.tools
 
 import android.content.Context
 import com.ai.assistance.operit.util.AppLogger
+import com.ai.assistance.operit.core.tools.mcp.MCPToolExecutor
 import com.ai.assistance.operit.core.tools.mcp.MCPManager
 import com.ai.assistance.operit.core.tools.packTool.PackageManager
 import com.ai.assistance.operit.data.model.AITool
@@ -58,6 +59,19 @@ class AIToolHandler private constructor(private val context: Context) {
     
     fun unregisterTool(toolName: String) {
         availableTools.remove(toolName)
+    }
+
+    // Multiple discovery entry points can refresh the same server. Finish each
+    // complete catalogue update before applying the next one.
+    @Synchronized
+    internal fun replaceMcpTools(serverName: String, currentNames: Set<String>, registerCurrent: () -> Unit) {
+        val prefix = "$serverName:"
+        for ((name, executor) in availableTools) {
+            if (name.startsWith(prefix) && name !in currentNames && executor is MCPToolExecutor) {
+                availableTools.remove(name, executor)
+            }
+        }
+        registerCurrent()
     }
 
     /**

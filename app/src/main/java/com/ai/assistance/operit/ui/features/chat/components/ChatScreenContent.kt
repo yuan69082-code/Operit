@@ -179,6 +179,13 @@ fun ChatScreenContent(
 
     // Export state
     val context = LocalContext.current
+    val memoryGroup = chatHistories.firstOrNull { it.id == currentChatId }?.characterGroupId?.takeIf { it.isNotBlank() }
+    var groupSelection by remember(currentChatId, memoryGroup) { mutableStateOf<List<ChatMessage>?>(null) }
+    if (memoryGroup != null) {
+        groupSelection?.let { selected ->
+            GroupMemoryDialog(currentChatId, memoryGroup, selected) { groupSelection = null }
+        }
+    }
     val clipboardManager = LocalClipboardManager.current
     val selectedMessagesCopyScope = rememberCoroutineScope()
     var showExportPlatformDialog by remember { mutableStateOf(false) }
@@ -241,8 +248,11 @@ fun ChatScreenContent(
         }
     }
 
-    val onSelectMessageToEditCallback = remember(editingMessageIndex, editingMessageContent, editingMessageType) {
+    // Paging can move a different row into the original index while the editor is open.
+    var editingSource by remember { mutableStateOf<Pair<String, ChatMessage>?>(null) }
+    val onSelectMessageToEditCallback = remember(currentChatId, editingMessageIndex, editingMessageContent, editingMessageType) {
         { index: Int, message: ChatMessage, senderType: String ->
+            editingSource = currentChatId to message.copy()
             editingMessageIndex.value = index
             editingMessageContent.value = message.content
             editingMessageType = senderType
@@ -680,7 +690,13 @@ fun ChatScreenContent(
                                         val selectedMessages = selectedMessageIndices
                                             .mapNotNull { index -> chatHistory.getOrNull(index) }
                                             .sortedBy { it.timestamp }
-                                        actualViewModel.enqueueSelectedMessagesForMemoryAutoSave(selectedMessages)
+                                        val users = selectedMessages.filter { it.sender == "user" && it.content.isNotBlank() }
+                                        when {
+                                            users.isEmpty() -> Toast.makeText(context,
+                                                R.string.chat_selected_messages_no_user_for_memory, Toast.LENGTH_SHORT).show()
+                                            memoryGroup != null -> groupSelection = users.map { it.copy(contentStream = null) }
+                                            else -> actualViewModel.enqueueSelectedMessagesForMemoryAutoSave(users)
+                                        }
                                     }
                                 )
                                 DropdownMenuItem(
@@ -1116,23 +1132,21 @@ fun ChatScreenContent(
             MessageEditor(
                 editingMessageContent = editingMessageContent,
                 onCancel = {
+                    editingSource = null
                     editingMessageIndex.value = null
                     editingMessageContent.value = ""
                 },
                 onSave = {
-                    val index = editingMessageIndex.value
-                    if (index != null) {
-                        val editedMessage =
-                            chatHistory[index].copy(
-                                content = editingMessageContent.value,
-                                contentStream = null
-                            )
-                        actualViewModel.updateMessage(index, editedMessage)
+                    editingSource?.let { (chatId, original) ->
+                        actualViewModel.updateMessage(chatId, original,
+                            original.copy(content = editingMessageContent.value, contentStream = null))
                     }
+                    editingSource = null
                     editingMessageIndex.value = null
                     editingMessageContent.value = ""
                 },
                 onResend = {
+                    editingSource = null
                     val index = editingMessageIndex.value
                     if (index != null) {
                         val currentChat = chatHistories.find { it.id == currentChatId }

@@ -4,7 +4,7 @@ import android.content.Context
 import com.ai.assistance.operit.data.preferences.AssistantScope
 
 internal object WanderSettings {
-    private fun prefs(context: Context, role: String) =
+    internal fun prefs(context: Context, role: String) =
         context.getSharedPreferences("private_wander_${java.net.URLEncoder.encode(role, "UTF-8")}", Context.MODE_PRIVATE)
 
     fun read(context: Context, role: String): WanderOptions = with(prefs(context, role)) {

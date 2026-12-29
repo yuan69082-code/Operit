@@ -943,14 +943,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
     /** 删除单条消息 */
     fun deleteMessage(index: Int) {
         AppLogger.d(TAG, "准备删除消息，索引: $index")
-        val chatIdSnapshot = chatHistoryDelegate.currentChatId.value
-        val historySnapshot = chatHistoryDelegate.chatHistory.value
-        val timestampSnapshot = historySnapshot.getOrNull(index)?.timestamp
-        if (chatIdSnapshot != null && timestampSnapshot != null) {
-            chatHistoryDelegate.deleteMessageByTimestamp(chatIdSnapshot, timestampSnapshot)
-        } else {
-            chatHistoryDelegate.deleteMessage(index)
-        }
+        chatHistoryDelegate.deleteMessage(index)
     }
 
     /** 从指定索引删除后续所有消息 */
@@ -963,17 +956,17 @@ class ChatViewModel(private val context: Context) : ViewModel() {
 
     /** 批量删除消息 */
     fun deleteMessages(indices: Set<Int>) {
+        val chatIdSnapshot = chatHistoryDelegate.currentChatId.value
+        val historySnapshot = chatHistoryDelegate.chatHistory.value
+        val sortedIndices = indices.sortedDescending()
         viewModelScope.launch {
             AppLogger.d(TAG, "准备批量删除消息，索引: $indices")
-            val chatIdSnapshot = chatHistoryDelegate.currentChatId.value
             if (chatIdSnapshot == null) {
                 uiStateDelegate.showToast(context.getString(R.string.chat_no_active_conversation))
                 return@launch
             }
 
-            val historySnapshot = chatHistoryDelegate.chatHistory.value
-            val sortedIndices = indices.sortedDescending()
-            val timestamps = mutableListOf<Long>()
+            val selected = mutableListOf<ChatMessage>()
             for (index in sortedIndices) {
                 val message = historySnapshot.getOrNull(index)
                 if (message == null) {
@@ -981,11 +974,12 @@ class ChatViewModel(private val context: Context) : ViewModel() {
                     uiStateDelegate.showErrorMessage(context.getString(R.string.chat_invalid_message_index))
                     return@launch
                 }
-                timestamps += message.timestamp
+                selected += message
             }
 
-            chatHistoryDelegate.deleteMessagesByTimestamps(chatIdSnapshot, timestamps)
-            AppLogger.d(TAG, "批量删除完成")
+            if (chatHistoryDelegate.deleteSelectedMessages(chatIdSnapshot, selected)) {
+                AppLogger.d(TAG, "批量删除完成")
+            } else uiStateDelegate.showErrorMessage(context.getString(R.string.chat_invalid_message_index))
         }
     }
 
@@ -1095,18 +1089,21 @@ class ChatViewModel(private val context: Context) : ViewModel() {
 
     // 添加消息编辑方法
     fun updateMessage(index: Int, editedMessage: ChatMessage) {
+        val chatId = chatHistoryDelegate.currentChatId.value
+        val original = chatHistoryDelegate.chatHistory.value.getOrNull(index)
+        if (chatId == null || original == null) {
+            uiStateDelegate.showErrorMessage(context.getString(R.string.chat_invalid_message_index))
+            return
+        }
+        updateMessage(chatId, original, editedMessage)
+    }
+
+    fun updateMessage(chatId: String, original: ChatMessage, editedMessage: ChatMessage) {
         viewModelScope.launch {
             try {
-                val currentHistory = chatHistoryDelegate.chatHistory.value
-                if (currentHistory.getOrNull(index) == null) {
-                    uiStateDelegate.showErrorMessage(context.getString(R.string.chat_invalid_message_index))
-                    return@launch
-                }
-
-                // 直接在数据库中更新该条消息
-                chatHistoryDelegate.addMessageToChat(editedMessage)
-
-                messageCoordinationDelegate.requestStableContextWindowRefresh(chatId = currentChatId.value)
+                check(chatHistoryDelegate.currentChatId.value == chatId) { "会话已切换" }
+                chatHistoryDelegate.editMessage(chatId, original, editedMessage)
+                messageCoordinationDelegate.requestStableContextWindowRefresh(chatId = chatId)
 
                 // 显示成功提示
                 uiStateDelegate.showToast(context.getString(R.string.chat_message_updated))
@@ -1912,8 +1909,7 @@ class ChatViewModel(private val context: Context) : ViewModel() {
             return false
         }
 
-        chatHistoryDelegate.deleteMessagesByTimestamps(chatId, listOf(lastMessage.timestamp))
-        return true
+        return chatHistoryDelegate.deleteSelectedMessages(chatId, listOf(lastMessage))
     }
 
     suspend fun addVisibleUserMessageToCurrentChat(text: String) {

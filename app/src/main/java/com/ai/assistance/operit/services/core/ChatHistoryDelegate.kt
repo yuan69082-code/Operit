@@ -26,7 +26,6 @@ import kotlinx.coroutines.sync.withLock
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.data.preferences.ActivePromptManager
 import com.ai.assistance.operit.data.model.ActivePrompt
-import com.ai.assistance.operit.data.model.ChatMessageTimestampAllocator
 import com.ai.assistance.operit.plugins.toolpkg.ToolPkgChatMessageHookBridge
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -68,8 +67,14 @@ class ChatHistoryDelegate(
                 if (_currentChatId.value != chatId) return@withLock true
                 // Selection may still be loading an older DB snapshot. Apply after it finishes.
                 if (!allowAddMessage.get()) return@withLock false
-                upsertCurrentChatMessageInMemory(message)
-                refreshCurrentChatDisplayFlags(chatId)
+                if (message.persistedMessageId != null && message.contentStream == null) {
+                    // An edit may arrive out of order or outside this page. Re-read
+                    // the peer's own window instead of appending a historical row.
+                    reloadCurrentChatDisplayHistory(chatId)
+                } else {
+                    upsertCurrentChatMessageInMemory(message)
+                    refreshCurrentChatDisplayFlags(chatId)
+                }
                 true
             }
             if (finished) return@display
@@ -128,12 +133,15 @@ class ChatHistoryDelegate(
         )
     }
 
+    private fun liveRow(chatId: String, row: ChatMessage): ChatMessage? =
+        liveMessage?.invoke(chatId, row.timestamp)?.takeIf { it.persistedMessageId == row.persistedMessageId }
+
     private suspend fun refreshCurrentChatDisplayFlags(
         chatId: String,
         messages: List<ChatMessage> = _chatHistory.value,
         followLatest: Boolean = !currentChatWindow.hasPersistedNewerHistoryNow(),
     ) {
-        val loadResult = buildCurrentChatLoadResult(chatId, messages.map { liveMessage?.invoke(chatId, it.timestamp) ?: it })
+        val loadResult = buildCurrentChatLoadResult(chatId, messages.map { liveRow(chatId, it) ?: it })
         if (_currentChatId.value != chatId) return
         setCurrentChatMessagesInMemory(
             messages = loadResult.messages,
@@ -169,7 +177,7 @@ class ChatHistoryDelegate(
         messages: List<ChatMessage>,
         followLatest: Boolean = false,
     ): List<ChatMessage> {
-        val loadResult = buildCurrentChatLoadResult(chatId, messages.map { liveMessage?.invoke(chatId, it.timestamp) ?: it })
+        val loadResult = buildCurrentChatLoadResult(chatId, messages.map { liveRow(chatId, it) ?: it })
         if (_currentChatId.value != chatId) return emptyList()
         currentChatWindow.applyLoadResult(
             if (followLatest) loadResult.copy(hasNewerPersistedHistory = false) else loadResult,
@@ -601,7 +609,7 @@ class ChatHistoryDelegate(
                     val chatId = _currentChatId.value
                     if (chatId != null && allowAddMessage.get() && chatHistoryManager.chatExists(chatId)) {
                         // Remote persistence refreshes display only; never replay send/learning hooks.
-                        val live = _chatHistory.value.mapNotNull { liveMessage?.invoke(chatId, it.timestamp)
+                        val live = _chatHistory.value.mapNotNull { liveRow(chatId, it)
                             ?: it.takeIf { message -> message.contentStream != null || message.isVariantPreview } }
                         reloadCurrentChatDisplayHistory(chatId)
                         live.forEach { upsertCurrentChatMessageInMemory(it) }
@@ -744,98 +752,15 @@ class ChatHistoryDelegate(
     }
 
     private suspend fun syncOpeningStatementIfNoUserMessage(chatId: String) {
-        AppLogger.d(TAG, "开始同步开场白，聊天ID: $chatId")
-
         historyUpdateMutex.withLock {
-            val chatMeta = chatHistoryManager.getChatMetadata(chatId)
-            if (!chatMeta?.characterGroupId.isNullOrBlank()) {
-                AppLogger.d(TAG, "聊天 $chatId 绑定群组角色卡，跳过开场白同步")
-                return@withLock
-            }
-
-            val hasUserMessage = chatHistoryManager.hasUserMessage(chatId)
-            
-            AppLogger.d(
-                TAG,
-                "从数据库检查消息 - 内存消息数: ${_chatHistory.value.size}, 是否有用户消息: $hasUserMessage",
-            )
-            
-            if (hasUserMessage) {
-                AppLogger.d(TAG, "聊天 $chatId 已存在用户消息，跳过开场白同步")
-                return@withLock
-            }
-
-            val boundCardName = chatMeta?.characterCardName
-            val boundCard = characterCardManager.getAllCharacterCards().firstOrNull { it.id == chatMeta?.characterCardId }
-            val effectiveCard = boundCard
-
-            // 如果没有有效的角色卡，使用默认角色卡
-            if (effectiveCard == null) {
-                AppLogger.d(TAG, "没有有效的角色卡，跳过开场白处理")
-                return@withLock
-            }
-
-            val opening = effectiveCard.openingStatement
-            val roleName = effectiveCard.name
-            if (boundCard == null && boundCardName != null) {
-                AppLogger.w(TAG, "绑定角色卡未找到，回退使用当前活跃角色卡: $boundCardName")
-            }
-            AppLogger.d(TAG, "获取角色卡信息 - 名称: $roleName, 开场白长度: ${opening.length}, 是否为空: ${opening.isBlank()}, 绑定角色卡: $boundCardName")
-
-            // 使用数据库中的消息作为基准，但优先使用内存中的消息（如果已加载）
-            val currentMessages = _chatHistory.value.toMutableList()
-            val existingIndex = currentMessages.indexOfFirst { it.sender == "ai" }
-            AppLogger.d(TAG, "当前消息数量: ${currentMessages.size}, 现有AI消息索引: $existingIndex")
-
-            if (existingIndex >= 0) {
-                val existing = currentMessages[existingIndex]
-                val isOpeningMessage = existing.provider.isBlank() && existing.modelName.isBlank()
-                if (opening.isNotBlank()) {
-                    if (isOpeningMessage) {
-                        if (existing.content != opening || existing.roleName != roleName) {
-                            AppLogger.d(TAG, "更新现有开场白消息 - 原内容长度: ${existing.content.length}, 新内容长度: ${opening.length}, 原角色名: ${existing.roleName}, 新角色名: $roleName")
-                            val updated = existing.copy(content = opening, roleName = roleName)
-                            currentMessages[existingIndex] = updated
-                            setCurrentChatMessagesInMemory(currentMessages)
-                            chatHistoryManager.updateMessage(chatId, updated)
-                            AppLogger.d(TAG, "开场白消息更新完成")
-                        } else {
-                            AppLogger.d(TAG, "开场白内容未变化，无需更新")
-                        }
-                    } else {
-                        AppLogger.d(TAG, "已有AI消息非开场白，跳过同步")
-                    }
-                } else {
-                    if (isOpeningMessage) {
-                        AppLogger.d(TAG, "开场白为空，删除现有AI开场白消息，时间戳: ${existing.timestamp}")
-                        currentMessages.removeAt(existingIndex)
-                        setCurrentChatMessagesInMemory(currentMessages)
-                        chatHistoryManager.deleteMessage(chatId, existing.timestamp)
-                        AppLogger.d(TAG, "AI消息删除完成")
-                    } else {
-                        AppLogger.d(TAG, "开场白为空但现有AI消息非开场白，跳过删除")
-                    }
-                }
-            } else if (opening.isNotBlank()) {
-                val openingMessage = ChatMessage(
-                    sender = "ai",
-                    content = opening,
-                    timestamp = ChatMessageTimestampAllocator.next(),
-                    roleName = roleName,
-                    provider = "", // 开场白不是AI生成，使用空值
-                    modelName = "" // 开场白不是AI生成，使用空值
-                )
-                AppLogger.d(TAG, "添加新开场白消息 - 时间戳: ${openingMessage.timestamp}, 角色名: $roleName, 内容长度: ${opening.length}")
-                currentMessages.add(openingMessage)
-                setCurrentChatMessagesInMemory(currentMessages)
-                chatHistoryManager.addMessage(chatId, openingMessage)
-                AppLogger.d(TAG, "开场白消息添加完成，当前消息总数: ${currentMessages.size}")
-            } else {
-                AppLogger.d(TAG, "无现有AI消息且开场白为空，无需操作")
-            }
+            if (_currentChatId.value != chatId) return@withLock
+            val chat = chatHistoryManager.getChatMetadata(chatId) ?: return@withLock
+            if (!chat.characterGroupId.isNullOrBlank() || chatHistoryManager.hasUserMessage(chatId)) return@withLock
+            val card = characterCardManager.getAllCharacterCards().firstOrNull { it.id == chat.characterCardId }
+                ?: return@withLock
+            if (chatHistoryManager.syncOpeningStatement(chatId, card.id, card.name, card.openingStatement) &&
+                _currentChatId.value == chatId) reloadCurrentChatDisplayHistory(chatId)
         }
-        
-        AppLogger.d(TAG, "开场白同步完成，聊天ID: $chatId")
     }
 
     /** 检查是否应该创建新聊天，确保同步 */
@@ -908,16 +833,7 @@ class ChatHistoryDelegate(
 
             // --- 新增：检查并添加开场白（群组模式跳过） ---
             if (effectiveGroupId.isNullOrBlank() && characterCardName == null && resolvedCard != null && resolvedCard.openingStatement.isNotBlank()) {
-                val openingMessage = ChatMessage(
-                    sender = "ai",
-                    content = resolvedCard.openingStatement,
-                    timestamp = ChatMessageTimestampAllocator.next(),
-                    roleName = resolvedCard.name, // 使用角色卡的名称
-                    provider = "", // 开场白不是AI生成，使用空值
-                    modelName = "" // 开场白不是AI生成，使用空值
-                )
-                // 保存带开场白的消息到数据库
-                chatHistoryManager.addMessage(newChat.id, openingMessage)
+                chatHistoryManager.syncOpeningStatement(newChat.id, resolvedCard.id, resolvedCard.name, resolvedCard.openingStatement)
             }
             // --- 结束 ---
             
@@ -1121,49 +1037,38 @@ class ChatHistoryDelegate(
 
     /** 删除单条消息 */
     fun deleteMessage(index: Int) {
-        coroutineScope.launch {
-            runCurrentChatDestructiveHistoryMutation("删除消息时当前会话已变化，放弃操作") { chatId ->
-                val currentMessages = _chatHistory.value.toMutableList()
-                if (index < 0 || index >= currentMessages.size) {
-                    return@runCurrentChatDestructiveHistoryMutation false
-                }
-
-                val messageToDelete = currentMessages[index]
-                chatHistoryManager.deleteMessage(chatId, messageToDelete.timestamp)
-                reloadCurrentChatDisplayHistory(chatId)
-                true
-            }
-        }
+        val chat = _currentChatId.value ?: return
+        val message = _chatHistory.value.getOrNull(index) ?: return
+        deleteMessageByTimestamp(chat, message.timestamp, message.persistedMessageId)
     }
 
-    fun deleteMessageByTimestamp(chatId: String, timestamp: Long) {
+    fun deleteMessageByTimestamp(chatId: String, timestamp: Long, messageId: Long? = null) {
         coroutineScope.launch {
             runDestructiveHistoryMutation(chatId) {
-                chatHistoryManager.deleteMessage(chatId, timestamp)
+                val removed = chatHistoryManager.deleteMessage(chatId, timestamp, messageId)
 
                 if (_currentChatId.value == chatId) {
                     reloadCurrentChatDisplayHistory(chatId)
                 }
-                true
+                removed
             }
         }
     }
 
-    suspend fun deleteMessagesByTimestamps(chatId: String, timestamps: List<Long>) {
-        if (timestamps.isEmpty()) {
-            return
-        }
-
+    suspend fun deleteSelectedMessages(chatId: String, messages: List<ChatMessage>): Boolean {
+        if (messages.isEmpty()) return false
+        var count = 0
         runDestructiveHistoryMutation(chatId) {
-            timestamps.distinct().forEach { timestamp ->
-                chatHistoryManager.deleteMessage(chatId, timestamp)
+            for (message in messages) {
+                if (chatHistoryManager.deleteMessage(chatId, message.timestamp, message.persistedMessageId)) count++
             }
 
             if (_currentChatId.value == chatId) {
                 reloadCurrentChatDisplayHistory(chatId)
             }
-            true
+            count > 0
         }
+        return count == messages.size
     }
 
     fun setMessageFavorite(timestamp: Long, isFavorite: Boolean) {
@@ -1412,7 +1317,10 @@ class ChatHistoryDelegate(
      */
     private fun upsertCurrentChatMessageInMemory(message: ChatMessage): Boolean {
         val currentMessages = _chatHistory.value
-        val existingIndex = currentMessages.indexOfFirst { it.timestamp == message.timestamp }
+        val existingIndex = currentMessages.indexOfFirst {
+            it.timestamp == message.timestamp &&
+                (message.persistedMessageId == null || it.persistedMessageId == message.persistedMessageId)
+        }
 
         if (existingIndex >= 0) {
             if (message.contentStream == null || currentMessages[existingIndex].contentStream == null) {
@@ -1447,9 +1355,19 @@ class ChatHistoryDelegate(
         return false
     }
 
-    suspend fun addMessageToChat(message: ChatMessage, chatIdOverride: String? = null) {
+    suspend fun editMessage(chatId: String, original: ChatMessage, edited: ChatMessage) {
         historyUpdateMutex.withLock {
-            val targetChatId = chatIdOverride ?: _currentChatId.value ?: return@withLock
+            val saved = chatHistoryManager.editMessage(chatId, original, edited)
+            if (_currentChatId.value == chatId) reloadCurrentChatDisplayHistory(chatId)
+            // Keep the peer display current without manufacturing a new turn.
+            onMessagePersisted?.invoke(chatId, saved)
+        }
+    }
+
+    suspend fun addMessageToChat(message: ChatMessage, chatIdOverride: String? = null,
+                                 write: ChatHistoryManager.TurnWrite = ChatHistoryManager.TurnWrite.MESSAGE): ChatMessage? {
+        return historyUpdateMutex.withLock {
+            val targetChatId = chatIdOverride ?: _currentChatId.value ?: return@withLock null
 
             val isCurrentChat = (targetChatId == _currentChatId.value)
 
@@ -1457,55 +1375,52 @@ class ChatHistoryDelegate(
                 if (isCurrentChat) {
                     upsertCurrentChatMessageInMemory(message)
                 }
-                return@withLock
+                return@withLock null
             }
 
-            // 仅在切换当前会话时阻止写入，后台会话仍允许写入
-            if (isCurrentChat && !allowAddMessage.get()) {
-                AppLogger.d(
-                    TAG,
-                    "当前会话正在切换，跳过内存刷新但继续持久化消息: timestamp=${message.timestamp}"
-                )
-                chatHistoryManager.updateMessage(targetChatId, message)
-                ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
-                com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, targetChatId, message)
-                onMessagePersisted?.invoke(targetChatId, message)
-                return@withLock
-            }
-
-            if (!isCurrentChat) {
-                    // 非当前会话：使用“更新或插入”语义，避免每个chunk都插入新消息
-                chatHistoryManager.updateMessage(targetChatId, message)
-                ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
-                com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, targetChatId, message)
-                onMessagePersisted?.invoke(targetChatId, message)
-                return@withLock
-            }
-
-            val didUpdateVisibleMessage = upsertCurrentChatMessageInMemory(message)
-            val isVisibleNewMessage =
-                !currentChatWindow.hasPersistedNewerHistoryNow() &&
-                    _chatHistory.value.any { it.timestamp == message.timestamp }
-
-            if (didUpdateVisibleMessage) {
-                chatHistoryManager.updateMessage(targetChatId, message)
-                ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
-            } else {
-                AppLogger.d(
-                    TAG,
-                    "添加新消息到聊天 $targetChatId, isCurrent=$isCurrentChat, stream is null: ${message.contentStream == null}, ts: ${message.timestamp}"
-                )
-                if (isVisibleNewMessage) {
-                    chatHistoryManager.addMessage(targetChatId, message)
-                    ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
-                    refreshCurrentChatDisplayFlags(targetChatId)
-                } else {
-                    chatHistoryManager.updateMessage(targetChatId, message)
-                    ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
+            // Delivery belongs to the row inserted in the write transaction.
+            // Switching windows only changes whether we should refresh this display.
+            val updateDisplay = isCurrentChat && allowAddMessage.get()
+            if (write == ChatHistoryManager.TurnWrite.METRICS) {
+                val saved = chatHistoryManager.updateMessage(targetChatId, message, write) ?: return@withLock null
+                // A background or paged-out row does not belong at the end of this page.
+                if (updateDisplay && _chatHistory.value.any { it.persistedMessageId == saved.persistedMessageId }) {
+                    upsertCurrentChatMessageInMemory(saved)
                 }
+                onMessagePersisted?.invoke(targetChatId, saved)
+                return@withLock saved
             }
-            com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, targetChatId, message)
-            onMessagePersisted?.invoke(targetChatId, message)
+            val updated = updateDisplay && upsertCurrentChatMessageInMemory(message)
+            val visibleNew = updateDisplay && !updated &&
+                !currentChatWindow.hasPersistedNewerHistoryNow() &&
+                _chatHistory.value.any { it.timestamp == message.timestamp }
+            var committedOwner: String? = null
+            // A returning window can still be empty while Room already holds
+            // the first chunk. Keep one row for every revision and completion.
+            val streamed = (message.sender == "ai" || message.sender == "assistant") &&
+                (message.contentStream != null || message.completedAt > 0)
+            val saved = if (visibleNew && !streamed && message.persistedMessageId == null &&
+                write == ChatHistoryManager.TurnWrite.MESSAGE) {
+                chatHistoryManager.addMessage(targetChatId, message) { committedOwner = it }
+            } else {
+                chatHistoryManager.updateMessage(targetChatId, message, write) { committedOwner = it }
+                    ?: return@withLock null
+            }
+            // Bind only the object just presented. A same-time neighbour is
+            // never a substitute for the row ID returned by the insert.
+            if (updateDisplay && message.persistedMessageId == null && _chatHistory.value.any { it === message }) {
+                setCurrentChatMessagesInMemory(_chatHistory.value.map { if (it === message) saved else it })
+            }
+            ToolPkgChatMessageHookBridge.dispatchMessagePersisted(targetChatId, message)
+            onMessagePersisted?.invoke(targetChatId, saved)
+            if (visibleNew) refreshCurrentChatDisplayFlags(targetChatId)
+            // Only a fresh row or the verified end of a live turn reports an
+            // event. Never infer an author from the window that happens to be open.
+            committedOwner?.let { owner ->
+                com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(
+                    context, targetChatId, message, expectedRole = owner)
+            }
+            saved
         }
     }
 
@@ -1513,6 +1428,10 @@ class ChatHistoryDelegate(
         historyUpdateMutex.withLock {
             val receipt = chatHistoryManager.persistWakeMessage(chatId, role, trigger, message)
             val saved = receipt.message
+            // Rebinding can commit after the message. A stale caller must not publish
+            // events or a cached response as though the new owner had sent it.
+            if (!com.ai.assistance.operit.core.companion.AssistantWindowRouter.ownsPrivate(context, role, chatId))
+                return@withLock receipt
             // Visible state is published only after durable success, using the actual timestamp.
             if (_currentChatId.value == chatId && allowAddMessage.get()) {
                 upsertCurrentChatMessageInMemory(saved)
@@ -1520,7 +1439,7 @@ class ChatHistoryDelegate(
             }
             if (receipt.newlySaved) {
                 ToolPkgChatMessageHookBridge.dispatchMessagePersisted(chatId, saved)
-                com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, chatId, saved)
+                com.ai.assistance.operit.core.companion.InternalStateStore.noteMessage(context, chatId, saved, expectedRole = role)
             }
             onMessagePersisted?.invoke(chatId, saved)
             receipt

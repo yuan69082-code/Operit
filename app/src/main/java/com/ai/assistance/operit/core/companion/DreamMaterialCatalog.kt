@@ -77,13 +77,13 @@ internal class DreamMaterialCatalog(private val context: Context, private val ro
         when (kind) {
             "library" -> store.visitDreamRows("role:$role", "library", visitor)
             "todo" -> store.visitDreamRows("role:$role", "todos", visitor)
-            "diary" -> store.visitDreamRows("diary-index:$role", "items") { index ->
-                val row = store.read("diary:$role:${index.getString("id")}")
-                check(row.getString("owner") == role) { "日记不属于当前助手" }
-                visitor(row)
-            }
-            "reading" -> store.visitDreamRows("reading:$role", "entries") { index ->
-                visitor(ReadingRoom(context, role).entry(index.getString("id")))
+            "diary", "reading" -> RoomRemovals(context, role).locked {
+                val diary = kind == "diary"
+                store.visitDreamRows(if (diary) "diary-index:$role" else "reading:$role", if (diary) "items" else "entries") { index ->
+                    val id = index.getString("id")
+                    val row = store.read(if (diary) "diary:$role:$id" else "reading-entry:$role:$id")
+                    if (!row.optBoolean("_room_deleted") && row.optString("owner") == role && row.optString("id") == id) visitor(row)
+                }
             }
             else -> error("不支持的素材区块")
         }
@@ -119,8 +119,12 @@ internal class DreamMaterialCatalog(private val context: Context, private val ro
                 text = row.getString("text")
                 locator.put("at", row.getLong("source_at")).put("version", row.getInt("version"))
             } else {
-                val row = if (kind in setOf("todo", "reading") && store.researchActive(role)) store.withResearch(role) {
-                    requireNotNull(it.researchRow(if (kind == "todo") "task" else "entry", id)) { "原文已不存在" }
+                val row = if (kind == "diary") {
+                    AssistantRoom(context, role).diary(id).also { locator.put("version", it.getLong("version")) }
+                } else if (kind == "reading") {
+                    ReadingRoom(context, role).entry(id).also { locator.put("version", it.optLong("_research_revision")) }
+                } else if (kind == "todo" && store.researchActive(role)) store.withResearch(role) {
+                    requireNotNull(it.researchRow("task", id)) { "原文已不存在" }
                 } else {
                     var found: JSONObject? = null
                     visit(kind) { if (it.optString("id") == id) found = it }

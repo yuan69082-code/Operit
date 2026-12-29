@@ -27,6 +27,15 @@ class StudyRecoveryTest {
         return JSONObject(text.substringAfter('\n')).getJSONArray("events").objects()
     }
 
+    @Test fun scheduledReadingDoesNotInventNewUserWriting() {
+        store.schedule(book, 5, "读第二章")
+        val row = events().single()
+        val work = StudyStore.Work(store, store.book(book), "chat", setOf(row.getString("id")))
+        assertFalse(work.prompt().contains("用户在共读/写作里有新的内容"))
+        assertTrue(work.prompt().contains("先前预约"))
+        assertTrue(work.prompt().contains("读第二章"))
+    }
+
     @Test fun repeatedRecoveryKeepsPublishedVersionDespiteLaterDraft() {
         val first = store.write(book, null, null, "开篇", "初稿", JSONArray(), "user", true)
             .getJSONArray("chapters").getJSONObject(0)

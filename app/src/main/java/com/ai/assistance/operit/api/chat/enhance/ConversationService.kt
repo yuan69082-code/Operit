@@ -35,7 +35,7 @@ import com.ai.assistance.operit.data.preferences.ActivePromptManager
 import com.ai.assistance.operit.data.preferences.CharacterCardToolAccessResolver
 import com.ai.assistance.operit.data.model.PromptFunctionType
 import com.ai.assistance.operit.data.preferences.MemorySpaceProfileDocumentRepository
-import com.ai.assistance.operit.data.preferences.UserPreferencesManager
+import com.ai.assistance.operit.data.preferences.PromptProfileSource
 import com.ai.assistance.operit.core.avatar.impl.factory.AvatarModelFactoryImpl
 import com.ai.assistance.operit.data.repository.AvatarRepository
 import com.ai.assistance.operit.data.repository.ChatHistoryManager
@@ -84,7 +84,6 @@ class ConversationService(
     private val activePromptManager = ActivePromptManager.getInstance(context)
     private val memorySpaceProfileDocumentRepository =
         MemorySpaceProfileDocumentRepository.getInstance(context)
-    private val userPreferencesManager = UserPreferencesManager.getInstance(context)
     private val avatarRepository by lazy {
         AvatarRepository.getInstance(context, AvatarModelFactoryImpl())
     }
@@ -540,6 +539,12 @@ class ConversationService(
         val preparedHistory = mutableListOf<PromptTurn>()
         var runtimeSections = RuntimeContextSections()
         var resolvedUseEnglish: Boolean? = null
+        var profileSource: PromptProfileSource? = null
+        var profileName = ""
+        val composeSystem = effectiveChatHistory.none { it.kind == PromptTurnKind.SYSTEM }
+        val profileGeneration = if (composeSystem && !roleCardId.isNullOrBlank() &&
+            !apiPreferences.disableUserPreferenceDescriptionFlow.first()
+        ) characterCardManager.memoryGeneration(roleCardId) else null
         conversationMutex.withLock {
             val effectiveRoleCardId = roleCardId?.takeIf { it.isNotBlank() }
             val activeCard = effectiveRoleCardId?.let {
@@ -555,12 +560,11 @@ class ConversationService(
                 globalToolVisibility = toolPromptVisibility
             )
             // Add system prompt if not already present
-            if (!effectiveChatHistory.any { it.kind == PromptTurnKind.SYSTEM }) {
-                val effectiveMemorySpaceId =
-                    memorySpaceIdOverride?.takeIf { it.isNotBlank() }
-                        ?: userPreferencesManager.activeMemorySpaceIdFlow.first()
-                val userProfileMarkdown =
-                    memorySpaceProfileDocumentRepository.load(effectiveMemorySpaceId).trim()
+            if (composeSystem) {
+                val profile = memorySpaceIdOverride?.takeIf { it.isNotBlank() } ?: activeCard?.memoryProfileId
+                if (profileGeneration != null && effectiveRoleCardId != null && !profile.isNullOrBlank()) {
+                    profileSource = PromptProfileSource(effectiveRoleCardId, profile, profileGeneration)
+                }
                 val proxyRolePrompt =
                     proxySenderName
                         ?.takeIf { it.isNotBlank() }
@@ -583,10 +587,6 @@ class ConversationService(
 
                 // 获取自定义系统提示模板
                 val finalCustomSystemPromptTemplate = customSystemPromptTemplate ?: apiPreferences.customSystemPromptTemplateFlow.first()
-
-                // 获取工具启用状态
-                val disableUserPreferenceDescription =
-                        apiPreferences.disableUserPreferenceDescriptionFlow.first()
 
                 val safBookmarkNames = runCatching {
                     apiPreferences.safBookmarksFlow.first().map { it.name }
@@ -665,15 +665,11 @@ class ConversationService(
                         waifuPreferences.waifuEnableEmoticonsFlow.first()) {
                         append(com.ai.assistance.operit.core.tools.stickers.StickerTools.USAGE_RULE)
                     }
-                    if (!disableUserPreferenceDescription && userProfileMarkdown.isNotEmpty()) {
-                        append("\n\n<user_profile source=\"memory-space/$effectiveMemorySpaceId/user.md\">\n")
-                        append(userProfileMarkdown)
-                        append("\n</user_profile>")
-                    }
                 }
 
                 // 替换提示词中的占位符
                 val aiName = activeCard?.name ?: context.getString(R.string.app_name)
+                profileName = aiName
                 val finalSystemPromptWithReplacements = replacePromptPlaceholders(
                     finalSystemPrompt,
                     aiName
@@ -802,6 +798,20 @@ class ConversationService(
                 failureFeedback = runtimeSections.failureFeedback,
                 noticeDelivery = runtimeSections.noticeDelivery
             )
+        }
+        // Companion context and role rules can suspend. Read the optional profile last,
+        // immediately before the synchronous history hooks, never from foreground navigation.
+        profileSource?.let { source ->
+            val userName = displayPreferencesManager.globalUserName.first() ?: "User"
+            val markdown = memorySpaceProfileDocumentRepository.loadForPrompt(source, chatId) {
+                !apiPreferences.disableUserPreferenceDescriptionFlow.first()
+            }
+            if (markdown.isNotEmpty()) {
+                val system = preparedHistory.first()
+                val block = "\n\n<user_profile source=\"memory-space/${source.profile}/user.md\">\n" +
+                    replacePromptPlaceholders(markdown, profileName, userName) + "\n</user_profile>"
+                preparedHistory[0] = system.copy(content = system.content + block)
+            }
         }
         val historyWithRuntimeContext =
             if ((includeConversationIdentity && chatId != null) || !roleCardId.isNullOrBlank()) {

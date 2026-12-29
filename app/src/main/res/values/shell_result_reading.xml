@@ -1,0 +1,4 @@
+<resources>
+    <string name="shell_executor_result_no_output">这条结果没有输出。</string>
+    <string name="shell_executor_collapse_result">收起本条</string>
+</resources>

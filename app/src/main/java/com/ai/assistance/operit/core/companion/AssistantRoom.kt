@@ -1,11 +1,13 @@
 package com.ai.assistance.operit.core.companion
 
-import com.ai.assistance.operit.core.chat.RuntimeContextSections
 import android.content.Context
+import com.ai.assistance.operit.core.chat.RuntimeContextSections
 import com.ai.assistance.operit.data.model.ActivePrompt
+import com.ai.assistance.operit.data.preferences.ActivePromptManager
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
 import com.ai.assistance.operit.data.preferences.ThemePreferenceValues
 import com.ai.assistance.operit.data.preferences.UserPreferencesManager
+import com.ai.assistance.operit.util.takeCodePoints
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -38,34 +40,107 @@ class AssistantRoom(private val context: Context, val role: String) {
     }
 
     suspend fun change(patch: JSONObject, ai: Boolean): JSONObject = mutex.withLock {
-        val before = read()
-        RoomPolicy.authorize(before, patch, ai); RoomPolicy.validate(patch)
-        val theme = preferences.resolveThemePreferenceSnapshot(characterCardId = role).values
-        val nextTheme = patch.optJSONObject("theme")?.let { RoomTheme.apply(theme, it) }
-        // Save a user-visible restore point before either write; never discard a user's existing theme.
-        store.update("room-undo:$role") { it.put("room", before).put("theme", RoomTheme.encode(theme)) }
-        if (nextTheme != null) preferences.replaceThemeForPrompt(ActivePrompt.CharacterCard(role), nextTheme)
-        val data = store.update(scope) { RoomPolicy.apply(it, patch, ai, System.currentTimeMillis()) }
+        RoomPolicy.authorize(read(), patch, ai); RoomPolicy.validate(patch)
+        val undo = RoomAppearanceUndo()
+        // Write ahead of each independent store. Capture its actual pre-image under its own lock.
+        patch.optJSONObject("theme")?.let { theme ->
+            editTheme { latest ->
+                val next = RoomTheme.apply(latest, theme)
+                if (undo.captureTheme(latest, next)) store.update("room-undo:$role", undo::save)
+                next
+            }
+        }
+        val data = store.update(scope) { current ->
+            val changed = undo.captureRoom(current, patch)
+            RoomPolicy.apply(current, patch, ai, System.currentTimeMillis())
+            if (changed) store.update("room-undo:$role", undo::save)
+        }
         revision.update { it + 1 }
         data.put("owner", role)
     }
 
+    private suspend fun editTheme(transform: (ThemePreferenceValues) -> ThemePreferenceValues) =
+        ActivePromptManager.getInstance(context).runThemeTransition {
+            preferences.mutateThemeForPrompt(ActivePrompt.CharacterCard(role), transform)
+        }
+
     suspend fun restore() = mutex.withLock {
-        val point = store.read("room-undo:$role")
-        check(point.has("room") && point.has("theme")) { "还没有可还原的外观" }
-        preferences.replaceThemeForPrompt(ActivePrompt.CharacterCard(role), RoomTheme.decode(point.getJSONObject("theme")))
-        store.update(scope) { current ->
-            // Restoring appearance must not restore older grants or unlock user-locked settings.
-            val old = point.getJSONObject("room")
-            RoomPolicy.fields.keys.forEach { key -> current.remove(key); if (old.has(key)) current.put(key, old.get(key)) }
+        val undo = RoomAppearanceUndo.load(store.read("room-undo:$role"), read())
+        if (undo.hasTheme) editTheme(undo::restoreTheme)
+        if (undo.hasRoom) store.update(scope, undo::restoreRoom)
+        val notice = undo.reviewNotice()
+        if (notice == null) store.update("room-undo:$role") { RoomAppearanceUndo.clear(it) }
+        if (undo.hasRoom || undo.hasTheme) revision.update { it + 1 }
+        if (notice != null) error(notice)
+    }
+
+    private val removals by lazy { RoomRemovals(context, role) }
+    fun diaries(): List<JSONObject> = removals.locked {
+        store.read("diary-index:$role").optJSONArray("items").objects().sortedByDescending { it.optString("date") }
+    }
+
+    private fun currentDiary(id: String): JSONObject {
+        SubjectContracts.expect(diaries().count { it.getString("id") == id } == 1, "id", "DIARY_NOT_FOUND", "日记已删除或不属于当前助手，请核对列表")
+        val row = store.read("diary:$role:$id")
+        check(!row.optBoolean("_room_deleted") && row.optString("id") == id && row.optString("owner") == role) {
+            "日记已删除或归属不符。"
+        }
+        return row
+    }
+
+    fun diary(id: String): JSONObject = removals.locked { RoomRecordPolicy.publicRow(currentDiary(id)) }
+
+    fun diaryVersion(id: String, version: Long): JSONObject = removals.locked {
+        val current = currentDiary(id)
+        require(version in 1..current.getLong("version")) { "没有这个版本。" }
+        val row = if (version == current.getLong("version")) current else store.read("diary:$role:$id:v$version")
+        check(row.optString("id") == id && row.optString("owner") == role && row.optLong("version") == version) { "旧稿不存在。" }
+        RoomRecordPolicy.publicRow(row)
+    }
+
+    fun deleteDiary(id: String, expected: Long, ai: Boolean) = removals.remove("diary", id, expected.toString(), ai)
+
+    private fun indexDiary(entry: JSONObject) {
+        val id = entry.getString("id")
+        store.update("diary-index:$role") { data ->
+            val items = data.optJSONArray("items").objects().filter { it.getString("id") != id }.toMutableList()
+            items.add(JSONObject().put("id", id).put("date", entry.getString("date")).put("title", entry.getString("title"))
+                .put("author", entry.getString("author")).put("version", entry.getLong("version"))
+                .put("preview", entry.getString("text").takeCodePoints(200)))
+            data.put("items", JSONArray(items))
         }
         revision.update { it + 1 }
     }
 
-    fun diaries(): List<JSONObject> = store.read("diary-index:$role").optJSONArray("items").objects().sortedByDescending { it.optString("date") }
-    fun diary(id: String): JSONObject {
-        SubjectContracts.expect(diaries().any { it.getString("id") == id }, "id", "DIARY_NOT_FOUND", "日记不属于当前助手或不存在，请先核对列表")
-        return store.read("diary:$role:$id")
+    private fun writeDiary(old: JSONObject?, entry: JSONObject) {
+        val id = entry.getString("id")
+        RoomRecordPolicy.advance(entry, "diary", old)
+        if (old != null) store.update("diary:$role:$id:v${old.getLong("version")}") { prior ->
+            val archived = RoomRecordPolicy.archiveCopy(old)
+            if (prior.length() == 0) archived.keys().forEach { prior.put(it, archived.get(it)) }
+            else check(prior.toString() == archived.toString()) { "旧稿已变化，原文已保留。" }
+        }
+        store.update("diary:$role:$id") { target -> entry.keys().forEach { target.put(it, entry.get(it)) } }
+        indexDiary(entry)
+    }
+
+    internal fun yearDiary(id: String): JSONObject = removals.locked { currentDiary(id) }
+
+    internal fun reviseDiary(id: String, field: String, binding: String, expected: com.ai.assistance.operit.core.chronology.YearRevisionJournal.Snapshot,
+                             replacement: String, mutation: String): String? = removals.locked {
+        if (diaries().none { it.optString("id") == id }) return@locked null
+        val row = currentDiary(id)
+        val old = JSONObject(row.toString())
+        var committed = false
+        val result = RoomRecordPolicy.revise(row, "diary", field, binding, expected, replacement, mutation) { next ->
+            next.put("version", Math.addExact(old.getLong("version"), 1L)).put("edited_by", "user")
+                .put("updated", System.currentTimeMillis())
+            writeDiary(old, next)
+            committed = true
+        }
+        // A crash may leave a committed current file and an older index.
+        if (result != null && !committed) indexDiary(row)
+        result
     }
 
     internal class DiaryWriteDenied(reason: String) : IllegalStateException(reason)
@@ -73,42 +148,45 @@ class AssistantRoom(private val context: Context, val role: String) {
     internal class StaleDiaryVersion : IllegalStateException("日记已更新，请重新打开后再编辑")
 
     suspend fun saveDiary(id: String?, date: String, title: String, text: String, chat: String, ai: Boolean, expected: Long?): JSONObject = mutex.withLock {
-        if (ai && !read().optBoolean("ai_diary", false)) throw DiaryWriteDenied("用户尚未开启助手自主写日记")
-        try {
-            LocalDate.parse(date)
-        } catch (_: java.time.format.DateTimeParseException) {
-            throw InternalStateReportIssue("input", "date", "DATE_FORMAT", "日记日期格式为 YYYY-MM-DD")
+        removals.locked {
+            if (ai && !read().optBoolean("ai_diary", false)) throw DiaryWriteDenied("用户尚未开启助手自主写日记")
+            val authored = try {
+                LocalDate.parse(date)
+            } catch (_: java.time.format.DateTimeParseException) {
+                throw InternalStateReportIssue("input", "date", "DATE_FORMAT", "日记日期格式为 YYYY-MM-DD")
+            }
+            SubjectContracts.expect(title.length in 1..160, "title", "TEXT_LENGTH", "日记标题须为1–160字")
+            SubjectContracts.expect(text.length in 1..12000, "text", "TEXT_LENGTH", "日记正文须为1–12000字")
+            val entryId = id ?: UUID.randomUUID().toString()
+            val old = if (id == null) null else currentDiary(id)
+            if (old != null && expected != old.optLong("version")) throw StaleDiaryVersion()
+            if (ai && old != null && old.optString("author") != role) throw DiaryWriteDenied("不能将用户写下的记录改作自己的日记")
+            val savedTitle = RoomRecordPolicy.normalize(title, old?.optString("title"), authored)
+            val savedText = RoomRecordPolicy.normalize(text, old?.optString("text"), authored)
+            require(savedTitle.length <= 160 && savedText.length <= 12000) { "补年后标题或正文过长，请缩短后保存。" }
+            val now = System.currentTimeMillis()
+            val entry = JSONObject().put("id", entryId).put("owner", role).put("author", old?.getString("author") ?: if (ai) role else "user")
+                .put("date", date).put("title", savedTitle).put("text", savedText).put("created", old?.getLong("created") ?: now)
+                .put("updated", now).put("edited_by", if (ai) role else "user").put("source_chat", old?.getString("source_chat") ?: chat)
+                .put("version", (old?.optLong("version") ?: 0L) + 1L)
+            RoomRecordPolicy.edited(entry, "title", "text")
+            writeDiary(old, entry)
+            RoomRecordPolicy.publicRow(entry)
         }
-        SubjectContracts.expect(title.length in 1..160, "title", "TEXT_LENGTH", "日记标题须为1–160字")
-        SubjectContracts.expect(text.length in 1..12000, "text", "TEXT_LENGTH", "日记正文须为1–12000字")
-        val entryId = id ?: UUID.randomUUID().toString()
-        val old = if (id == null) null else diary(id)
-        if (old != null && expected != old.optLong("version")) throw StaleDiaryVersion()
-        if (ai && old != null && old.optString("author") != role) throw DiaryWriteDenied("不能将用户写下的记录改作自己的日记")
-        val now = System.currentTimeMillis()
-        val entry = JSONObject().put("id", entryId).put("owner", role).put("author", old?.getString("author") ?: if (ai) role else "user")
-            .put("date", date).put("title", title).put("text", text).put("created", old?.getLong("created") ?: now)
-            .put("updated", now).put("edited_by", if (ai) role else "user").put("source_chat", old?.getString("source_chat") ?: chat)
-            .put("version", (old?.optLong("version") ?: 0L) + 1L)
-        // Each revision remains separately addressable; a user edit never impersonates the original author.
-        if (old != null) store.update("diary:$role:$entryId:v${old.getLong("version")}") { target -> old.keys().forEach { target.put(it, old.get(it)) } }
-        store.update("diary:$role:$entryId") { target -> entry.keys().forEach { target.put(it, entry.get(it)) } }
-        store.update("diary-index:$role") { data ->
-            val items = data.optJSONArray("items").objects().filter { it.getString("id") != entryId }.toMutableList()
-            items.add(JSONObject().put("id", entryId).put("date", date).put("title", title).put("author", entry.getString("author")).put("preview", text.take(200)))
-            data.put("items", JSONArray(items))
-        }
-        revision.update { it + 1 }; entry
     }
 
     suspend fun aliases(): JSONObject {
         val card = CharacterCardManager.getInstance(context).getCharacterCard(role)
-        return store.read("memory-alias:${requireNotNull(card.memoryProfileId) { "助手尚未分配记忆库" }}")
+        val profile = com.ai.assistance.operit.core.memory.MemorySpaceClaims.requireBinding(context, role,
+            requireNotNull(card.memoryProfileId) { "助手尚未分配记忆库" })
+        return store.read("memory-alias:$profile")
     }
     suspend fun saveAlias(alias: String, name: String?) = mutex.withLock {
         require(alias.length in 2..48 && (name == null || name.length in 2..48)) { "别名与全名须为2–48字" }
         val card = CharacterCardManager.getInstance(context).getCharacterCard(role)
-        store.update("memory-alias:${requireNotNull(card.memoryProfileId)}") {
+        val profile = com.ai.assistance.operit.core.memory.MemorySpaceClaims.requireBinding(context, role,
+            requireNotNull(card.memoryProfileId) { "助手尚未分配记忆库" })
+        store.update("memory-alias:$profile") {
             if (name == null) it.remove(alias) else it.put(alias, name)
             require(it.length() <= 200) { "称呼表最多200项" }
         }
@@ -136,7 +214,7 @@ class AssistantRoom(private val context: Context, val role: String) {
 
     companion object {
         private const val DECORATE_INSTRUCTIONS = "你可以用 companion_room 查看并布置自己的房间和聊天外观；用户锁定的项目保持不变。\n"
-        private const val DIARY_INSTRUCTIONS = "你可以用 companion_diary 写自己的日记或回看某日，不要求每天写，也不必写任务汇报。先看已有条目，避免重复。记录实际经历、当时想法与未证实的猜测时分清来源；查看他人记录不等于亲历。\n"
+        private const val DIARY_INSTRUCTIONS = com.ai.assistance.operit.core.chronology.CalendarYears.INSTRUCTION + "你可以用 companion_diary 写自己的日记或回看某日，不要求每天写，也不必写任务汇报。先看已有条目，避免重复。记录实际经历、当时想法与未证实的猜测时分清来源；查看他人记录不等于亲历。\n"
         private val mutex = Mutex()
         val revision = MutableStateFlow(0L)
     }
@@ -176,4 +254,3 @@ object RoomTheme {
             i.keys().asSequence().associateWith { i.getInt(it) }, f.keys().asSequence().associateWith { f.getDouble(it).toFloat() })
     }
 }
-

@@ -27,7 +27,7 @@ object SystemToolPromptsInternal {
                         ),
                         ToolPrompt(
                             name = "apply_file",
-                            description = "Applies edits to a file by finding and replacing/deleting a matched content block.",
+                            description = "Edit a plain-text file by replacing or deleting a matched block. Extracted PDF and Office text cannot be written back as the original document.",
                             parametersStructured =
                                 listOf(
                                     ToolParameterSchema(name = "path", type = "string", description = "file path", required = true),
@@ -49,9 +49,8 @@ object SystemToolPromptsInternal {
     - `old`: required for `replace` / `delete`
     - `new`: required for `replace` / `create`
 
-  - **CRITICAL RULES**:
-    1. **If you need to rewrite a whole existing file**: do **NOT** use apply_file to overwrite it. Instead, call `delete_file` first, then use `apply_file` with `type=create`.
-    2. **If you need to modify an existing file**: you **MUST** use `type=replace` (or `type=delete`) and provide `old` / `new`. Do **NOT** delete the whole file and rewrite it.
+  - Preserve the original when replacing a file. Use `type=replace` with matching `old` and `new`, or create a separate copy and verify it.
+  - For `type=create`, supply `new` exactly once. An explicit empty string creates an empty file. An existing target is left unchanged. The current SSH provider cannot guarantee exclusive creation.
 """
                         ),
                         ToolPrompt(
@@ -709,7 +708,7 @@ object SystemToolPromptsInternal {
                             description = "Send HTTP request.",
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "url", type = "string", description = "url", required = true),
-                                ToolParameterSchema(name = "method", type = "string", description = "GET/POST/PUT/DELETE", required = true),
+                                ToolParameterSchema(name = "method", type = "string", description = "GET, HEAD, OPTIONS, TRACE, POST, PUT, PATCH, DELETE", required = false, default = "GET"),
                                 ToolParameterSchema(name = "headers", type = "string", description = "headers", required = false),
                                 ToolParameterSchema(name = "body", type = "string", description = "body", required = false),
                                 ToolParameterSchema(name = "body_type", type = "string", description = "json/form/text/xml", required = false),
@@ -721,10 +720,10 @@ object SystemToolPromptsInternal {
                             description = "Upload files.",
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "url", type = "string", description = "url", required = true),
-                                ToolParameterSchema(name = "method", type = "string", description = "POST/PUT", required = true),
+                                ToolParameterSchema(name = "method", type = "string", description = "POST / PUT", required = false, default = "POST"),
                                 ToolParameterSchema(name = "headers", type = "string", description = "headers", required = false),
-                                ToolParameterSchema(name = "form_data", type = "string", description = "form_data", required = false),
-                                ToolParameterSchema(name = "files", type = "string", description = "JSON array string. Each item is an object: {\"field_name\": string, \"file_path\": string, \"content_type\"?: string, \"file_name\"?: string}", required = false),
+                                ToolParameterSchema(name = "form_data", type = "string", description = "JSON object of form field names and values", required = false),
+                                ToolParameterSchema(name = "files", type = "string", description = "JSON array of files: field_name and file_path; optional file_name and content_type. Include at least one file or form field.", required = false),
                                 ToolParameterSchema(name = "ignore_ssl", type = "boolean", description = "ignore https certificate verification, true/false", required = false)
                             )
                         ),
@@ -747,7 +746,8 @@ object SystemToolPromptsInternal {
                             name = "file_exists",
                             description = "Check if a file or directory exists.",
                             parametersStructured = listOf(
-                                ToolParameterSchema(name = "path", type = "string", description = "target path", required = true)
+                                ToolParameterSchema(name = "path", type = "string", description = "target path", required = true),
+                                ToolParameterSchema(name = "environment", type = "string", description = "Execution environment, as in read_file", required = false)
                             )
                         ),
                         ToolPrompt(
@@ -755,7 +755,8 @@ object SystemToolPromptsInternal {
                             description = "Move or rename a file or directory.",
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "source", type = "string", description = "source path", required = true),
-                                ToolParameterSchema(name = "destination", type = "string", description = "destination path", required = true)
+                                ToolParameterSchema(name = "destination", type = "string", description = "destination path", required = true),
+                                ToolParameterSchema(name = "environment", type = "string", description = "Execution environment, as in read_file", required = false)
                             )
                         ),
                         ToolPrompt(
@@ -764,16 +765,18 @@ object SystemToolPromptsInternal {
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "source", type = "string", description = "source path", required = true),
                                 ToolParameterSchema(name = "destination", type = "string", description = "destination path", required = true),
-                                ToolParameterSchema(name = "recursive", type = "boolean", description = "boolean", required = false, default = "false"),
+                                ToolParameterSchema(name = "recursive", type = "boolean", description = "boolean", required = false, default = "true"),
                                 ToolParameterSchema(name = "source_environment", type = "string", description = "optional, \"android\" or \"linux\"", required = false, default = "\"android\""),
-                                ToolParameterSchema(name = "dest_environment", type = "string", description = "optional, \"android\" or \"linux\". For cross-environment copy (e.g., Android → Linux or Linux → Android), specify both source_environment and dest_environment", required = false, default = "\"android\"")
+                                ToolParameterSchema(name = "dest_environment", type = "string", description = "optional, \"android\" or \"linux\". For cross-environment copy (e.g., Android → Linux or Linux → Android), specify both source_environment and dest_environment", required = false, default = "\"android\""),
+                                ToolParameterSchema(name = "environment", type = "string", description = "Shared environment; source_environment and dest_environment override the respective side.", required = false)
                             )
                         ),
                         ToolPrompt(
                             name = "file_info",
                             description = "Get detailed information about a file or directory including type, size, permissions, owner, group, and last modified time.",
                             parametersStructured = listOf(
-                                ToolParameterSchema(name = "path", type = "string", description = "target path", required = true)
+                                ToolParameterSchema(name = "path", type = "string", description = "target path", required = true),
+                                ToolParameterSchema(name = "environment", type = "string", description = "Execution environment, as in read_file", required = false)
                             )
                         ),
                         ToolPrompt(
@@ -781,7 +784,9 @@ object SystemToolPromptsInternal {
                             description = "Compress files or directories.",
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "source", type = "string", description = "path to compress", required = true),
-                                ToolParameterSchema(name = "destination", type = "string", description = "output zip file", required = true)
+                                ToolParameterSchema(name = "destination", type = "string", description = "output zip file", required = true),
+                                ToolParameterSchema(name = "environment", type = "string", description = "Execution environment, as in read_file", required = false),
+                                ToolParameterSchema(name = "include_root_directory", type = "boolean", description = "Include the top-level directory name when archiving a directory", required = false, default = "true")
                             )
                         ),
                         ToolPrompt(
@@ -789,14 +794,16 @@ object SystemToolPromptsInternal {
                             description = "Extract a zip file.",
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "source", type = "string", description = "zip file path", required = true),
-                                ToolParameterSchema(name = "destination", type = "string", description = "extract path", required = true)
+                                ToolParameterSchema(name = "destination", type = "string", description = "extract path", required = true),
+                                ToolParameterSchema(name = "environment", type = "string", description = "Execution environment, as in read_file", required = false)
                             )
                         ),
                         ToolPrompt(
                             name = "open_file",
                             description = "Open a file using the system's default application.",
                             parametersStructured = listOf(
-                                ToolParameterSchema(name = "path", type = "string", description = "file path", required = true)
+                                ToolParameterSchema(name = "path", type = "string", description = "file path", required = true),
+                                ToolParameterSchema(name = "environment", type = "string", description = "Execution environment, as in read_file", required = false)
                             )
                         ),
                         ToolPrompt(
@@ -804,7 +811,8 @@ object SystemToolPromptsInternal {
                             description = "Share a file with other applications.",
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "path", type = "string", description = "file path", required = true),
-                                ToolParameterSchema(name = "title", type = "string", description = "optional share title", required = false, default = "\"Share File\"")
+                                ToolParameterSchema(name = "title", type = "string", description = "optional share title", required = false, default = "\"Share File\""),
+                                ToolParameterSchema(name = "environment", type = "string", description = "Execution environment, as in read_file", required = false)
                             )
                         )
                     )
@@ -1393,7 +1401,7 @@ object SystemToolPromptsInternal {
                     listOf(
                         ToolPrompt(
                             name = "read_file_full",
-                            description = "Read the full content of a file without enforcing size limit.",
+                            description = "Read the full file. Use read_file or read_file_part for bounded document text or a selected PDF page range.",
                             parametersStructured =
                                 listOf(
                                     ToolParameterSchema(
@@ -1405,13 +1413,13 @@ object SystemToolPromptsInternal {
                                     ToolParameterSchema(
                                         name = "environment",
                                         type = "string",
-                                        description = "optional, \"android\" (default) or \"linux\"",
+                                        description = "Execution environment, as in read_file.",
                                         required = false
                                     ),
                                     ToolParameterSchema(
                                         name = "text_only",
                                         type = "boolean",
-                                        description = "optional",
+                                        description = "Read editable UTF-8 text only. Reject binary files, extracted documents and invalid UTF-8 without rewriting the source.",
                                         required = false,
                                         default = "false"
                                     )
@@ -1456,14 +1464,21 @@ object SystemToolPromptsInternal {
                                     ToolParameterSchema(
                                         name = "append",
                                         type = "boolean",
-                                        description = "optional",
+                                        description = "Append to the current file. The default replaces the content, including an explicitly empty string.",
+                                        required = false,
+                                        default = "false"
+                                    ),
+                                    ToolParameterSchema(
+                                        name = "create_only",
+                                        type = "boolean",
+                                        description = "Create a new file only, preserving existing files. Unsupported on SSH. Supply content once.",
                                         required = false,
                                         default = "false"
                                     ),
                                     ToolParameterSchema(
                                         name = "environment",
                                         type = "string",
-                                        description = "optional, \"android\" (default) or \"linux\"",
+                                        description = "Same as read_file. Defaults to android.",
                                         required = false
                                     )
                                 )
@@ -3019,7 +3034,7 @@ object SystemToolPromptsInternal {
                         ),
                         ToolPrompt(
                             name = "apply_file",
-                            description = "通过查找并替换/删除匹配的内容块来编辑文件。",
+                            description = "查找并替换或删除纯文本文件中的内容块。不能把 PDF 或 Office 提取的正文当作原件写回。",
                             parametersStructured =
                                 listOf(
                                     ToolParameterSchema(name = "path", type = "string", description = "文件路径", required = true),
@@ -3041,9 +3056,8 @@ object SystemToolPromptsInternal {
     - `old`: `replace` / `delete` 必填
     - `new`: `replace` / `create` 必填
 
-  - **关键规则**:
-    1. **如果需要重写整个已存在文件**：不要用 apply_file 直接覆盖。请先 `delete_file`，再使用 `apply_file` 且 `type=create`。
-    2. **如果需要修改已存在文件**：必须用 `type=replace`（或 `type=delete`）并提供 `old/new`（或 `old`）。不要删除整个文件再重写。
+  - 重写时保留原件。使用 `type=replace` 提供匹配的 `old` 和 `new`，或新建副本并核对内容。
+  - 用 `type=create` 时，`new` 只传一次。明确传空字符串可以新建空文件，同名文件保持原样。当前 SSH 接口不支持排他新建。
 """
                         ),
                         ToolPrompt(
@@ -3701,7 +3715,7 @@ object SystemToolPromptsInternal {
                             description = "发送HTTP请求。",
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "url", type = "string", description = "url", required = true),
-                                ToolParameterSchema(name = "method", type = "string", description = "GET/POST/PUT/DELETE", required = true),
+                                ToolParameterSchema(name = "method", type = "string", description = "GET, HEAD, OPTIONS, TRACE, POST, PUT, PATCH, DELETE", required = false, default = "GET"),
                                 ToolParameterSchema(name = "headers", type = "string", description = "headers", required = false),
                                 ToolParameterSchema(name = "body", type = "string", description = "body", required = false),
                                 ToolParameterSchema(name = "body_type", type = "string", description = "json/form/text/xml", required = false),
@@ -3713,10 +3727,10 @@ object SystemToolPromptsInternal {
                             description = "上传文件。",
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "url", type = "string", description = "url", required = true),
-                                ToolParameterSchema(name = "method", type = "string", description = "POST/PUT", required = true),
+                                ToolParameterSchema(name = "method", type = "string", description = "POST / PUT", required = false, default = "POST"),
                                 ToolParameterSchema(name = "headers", type = "string", description = "headers", required = false),
-                                ToolParameterSchema(name = "form_data", type = "string", description = "form_data", required = false),
-                                ToolParameterSchema(name = "files", type = "string", description = "JSON数组字符串。每个元素是对象: {\"field_name\": 字符串, \"file_path\": 字符串, 可选 \"content_type\": 字符串, 可选 \"file_name\": 字符串}", required = false),
+                                ToolParameterSchema(name = "form_data", type = "string", description = "表单字段名与值组成的 JSON 对象", required = false),
+                                ToolParameterSchema(name = "files", type = "string", description = "JSON 文件数组。每项含 field_name、file_path，可选 file_name、content_type。文件与表单字段至少提供一项。", required = false),
                                 ToolParameterSchema(name = "ignore_ssl", type = "boolean", description = "是否忽略HTTPS证书校验，true/false", required = false)
                             )
                         ),
@@ -3739,7 +3753,8 @@ object SystemToolPromptsInternal {
                             name = "file_exists",
                             description = "检查文件或目录是否存在。",
                             parametersStructured = listOf(
-                                ToolParameterSchema(name = "path", type = "string", description = "目标路径", required = true)
+                                ToolParameterSchema(name = "path", type = "string", description = "目标路径", required = true),
+                                ToolParameterSchema(name = "environment", type = "string", description = "同 read_file 的环境选择", required = false)
                             )
                         ),
                         ToolPrompt(
@@ -3747,7 +3762,8 @@ object SystemToolPromptsInternal {
                             description = "移动或重命名文件或目录。",
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "source", type = "string", description = "源路径", required = true),
-                                ToolParameterSchema(name = "destination", type = "string", description = "目标路径", required = true)
+                                ToolParameterSchema(name = "destination", type = "string", description = "目标路径", required = true),
+                                ToolParameterSchema(name = "environment", type = "string", description = "同 read_file 的环境选择", required = false)
                             )
                         ),
                         ToolPrompt(
@@ -3756,16 +3772,18 @@ object SystemToolPromptsInternal {
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "source", type = "string", description = "源路径", required = true),
                                 ToolParameterSchema(name = "destination", type = "string", description = "目标路径", required = true),
-                                ToolParameterSchema(name = "recursive", type = "boolean", description = "布尔值", required = false, default = "false"),
+                                ToolParameterSchema(name = "recursive", type = "boolean", description = "布尔值", required = false, default = "true"),
                                 ToolParameterSchema(name = "source_environment", type = "string", description = "可选，\"android\"或\"linux\"", required = false, default = "\"android\""),
-                                ToolParameterSchema(name = "dest_environment", type = "string", description = "可选，\"android\"或\"linux\"。跨环境复制（如Android → Linux或Linux → Android）时，需指定source_environment和dest_environment", required = false, default = "\"android\"")
+                                ToolParameterSchema(name = "dest_environment", type = "string", description = "可选，\"android\"或\"linux\"。跨环境复制（如Android → Linux或Linux → Android）时，需指定source_environment和dest_environment", required = false, default = "\"android\""),
+                                ToolParameterSchema(name = "environment", type = "string", description = "两端共用的环境；各端可用 source_environment、dest_environment 单独指定。", required = false)
                             )
                         ),
                         ToolPrompt(
                             name = "file_info",
                             description = "获取文件或目录的详细信息，包括类型、大小、权限、所有者、组和最后修改时间。",
                             parametersStructured = listOf(
-                                ToolParameterSchema(name = "path", type = "string", description = "目标路径", required = true)
+                                ToolParameterSchema(name = "path", type = "string", description = "目标路径", required = true),
+                                ToolParameterSchema(name = "environment", type = "string", description = "同 read_file 的环境选择", required = false)
                             )
                         ),
                         ToolPrompt(
@@ -3773,7 +3791,9 @@ object SystemToolPromptsInternal {
                             description = "压缩文件或目录。",
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "source", type = "string", description = "要压缩的路径", required = true),
-                                ToolParameterSchema(name = "destination", type = "string", description = "输出zip文件", required = true)
+                                ToolParameterSchema(name = "destination", type = "string", description = "输出zip文件", required = true),
+                                ToolParameterSchema(name = "environment", type = "string", description = "同 read_file 的环境选择", required = false),
+                                ToolParameterSchema(name = "include_root_directory", type = "boolean", description = "压缩目录时是否保留顶层目录名", required = false, default = "true")
                             )
                         ),
                         ToolPrompt(
@@ -3781,14 +3801,16 @@ object SystemToolPromptsInternal {
                             description = "解压zip文件。",
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "source", type = "string", description = "zip文件路径", required = true),
-                                ToolParameterSchema(name = "destination", type = "string", description = "解压路径", required = true)
+                                ToolParameterSchema(name = "destination", type = "string", description = "解压路径", required = true),
+                                ToolParameterSchema(name = "environment", type = "string", description = "同 read_file 的环境选择", required = false)
                             )
                         ),
                         ToolPrompt(
                             name = "open_file",
                             description = "使用系统默认应用程序打开文件。",
                             parametersStructured = listOf(
-                                ToolParameterSchema(name = "path", type = "string", description = "文件路径", required = true)
+                                ToolParameterSchema(name = "path", type = "string", description = "文件路径", required = true),
+                                ToolParameterSchema(name = "environment", type = "string", description = "同 read_file 的环境选择", required = false)
                             )
                         ),
                         ToolPrompt(
@@ -3796,7 +3818,8 @@ object SystemToolPromptsInternal {
                             description = "与其他应用程序共享文件。",
                             parametersStructured = listOf(
                                 ToolParameterSchema(name = "path", type = "string", description = "文件路径", required = true),
-                                ToolParameterSchema(name = "title", type = "string", description = "可选的共享标题", required = false, default = "\"Share File\"")
+                                ToolParameterSchema(name = "title", type = "string", description = "可选的共享标题", required = false, default = "\"Share File\""),
+                                ToolParameterSchema(name = "environment", type = "string", description = "同 read_file 的环境选择", required = false)
                             )
                         )
                     )
@@ -4385,7 +4408,7 @@ object SystemToolPromptsInternal {
                     listOf(
                         ToolPrompt(
                             name = "read_file_full",
-                            description = "读取完整文件内容（不限制大小）。",
+                            description = "读取完整文件。分段读取文档或按 PDF 页码读取时，使用 read_file 或 read_file_part。",
                             parametersStructured =
                                 listOf(
                                     ToolParameterSchema(
@@ -4397,13 +4420,13 @@ object SystemToolPromptsInternal {
                                     ToolParameterSchema(
                                         name = "environment",
                                         type = "string",
-                                        description = "可选，\"android\"（默认）或 \"linux\"",
+                                        description = "同 read_file 的环境选择。",
                                         required = false
                                     ),
                                     ToolParameterSchema(
                                         name = "text_only",
                                         type = "boolean",
-                                        description = "可选",
+                                        description = "仅读取能无损编辑的 UTF-8 文本。遇到二进制文件、提取的文档或无效编码时返回失败，保留原件。",
                                         required = false,
                                         default = "false"
                                     )
@@ -4448,14 +4471,21 @@ object SystemToolPromptsInternal {
                                     ToolParameterSchema(
                                         name = "append",
                                         type = "boolean",
-                                        description = "可选",
+                                        description = "追加内容。默认覆盖，明确传空字符串会清空已有文件。",
+                                        required = false,
+                                        default = "false"
+                                    ),
+                                    ToolParameterSchema(
+                                        name = "create_only",
+                                        type = "boolean",
+                                        description = "仅新建，同名文件保持原样。当前 SSH 接口不支持。content 只传一次。",
                                         required = false,
                                         default = "false"
                                     ),
                                     ToolParameterSchema(
                                         name = "environment",
                                         type = "string",
-                                        description = "可选，\"android\"（默认）或 \"linux\"",
+                                        description = "与 read_file 的环境一致。默认 android。",
                                         required = false
                                     )
                                 )

@@ -123,9 +123,8 @@ fun CodeEditor(
                         view.setCompletionEnabled(enableCompletion)
                         view.setViewportBottomPadding(keyboardAvoidancePaddingPx)
                         view.setOnTextChangedListener { newText ->
-                            if (newText != latestCode.value) {
-                                latestOnCodeChange.value(newText)
-                            }
+                            // Two native edits can arrive before Compose observes either of them.
+                            latestOnCodeChange.value(newText)
                         }
                         view.setCompletionCallback(
                             if (enableCompletion) {

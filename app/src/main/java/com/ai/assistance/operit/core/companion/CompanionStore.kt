@@ -67,6 +67,13 @@ class CompanionStore(context: Context) {
             if (moved) write(scope, data)
             data
         } else JSONObject(source.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() })
+        if (scope.startsWith("surprises:")) {
+            val role = scope.substringAfter(':')
+            if (LetterReceipts(context.noBackupFilesDir, role).reconcile(data)) {
+                persist(scope, data, notifyState = false)
+                SurpriseNotices.mailboxChanged(context, role, data)
+            }
+        }
         if (owner != null && SubjectStateBoundary.adopt(data, owner, scope.substringBefore(':'))) {
             // Immutable pre-adoption checkpoint. AtomicFile recovery and the same scope lock
             // make a crash between archive commit, checkpoint and adoption safely repeatable.
@@ -97,7 +104,7 @@ class CompanionStore(context: Context) {
     /** Rest/dream reads need the committed category journal, not thousands of unrelated
      * events, reports and state time curves. Replay the same commit before exposing SQL
      * rows so a restart between AtomicFile replacement and index update is still safe. */
-    internal fun readPrivateCategories(role: String): JSONObject {
+    internal fun readPrivateCategories(role: String, includeEpisodeClock: Boolean = false): JSONObject {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val scope = SubjectStateBoundary.scope(role, "internal-state")
         return synchronized(lock(scope)) {
@@ -112,7 +119,8 @@ class CompanionStore(context: Context) {
                         // missing/null legacy markers; streaming must not tighten their type.
                         if (field == "material_query_cursor") data.put(field,
                             org.json.JSONTokener(com.google.gson.JsonParser.parseReader(reader).toString()).nextValue())
-                        else if (field == SubjectStateBoundary.FIELD || field == "category_commit")
+                        else if (field == SubjectStateBoundary.FIELD || field == "category_commit" ||
+                            includeEpisodeClock && field == "foundation_state")
                             data.put(field, JSONObject(com.google.gson.JsonParser.parseReader(reader).toString()))
                         else reader.skipValue()
                     }
@@ -206,6 +214,7 @@ class CompanionStore(context: Context) {
             archive.commit()
         }
         write(scope, data)
+        RoomLifeChanges.document(scope, before, data)
         if (scope.startsWith("surprises:")) SurpriseNotices.mailboxChanged(context, scope.substringAfter(':'), data)
         data
     }
@@ -234,6 +243,12 @@ class CompanionStore(context: Context) {
 
     private fun persist(scope: String, data: JSONObject, notifyState: Boolean) {
         val target = file(scope)
+        if (scope.startsWith("surprises:")) {
+            LetterReceipts(context.noBackupFilesDir, scope.substringAfter(':')).reconcile(data) {
+                if (!target.baseFile.exists() && !File(target.baseFile.path + ".bak").exists()) JSONObject()
+                else JSONObject(target.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() })
+            }
+        }
         val out = target.startWrite()
         try {
             InternalStateHistory.write(data, out.writer(Charsets.UTF_8).buffered())
@@ -385,6 +400,18 @@ class CompanionStore(context: Context) {
         return synchronized(lock(scope)) { history(scope).use { it.categoryPage(kind, offset, 9, parent) } }
     }
 
+    internal fun roomMoment(role: String, chat: String, now: Long, zone: java.time.ZoneId,
+                            clock: JSONObject?, calendar: Boolean, wander: Boolean): RoomMoment {
+        check(com.ai.assistance.operit.data.preferences.AssistantScope.callerId() == null)
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) { history(scope).use { archive ->
+            RoomMoment.read(role, chat, now, zone, clock != null, calendar, wander,
+                archive::categoryRow, archive::roomHeads) { row ->
+                CategoryEvents.timeView(requireNotNull(clock), row, now) { id -> archive.categoryRow("inner_time", id) }
+            }
+        } }
+    }
+
     internal fun recentRecall(role: String, chat: String, offset: Int): List<JSONObject> {
         val caller = com.ai.assistance.operit.data.preferences.AssistantScope.callerId()
         check(caller == null)
@@ -403,6 +430,40 @@ class CompanionStore(context: Context) {
         SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
         val scope = SubjectStateBoundary.scope(role, "internal-state")
         return synchronized(lock(scope)) { history(scope).use { it.dreamArchivePage(offset) } }
+    }
+
+    internal fun visibleActivityKeys(role: String, source: VisibleActivitySource, parent: String): List<VisibleActivityKey> {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) { history(scope).use { it.visibleActivityKeys(source, parent) } }
+    }
+
+    internal fun visibleActivityRows(role: String, keys: List<VisibleActivityKey>, parent: String): List<JSONObject> {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) {
+            history(scope).use { archive ->
+                keys.mapNotNull { key ->
+                    archive.categoryRow(key.kind, key.id)?.takeIf { row ->
+                        row.optString("parent") == parent && row.optString("owner", role) == role
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun dreamArchiveKeys(role: String): List<DreamArchiveKey> {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) { history(scope).use { it.dreamArchiveKeys() } }
+    }
+
+    internal fun dreamArchiveRows(role: String, keys: List<DreamArchiveKey>): List<JSONObject> {
+        SubjectStateBoundary.authorize(role, com.ai.assistance.operit.data.preferences.AssistantScope.callerId())
+        val scope = SubjectStateBoundary.scope(role, "internal-state")
+        return synchronized(lock(scope)) {
+            history(scope).use { archive -> keys.mapNotNull { archive.categoryRow(it.kind, it.id) } }
+        }
     }
 
     internal fun memoryDependencyPage(role: String, uuid: String, offset: Int): List<JSONObject> {
@@ -602,7 +663,23 @@ class CompanionStore(context: Context) {
     }
 
     fun saveEntry(scope: String, id: String?, title: String, category: String,
-                  kind: String, content: String?, source: String?, tags: List<String>? = null): JSONObject {
+                  kind: String, content: String?, source: String?, tags: List<String>? = null): JSONObject =
+        writeEntry(scope, id, title, category, kind, content, source, tags, null)
+
+    // Host-only historical text. The import marker survives later title edits so a
+    // partially finished ZIP can be resumed without duplicating a library entry.
+    internal fun importKelivoMemory(role: String, tag: String, text: String) {
+        require(role.isNotBlank() && Regex("kelivo:[0-9a-f]{64}:memory:[0-9]+").matches(tag))
+        val scope = "role:$role"
+        syncLocked(scope) {
+            if (entries(scope).none { it.optString("kelivo_source") == tag || it.optString("title") == tag })
+                writeEntry(scope, null, tag, "Kelivo记忆", "knowledge", text, null, null, tag)
+        }
+    }
+
+    private fun writeEntry(scope: String, id: String?, title: String, category: String,
+                           kind: String, content: String?, source: String?, tags: List<String>?,
+                           importedFrom: String?): JSONObject {
         require(title.isNotBlank() && title.length <= 160) { "标题须为 1 到 160 字。" }
         require(category.isNotBlank() && category.length <= 120) { "请填写分类。" }
         require(kind in setOf("knowledge", "skill", "file")) { "资料类型必须是 knowledge、skill 或 file。" }
@@ -653,6 +730,19 @@ class CompanionStore(context: Context) {
                     // explicit empty string from the editor still means clear the text.
                     .put("kind", kind).put("content", content ?: old?.optString("content").orEmpty()).put("updated", System.currentTimeMillis())
                     .put("file", copied?.absolutePath ?: previousFile)
+                com.ai.assistance.operit.core.chronology.MaterialEdits.carryReceipts(old, saved)
+                saved.put("updated", maxOf(saved.getLong("updated"), Math.addExact(old?.optLong("updated") ?: 0L, 1L)))
+                (importedFrom ?: old?.optString("kelivo_source"))?.takeIf { it.isNotBlank() }?.let {
+                    saved.put("kelivo_source", it)
+                }
+                if (kind != "skill" && importedFrom == null) {
+                    val years = com.ai.assistance.operit.core.chronology.CalendarYears
+                    saved.put("title", years.edited(old?.optString("title").orEmpty(), title))
+                    if (content != null) saved.put("content", years.edited(old?.optString("content").orEmpty(), content))
+                    require(saved.getString("title").length <= 160 && saved.getString("content").length <= 12000) {
+                        "补年后资料超长，请调整标题或正文。"
+                    }
+                }
                 // 旧日回声的主题标签：不传就保留原来的
                 val cleanTags = tags?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct()
                 require(cleanTags == null || (cleanTags.size <= 20 && cleanTags.all { it.length <= 40 })) { "标签最多20个，每个不超过40字。" }
