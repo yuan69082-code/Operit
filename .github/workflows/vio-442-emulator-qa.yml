@@ -1,4 +1,4 @@
-name: Android 15 signed return with offline records
+name: Android 15 post-return undo of one ordinary memory revision
 on:
   push:
     branches: [test/vio-442-device-qa]
@@ -277,47 +277,8 @@ jobs:
            if not press('year-applied','确认'):return
            inspect_sample('year-saved')
            note('applied-result',texts()[:20])
-          def letters():
-           if not tab('life','生活') or not press('letters','藏着的心意',6):return
-           if not choose('mail'):return
-           if not press('mail-incoming','收藏的合成海鸥',5):return
-           if not has('海鸥在灯塔下'):return
-           if not press('mail-collected','典藏这封信',3):return
-           note('after-collection',texts())
-           adb('shell','input','keyevent','KEYCODE_BACK')
-           fetch('mail-back')
-           if not press('mail-outgoing','寄出的合成纸船',4):return
-           if not has('供测试删除的寄信正文'):return
-           if not press('mail-confirm','删除寄信',3):return
-           if not has('确定要删除寄信吗？'):return
-           if press('mail-removed','删除寄信'):note('after-delete',texts()[:25])
-           if press('mail-collection','典藏',2,-1):note('retained',has('收藏的合成海鸥'))
-          def room(name):
-           if not tab(name+'-space','空间'):return False
-           return press(name+'-study','书房',4)
-          def diary():
-           if not room('diary'):return
-           if not select('diary-item',lambda s:'风铃与旅途，打开书页' in s,5):return
-           if not has('风铃与旅途') or not (has('三月份自由') or has('2027年3月份自由')):return
-           if not press('diary-confirm','删除日记',4):return
-           if not has('确定要删除日记？') or not has('风铃与旅途'):return
-           if press('diary-removed','删除日记'):note('after-diary',texts()[:18])
-          def reading():
-           if not room('reading'):return
-           if not select('reading-item',lambda s:'孤岛地图，打开书页' in s,6):return
-           if not has('孤岛地图'):return
-           if not press('reading-confirm','删除阅读资料',4):return
-           if not has('确定要删除阅读资料？') or not has('孤岛地图'):return
-           if press('reading-removed','删除阅读资料'):note('after-reading',texts()[:18])
-          def writing():
-           if not room('writing') or not press('write-tab','写作',3):return
-           if not select('write-item',lambda s:'森林邮局，打开书页' in s,5):return
-           if not has('森林邮局'):return
-           if not press('writing-confirm','删除整本',5):return
-           if not has('删除整本《森林邮局》？'):return
-           if press('writing-removed','确认删除'):note('after-writing',texts()[:18])
           inspect_sample('upgrade')
-          for action in (years,letters,diary,reading,writing):
+          for action in (years,):
            try:
             note('start',action.__name__)
             clean()
@@ -428,7 +389,7 @@ jobs:
            except Exception as ex:note('removal-check-unavailable',when,type(ex).__name__)
           inspect_sample(sys.argv[1])
           CHECK
-      - name: Verify records through the book, collection and revision pages
+      - name: Check only year revision, explicit undo and the original memory after reopening
         shell: bash
         run: |
           set -euo pipefail
@@ -527,18 +488,6 @@ jobs:
           def room(name):
            if not tab(name+'-space','空间'):return False
            return press(name+'-study','书房',4)
-          def chapter():
-           if not room('survivor') or not press('write-tab','写作',3):return
-           if not select('kept-book',lambda s:'合成灯船，打开书页' in s,5):return
-           if not has('合成灯船') or has('森林邮局'):return
-           if not select('chapter',lambda s:s.startswith('1. 合成渡口'),3):return
-           note('chapter-present',phase,has('旧章保留。🌱'))
-          def collection():
-           if not tab('life','生活') or not press('letters','藏着的心意',6):return
-           if not choose('mail'):return
-           if not press('mail-collection','典藏',2,-1):return
-           if not press('kept','收藏的合成海鸥',4):return
-           note('collection-present',phase,has('海鸥在灯塔下'),has('取消典藏'))
           def revisions():
            if not tab('mine','我的') or not select('settings',lambda s:s=='主题与外观、语音、数据和软件偏好',5):return
            if not press('year-entry','一键补年份',10) or not choose('year'):return
@@ -546,22 +495,28 @@ jobs:
            time.sleep(1)
            fetch('retained-revision')
            note('revision-present',phase,has('撤销修订'),texts()[:20])
+           if phase=='rise':
+            if not has('note · 已补年份') or not has('7..11 → 2027 年'):return
+            if not press('undo-dialog','撤销修订',4):return
+            if not has('确认撤销修订？') or not has('仅恢复本条修订前的原文'):return
+            if not press('undo-accepted','确认'):return
+            time.sleep(2)
+            fetch('after-undo')
+            note('confirmed-undo',has('已撤销修订 1 条'),texts()[:20])
+            return
            if not press('rescan','扫描并预览',2,-1):return
            time.sleep(2)
            fetch('rescan-complete')
            for i in range(4):
-            if has('旧库纸鹤') or has('没有需要') or has('待确认'):break
+            if has('旧库纸鹤【2月17日】见，合成记录🌷') and i>=2:break
             adb('shell','input','swipe',335,846,335,535,460)
             fetch('rescan-'+str(i))
            note('rescan-result',phase,texts()[:20])
           clean()
-          for action in {'compat':(chapter,), 'rise':(chapter,collection), 'rise-reopened':(revisions,)}[phase]:
-           try:
-            action()
-           except AssertionError:raise
-           except Exception as e:note('incomplete',phase,action.__name__,type(e).__name__)
+          revisions()
+          note('finished',phase)
           REOPEN
-      - name: Open +442 synthetic records with the signed candidate and exercise year and deletion controls
+      - name: Change only the selected date and undo it after recovery and return
         if: success() && steps.verified.outcome == 'success'
         shell: bash
         run: |
@@ -794,15 +749,12 @@ jobs:
           diff <(grep firstInstallTime= evidence/session.txt) <(grep firstInstallTime= evidence/compat-session.txt)
           adb shell dumpsys package "$pkg"|grep -E 'versionCode=|versionName=|primaryCpuAbi=' >evidence/compat-identity.txt
           grep -F 'versionCode=5300448' evidence/compat-identity.txt
-          for phase in compat compat-reopened;do
+          for phase in compat;do
             start_qa_app "$phase"
             clear_notice
             collect_qa_screen "$phase"
             grep -F 'com.ai.assistance.operit.ui.main.MainActivity' "evidence/$phase.focus"
             if grep -qE 'CrashReportActivity|ExceptionInInitializerError' evidence/*.focus evidence/*.xml; then exit 1; fi
-            if [[ $phase != compat-reopened ]];then
-              "$RUNNER_TEMP/legacy-qa/bin/python" -I -B "$RUNNER_TEMP/return.py" "$phase"
-            fi
             adb shell am force-stop "$pkg"
             inspect_db "$phase"
             "$RUNNER_TEMP/legacy-qa/bin/python" -I -B "$RUNNER_TEMP/inspect.py" "$phase"
@@ -838,41 +790,18 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: android15-return-449
+          name: android15-undo-449
           path: upgrade/evidence/
           retention-days: 7
 
-      - name: Check original desktop archive and release metadata without running the client
-        if: always() && steps.verified.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Check the reloaded live record, independent of retained database history bytes
         shell: bash
         run: |
           set -euo pipefail
-          repo=yuan69082-code/Operit
-          id=18078169413
-          outer=95bd14d3b1579d84cf7c24fcdb08e600ad9a49d27a12c6317b0e638bd96994e8
-          sha=6cac2a2c123d79a83b96d4963df8eb899338b4c4
-          gh api "repos/$repo/actions/artifacts/$id" > windows-build.json
-          jq -e --arg d "sha256:$outer" --arg h "$sha" '.digest==$d and .expired==false and .name=="operit-windows-447" and .workflow_run.id==52365895960 and .workflow_run.repository_id==1403209655 and .workflow_run.head_branch=="test/vio-442-six-qa" and .workflow_run.head_sha==$h' windows-build.json
-          gh api "repos/$repo/actions/artifacts/$id/zip" > windows-outer.zip
-          echo "$outer  windows-outer.zip" | sha256sum -c
-          mkdir metadata
-          for f in shared-release.json mobile-release-notes.md operit-windows.zip; do
-            test "$(unzip -Z1 windows-outer.zip|grep -Fxc "$f")" = 1
-            unzip -p windows-outer.zip "$f" > "$f"
-            test -s "$f"
-          done
-          sha256sum shared-release.json mobile-release-notes.md operit-windows.zip >metadata/SHA256SUMS.txt
-          cp shared-release.json metadata/
-          unzip -tqq operit-windows.zip
-          unzip -p operit-windows.zip desktop/build-version.json >metadata/build-version.json
-          jq -e --arg h "$sha" '.commit==$h and .version=="1.12.2-pc.1+447"' metadata/build-version.json
-          base="https://github.com/$repo/releases/download/shared-v1.12.2-pc.1+447"
-          jq -e --arg h "$sha" --arg b "$base" '.commit==$h and .version=="1.12.2-pc.1+447" and .version_code==5300447 and .protocol==1 and .channel=="preview" and .windows==($b+"/operit-windows.zip") and .android==($b+"/app-debug.apk")' shared-release.json
-      - name: Store only checksums and build metadata
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: desktop-identity-447
-          path: metadata/
-          retention-days: 7
+          cd upgrade/evidence
+          grep -Fq '旧库纸鹤【2027年2月17日】见，合成记录' year-manual.xml
+          cmp updated-db-footprint.txt compat-db-footprint.txt
+          grep -Fq '确认撤销修订？' rise-undo-dialog.xml
+          grep -Fq '已撤销修订 1 条' rise-after-undo.xml
+          grep -Fq 'note · 已撤销修订' rise-reopened-retained-revision.xml
+          grep -Fq '旧库纸鹤【2月17日】见，合成记录' rise-reopened-rescan*.xml
