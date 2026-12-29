@@ -3,6 +3,10 @@ name: Shared desktop preview
 on:
   workflow_dispatch:
     inputs:
+      promote_447:
+        description: For the reviewed 447 transition only, exact PR head SHA approving delivery of the original pair
+        type: string
+        default: ""
       pr_number:
         description: PR to rebuild and deliver; 0 builds main
         type: string
@@ -35,11 +39,14 @@ jobs:
       - uses: actions/github-script@v7
         id: candidate
         env:
+          REQUESTED_447: ${{ inputs.promote_447 }}
           REQUESTED_PR: ${{ github.event.pull_request.number || inputs.pr_number || '0' }}
         with:
           script: |
             const number = Number(process.env.REQUESTED_PR);
             if (!Number.isSafeInteger(number) || number < 0) throw new Error('Invalid PR number');
+            if (process.env.REQUESTED_447 && (!number || context.ref !== 'refs/heads/ci/promote-verified-447' ||
+                context.actor !== context.repo.owner || process.env.REQUESTED_447 !== context.sha)) throw Error('Invalid 447 approval');
             if (!number) {
               core.setOutput('source', context.sha);
               core.setOutput('pr', '0');
@@ -163,6 +170,52 @@ jobs:
           node --check examples/message_insert/dist/shared.js
           (cd examples/message_insert && zip -q -r "$GITHUB_WORKSPACE/artifacts/windows/message_insert.toolpkg" manifest.json dist)
           unzip -t artifacts/windows/message_insert.toolpkg
+      - name: Verify the signed 447 originals in a separate directory
+        id: originals
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci/promote-verified-447' && inputs.promote_447 == github.sha && github.actor == github.repository_owner && needs.prepare.outputs.head == github.sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.source }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          (
+            # Reconstruct the signed source tree in a temporary index, allowing only these release metadata paths.
+            export GIT_INDEX_FILE="$RUNNER_TEMP/release-447-index"
+            git read-tree HEAD
+            git ls-files --stage -- .github/workflows/shared-desktop.yml ci/script/verified_release.cjs ci/test/verified_release.test.cjs | awk '$1!="100644" || $3!="0" {exit 1} END {if (NR!=3) exit 1}'
+            printf '100644 %s\t%s\n' \
+              20cd75161d60a5ab06bb717d64e6f188e81133ab .github/workflows/shared-desktop.yml \
+              7f8231ffadca0b864b62a45ccb040d3a6d2631cf ci/script/verified_release.cjs \
+              66eea32f11161195d58b1dca9afa78455e0cd91a ci/test/verified_release.test.cjs | git update-index --info-only --index-info
+            test "$(git write-tree --missing-ok)" = 478289b4774cb746e1ac2d59e77f1ff0006cf8f7
+          )
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$GITHUB_REPOSITORY" = yuan69082-code/Operit
+          source=6cac2a2c123d79a83b96d4963df8eb899338b4c4
+          gh api "$repo/actions/runs/52365895960" | jq -e --arg h "$source" '.head_sha==$h and .conclusion=="success" and .run_number==447 and .path==".github/workflows/shared-desktop.yml" and .event=="workflow_dispatch" and .head_branch=="test/vio-442-six-qa"'
+          gh api "$repo/git/matching-refs/tags/shared-v1.12.2-pc.1+447" | jq -e 'length==0'
+          mkdir originals originals/android originals/windows
+          fetch_original() {
+            gh api "$repo/actions/artifacts/$1" | jq -e --arg h "$source" --arg n "operit-$2-447" --arg d "sha256:$3" '.workflow_run.head_sha==$h and .workflow_run.id==52365895960 and .name==$n and .digest==$d and .expired==false'
+            gh api "$repo/actions/artifacts/$1/zip" >"originals/$2.zip"
+            echo "$3  originals/$2.zip" | sha256sum -c
+          }
+          fetch_original 18082501095 android 394f5bb517e6a9aee1aa94d8dced1187b800b83ccbd96b7c48ef055f5fa6890c
+          fetch_original 18078169413 windows 95bd14d3b1579d84cf7c24fcdb08e600ad9a49d27a12c6317b0e638bd96994e8
+          apk=$(unzip -Z1 originals/android.zip | grep -E '^([A-Za-z0-9_-]+/)*app-debug[.]apk$')
+          unzip -p originals/android.zip "$apk" >originals/android/app-debug.apk
+          echo 'eb621517adb563a2803e97b45d171ea52206617b931922e242ef95760ea115be  originals/android/app-debug.apk' | sha256sum -c
+          for f in operit-windows.zip shared-release.json mobile-release-notes.md; do
+            unzip -p originals/windows.zip "$f" > "originals/windows/$f"
+            test -s "originals/windows/$f"
+          done
+          unzip -p originals/windows/operit-windows.zip desktop/build-version.json | jq -e --arg h "$source" '.commit==$h and .version=="1.12.2-pc.1+447"'
+          echo '830ed6f97443e67482b3c627b9f11aaa98f9b63a8c3224eb87b092dd03c4018d  originals/windows/operit-windows.zip' | sha256sum -c
+          echo '78d337a41f12e3a36e3798ad18dd9da4d855c0bd5c6c299f39bd9fcac2d3af3d  originals/windows/shared-release.json' | sha256sum -c
+          cmp artifacts/windows/mobile-release-notes.md originals/windows/mobile-release-notes.md
+          cp artifacts/windows/message_insert.toolpkg originals/windows/
       - name: Merge verified candidate and authorize publication
         id: delivery
         uses: actions/github-script@v7
@@ -171,6 +224,8 @@ jobs:
           TESTED_HEAD: ${{ needs.prepare.outputs.head }}
           TESTED_BASE: ${{ needs.prepare.outputs.base }}
           PR_NUMBER: ${{ needs.prepare.outputs.pr }}
+          ORIGINALS_VERIFIED: ${{ steps.originals.outcome }}
+          PROMOTE_447: ${{ inputs.promote_447 }}
         with:
           script: |
             await require('./ci/script/verified_release.cjs')({github, core, context});
@@ -179,20 +234,77 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TARGET: ${{ steps.delivery.outputs.target }}
+          RELEASE_FILES: ${{ steps.delivery.outputs.directory }}
         run: |
           set -euo pipefail
-          apk=$(find artifacts/android -name app-debug.apk -type f)
+          cd "$RELEASE_FILES"
+          apk=$(find android -name app-debug.apk -type f)
           test -n "$apk"
-          cp "$apk" artifacts/windows/app-debug.apk
-          version=$(python3 -c 'import json;print(json.load(open("artifacts/windows/shared-release.json"))["version"])')
+          cp "$apk" windows/app-debug.apk
+          version=$(python3 -c 'import json;print(json.load(open("windows/shared-release.json"))["version"])')
           tag="shared-v$version"
           notes="$RUNNER_TEMP/shared-preview.md"
           printf 'Windows共享聊天预览 %s\n\n同一提交构建的Windows便携包和安卓客户端。解压Windows包后运行desktop/Start-Operit-Window.cmd打开独立窗口，或Start-Operit.cmd使用浏览器。配置模型后在手机版外部HTTP设置中打开共享聊天。\n\n原生手机本地会话保持独立；旧文字记录需显式导入。本预览尚未包含跨端通话、完整历史附件迁移或原生桌面安装器。\n\n提交：%s\n' "$version" "$RELEASE_TARGET" > "$notes"
-          cat artifacts/windows/mobile-release-notes.md >> "$notes"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' > "$RUNNER_TEMP/existing-draft" 2>/dev/null; then
-            test "$(cat "$RUNNER_TEMP/existing-draft")" = true
-            gh release upload "$tag" artifacts/windows/operit-windows.zip artifacts/windows/app-debug.apk artifacts/windows/shared-release.json artifacts/windows/message_insert.toolpkg --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$tag" artifacts/windows/operit-windows.zip artifacts/windows/app-debug.apk artifacts/windows/shared-release.json artifacts/windows/message_insert.toolpkg --repo "$GITHUB_REPOSITORY" --target "$RELEASE_TARGET" --title "Operit 双端预览 $version" --notes-file "$notes" --draft --prerelease --latest=false
+          if [[ "$RELEASE_FILES" == originals ]]; then
+            printf '已验构建源 6cac2a2c123d79a83b96d4963df8eb899338b4c4 · Shared #447 · https://github.com/yuan69082-code/Operit/actions/runs/52365895960\n\n' >> "$notes"
           fi
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          cat windows/mobile-release-notes.md >> "$notes"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' > "$RUNNER_TEMP/existing-draft" 2>/dev/null; then
+            test "$RELEASE_FILES" != originals
+            test "$(cat "$RUNNER_TEMP/existing-draft")" = true
+            gh release upload "$tag" windows/operit-windows.zip windows/app-debug.apk windows/shared-release.json windows/message_insert.toolpkg --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" windows/operit-windows.zip windows/app-debug.apk windows/shared-release.json windows/message_insert.toolpkg --repo "$GITHUB_REPOSITORY" --target "$RELEASE_TARGET" --title "Operit 双端预览 $version" --notes-file "$notes" --draft --prerelease --latest=false
+          fi
+          if [[ "$RELEASE_FILES" == originals ]]; then
+            repo="repos/$GITHUB_REPOSITORY"
+            test "$tag" = 'shared-v1.12.2-pc.1+447'
+            # GitHub can defer tag creation until a draft is made public.
+            # First read the draft by ID, verify every upload, then bind and reread the exact git ref.
+            list_releases() {
+              gh api --paginate "$repo/releases?per_page=100" | jq -es --arg tag "$tag" --arg sha "$RELEASE_TARGET" '
+                [ .[][] | select(.tag_name | startswith("shared-v")) | select((.tag_name | split("+") | last | tonumber) > 442) ]
+                | if length==1 and .[0].tag_name==$tag and .[0].target_commitish==$sha and .[0].draft and .[0].prerelease
+                  then .[0].id else error("unexpected draft or another shared release") end'
+            }
+            id=$(list_releases)
+            [[ "$id" =~ ^[1-9][0-9]*$ ]]
+            check_draft() {
+              test "$(list_releases)" = "$id"
+              gh api "$repo/releases/$id" | jq -e --arg tag "$tag" --arg sha "$RELEASE_TARGET" --argjson id "$id" '
+                .id==$id and .draft and .prerelease and .tag_name==$tag and .target_commitish==$sha'
+              gh api --paginate "$repo/releases/$id/assets?per_page=100" | jq -es 'add |
+                if (map(.name)|sort)==["app-debug.apk","message_insert.toolpkg","operit-windows.zip","shared-release.json"]
+                  and (map(.id)|unique|length)==4 and all(.[]; .state=="uploaded" and .size>0 and (.id|type)=="number" and .id>0)
+                then sort_by(.name) else error("expected exactly four complete assets") end' > "$RUNNER_TEMP/asset-response"
+              for file in app-debug.apk message_insert.toolpkg operit-windows.zip shared-release.json; do
+                local_path="windows/$file"
+                row=$(jq -ec --arg n "$file" '.[]|select(.name==$n)' "$RUNNER_TEMP/asset-response")
+                test "$(jq -r .size <<<"$row")" = "$(stat -c%s "$local_path")"
+                digest=$(jq -r '.digest // ""' <<<"$row")
+                if [[ -z "$digest" ]]; then
+                  asset=$(jq -r .id <<<"$row")
+                  [[ "$asset" =~ ^[1-9][0-9]*$ ]]
+                  actual=$(gh api "$repo/releases/assets/$asset" -H 'Accept: application/octet-stream' | sha256sum)
+                  digest="sha256:${actual%% *}"
+                fi
+                test "$digest" = "sha256:$(sha256sum "$local_path" | cut -d' ' -f1)"
+                # Compare verified identity only. API metadata can change on download.
+                jq -c --arg sha "$digest" '[.id, .name, .state, .size, $sha]' <<<"$row"
+              done > "$RUNNER_TEMP/actual-assets"
+              gh api "$repo/git/ref/heads/main" | jq -e --arg sha "$RELEASE_TARGET" '.object.type=="commit" and .object.sha==$sha'
+            }
+            check_draft
+            cp "$RUNNER_TEMP/actual-assets" "$RUNNER_TEMP/checked-assets"
+            refs=$(gh api "$repo/git/matching-refs/tags/$tag" | jq -e 'length')
+            if [[ "$refs" == 0 ]]; then
+              gh api --method POST "$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$RELEASE_TARGET" > /dev/null
+            fi
+            check_draft
+            cmp "$RUNNER_TEMP/checked-assets" "$RUNNER_TEMP/actual-assets"
+            gh api "$repo/git/ref/tags/$tag" | jq -e --arg sha "$RELEASE_TARGET" --arg ref "refs/tags/$tag" '
+              .ref==$ref and .object.type=="commit" and .object.sha==$sha'
+            gh api --method PATCH "$repo/releases/$id" -F draft=false -f make_latest=false > /dev/null
+          else
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          fi
