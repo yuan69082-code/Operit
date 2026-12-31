@@ -6,6 +6,8 @@ import com.ai.assistance.operit.core.chronology.YearRevisionJournal.Snapshot
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.time.Instant
+import java.time.ZoneId
 
 /** Called with one live manifest under its native lock. Immutable bodies are
  * persisted before publishing the new version in the manifest. */
@@ -82,10 +84,11 @@ internal class StudyEdits(
 
     fun fields(): List<YearReview.Field> = buildList {
         val title = book.getString("title")
-        fun field(name: String, label: String, version: String, text: String, fiction: Boolean) {
+        fun field(name: String, label: String, version: String, text: String, fiction: Boolean, at: Long = 0L) {
             if (text.isBlank()) return
             val mode = if (fiction) CalendarYears.Source.FICTION else CalendarYears.Source.PROSE
-            add(YearReview.Field("study:$id", name, label, Snapshot(version, text), CalendarYears.Context(mode)))
+            val day = at.takeIf { !fiction && it > 0 }?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+            add(YearReview.Field("study:$id", name, label, Snapshot(version, text), CalendarYears.Context(mode, day)))
         }
         if (writing) {
             field("title", "写作 · 书名", epoch(book, "title"), title, true)
@@ -95,13 +98,14 @@ internal class StudyEdits(
                 val label = "写作 · $title · " + chapter.getString("title")
                 for (part in listOf("title", "text")) {
                     field("chapter:" + head.getString("id") + ":" + part, label + if (part == "title") "（章名）" else "（正文）",
-                        epoch(head, part), chapter.getString(part), chapter.optBoolean("fiction", true))
+                        epoch(head, part), chapter.getString(part), chapter.optBoolean("fiction", true),
+                        if (chapter.has("copied_from")) 0L else chapter.optLong("at"))
                 }
             }
         }
         for (note in notes) if (note.getString("author") in setOf(role, "user")) {
             field("note:" + note.getString("id"), "书房 · $title · 留言", note.optString("year_text", note.getString("id")),
-                note.getString("text"), false)
+                note.getString("text"), false, note.optLong("at"))
         }
     }
 

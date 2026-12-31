@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.flowOn
 @Composable
 internal fun YearReviewEntry(reviews: (String) -> Flow<YearReview?>) {
     var show by remember { mutableStateOf(false) }
-    SpaceLinkCard("一键补年份", "按助手核对日期，预览、确认或撤销原文修订",
+    SpaceLinkCard("一键补年份", "自动核对旧记录，可批量补全和撤销",
         Icons.Default.DateRange, onClick = { show = true })
     if (!show) return
     var role by remember { mutableStateOf<String?>(null) }
@@ -32,7 +32,7 @@ internal fun YearReviewEntry(reviews: (String) -> Flow<YearReview?>) {
             if (current == null) Text("请确认助手和独立记忆库已绑定，再重新打开。")
             else {
                 Text("核对角色设定、user.md、记忆、今日池、摘要、资料、可见信件、书房与日记。未拆封来信、外部原件和引文保持原样。")
-                YearReviewPanel(current)
+                YearReviewPanel(current, selected)
             }
         }
     }

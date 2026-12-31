@@ -18,14 +18,15 @@ internal object CalendarYears {
 
     data class Mention(
         val range: IntRange, val literal: String, val month: Int, val day: Int?,
-        val year: Int?, val reason: String, val calendarDate: Boolean
+        val year: Int?, val reason: String, val calendarDate: Boolean,
+        val inferable: Boolean = false
     ) {
         fun replacement(selectedYear: Int): String {
             require(valid(selectedYear, month, day)) { "这个年份与日期不符，请核对。" }
             val value = literal.replaceFirst(relative, "")
             return when {
                 numeric.matches(value) -> "%04d-%02d-%02d".format(java.util.Locale.ROOT, selectedYear, month, day)
-                day == null -> "$selectedYear" + "年" + month + "月份"
+                day == null && (value.endsWith("份") || relative.containsMatchIn(literal)) -> "$selectedYear" + "年" + month + "月份"
                 else -> "$selectedYear" + "年" + value
             }
         }
@@ -94,6 +95,34 @@ internal object CalendarYears {
                 .trimEnd()
     )
 
+    // The index and optional model see no code, quotations or marked-up originals.
+    fun visible(text: String): String {
+        var copy: StringBuilder? = null
+        for (span in excluded.findAll(text)) {
+            val out = copy ?: StringBuilder(text).also { copy = it }
+            for (i in span.range) out.set(i, '\n')
+        }
+        return copy?.toString() ?: text
+    }
+
+    private val fullDate = Regex("""(?<![$digits])([12]\d{3})(?:\s*年\s*([$digits]{1,3})月(?:([$digits]{1,3})[日号]|份|(?![$digits]))|[-/.](\d{1,2})[-/.](\d{1,2})(?!\d))""")
+
+    fun explicitDates(visible: String, use: (Mention) -> Unit) {
+        for (match in fullDate.findAll(visible)) {
+            val parts = match.groupValues
+            val year = parts[1].toInt()
+            val month = number(parts[2] + parts[4]) ?: continue
+            val raw = parts[3] + parts[5]
+            val day = if (raw.isEmpty()) null else number(raw) ?: continue
+            val start = match.range.first
+            val end = match.range.last + 1
+            val around = visible.substring(maxOf(0, start - 44), start).substringAfterLast('\n') +
+                visible.substring(end, minOf(visible.length, end + 24)).substringBefore('\n')
+            if (valid(year, month, day) && !historical.containsMatchIn(around) && !reported.containsMatchIn(around))
+                use(Mention(match.range, match.value, month, day, year, "原文完整日期", day != null))
+        }
+    }
+
     private fun number(s: String): Int? {
         s.toIntOrNull()?.let { return it }
         val digits = "零一二三四五六七八九"
@@ -106,10 +135,11 @@ internal object CalendarYears {
         return if (a in 1..3 && b >= 0) a * 10 + b else null
     }
 
-    private fun valid(year: Int, month: Int, day: Int?) =
+    fun valid(year: Int, month: Int, day: Int?) =
         year in 1000..9999 && month in 1..12 && (day == null || day in 1..YearMonth.of(year, month).lengthOfMonth())
 
-    fun preview(text: String, context: Context): Preview {
+    // Migration also recognises bare months. Keep the writing/validation path unchanged.
+    fun preview(text: String, context: Context, legacy: Boolean = false): Preview {
         if (context.source == Source.ORIGINAL) return Preview(text, emptyList())
         val spans = excluded.findAll(text).iterator()
         var skip = if (spans.hasNext()) spans.next().range else null
@@ -131,8 +161,10 @@ internal object CalendarYears {
                 month = number(pair.groupValues[1]) ?: continue
                 val date = pair.groupValues[2]
                 day = if (date.isEmpty()) null else number(date) ?: continue
-                if (day == null && !value.endsWith("份") && prefix.isEmpty() && proof[start] == null) continue
-                if (day == null && following.firstOrNull()?.let { it in "0123456789一二三四五六七八九十" } == true) continue
+                if (day == null && !value.endsWith("份") && prefix.isEmpty() && proof[start] == null && !legacy) continue
+                // “三月份一起去” starts a verb phrase, not an incomplete day number.
+                if (day == null && following.firstOrNull()?.let { it in "0123456789一二三四五六七八九十" } == true &&
+                    !(legacy && following.startsWith("一起"))) continue
             } else {
                 if (before.endsWith('/') || before.endsWith('-') ||
                     before.lastOrNull()?.isLetterOrDigit() == true && before.last().code < 128 ||
@@ -191,7 +223,8 @@ internal object CalendarYears {
                 else -> "本句明示年份"
             }
             mentions.add(Mention(match.range, match.value, month, day, year, why,
-                day != null && pair != null && !fiction && !relayed && !pending && prefix.isEmpty()))
+                day != null && pair != null && !fiction && !relayed && !pending && prefix.isEmpty(),
+                !fiction && !relayed && !pending && !conflict && proposed == null && prefix.isEmpty()))
         }
         return Preview(text, mentions)
     }
@@ -225,7 +258,7 @@ internal object CalendarYears {
      * marks, must match. A restored original is checked in the reverse direction. */
     fun addition(original: String, revised: String): Boolean {
         if (original == revised) return false
-        val plan = preview(original, Context(Source.FICTION))
+        val plan = preview(original, Context(Source.FICTION), legacy = true)
         var from = 0
         var to = 0
         var changed = false

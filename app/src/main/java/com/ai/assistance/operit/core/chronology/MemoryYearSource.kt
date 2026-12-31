@@ -17,6 +17,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.time.LocalDate
+import java.time.ZoneId
 
 /** Access is always resolved by the host, never by an ID stored in a journal. */
 internal class MemoryYearSource(
@@ -64,8 +65,12 @@ internal class MemoryYearSource(
                             }
                         } else repo.yearNote(row)?.let {
                             val label = if (key == "active") "普通记忆" else "原记忆库"
+                            // Import/sync time and updatedAt do not date an older text.
+                            val written = row.createdAt.takeIf { timestamp ->
+                                timestamp.time > 0 && row.source in setOf("user_input", "memory_analysis", "chat_summary")
+                            }?.toInstant()?.atZone(ZoneId.systemDefault())?.toLocalDate()
                             out.add(YearReview.Field(id, "note", "$label · 标题与正文", it,
-                                CalendarYears.Context(CalendarYears.Source.MARKDOWN)))
+                                CalendarYears.Context(CalendarYears.Source.MARKDOWN, written)))
                         }
                     }
                     if (page.size < 48) break
@@ -95,7 +100,7 @@ internal class MemoryYearSource(
                 val label = if (pool) "今日池" else "正式记忆"
                 val proof = evidence(payload) ?: continue
                 out.add(YearReview.Field("$prefix$kind:" + row.getString("id"), "narrative", "$label · 标题与正文",
-                    Snapshot(row.getInt("version").toString(), text), MemoryYearText.context(text, proof)))
+                    Snapshot(row.getInt("version").toString(), text), MemoryYearText.context(text, proof, legacy = true)))
             }
             if (page.size < 48) break
             after = page.last().getString("id")
@@ -169,6 +174,7 @@ internal class MemoryYearSource(
         if (row.getInt("version") != version || MemoryYearText.join(body.getString("title"), body.getString("text")) != before ||
             evidence(body) == null) return null
         val input = MemoryYearText.draftInput(body, after)
+        if (input.getString("title").length > 160 || input.getString("text").length > 1600) return null
         store.amendDraft(role, id, version, input, reason, validateOnly = true)
         cloud.draft(role, "edit", id, JSONObject().put("expected_version", version).put("payload", input).put("reason", reason))
         return store.amendDraft(role, id, version, input, reason).getInt("version").toString()
@@ -198,6 +204,7 @@ internal class MemoryYearSource(
         val live = repo.findMemoryByUuid(id) ?: return null
         if (MemoryHistory.version(live) != version || live.title != title || live.content != text) return null
         val (newTitle, newBody) = MemoryYearText.split(title, text, after)
+        if (newTitle.length > 160 || newBody.length > 2400) return null
         if (newTitle != title && repo.findMemoriesByTitle(newTitle).isNotEmpty()) return null
         // Omitted links and state_refs retain the current authoritative bindings.
         val request = JSONObject().put("operation_id", op).put("target_uuid", id).put("expected_version", version)

@@ -109,10 +109,13 @@ internal class YearRevisionJournal(
         }
     }
 
-    fun operationIds(): List<String> = locked {
-        checkNotNull(directory.listFiles()).filter { it.extension == "json" }
-            .map { load(it).revision.operationId }
+    // Keep only a small index in the settings screen, even after a large repair.
+    fun <T> mapEntries(read: (Entry) -> T): List<T> {
+        val files = locked { checkNotNull(directory.listFiles()).filter { it.extension == "json" } }
+        return files.map { read(load(it)) } // saves atomically replace whole files
     }
+
+    fun operationIds(): List<String> = mapEntries { it.revision.operationId }
 
     fun read(id: String): Entry? = locked { path(id).takeIf { it.isFile }?.let(::load) }
 

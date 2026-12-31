@@ -18,6 +18,12 @@ internal class StudyYearSource(
         if (revision.roleId != role || revision.spaceId != space || !revision.recordId.startsWith(prefix)) return null
         val id = revision.recordId.removePrefix(prefix)
         if (id.isBlank() || ':' in id) return null
+        val limit = when {
+            revision.field.startsWith("note:") -> 10000
+            revision.field.endsWith(":text") -> 50000
+            else -> 200
+        }
+        if (replacement.length > limit) return null
         return store.reviseYear(id, revision.field, expected, replacement, mutationId)
     }
 }

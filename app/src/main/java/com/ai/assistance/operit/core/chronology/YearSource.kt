@@ -4,6 +4,7 @@ package com.ai.assistance.operit.core.chronology
 internal interface YearSource : YearRevisionJournal.Target {
     val prefix: String
     suspend fun fields(): List<YearReview.Field>
+    suspend fun chatEvidence(index: LegacyYears) {}
 }
 
 /** Authorize every source again at commit time, including a retry after restart. */
@@ -52,6 +53,10 @@ internal class JoinedYearRepository(
         }
         unavailable = failed.toList()
         return result
+    }
+
+    override suspend fun chatEvidence(index: LegacyYears) {
+        for (source in sources) source.chatEvidence(index)
     }
 
     override suspend fun compareAndSet(

@@ -4,6 +4,8 @@ import android.content.Context
 import com.ai.assistance.operit.core.companion.CompanionStore
 import com.ai.assistance.operit.core.companion.LetterYears
 import org.json.JSONArray
+import java.time.Instant
+import java.time.ZoneId
 
 internal class LetterYearSource(context: Context, private val role: String) : YearSource {
     override val prefix = "letters:"
@@ -16,11 +18,15 @@ internal class LetterYearSource(context: Context, private val role: String) : Ye
         for (i in 0 until rows.length()) {
             val row = rows.getJSONObject(i)
             val group = if (row.getString("kind") == "draft") "我的草稿" else "信件 · 我的副本"
+            // Delivery may have been scheduled months after composition.
+            val written = row.optLong("created_at").takeIf { it > 0 }?.let {
+                Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()
+            }
             for (key in listOf("title", "body")) {
                 val original = LetterYears.snapshot(role, row, key, now) ?: continue
                 val label = group + if (key == "title") " · 标题" else " · 正文"
                 add(YearReview.Field(prefix + row.getString("id"), key, label, original,
-                    CalendarYears.Context(CalendarYears.Source.PROSE)))
+                    CalendarYears.Context(CalendarYears.Source.PROSE, written)))
             }
         }
     }
@@ -30,6 +36,7 @@ internal class LetterYearSource(context: Context, private val role: String) : Ye
         replacement: String, mutationId: String
     ): String? {
         require(revision.roleId == role && revision.recordId.startsWith(prefix))
+        if (replacement.length > (if (revision.field == "title") 240 else 12000)) return null
         return store.syncLocked(scope) {
             val data = store.read(scope)
             val original = data.toString()
