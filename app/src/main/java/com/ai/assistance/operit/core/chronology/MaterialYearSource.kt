@@ -86,6 +86,9 @@ internal class MaterialYearSource(context: Context, private val role: String) : 
         val kind = target.substringBefore(':')
         val id = target.substringAfter(':')
         val key = revision.field
+        if (key == "title" && replacement.length > (if (kind == "library") 160 else 200)) return null
+        if (key == "content" && kind == "library" && replacement.length > 12000) return null
+        if (key == "asset" && replacement.toByteArray().size > 2_000_000) return null
         fun revise(row: JSONObject): String? {
             val version = row.optLong(if (kind == "library") "updated" else "version")
             return MaterialEdits.apply(row, key, texts(kind, row)[key], version, expected, replacement, mutationId) { body ->

@@ -172,6 +172,13 @@ internal object RoomRecordPolicy {
         return Snapshot(version, text)
     }
 
+    fun yearLimit(kind: String, field: String) = when (field) {
+        "title" -> if (kind == "entry") 200 else 160
+        "progress" -> 2000
+        "note", "user_note" -> 6000
+        else -> 12000
+    }
+
     /** Call on the detached current row under the store's write lock. The caller
      * must commit the receipt and replacement in the very same document/SQL row. */
     fun revise(row: JSONObject, kind: String, field: String, binding: String, expected: Snapshot,
@@ -184,13 +191,7 @@ internal object RoomRecordPolicy {
             return it.getString("version")
         }
         if (!row.has(field) || snapshot(row, kind, field, binding) != expected) return null
-        val limit = when (field) {
-            "title" -> if (kind == "entry") 200 else 160
-            "progress" -> 2000
-            "note", "user_note" -> 6000
-            else -> 12000
-        }
-        require(replacement.length in 1..limit) { "补年后内容超出长度限制，请先手动编辑。" }
+        require(replacement.length in 1..yearLimit(kind, field)) { "补年后内容超出长度限制，请先手动编辑。" }
         // Diary changes share writeDiary with ordinary edits.
         if (kind != "diary") advance(row, kind)
         if (field == "note" || field == "user_note") advance(row, field)

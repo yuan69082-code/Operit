@@ -17,6 +17,7 @@ internal class YearReview(
     private val repository: Repository
 ) {
     interface Repository : YearRevisionJournal.Target {
+        suspend fun chatEvidence(index: LegacyYears) {}
         val unavailable: List<String> get() = emptyList()
         suspend fun authorize(role: String, space: String)
         suspend fun fields(role: String, space: String): List<Field>
@@ -29,8 +30,7 @@ internal class YearReview(
         init { require(recordId.isNotBlank() && name.isNotBlank() && label.isNotBlank()) }
     }
 
-    class Item internal constructor(internal val field: Field, val plan: CalendarYears.Preview) {
-        val key = UUID.randomUUID().toString()
+    class Item internal constructor(internal val field: Field, val plan: CalendarYears.Preview, val key: String) {
         val label get() = field.label
         val before get() = field.original.text
     }
@@ -38,32 +38,101 @@ internal class YearReview(
     val unavailable: List<String> get() = repository.unavailable
     private var preview = emptyMap<String, Item>()
 
-    suspend fun scan(): List<Item> {
-        repository.authorize(role, space)
+    private var assistance = YearAssistance()
+    val modelBatches get() = assistance.batches
+    fun clear() {
+        assistance = YearAssistance()
         preview = emptyMap()
+    }
+
+    suspend fun scan(progress: (String) -> Unit = {}): List<Item> {
+        repository.authorize(role, space)
+        clear()
+        progress("读取这位助手的旧记录…")
         val sources = repository.fields(role, space)
         check(sources.distinctBy { it.recordId to it.name }.size == sources.size) { "记录编号重复，请核对来源。" }
-        val items = sources.mapNotNull { field ->
+        val index = LegacyYears()
+        val batch = UUID.randomUUID().toString()
+        val items = mutableListOf<Item>()
+        for ((i, field) in sources.withIndex()) {
             currentCoroutineContext().ensureActive()
-            val plan = CalendarYears.preview(field.original.text, field.context)
-            if (plan.mentions.isEmpty()) null else Item(field, plan)
+            if (i % 100 == 0) progress("核对原记录时间 " + (i + 1) + " / " + sources.size)
+            val text = field.original.text
+            val plan = LegacyYears.local(text, field.context)
+            index.index(CalendarYears.visible(text), field.context, plan)
+            if (plan.mentions.isNotEmpty()) items += Item(field, plan, "$batch:" + UUID.randomUUID())
+        }
+        if (items.isNotEmpty()) {
+            progress("对照原聊天和重复出现的事件…")
+            repository.authorize(role, space)
+            repository.chatEvidence(index)
+        }
+        val questions = YearAssistance()
+        for ((i, item) in items.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            val result = Item(item.field, index.linked(item.before, item.plan), item.key)
+            items[i] = result
+            questions.add(result)
         }
         repository.authorize(role, space)
+        assistance = questions
         preview = items.associateBy { it.key }
         return items
     }
 
+    suspend fun assist(ask: suspend (String) -> String, progress: (Int, Int) -> Unit): List<Item> {
+        val original = preview
+        val answers = assistance.resolve({ input ->
+            repository.authorize(role, space)
+            ask(input)
+        }, progress)
+        repository.authorize(role, space)
+        check(original === preview)
+        val updated = original.values.map { item ->
+            val edits = answers[item.key] ?: return@map item
+            Item(item.field, CalendarYears.Preview(item.before, item.plan.mentions.map {
+                edits[it.range.first] ?: it
+            }), item.key)
+        }
+        preview = updated.associateBy { it.key }
+        assistance = YearAssistance()
+        return updated
+    }
+
     suspend fun history(): List<Entry> {
         repository.authorize(role, space)
-        return journal.operationIds().map { id -> checkNotNull(journal.read(id)) }.onEach {
+        return journal.mapEntries { it }.onEach {
             check(it.revision.roleId == role && it.revision.spaceId == space)
         }.sortedByDescending { it.preparedAt }
     }
 
-    suspend fun apply(items: List<Item>, confirmed: Map<String, Map<Int, Int>>): List<Entry> {
+    // The batch prefix is part of the existing opaque operation ID. Old UUIDs
+    // have no prefix, so a pre-upgrade manual edit never joins a new batch.
+    data class Log(val id: String, val state: State, val time: Long, val count: Int) {
+        val batch get() = id.substringBefore(':')
+    }
+
+    suspend fun logs(): List<Log> {
+        repository.authorize(role, space)
+        return journal.mapEntries { entry ->
+            Log(entry.revision.operationId, entry.state, entry.preparedAt, entry.revision.evidence.count { it == '\n' } + 1)
+        }.sortedByDescending { it.time }
+    }
+
+    suspend fun page(rows: List<Log>): List<Entry> {
+        repository.authorize(role, space)
+        return rows.map { checkNotNull(journal.read(it.id)) }
+    }
+
+    suspend fun apply(items: List<Item>, confirmed: Map<String, Map<Int, Int>>): List<Entry> =
+        perform(prepare(items, confirmed) {}, false, {}) { it }
+
+    suspend fun prepare(items: List<Item>, confirmed: Map<String, Map<Int, Int>>,
+                        progress: (String) -> Unit): List<String> {
         repository.authorize(role, space)
         require(items.all { preview[it.key] === it } && items.distinctBy { it.key }.size == items.size)
-        require(confirmed.keys.all { key -> items.any { it.key == key } })
+        val keys = items.mapTo(hashSetOf()) { it.key }
+        require(keys.containsAll(confirmed.keys))
         // Validate every choice before saving anything. The operation id belongs to this
         // preview, so retrying an interrupted confirmation cannot create another change.
         // Only explicitly checked suggestions and manually filled offsets enter this batch.
@@ -74,13 +143,23 @@ internal class YearReview(
             Revision(item.key, role, space, item.field.recordId, item.field.name, item.field.original,
                 replacement, item.plan.audit(choices))
         }
-        for (revision in revisions) {
+        for ((i, revision) in revisions.withIndex()) {
             currentCoroutineContext().ensureActive()
+            if (i % 10 == 0) progress("保存修订前的原文 " + (i + 1) + " / " + revisions.size)
             journal.prepare(revision)
         }
-        return revisions.map { revision ->
+        return revisions.map { it.operationId }
+    }
+
+    // For large jobs the UI collects counts only. Do not retain every pair of
+    // original and edited texts again while the preview is still on screen.
+    suspend fun <T> perform(ids: List<String>, undo: Boolean, progress: (String) -> Unit,
+                            project: (Entry) -> T): List<T> {
+        val action = if (undo) "撤销" else "写入"
+        return ids.mapIndexed { i, id ->
             currentCoroutineContext().ensureActive()
-            resume(revision.operationId)
+            if (i % 5 == 0 || i == ids.lastIndex) progress("$action " + (i + 1) + " / " + ids.size)
+            project(if (undo) restore(id) else resume(id))
         }
     }
 

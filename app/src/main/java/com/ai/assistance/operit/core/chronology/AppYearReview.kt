@@ -1,6 +1,12 @@
 package com.ai.assistance.operit.core.chronology
 
 import android.content.Context
+import com.ai.assistance.operit.api.chat.EnhancedAIService
+import com.ai.assistance.operit.core.chat.hooks.toPromptTurns
+import com.ai.assistance.operit.data.model.FunctionType
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.ai.assistance.operit.core.memory.MemorySpaceClaims
 import com.ai.assistance.operit.data.preferences.AssistantScope
 import com.ai.assistance.operit.data.preferences.CharacterCardManager
@@ -34,3 +40,17 @@ internal fun appYearReview(
     }
     return profiles.review(app.noBackupFilesDir, joined)
 }
+
+internal suspend fun askYearModel(context: Context, role: String, input: String): String =
+    withContext(AssistantScope.executionContext(role)) {
+        val service = EnhancedAIService.getAIServiceForFunction(context.applicationContext, FunctionType.MEMORY)
+        val turns = listOf("system" to YearAssistance.INSTRUCTION, "user" to input)
+        val output = StringBuilder()
+        withTimeoutOrNull(120_000L) {
+            service.sendMessage(context = context.applicationContext, chatHistory = turns.toPromptTurns(), enableRetry = false).collect { token ->
+                require(output.length + token.length <= 12000)
+                output.append(token)
+            }
+            output.toString()
+        } ?: error("辅助核对超时")
+    }

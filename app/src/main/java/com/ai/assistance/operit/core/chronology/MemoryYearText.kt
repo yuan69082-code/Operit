@@ -83,20 +83,27 @@ internal object MemoryYearText {
         }
     }
 
-    fun context(body: String, quotes: List<Quote>): CalendarYears.Context {
+    fun context(body: String, quotes: List<Quote>, legacy: Boolean = false): CalendarYears.Context {
         val plain = CalendarYears.Context(CalendarYears.Source.MARKDOWN)
         if (quotes.isEmpty()) return plain
-        val mentions = CalendarYears.preview(body, plain).mentions
+        val mentions = CalendarYears.preview(body, plain, legacy).mentions
+        val counts = mentions.groupingBy { it.literal }.eachCount()
         val reported = otherFrame.containsMatchIn(body)
         val proof = mentions.mapNotNull { m ->
             if (reported && m.literal.take(2) in relativeYears) return@mapNotNull null
-            if (mentions.count { it.literal == m.literal } != 1) return@mapNotNull null
+            if (counts[m.literal] != 1) return@mapNotNull null
             val matches = quotes.filter { m.literal in it.quote }
             val year = matches.map { it.year(m.literal) }.distinct().singleOrNull() ?: return@mapNotNull null
             val reason = "原始发言 " + matches.map { it.day }.distinct().joinToString()
             CalendarYears.Evidence(m.range.first, m.literal, LocalDate.of(year, m.month, m.day ?: 1), reason)
         }
-        return plain.copy(evidence = proof)
+        // An imported record, a clipped original, or a story spanning days has no
+        // single reference day. Never substitute the day of publication.
+        val day = if (legacy && !reported && quotes.all {
+            it.start >= 0 && it.source.startsWith(it.quote, it.start) && !otherFrame.containsMatchIn(it.source) &&
+                CalendarYears.visible(it.source).startsWith(it.quote, it.start)
+        }) quotes.map { it.day }.distinct().singleOrNull() else null
+        return plain.copy(authoredOn = day, evidence = proof)
     }
 
     /** Strip host annotations only on the wire. The contract revalidates every exact UTF-16 quote. */
